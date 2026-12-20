@@ -12,13 +12,17 @@ from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Binding, Routine
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.source_effects import Binding, Routine, Scope
 from compiler.frontend.syntax import (
+    declares_routine_pointers,
+    find_part,
     find_statement_of,
     get_designator,
     get_item_span,
     kind_of,
     list_children,
+    list_declared_names,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
@@ -30,7 +34,7 @@ from compiler.scopes.resident_calls import (
     list_called,
     may_be_ours,
 )
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, REENTRANT
 from compiler.scopes.resident_uses import (
@@ -582,16 +586,47 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     return found
 
 
-def is_opaque_call(facts: ExportFacts, routine: Routine, call: Base) -> bool:
-    """Tell whether an unresolved call can reach code of the application."""
-    designator = get_designator(call)
+def _names_routine_pointer(scope: Scope | None, name: str) -> bool:
+    """Check for a pointer declaration hiding an outer array or routine."""
+    while scope is not None:
+        if name in scope.bindings or name in scope.hidden:
+            return False
+
+        if any(
+            declares_routine_pointers(statement)
+            and name in list_declared_names(statement)
+            for statement in list_children(
+                find_part(scope.node, "Specification_Part")
+            )
+        ):
+            return True
+
+        scope = scope.parent
+    return False
+
+
+def is_opaque_call(
+    facts: ExportFacts, routine: Routine, site: CallSite
+) -> bool:
+    """Tell whether a call can reach unknown code of the application."""
+    designator = get_designator(site.node)
     if kind_of(designator) == "Procedure_Designator":
+        return not site.names
+
+    # A pointer in a BLOCK can hide the routine or array of the same name.
+    name = str(designator).lower()
+    scope = find_source_scope(facts.analysis, site.node, routine.scope)
+    if name in facts.routine_pointers and _names_routine_pointer(scope, name):
         return True
 
     # A function reference can also parse as an array element.
-    return may_be_ours(facts, routine, str(designator).lower()) and (
-        kind_of(call) == "Call_Stmt"
-        or facts.analysis._find_binding(routine.scope, designator) is None
+    return (
+        not site.names
+        and may_be_ours(facts, routine, name)
+        and (
+            kind_of(site.node) == "Call_Stmt"
+            or facts.analysis._find_binding(scope, designator) is None
+        )
     )
 
 
@@ -625,13 +660,11 @@ def find_epoch_exits(
         # An unresolved call through a pointer can reach a routine with
         # an exit even when there is no edge to it in the call graph.
         calls[name] = set()
-        for call, names in list_call_sites(facts, routine):
-            if names:
-                calls[name].update(names)
-                continue
-
-            if is_opaque_call(facts, routine, call):
-                lines.add(get_item_span(find_statement_of(call))[0])
+        for site in list_call_sites(facts, routine):
+            if is_opaque_call(facts, routine, site):
+                lines.add(get_item_span(find_statement_of(site.node))[0])
+            else:
+                calls[name].update(site.names)
 
         if lines:
             exits.setdefault(name, set()).update(lines)

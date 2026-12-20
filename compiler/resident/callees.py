@@ -26,7 +26,7 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
-    declares_procedure_pointers,
+    declares_routine_pointers,
     find_header,
     find_part,
     get_actual_value,
@@ -42,8 +42,8 @@ from compiler.frontend.syntax import (
     get_initial_target,
     get_literal_kind,
     get_operator,
-    get_procedure_interface,
     get_result_name,
+    get_routine_interface,
     get_routine_name,
     is_header,
     is_separate_module_procedure,
@@ -1969,7 +1969,7 @@ def _find_procedure_declaration(node: Base, name: str) -> Base | None:
             for statement in _list_specification_statements(node)
             if kind_of(statement) == "Procedure_Declaration_Stmt"
             and name in list_declared_names(statement)
-            and not declares_procedure_pointers(statement)
+            and not declares_routine_pointers(statement)
         ),
         None,
     )
@@ -1990,7 +1990,7 @@ def _resolve_declared_procedure(
     if not _is_listed_outside(name, routines):
         return Callees(reason=f"calls {name}, which no source defines")
 
-    interface = get_procedure_interface(declaration)
+    interface = get_routine_interface(declaration)
     found = None if interface is None else lookup.find_meaning(interface)
     body = (
         _find_interface_named(

@@ -1000,7 +1000,7 @@ def list_attributes(statement: Base) -> list[str]:
     return [str(item) for item in list_children(attributes)]
 
 
-def declares_procedure_pointers(statement: Base) -> bool:
+def declares_routine_pointers(statement: Base) -> bool:
     """
     Tell whether a statement is a PROCEDURE statement that declares procedure
     pointers: ``procedure(f_i), pointer :: gp``.
@@ -1011,7 +1011,7 @@ def declares_procedure_pointers(statement: Base) -> bool:
     )
 
 
-def get_procedure_interface(statement: Base) -> str | None:
+def get_routine_interface(statement: Base) -> str | None:
     """
     Read the lower-case name of the interface that a PROCEDURE statement
     gives its procedures: ``work_i`` for ``procedure(work_i) :: work``.

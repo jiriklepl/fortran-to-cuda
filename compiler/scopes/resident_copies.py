@@ -48,7 +48,6 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
-    find_do_counter,
     find_part,
     find_statement_of,
     get_actual_value,
@@ -57,10 +56,16 @@ from compiler.frontend.syntax import (
     get_designator,
     get_item_span,
     get_parent,
+    get_result_name,
+    get_routine_interface,
+    is_declared_pure,
     kind_of,
     list_actual_arguments,
+    list_attributes,
     list_children,
+    list_declared_names,
     list_reference_parts,
+    require_header,
     walk_ancestors,
 )
 from compiler.scopes.associate_names import (
@@ -81,6 +86,7 @@ from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import HostRecord, is_opaque_call
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
+    OPAQUE,
     is_whole_axis,
     list_subscripts_of,
     normalize_text_of,
@@ -192,11 +198,12 @@ class CopiedCall(TypedDict):
     # If an Entry runs in the call, the stay must end before it.
     untracked: NotRequired[list[str]]
 
+    # Routines reachable from the call, including OPAQUE if a forwarder
+    # could pass the component to any Entry.
+    untracked_reaches: NotRequired[list[str]]
+
     # Where the stay ends for each occurrence of this call.
     lines: NotRequired[list[int]]
-
-    # A DO WHILE condition can be evaluated again without another exit.
-    repeated: NotRequired[bool]
 
     # Where no temporary can stand in for a copy: why.
     # The stay on the device ends before the statement where the copy is made.
@@ -455,15 +462,13 @@ def _cannot_track_component(
     if find_known_access(analysis, scope, value) is not None:
         return False
 
-    if integer_dummy:
-        return True
-
-    # An Opaque call has no known Dummy argument.
-    # The declaration still gives the component's type and rank.
+    # An array Dummy argument can receive an Element field such as points%i.
+    # Only an array component itself, such as point%indices, is at issue.
+    # If its declaration is unavailable, rely on the Dummy argument.
     first, *parts = list_reference_parts(value)
     owner = analysis._find_binding(scope, find_leading_name(first))
     if owner is None:
-        return False
+        return integer_dummy
 
     dtype, scope = owner.dtype, owner.declaring_scope or scope
     member = None
@@ -471,13 +476,82 @@ def _cannot_track_component(
         name = str(find_leading_name(part)).lower()
         member = find_member(analysis, scope, dtype, name)
         if member is None:
-            return False
+            return integer_dummy
 
         dtype, scope = member.dtype, member.scope
 
     return (
-        member is not None and bool(member.rank) and dtype.startswith("integer")
+        member is not None
+        and bool(member.rank)
+        and (integer_dummy or dtype.startswith("integer"))
     )
+
+
+def _calls_pure_scalar_function(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> bool:
+    """Tell whether a Dummy argument can only call a PURE scalar function."""
+    # A PURE function cannot call the resident runtime.
+    # Require its explicit interface and leave hidden declarations unresolved.
+    scope = find_source_scope(analysis, call, routine.scope)
+    name = str(get_designator(call)).lower()
+    if (
+        scope is not routine.scope
+        or name not in routine.arguments
+        or kind_of(call) == "Call_Stmt"
+    ):
+        return False
+
+    for statement in list_children(find_part(scope.node, "Specification_Part")):
+        if (
+            kind_of(statement) != "Procedure_Declaration_Stmt"
+            or list_attributes(statement)
+            or name not in list_declared_names(statement)
+            or (interface := get_routine_interface(statement)) is None
+        ):
+            continue
+
+        candidates = analysis._list_candidates(scope, interface)
+        if len(candidates) != 1:
+            return False
+
+        target = find_routine(analysis, candidates[0])
+        if (
+            target is None
+            or target.source_kind != "function"
+            or not is_declared_pure(target.scope.node)
+        ):
+            return False
+
+        result = get_result_name(require_header(target.scope.node))
+        return all(
+            (binding := target.scope.bindings.get(item)) is not None
+            and not binding.rank
+            for item in (*target.arguments, result)
+        )
+    return False
+
+
+def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
+    """Follow untracked components through known routines to Opaque calls."""
+
+    def visit(name: str) -> Iterable[str]:
+        routine = find_routine(facts.analysis, name)
+        if routine is None or routine.execution is None:
+            return ()
+
+        targets: set[str] = set()
+        for site in list_call_sites(facts, routine):
+            if is_opaque_call(
+                facts, routine, site
+            ) and not _calls_pure_scalar_function(
+                facts.analysis, routine, site.node
+            ):
+                return (OPAQUE,)
+            targets.update(site.names)
+        return targets
+
+    return sorted(compute_closure(callees or [OPAQUE], visit))
 
 
 def _find_handing_calls(
@@ -487,7 +561,10 @@ def _find_handing_calls(
     launching: Collection[str],
 ) -> Iterator[CopiedCall]:
     """
-    Find calls handing a wanted routine copies or untracked components.
+    Find untracked components and copies handed to wanted routines.
+
+    Check untracked components even outside the known call graph because
+    an Opaque call can pass them to any Entry.
 
     Yields the record of each call and reference that hands a routine of
     ``wanted`` a copy that matters. That is any array a dummy takes through a
@@ -508,7 +585,8 @@ def _find_handing_calls(
             handed: dict[int, _Handed] = {}
             untracked: list[str] = []
 
-            if not site.names and is_opaque_call(facts, routine, site.node):
+            opaque = is_opaque_call(facts, routine, site)
+            if opaque:
                 for argument in list_actual_arguments(site.node):
                     value = get_actual_value(argument)
                     if _cannot_track_component(
@@ -517,12 +595,9 @@ def _find_handing_calls(
                         untracked.append(write_text_of(value))
 
             for target, associated in _find_reached_procedures(
-                facts, routine, site.node, site.names
+                facts, routine, site.node, () if opaque else site.names
             ):
                 callee = target.qualified
-                if callee not in wanted:
-                    continue
-
                 for position, (key, value) in enumerate(associated.items()):
                     dummy = target.scope.bindings.get(key)
                     if dummy is None or not dummy.rank:
@@ -530,18 +605,14 @@ def _find_handing_calls(
 
                     # Even a contiguous component can be bound under a Dummy
                     # argument when Host access cannot track the same storage.
-                    if (
-                        callee in launching
-                        and dummy.dtype == "integer"
-                        and _cannot_track_component(
-                            analysis, routine, scope, value, integer_dummy=True
-                        )
+                    if dummy.dtype == "integer" and _cannot_track_component(
+                        analysis, routine, scope, value, integer_dummy=True
                     ):
                         untracked.append(write_text_of(value))
                         reached[callee] = None
                         continue
 
-                    if not _takes_copies(dummy):
+                    if callee not in wanted or not _takes_copies(dummy):
                         continue
 
                     actual = _find_actual(analysis, routine, scope, value)
@@ -571,6 +642,9 @@ def _find_handing_calls(
                 )
                 if untracked:
                     record["untracked"] = sorted(set(untracked))
+                    record["untracked_reaches"] = _list_untracked_reach(
+                        facts, record["callees"]
+                    )
                 yield record
 
 
@@ -655,12 +729,6 @@ def find_copied_calls(
                 if normalize_text_of(site.node) == call
             ]
             record["lines"] = [get_item_span(node)[0] for node in statements]
-            if "untracked" in record and any(
-                (control := find_part(node, "Loop_Control")) is not None
-                and find_do_counter(control) is None
-                for node in statements
-            ):
-                record["repeated"] = True
     return list(calls.values())
 
 

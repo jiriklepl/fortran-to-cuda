@@ -87,6 +87,7 @@ from compiler.scopes.resident_splice import (
     may_hold_kept,
     splice_resident_entries,
 )
+from compiler.scopes.resident_syntax import OPAQUE
 
 type _Edit = Callable[[dict[Path, str]], Mapping[Path, str]]
 
@@ -2019,10 +2020,9 @@ def _list_copied_calls(
     result = []
     for call in calls:
         # An Opaque call can reach any Entry.
-        if "untracked" in call and (
-            any(judge.reaches(name) for name in call["callees"])
-            if call["callees"]
-            else judge.launching
+        reached = call.get("untracked_reaches", ())
+        if judge.launching and (
+            OPAQUE in reached or any(judge.reaches(name) for name in reached)
         ):
             reason = "cannot track " + ", ".join(call["untracked"])
             result.append({**call, "leave": reason, "arguments": []})

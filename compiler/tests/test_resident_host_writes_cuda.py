@@ -17,8 +17,10 @@ from compiler.tests.resident_application_support import (
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_components import (
     ASSOCIATING,
+    write_activating_solver,
     write_block_solver,
     write_continued_solver,
+    write_forwarding_pointer_solver,
     write_forwarding_solver,
     write_hidden_solver,
     write_indirect_function_solver,
@@ -252,6 +254,34 @@ def build_solver(tmp_path, resident_builder, solver):
             write_reentering_solver("integer(c_int)", indirect=True),
             0,
             id="enter-indirect",
+        ),
+        pytest.param(
+            write_activating_solver(
+                "integer", "if (activate()) call write_values(d%bcs)"
+            ),
+            1,
+            id="if-default",
+        ),
+        pytest.param(
+            write_activating_solver(
+                "integer(c_int)", "if (activate()) call write_values(d%bcs)"
+            ),
+            0,
+            id="if",
+        ),
+        pytest.param(
+            write_activating_solver(
+                "integer(c_int)",
+                "call write_values(d%bcs(merge(1,2,activate()):))",
+            ),
+            0,
+            id="subscript",
+        ),
+        pytest.param(
+            write_forwarding_pointer_solver(), 0, id="forwarded-pointer"
+        ),
+        pytest.param(
+            write_indirect_function_solver(block=True), 0, id="block-pointer"
         ),
         pytest.param(write_continued_solver(loop=False), 0, id="continued"),
         pytest.param(write_forwarding_solver(), 0, id="forwarded"),

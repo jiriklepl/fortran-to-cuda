@@ -23,7 +23,6 @@ from compiler.resident.callees import OutsideCall
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
-    find_routine,
     list_call_sites,
     list_called,
 )
@@ -52,7 +51,6 @@ from compiler.scopes.resident_followed import (
     find_held_procedures,
     find_reached_selection,
     find_stay_spans,
-    is_opaque_call,
 )
 from compiler.scopes.resident_records import (
     RetriedExport,
@@ -193,38 +191,25 @@ def _find_reentering_callees(
 
     can_reenter = any(not _PROGRAM.fullmatch(name) for name in opening)
 
-    def visit(name: str) -> Iterable[str]:
-        routine = find_routine(facts.analysis, name)
-        if routine is None or routine.execution is None:
-            return ()
-
-        targets: set[str] = set()
-        for site in list_call_sites(facts, routine):
-            if not site.names and is_opaque_call(facts, routine, site.node):
-                return (OPAQUE,)
-            targets.update(site.names)
-        return targets
-
+    # The exit guards the whole statement.
+    # A condition, an Actual argument or a repeated evaluation can open
+    # another stay before the writer.
+    # Do not rely on the order in which functions are evaluated.
     unsafe: set[str] = set()
     for call in calls:
-        if "untracked" not in call:
+        if "untracked_reaches" not in call or not (
+            can_reenter or call["procedure"] in opening
+        ):
             continue
 
-        # The exit before DO WHILE only guards the first evaluation.
-        # The loop body may open another stay before the next one.
-        repeated = call.get("repeated") and (
-            can_reenter or call["procedure"] in opening
-        )
-        reached = compute_closure(call["callees"] or [OPAQUE], visit)
+        reached = call["untracked_reaches"]
         if OPAQUE in reached:
-            if repeated or can_reenter:
-                return {
-                    name
-                    for name in facts.analysis.routines
-                    if not _PROGRAM.fullmatch(name)
-                }
-        elif repeated or not opening.isdisjoint(reached):
-            unsafe.update(reached)
+            return {
+                name
+                for name in facts.analysis.routines
+                if not _PROGRAM.fullmatch(name)
+            }
+        unsafe.update(reached)
     return unsafe
 
 

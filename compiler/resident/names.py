@@ -37,7 +37,7 @@ from compiler.frontend.resolver import (
     list_listed_names,
 )
 from compiler.frontend.syntax import (
-    declares_procedure_pointers,
+    declares_routine_pointers,
     find_kind_selector,
     find_parent_begun_by,
     find_parent_of_kind,
@@ -621,7 +621,7 @@ def _collect_procedure_pointers(node: Base) -> frozenset[str]:
     return frozenset(
         name
         for statement in list_children(find_part(node, "Specification_Part"))
-        if declares_procedure_pointers(statement)
+        if declares_routine_pointers(statement)
         for name in list_declared_names(statement)
     )
 

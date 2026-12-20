@@ -311,6 +311,36 @@ def test_untracked_component_stays_on_host_when_callee_opens_stay(
     prepare_solver_init(tmp_path, solver, entries=0)
 
 
+def write_activating_solver(type_spec, call):
+    """Open another stay when evaluating a condition or Actual argument."""
+    activate = dedent("""\
+        logical function activate()
+          !$fort enter
+          activate = .true.
+        end function
+        """)
+    return (
+        write_solver(type_spec)
+        .replace("call write_values(d%bcs)", call)
+        .replace("end module", activate + "end module")
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "if (activate()) call write_values(d%bcs)",
+        "call write_values(d%bcs(merge(1,2,activate()):))",
+    ],
+)
+def test_entry_stays_on_host_when_function_can_reopen_stay_before_call(
+    tmp_path, call
+):
+    solver = write_activating_solver("integer(c_int)", call)
+
+    prepare_solver_init(tmp_path, solver, entries=0)
+
+
 def test_opening_stay_in_untracked_call_preserves_unrelated_entry(tmp_path):
     solver = write_reentering_solver("integer(c_int)")
     other = write_solver("integer").replace("fft_dp", "tracked")
@@ -343,9 +373,27 @@ def write_forwarding_solver():
     )
 
 
-def test_stay_ends_before_forwarding_component_to_entry(tmp_path):
-    solver = write_forwarding_solver()
+def write_forwarding_pointer_solver():
+    """Forward the contiguous Dummy argument through a pointer."""
+    indirect = dedent("""\
+        procedure(write_values), pointer :: q
+        q => write_values
+        call q(a)""")
+    return (
+        write_forwarding_solver()
+        .replace(
+            "integer, intent(inout) :: a(:)", "integer, contiguous :: a(:)"
+        )
+        .replace("call write_values(a)", indirect)
+    )
 
+
+@pytest.mark.parametrize(
+    "solver",
+    [write_forwarding_solver(), write_forwarding_pointer_solver()],
+    ids=["direct", "pointer"],
+)
+def test_stay_ends_before_forwarding_component_to_entry(tmp_path, solver):
     prepared, text = prepare_sources(
         tmp_path,
         {"solver.f90": solver},
@@ -356,6 +404,81 @@ def test_stay_ends_before_forwarding_component_to_entry(tmp_path):
     routine = read_routine_text(text, "init")
     before_call = routine[: routine.index("call forward(d%bcs)")]
     assert "call resident%end_epoch()" in before_call
+
+
+def write_callback_solver(*, hidden=False):
+    """Call a scalar function while reading an untracked component."""
+    use = "v = f(1) + a(1)"
+    if hidden:
+        use = dedent("""\
+            block
+              procedure(write_values), pointer :: f
+              f => write_values
+              call f(a)
+            end block
+            v = a(1)""")
+
+    functions = dedent("""\
+        pure integer function twice(x)
+          integer, intent(in) :: x
+          twice = 2 * x
+        end function
+        integer function read_values(f, a) result(v)
+          procedure(twice) :: f
+          integer, contiguous :: a(:)
+          USE_CALLBACK
+        end function
+        """).replace("USE_CALLBACK", use)
+    call = dedent("""\
+        !$fort enter
+        v = read_values(twice, d%bcs)""")
+    return (
+        write_solver("integer(c_int)")
+        .replace("  subroutine init", functions + "  subroutine init")
+        .replace("call write_values(d%bcs)", call)
+    )
+
+
+def test_pure_scalar_callback_keeps_unrelated_entry(tmp_path):
+    solver = write_callback_solver()
+
+    routine = prepare_solver_init(tmp_path, solver)
+
+    assert "resident%end_epoch()" not in routine
+
+
+def test_pointer_hiding_pure_callback_can_reach_writer(tmp_path):
+    solver = write_callback_solver(hidden=True)
+
+    prepare_solver_init(tmp_path, solver, entries=0)
+
+
+def test_reading_element_field_preserves_entry(tmp_path):
+    solver = dedent("""\
+        module fft_dp
+          implicit none
+          type point
+            integer :: i
+          end type
+        contains
+          subroutine read_values(a, out)
+            integer, intent(in) :: a(:)
+            integer, intent(out) :: out(:)
+            integer i
+            do i = 1, size(a)
+              out(i) = a(i) + 1
+            end do
+          end subroutine
+          subroutine init(points, out)
+            type(point) :: points(:)
+            integer :: out(:)
+            !$fort enter
+            call read_values(points%i, out)
+          end subroutine
+        end module
+        """)
+
+    prepare_solver_init(tmp_path, solver)
 
 
 def write_section_solver():
@@ -485,7 +608,8 @@ def write_shared_solver():
     ],
 )
 def test_stay_ends_at_labelled_call_on_every_iteration(tmp_path, solver):
-    routine = prepare_solver_init(tmp_path, solver)
+    # Keep the Entry so the label must reach the generated exit.
+    routine = prepare_solver_init(tmp_path, solver.replace("!$fort enter", ""))
 
     before_call = routine[
         routine.index("11 continue") : routine.index("call write_values")
@@ -514,7 +638,8 @@ def write_continued_solver(*, loop):
 
 @pytest.mark.parametrize("loop", [False, True])
 def test_branch_to_continued_call_reaches_epoch_exit(tmp_path, loop):
-    routine = prepare_solver_init(tmp_path, write_continued_solver(loop=loop))
+    solver = write_continued_solver(loop=loop).replace("!$fort enter", "")
+    routine = prepare_solver_init(tmp_path, solver)
 
     target = routine[routine.index("go to 11") :]
     after_label = target[target.index("11 continue") :]
@@ -524,7 +649,7 @@ def test_branch_to_continued_call_reaches_epoch_exit(tmp_path, loop):
     assert "&" not in before_call
 
 
-def write_indirect_function_solver():
+def write_indirect_function_solver(*, block=False):
     """Forward the component to the Entry through a function pointer."""
     update = dedent("""\
         integer function update(a)
@@ -537,19 +662,49 @@ def write_indirect_function_solver():
         procedure(update), pointer :: q
         q => update
         v = q(d%bcs)""")
+    if block:
+        indirect = dedent("""\
+            integer q(1)
+            block
+              procedure(update), pointer :: q
+              q => update
+              if (.true.) v = q(d%bcs)
+            end block""")
     return (
         write_solver("integer(c_int)")
         .replace("call write_values(d%bcs)", indirect)
-        .replace("end module", update + "end module")
+        .replace("  subroutine init", update + "  subroutine init")
     )
 
 
-def test_stay_ends_before_function_pointer_can_forward_component(tmp_path):
-    routine = prepare_solver_init(tmp_path, write_indirect_function_solver())
+@pytest.mark.parametrize("block", [False, True])
+def test_stay_ends_before_function_pointer_can_forward_component(
+    tmp_path, block
+):
+    solver = write_indirect_function_solver(block=block)
+    routine = prepare_solver_init(tmp_path, solver)
 
     assert (
         "call resident%end_epoch()" in routine[: routine.index("v = q(d%bcs)")]
     )
+
+
+def test_block_pointer_hides_module_function(tmp_path):
+    other = dedent("""\
+        integer function q(a)
+          integer :: a(:)
+          q = 0
+        end function
+        """)
+    solver = (
+        write_indirect_function_solver(block=True)
+        .replace("integer q(1)", "")
+        .replace("end module", other + "end module")
+    )
+
+    routine = prepare_solver_init(tmp_path, solver)
+
+    assert "resident%end_epoch()" in routine[: routine.index("if (.true.)")]
 
 
 def write_while_solver():
