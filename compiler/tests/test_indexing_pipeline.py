@@ -2,9 +2,6 @@
 Addressing policy is independent of fusion and safe for legacy stage callers.
 """
 
-import subprocess
-import sys
-from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -13,9 +10,9 @@ import pytest
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.ir import CompilationError
+from compiler.tests.cli_support import run_compiler
 from compiler.tests.test_language import lower
 
-ROOT = Path(__file__).resolve().parents[2]
 OUTPUTS = (
     "generated_code.cu",
     "generated_cpp_impl.cpp",
@@ -96,24 +93,15 @@ def test_invalid_cli_indexing_leaves_outputs_intact(tmp_path, existing):
         output.mkdir()
         for filename, contents in expected.items():
             (output / filename).write_text(contents)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            function.source,
-            "--kernel",
-            "entry",
-            "--output-dir",
-            str(output),
-            "--indexing",
-            "unchecked",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_compiler(
+        "--input",
+        function.source,
+        "--kernel",
+        "entry",
+        "--output-dir",
+        output,
+        "--indexing",
+        "unchecked",
         timeout=30,
     )
     assert result.returncode != 0

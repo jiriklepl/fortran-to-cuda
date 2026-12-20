@@ -1,13 +1,11 @@
 """Rejected inputs must diagnose their origin before publishing any output."""
 
-import subprocess
-import sys
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+from compiler.tests.cli_support import run_compiler
+
 OUTPUTS = (
     "generated_code.cu",
     "generated_cpp_impl.cpp",
@@ -103,24 +101,7 @@ def test_rejection_keeps_existing_output_files(tmp_path, body, reason):
     before = {filename: f"keep existing {filename}\n" for filename in OUTPUTS}
     for filename, value in before.items():
         (output / filename).write_text(value)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "-i",
-            str(source),
-            "-k",
-            "entry",
-            "-o",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
+    result = run_compiler("-i", source, "-k", "entry", "-o", output, timeout=30)
     assert result.returncode != 0
     assert reason in result.stderr
     assert f"{source}:" in result.stderr

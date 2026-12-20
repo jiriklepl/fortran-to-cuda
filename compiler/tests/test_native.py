@@ -9,7 +9,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,9 +16,9 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.tests.cli_support import run_compiler
 from compiler.tests.source_paths import NATIVE, STENCILS
 
-ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_FILES = (
     "shared_entry.cu",
     "shared_interface.f90",
@@ -302,9 +301,6 @@ def _generate(
     case: Case, output: Path, *, verbose: bool = False, opt_level: int = 1
 ) -> dict:
     command = [
-        sys.executable,
-        "-m",
-        "compiler",
         "--input",
         str(case.source),
         "--kernel",
@@ -317,7 +313,15 @@ def _generate(
     if verbose:
         command.append("--verbose")
     command.append("--json")
-    return json.loads(_run(command, ROOT).stdout)
+    result = run_compiler(
+        *command,
+        env={**os.environ, "OMP_NUM_THREADS": "2", "OMP_DYNAMIC": "FALSE"},
+        timeout=120,
+    )
+    assert result.returncode == 0, (
+        f"Command: {result.args}\n{result.stdout}\n{result.stderr}"
+    )
+    return json.loads(result.stdout)
 
 
 def _write_driver(case: Case, destination: Path) -> Path:
@@ -452,23 +456,8 @@ def test_rejected_program_preserves_outputs(
         for filename, contents in expected.items():
             (output / filename).write_text(contents)
     source = NATIVE / f"{entry}.f90"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            entry,
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
+    result = run_compiler(
+        "--input", source, "--kernel", entry, "--output-dir", output, timeout=30
     )
     assert result.returncode != 0, result.stdout
     assert re.search(rf"{entry}\.f90:\d+", result.stderr), result.stderr
