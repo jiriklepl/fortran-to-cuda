@@ -253,7 +253,19 @@ def write_cmake_lists(
         "cmake_minimum_required(VERSION 3.24)",
         f"project({name} LANGUAGES C CXX Fortran CUDA)",
         "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
+        # Missing CUDA libraries would search every PATH entry on each
+        # configure. OpenMP and the application's libraries may need PATH.
+        "if(DEFINED CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH)",
+        '  set(_ftc_find_env "${CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH}")',
+        "endif()",
+        "set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH OFF)",
         "find_package(CUDAToolkit REQUIRED)",
+        "if(DEFINED _ftc_find_env)",
+        '  set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH "${_ftc_find_env}")',
+        "  unset(_ftc_find_env)",
+        "else()",
+        "  unset(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH)",
+        "endif()",
         "find_package(OpenMP REQUIRED)",
         *prologue,
     ]
