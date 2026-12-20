@@ -474,6 +474,56 @@ def test_temporary_that_what_follows_assigns_before_it_reads_it_is_nests_own():
     assert records[0].get("variables")
 
 
+def _cell_sum(temporary, following, directive=""):
+    return dedent(f"""\
+        module m
+          implicit none
+          type cell
+            integer :: x = 0, y(4) = 0
+          end type cell
+          integer, allocatable :: a(:), idx(:)
+          type(cell), allocatable :: p(:)
+        contains
+          subroutine work(n, s)
+            integer, intent(in) :: n
+            integer, intent(out) :: s
+            integer :: i, {temporary}
+            s = 0
+            {temporary} = 1
+            {directive}
+            do i = 1, n
+              {temporary} = idx(i)
+              s = s + a({temporary})
+            end do
+            {following}
+          end subroutine work
+        end module m
+        """)
+
+
+@pytest.mark.parametrize(
+    "following", ["p(k)%x = s", "p(1)%y(k) = s", "a(k) = s", "p(1)%x = k"]
+)
+def test_assignment_after_nest_reads_temporary_in_subscript_or_value(following):
+    source = _cell_sum("k", following)
+    text, (record,) = lower_reductions(source, ["m::*"])
+    assert record.get("reason") == (
+        "k is read after the nest and no private clause names it"
+    )
+    assert text == source
+
+
+def test_component_name_after_nest_does_not_read_temporary():
+    _, (record,) = lower_reductions(_cell_sum("x", "p(1)%x = s"), ["m::*"])
+    assert record.get("variables") == ["s"]
+
+
+def test_private_clause_allows_rewrite_despite_later_subscript():
+    source = _cell_sum("k", "p(k)%x = s", "!$fort reduction(+: s) private(k)")
+    _, records = lower_reductions(source, ["m::*"])
+    assert any(record.get("variables") == ["s"] for record in records)
+
+
 class Change(NamedTuple):
     """
     A text of `UNLICENSED` to replace, its replacement, and why the nest of

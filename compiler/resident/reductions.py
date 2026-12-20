@@ -885,14 +885,7 @@ def _find_first_read(
         if kind == "Assignment_Stmt":
             target = node.items[0]
             found = find_first(
-                [
-                    *list_names_in(node.items[2]),
-                    *(
-                        list_names_in(target.items[1:])
-                        if kind_of(target) != "Name"
-                        else []
-                    ),
-                ]
+                list_names_in(node.items[2]) + list_names_in(target)[1:]
             )
             if found is not None:
                 return found
