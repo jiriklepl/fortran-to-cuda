@@ -1,6 +1,7 @@
 /* Shared state implementation: compile once with nvcc, or with
  * -DFORT_SCOPE_CPU_TEST for the isolated coherence reference backend. */
 #include "scoped_runtime.h"
+#include "scoped_faults.hpp"
 #include "section_copy.hpp"
 #include "scoped_regions.hpp"
 #include "scoped_graphs.hpp"
@@ -32,6 +33,7 @@
 
 namespace {
 using namespace fort_scoped::coherence;
+using fort_scoped::injected;
 struct Error : std::runtime_error {
     int status;
     Error(int status_, const char *message) : std::runtime_error(message), status(status_) {}
@@ -160,13 +162,8 @@ struct KernelTracePositions {
     }
 };
 bool trace_allocation_allowed(const char *stage) noexcept {
-#ifdef FORT_SCOPE_TEST_FAULTS
-    const auto *failure=std::getenv("FORT_SCOPE_TEST_FAIL_TRACE_ALLOC");
+    const auto *failure=injected("FORT_SCOPE_TEST_FAIL_TRACE_ALLOC");
     return !failure || std::strcmp(failure,stage);
-#else
-    (void)stage;
-    return true;
-#endif
 }
 // One residency: the device copies of the registered buffers, their coherence
 // and exact completion dependencies, the external workspace claimed in its
@@ -400,6 +397,7 @@ bool completion_ready(Context &c, std::shared_ptr<Completion> completion) {
 #endif
 }
 std::shared_ptr<Completion> record_completion(Context &c) {
+    if (injected("FORT_SCOPE_TEST_FAIL_EVENT")) throw std::bad_alloc();
     auto completion = std::make_shared<Completion>();
     c.completions.push_back(completion);
     try {
@@ -435,6 +433,14 @@ void note_upload_reader(Context &c, Buffer &b, const Box &box) {
     b.unfenced_uploads = std::move(updated);
 }
 void wait(Context &c);
+// A missing event cannot leave borrowed memory in use without a completion.
+std::shared_ptr<Completion> record_or_wait(Context &c) {
+    try { return record_completion(c); }
+    catch (const Error &error) { if (error.status != FORT_SCOPE_RESOURCE) throw; }
+    catch (const std::bad_alloc &) {}
+    wait(c);
+    return {};
+}
 void seal_uploads(Context &c) {
     if (c.unfenced_upload_buffers.empty()) return;
     // Reclaim completed prefix events; later completion on this stream also
@@ -445,13 +451,8 @@ void seal_uploads(Context &c) {
             [](const auto &reader) { return reader.completion->complete; }),b->upload_readers.end());
         b->upload_readers.reserve(b->upload_readers.size()+1);
     }
-    std::shared_ptr<Completion> completion;
-    try { completion = record_completion(c); }
-    catch (const Error &error) {
-        if (error.status != FORT_SCOPE_RESOURCE) throw;
-        wait(c); // A missing event cannot leave borrowed-memory uses untracked.
-        return;
-    } catch (const std::bad_alloc &) { wait(c); return; }
+    auto completion = record_or_wait(c);
+    if (!completion) return;
     for (auto *b : c.unfenced_upload_buffers) {
         b->upload_readers.push_back({std::move(b->unfenced_uploads),completion});
         b->unfenced_uploads.clear();
@@ -460,12 +461,10 @@ void seal_uploads(Context &c) {
 }
 void wait_completion(Context &c, std::shared_ptr<Completion> completion) {
     if (completion->complete) return;
-#if defined(FORT_SCOPE_CPU_TEST) || defined(FORT_SCOPE_TEST_FAULTS)
-    if (std::getenv("FORT_SCOPE_TEST_FAIL_WAIT")) {
+    if (injected("FORT_SCOPE_TEST_FAIL_WAIT")) {
         c.poisoned = true;
         throw Error(FORT_SCOPE_EXECUTION,"injected execution completion failure");
     }
-#endif
     if (completion_ready(c,completion)) return;
 #ifndef FORT_SCOPE_CPU_TEST
     DeviceGuard guard(c);
@@ -494,14 +493,12 @@ void allocate(Context &c, Buffer &b) {
     const auto budget = field_budget(c);
     require(c.stats.allocated_bytes <= budget && b.bytes <= budget-c.stats.allocated_bytes,
             FORT_SCOPE_RESOURCE, "full-layout device allocation exceeds the declared scope budget");
-#ifdef FORT_SCOPE_TEST_FAULTS
-    const char *fail_after = std::getenv("FORT_SCOPE_TEST_FAIL_ALLOC_AFTER");
+    const char *fail_after = injected("FORT_SCOPE_TEST_FAIL_ALLOC_AFTER");
     require(!fail_after || c.stats.allocations < std::strtoull(fail_after, nullptr, 10),
             FORT_SCOPE_RESOURCE, "injected pre-operation allocation failure");
-#endif
     initialize(c);
 #ifdef FORT_SCOPE_CPU_TEST
-    require(!std::getenv("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
+    require(!injected("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
     b.device = std::malloc(b.bytes);
     require(b.device, FORT_SCOPE_RESOURCE, "device reference allocation failed");
     reference_bytes += b.bytes;
@@ -519,7 +516,7 @@ void allocate(Context &c, Buffer &b) {
 void wait(Context &c) {
     if (!c.pending) { complete_all(c); return; }
 #ifdef FORT_SCOPE_CPU_TEST
-    if (std::getenv("FORT_SCOPE_TEST_FAIL_WAIT")) {
+    if (injected("FORT_SCOPE_TEST_FAIL_WAIT")) {
         c.poisoned = true;
         throw Error(FORT_SCOPE_EXECUTION, "injected execution completion failure");
     }
@@ -570,11 +567,9 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
     const auto direction = upload ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
 #endif
     plan.visit([&](const fort_physical::CopyOperation &op) {
-#ifdef FORT_SCOPE_TEST_FAULTS
         // An operation that cannot be queued, once as many as the variable says are queued.
-        if (const char *after = std::getenv("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
+        if (const char *after = injected("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
             if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
-#endif
         auto *to = upload ? device+op.offset : host+op.offset;
         const auto *from = upload ? host+op.offset : device+op.offset;
 #ifdef FORT_SCOPE_CPU_TEST
@@ -806,9 +801,7 @@ void acquire_prepared_accesses(Context &c, std::vector<AccessPreparation> &prepa
         if (downloads && c.pending) {
             // All downloads for this host task are queued before its one
             // completion. Later unrelated GPU work is outside this event.
-            try { wait_completion(c,record_completion(c)); }
-            catch (const Error &error) { if (error.status != FORT_SCOPE_RESOURCE) throw; wait(c); }
-            catch (const std::bad_alloc &) { wait(c); }
+            if (auto event = record_or_wait(c)) wait_completion(c,std::move(event));
         } else {
             std::unordered_set<const Completion *> needed;
             for (auto &item : prepared) {
@@ -1370,35 +1363,28 @@ template<class F> int protect(F &&f) noexcept {
     }
     return guarded(std::forward<F>(f));
 }
+template<bool keep_environment, bool admit_failed, class F>
+int enter(fort_scope_t handle, F &&f) noexcept {
+    auto run = [&]() {
+        const auto c = lookup(handle);
+        std::lock_guard<std::mutex> lock(c->mutex);
+        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
+        if constexpr (!admit_failed)
+            require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
+        f(*c);
+    };
+    if constexpr (keep_environment) return protect(run);
+    else return guarded(run);
+}
 template<class F> int with(fort_scope_t handle, F &&f) noexcept {
-    return protect([&]() {
-        const auto c = lookup(handle);
-        std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
-        f(*c);
-    });
+    return enter<true,false>(handle,std::forward<F>(f));
 }
-// An operation that a context which failed still allows: before it stops, its owner gives back what it keeps on
-// the device, restores the device it selected and reads its statistics.
 template<class F> int with_failed(fort_scope_t handle, F &&f) noexcept {
-    return protect([&]() {
-        const auto c = lookup(handle);
-        std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        f(*c);
-    });
+    return enter<true,true>(handle,std::forward<F>(f));
 }
-// A question that computes nothing in floating point and changes nothing: every entry asks several for each
-// of its arrays, so it does not pay for holding the caller's floating-point environment.
+// Metadata queries do no floating-point work. Each Entry asks several per array.
 template<class F> int inquire(fort_scope_t handle, F &&f) noexcept {
-    return guarded([&]() {
-        const auto c = lookup(handle);
-        std::lock_guard<std::mutex> lock(c->mutex);
-        require(!c->closed, FORT_SCOPE_STALE, "invalid or stale scope handle");
-        require(!c->poisoned, FORT_SCOPE_EXECUTION, "scope has an execution failure; unsafe replay prohibited");
-        f(*c);
-    });
+    return enter<false,false>(handle,std::forward<F>(f));
 }
 }
 extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const char *procedure,
@@ -1693,9 +1679,7 @@ extern "C" int fort_scope_external_execute_v1(fort_scope_t h,const fort_scope_ex
                 throw Error(FORT_SCOPE_EXECUTION,"external execution failed or submission state missing; unsafe replay prohibited");
             }
             if(result!=FORT_SCOPE_OK) throw Error(result,"external callback rejected before submission");
-#if defined(FORT_SCOPE_CPU_TEST) || defined(FORT_SCOPE_TEST_FAULTS)
-            if(std::getenv("FORT_SCOPE_TEST_FAIL_EXTERNAL_COMMIT")) throw std::bad_alloc();
-#endif
+            if(injected("FORT_SCOPE_TEST_FAIL_EXTERNAL_COMMIT")) throw std::bad_alloc();
             mark_context_pending(c);
             for(const auto &binding : bindings) end(c,buffer(c,binding.buffer),Side::Device);
             out->committed=1;
@@ -1905,9 +1889,7 @@ std::shared_ptr<Context> take_from_registry(fort_scope_t handle) {
 // All of that use is on the context's stream.
 // Returns whether its end was seen.
 bool settle(Context &c) noexcept {
-#if defined(FORT_SCOPE_CPU_TEST) || defined(FORT_SCOPE_TEST_FAULTS)
-    if (std::getenv("FORT_SCOPE_TEST_FAIL_WAIT")) return false;
-#endif
+    if (injected("FORT_SCOPE_TEST_FAIL_WAIT")) return false;
 #ifdef FORT_SCOPE_CPU_TEST
     (void)c;
     return true;

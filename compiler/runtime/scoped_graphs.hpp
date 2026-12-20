@@ -5,6 +5,7 @@
 #ifndef FORT_SCOPED_GRAPHS_HPP
 #define FORT_SCOPED_GRAPHS_HPP
 #include "scoped_runtime.h"
+#include "scoped_faults.hpp"
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -227,9 +228,7 @@ public:
         const bool replay = found != entries_.end() && found->second.executable &&
                             matches(found->second,kernels,count);
         if (!replay) {
-#ifdef FORT_SCOPE_TEST_FAULTS
-            if (std::getenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE")) return cudaErrorMemoryAllocation;
-#endif
+            if (injected("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE")) return cudaErrorMemoryAllocation;
             Entry replacement;
             replacement.nodes.resize(count);
             replacement.topology.reserve(count);
@@ -265,9 +264,7 @@ public:
             }
             ++stats.live_graphs;
         } else {
-#ifdef FORT_SCOPE_TEST_FAULTS
-            if (std::getenv("FORT_SCOPE_TEST_FAIL_GRAPH_UPDATE")) return cudaErrorNotSupported;
-#endif
+            if (injected("FORT_SCOPE_TEST_FAIL_GRAPH_UPDATE")) return cudaErrorNotSupported;
             for (size_t i=0; i<count; ++i) {
                 const auto *arguments=values?values[i]:nullptr;
                 auto &previous=found->second.parameters[i];
@@ -282,9 +279,7 @@ public:
             }
         }
         launch_attempted = true;
-#ifdef FORT_SCOPE_TEST_FAULTS
-        if (std::getenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH")) return cudaErrorLaunchFailure;
-#endif
+        if (injected("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH")) return cudaErrorLaunchFailure;
         const auto status = cudaGraphLaunch(found->second.executable,stream);
         if (status != cudaSuccess) return status;
         reach(found->second);
