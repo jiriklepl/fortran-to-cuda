@@ -6,82 +6,21 @@ builds and gives the native values.
 
 import os
 import subprocess
-from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
+from compiler.tests.source_paths import LANGUAGE
 
 pytestmark = pytest.mark.cuda
 
 # Two modules with an array of one name: that of ``walls`` holds pointer
 # lists, that of ``tables`` allocatable ones.
-WALLS = dedent("""\
-    module tables
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    end module
-
-    module walls
-    use tables, only: stencil_point
-    implicit none
-    type held
-      integer :: n
-      type(stencil_point), pointer :: ip(:)
-    end type
-    type(held), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    subroutine interpolate()
-      use tables, only: far => points
-      use tables
-      integer :: i, j
-      real(8) :: s
-      do i = 1, size(points)
-        s = 0
-        do j = 1, points(i)%n
-          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-        end do
-        w(i) = s
-      end do
-    end subroutine
-    end module
-    """)
+WALLS = (LANGUAGE / "resolver/walls.f90").read_text()
 
 # The lists of ``tables`` hold coefficients that the sums would show.
-INTERPOLATING = dedent("""\
-    program interpolating
-    use tables, only: other => points
-    use walls
-    implicit none
-    integer :: i, j
-    allocate(u(6), w(3), points(3))
-    allocate(other(3))
-    u = [(1d0 * i, i = 1, 6)]
-    do i = 1, 3
-      points(i)%n = i + 1
-      allocate(points(i)%ip(i + 1))
-      do j = 1, i + 1
-        points(i)%ip(j)%xi = j + i - 1
-        points(i)%ip(j)%coef = 0.25d0 * j
-      end do
-      allocate(other(i)%ip(1))
-      other(i)%n = 1
-      other(i)%ip(1) = stencil_point(5, 100d0)
-    end do
-    call interpolate()
-    print '(3f10.4)', w
-    end program
-    """)
+INTERPOLATING = LANGUAGE / "resolver/interpolating.f90"
 
 
 class _Printed(NamedTuple):
@@ -96,9 +35,8 @@ def _run(tmp_path, resident_builder, walls):
     Prepare, build and run the program with the module ``walls``, beside its
     native build.
     """
-    module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
+    module, program = tmp_path / "walls.f90", INTERPOLATING
     module.write_text(walls)
-    program.write_text(INTERPOLATING)
     prepared = prepare(
         ResidentProject((module, program), Selection(("walls::interpolate",))),
         tmp_path / "prepared",

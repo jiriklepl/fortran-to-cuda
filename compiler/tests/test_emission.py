@@ -8,8 +8,10 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.tests.source_paths import NATIVE
+
 ROOT = Path(__file__).resolve().parents[2]
-FILL = Path(__file__).parent / "fixtures" / "fill_array.f90"
+FILL = NATIVE / "fill_array.f90"
 
 
 def _compile_fortran_runtime(executable: str, output: Path) -> None:

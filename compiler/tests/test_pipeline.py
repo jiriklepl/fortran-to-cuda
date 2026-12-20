@@ -27,6 +27,7 @@ from compiler.ir import (
     Unary,
 )
 from compiler.tests.ir_support import narrow
+from compiler.tests.source_paths import NATIVE
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_FILES = (
@@ -70,7 +71,7 @@ def test_invalid_optimization_options_preserve_outputs(
             "-m",
             "compiler",
             "--input",
-            str(Path(__file__).parent / "fixtures" / "fill_array.f90"),
+            str(NATIVE / "fill_array.f90"),
             "--kernel",
             "fill_array",
             "--output-dir",

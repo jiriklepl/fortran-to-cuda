@@ -26,6 +26,7 @@ from compiler.ir import (
     Unary,
 )
 from compiler.tests.ir_support import narrow
+from compiler.tests.source_paths import STENCILS
 
 
 def write_source_file(
@@ -705,7 +706,7 @@ def test_repository_stencils_lower_to_four_ordered_loop_regions(
 ) -> None:
     name = {"u": "cdu", "v": "cvd", "w": "cdw"}[component]
     function = lower_file(
-        Path(__file__).parent / "fixtures" / "stencils" / f"{name}.f90",
+        STENCILS / name / f"{name}.f90",
         f"CD{component.upper()}",
     )
     assert (

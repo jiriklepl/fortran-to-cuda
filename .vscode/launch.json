@@ -11,7 +11,7 @@
       "justMyCode": true,
       "args": [
         "--input",
-        "compiler/tests/fixtures/stencils/cvd.f90",
+        "compiler/tests/sources/stencils/cvd/cvd.f90",
 
         "--output-dir",
         "out",

@@ -19,52 +19,13 @@ from compiler.emission.common.resources import read_scoped_runtime
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
 from compiler.tests.ir_support import narrow
+from compiler.tests.source_paths import LANGUAGE
 
 # In each nest the loop over `i` cannot run in parallel and the one over `j`
 # can: the region runs `j` in parallel and `i` as a sequential loop inside it.
 # The source evaluates `4/n` only where the loop over `i` has an iteration.
 # `twice` has two such nests of one domain, which fusion at level 1 could join.
-SOURCE = dedent("""\
-    module bounds
-    implicit none
-    contains
-    subroutine ascending(a, n)
-      integer, intent(inout) :: a(:)
-      integer, intent(in) :: n
-      integer :: i, j
-      do i = 1, n
-        do j = 1, 4/n
-          a(j) = a(j) + i
-        end do
-      end do
-    end subroutine
-    subroutine descending(a, n)
-      integer, intent(inout) :: a(:)
-      integer, intent(in) :: n
-      integer :: i, j
-      do i = n, 1, -1
-        do j = 1, 4/n
-          a(j) = a(j) + i
-        end do
-      end do
-    end subroutine
-    subroutine twice(a, n)
-      integer, intent(inout) :: a(:)
-      integer, intent(in) :: n
-      integer :: i, j
-      do i = 1, n
-        do j = 1, 4/n
-          a(j) = a(j) + i
-        end do
-      end do
-      do i = 1, n
-        do j = 1, 4/n
-          a(j) = a(j) + i
-        end do
-      end do
-    end subroutine
-    end module
-    """)
+SOURCE = LANGUAGE / "bound_evaluation.f90"
 
 # What each routine of `SOURCE` leaves in both elements of an array of zeros
 # where `n` is 2.
@@ -199,10 +160,8 @@ def program(entry: str, level: int, runtime: Path, nvcc: list[str]) -> Path:
     """Build a program that calls the entry, compiled at the level."""
     directory = runtime.parent / f"{entry}-{level}"
     directory.mkdir()
-    source = directory / "bounds.f90"
-    source.write_text(SOURCE)
     report = emit_entry(
-        source,
+        SOURCE,
         entry,
         directory,
         options=CompilerOptions(opt_level=level),
@@ -254,12 +213,10 @@ def test_bound_of_inner_loop_is_evaluated_only_where_source_reaches_it(
 
 
 def test_entry_guards_bound_of_inner_loop_by_extent_of_outer(
-    entry: str, level: int, tmp_path: Path
+    entry: str, level: int
 ) -> None:
-    source = tmp_path / "bounds.f90"
-    source.write_text(SOURCE)
     compiled = compile_entry(
-        source,
+        SOURCE,
         entry,
         options=CompilerOptions(opt_level=level),
         offload_config=OffloadConfig(),
