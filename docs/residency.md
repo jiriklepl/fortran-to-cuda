@@ -170,20 +170,29 @@ Compare `fort_scope_abi_version()` with `FORT_SCOPE_ABI_VERSION` before using th
 The common version also appears in the runtime manifest and in `scoped.abi_version`.
 The graph, external-call and trace interfaces retain their independent version 1.
 
-Use `fort_scope_stats_get_v2` with `fort_scope_stats_v2` for all counters.
-The runtime no longer exports `fort_scope_stats_get` or the separate v1 completion, residency, graph
-and graph queue statistics getters. Queue submissions and graph submissions have separate counters.
+| Removed ABI 1 interface | ABI 2 replacement |
+| --- | --- |
+| `fort_scope_stats_get` and `fort_scope_stats` | `fort_scope_stats_get_v2` and `fort_scope_stats_v2` |
+| `fort_scope_completion_stats_get_v1` and `fort_scope_residency_stats_get_v1` | Read both groups of counters from `fort_scope_stats_v2`. |
+| `fort_scope_graph_stats_get_v1` and `fort_scope_graph_queue_stats_get_v1` | Read `graph_submissions` and `queue_submissions` separately in `fort_scope_stats_v2`. |
+| `fort_scope_host_begin` | Pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1` with `device=0`. |
+| `fort_scope_device_begin` | Call `fort_scope_access_begin_v1` with one binding, `device=1` and one output pointer. |
+
 With tracing enabled, close and disposal each emit one `statistics` evidence record per context.
 
-For one buffer, pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1`.
-It replaces `fort_scope_host_begin` and `fort_scope_device_begin`. Use `fort_scope_graph_flush_v1`
-to submit without waiting, `fort_scope_wait` to wait and `fort_scope_graph_queue_cancel_v1`
-to cancel unsubmitted work while keeping the context open.
+The following queue operations remain available.
 
-The Fortran module also drops `fort_scope_stats`, `fort_scope_stats_get`, `fort_scope_forget_definition`,
-`fort_scope_device_end`, `fort_scope_cancel_access`, `fort_scope_gpu_enter`, `fort_scope_gpu_leave`,
-`fort_scope_note_launch` and `fort_scope_execution_error`. Direct Fortran clients can declare
-`bind(C)` interfaces from the C header. See the [example client](../compiler/tests/sources/scoped_runtime/client.f90).
+- `fort_scope_graph_flush_v1` submits pending work without waiting.
+- `fort_scope_wait` submits pending work and waits for completion.
+- `fort_scope_graph_queue_cancel_v1` cancels unsubmitted work and keeps the context open.
+
+Direct Fortran clients can declare `bind(C)` interfaces from the C header.
+See the [example client](../compiler/tests/sources/scoped_runtime/client.f90) for the new statistics and access calls.
+The Fortran module also drops declarations for these C functions.
+
+- `fort_scope_forget_definition`, `fort_scope_device_end` and `fort_scope_cancel_access`
+- `fort_scope_gpu_enter` and `fort_scope_gpu_leave`
+- `fort_scope_note_launch` and `fort_scope_execution_error`
 
 A serial caller owns array handles, scalar control flow, activation and native effects. C scalar pointers
 correspond to Fortran reference arguments. Binding a reference need not read it.
@@ -228,12 +237,18 @@ See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](..
   Exact writes define values. Retaining or registering storage does not define its contents.
   A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a graph owner.
 - Close publishes values and releases the stream and pool.
-- **After execution failure, never replay the work.** The failed context still accepts
-  `fort_scope_stats_get_v2`, `fort_scope_domain_device_get_v1`, `fort_scope_domain_budget_get_v1`,
-  `fort_scope_domain_workspace_release_v1`, `fort_scope_gpu_leave` and `fort_scope_execution_error`.
-  Trace set and restore remain best effort. Use `fort_scope_dispose_v1` to free the context without publishing.
-  The handle becomes stale even if disposal cannot confirm completion of device use of host memory.
-  In that case do not reuse that memory.
+
+### After execution failure
+
+**Never replay failed work.** A failed context still accepts the following calls.
+
+- `fort_scope_stats_get_v2`, `fort_scope_domain_device_get_v1` and `fort_scope_domain_budget_get_v1` report state.
+- `fort_scope_domain_workspace_release_v1` releases a workspace claim.
+- `fort_scope_gpu_leave` restores the previous device.
+- `fort_scope_execution_error` reports an execution error.
+- `fort_scope_trace_set_v1` and `fort_scope_trace_restore_v1` remain best effort.
+- `fort_scope_dispose_v1` frees the context without publishing. The handle becomes stale even if disposal
+  cannot confirm completion of device use of host memory. In that case do not reuse that memory.
 
 ### Memory budget
 
