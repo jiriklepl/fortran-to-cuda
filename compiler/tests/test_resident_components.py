@@ -9,13 +9,16 @@ from textwrap import dedent
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.resident_components_support import PROCEDURES, PROFILING
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.resident_components_support import (
+    PROCEDURES,
+    PROFILING,
+    PROFILING_SOURCE,
+)
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
 
 def prepare_text(directory, text):
-    module = directory / "profiling.f90"
-    module.write_text(text)
+    module = resolve_source(text, directory / "profiling.f90")
     prepared = prepare(
         ResidentProject((module,), Selection(PROCEDURES)),
         directory / "prepared",
@@ -33,7 +36,7 @@ def find_routine(text, name):
 def test_nests_bind_arrays_of_object_and_host_code_asks_for_them_by_where_they_stand(
     tmp_path,
 ):
-    prepared, text = prepare_text(tmp_path, PROFILING)
+    prepared, text = prepare_text(tmp_path, PROFILING_SOURCE)
     assert prepared["selection"]["rejected"] == []
     planes = find_routine(text, "subroutine planes")
 

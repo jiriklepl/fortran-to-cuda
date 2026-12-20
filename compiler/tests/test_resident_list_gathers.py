@@ -16,7 +16,7 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
 )
 from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
 
 def _gather_one(text, routines, others=()):
@@ -38,7 +38,7 @@ WALLS = WALLS_SOURCE.read_text()
 # Lists of several lengths, one of which starts at zero, with an element the
 # nest does not read; then the host gives a point a longer list, and in the
 # same stay on the device changes a coefficient and an index.
-INTERPOLATING = (RESIDENT / "list_gathers/interpolating.f90").read_text()
+INTERPOLATING = RESIDENT / "list_gathers/interpolating.f90"
 
 
 def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(
@@ -637,7 +637,7 @@ def test_gathering_nest_computes_what_original_did(tmp_path):
     # declare, the fields have the names of the variables that say where each
     # list stands in the copies, and one field is DOUBLE PRECISION.
     renames = {"points": "e", "xi": "n", "coef": "start"}
-    original, program = WALLS, INTERPOLATING
+    original, program = WALLS, INTERPOLATING.read_text()
     for old, new in renames.items():
         original, program = (
             original.replace(old, new),
@@ -724,11 +724,10 @@ def test_imported_index_kind_hides_default_kind_of_host():
     assert "of a kind that an entry does not bind" in records[0]["reason"]
 
 
-WALLS_RANK_TWO = (RESIDENT / "list_gathers/rank_two/walls.f90").read_text()
+WALLS_RANK_TWO_SOURCE = RESIDENT / "list_gathers/rank_two/walls.f90"
+WALLS_RANK_TWO = WALLS_RANK_TWO_SOURCE.read_text()
 
-INTERPOLATING_RANK_TWO = (
-    RESIDENT / "list_gathers/rank_two/interpolating.f90"
-).read_text()
+INTERPOLATING_RANK_TWO = RESIDENT / "list_gathers/rank_two/interpolating.f90"
 
 
 def test_gathers_rank_two_table_with_column_major_loops():
@@ -791,14 +790,13 @@ def test_gathered_reads_across_several_lines_match_original(
     for name, text in (("original", source), ("gathered", changed)):
         (tmp_path / name).mkdir()
         (tmp_path / name / "walls.f90").write_text(text)
-        (tmp_path / name / "interpolating.f90").write_text(INTERPOLATING)
         subprocess.run(
             [
                 fortran,
                 "-O0",
                 "-fcheck=all",
                 "walls.f90",
-                "interpolating.f90",
+                str(INTERPOLATING),
                 "-o",
                 "interpolating",
             ],
@@ -824,7 +822,8 @@ def test_gathered_reads_across_several_lines_match_original(
     assert orig.stdout == gath.stdout
 
 
-WALLS_HELPER = (RESIDENT / "list_gathers/helper.f90").read_text()
+WALLS_HELPER_SOURCE = RESIDENT / "list_gathers/helper.f90"
+WALLS_HELPER = WALLS_HELPER_SOURCE.read_text()
 
 
 def test_elemental_helper_keeps_its_scalar_arguments_and_runs_on_host(tmp_path):
@@ -1362,13 +1361,12 @@ SPLIT_DRIVER = (RESIDENT / "list_gathers/split/driver.f90").read_text()
 
 def _prepare_sources(tmp_path, texts, routines):
     """
-    Write the sources ``texts``, by the name of each file without its suffix,
-    and prepare them with the selected ``routines``.
+    Prepare paths or generated sources with the selected ``routines``.
     """
-    paths = []
-    for name, text in texts.items():
-        paths.append(tmp_path / f"{name}.f90")
-        paths[-1].write_text(text)
+    paths = [
+        resolve_source(source, tmp_path / f"{name}.f90")
+        for name, source in texts.items()
+    ]
     return prepare(
         ResidentProject(tuple(paths), Selection(routines, minimum_nests=0)),
         tmp_path / "prepared",
@@ -1382,7 +1380,9 @@ def _run_split(directory, texts):
     ``driver``, run it, and return what it prints.
     """
     directory.mkdir()
-    program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
+    program = INTERPOLATING.read_text().replace(
+        "use walls\n", "use walls\nuse driver\n"
+    )
     files = []
     for name, text in [*texts.items(), ("interpolating", program)]:
         (directory / f"{name}.f90").write_text(text)
@@ -1561,9 +1561,11 @@ def test_nest_calling_writing_helper_of_another_source_is_left_alone():
 
 # The Helper takes the point itself and stands in another source than the
 # selected routine, which knows it, and the table, by other names.
-ELEMENT_WALLS = (RESIDENT / "list_gathers/element/walls.f90").read_text()
+ELEMENT_WALLS_SOURCE = RESIDENT / "list_gathers/element/walls.f90"
+ELEMENT_WALLS = ELEMENT_WALLS_SOURCE.read_text()
 
-ELEMENT_DRIVER = (RESIDENT / "list_gathers/element/driver.f90").read_text()
+ELEMENT_DRIVER_SOURCE = RESIDENT / "list_gathers/element/driver.f90"
+ELEMENT_DRIVER = ELEMENT_DRIVER_SOURCE.read_text()
 
 
 @pytest.mark.parametrize(
@@ -1657,29 +1659,23 @@ def test_nest_after_statement_and_directive_is_gathered(tmp_path):
 
 
 # ELMM's kind module, as its immersed-boundary routines use it.
-IB_KINDS = (RESIDENT / "list_gathers/immersed_boundary/kinds.f90").read_text()
+IB_KINDS = RESIDENT / "list_gathers/immersed_boundary/kinds.f90"
 
 # ELMM's immersed boundaries (src/immersedboundary.f90 at ddb426f): each point
 # interpolates from a list of its own, of a type that a module of the same
 # source declares, and ImmersedBoundary keeps its names PRIVATE unless it says
 # otherwise.
-IB_MODULES = (
-    RESIDENT / "list_gathers/immersed_boundary/immersedboundary.f90"
-).read_text()
+IB_MODULES = RESIDENT / "list_gathers/immersed_boundary/immersedboundary.f90"
 
 # ELMM's IBMomentum (src/tsteps.f90 at ddb426f), whose nests stand after
 # statements and directive lines.
-IB_TIMESTEPS = (
-    RESIDENT / "list_gathers/immersed_boundary/tsteps.f90"
-).read_text()
+IB_TIMESTEPS = RESIDENT / "list_gathers/immersed_boundary/tsteps.f90"
 
 # A routine that reaches the lists through TIBPoint_Viscosity, as ELMM's
 # SubgridStresses (src/dynamics.f90 at ddb426f) does.
 # SubgridStresses writes the viscosity it reads at other points, so its nest
 # stays with the host; this one writes another array.
-IB_DYNAMICS = (
-    RESIDENT / "list_gathers/immersed_boundary/dynamics.f90"
-).read_text()
+IB_DYNAMICS = RESIDENT / "list_gathers/immersed_boundary/dynamics.f90"
 
 
 def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
@@ -1749,7 +1745,8 @@ def test_nest_whose_gathered_copies_do_not_compile_says_why(tmp_path):
     # ELMM's SubgridStresses writes the viscosity that TIBPoint_Viscosity
     # reads at the point's interpolation points, in a loop outside OpenMP.
     writing = (
-        IB_DYNAMICS.replace("  !$omp parallel do\n", "")
+        IB_DYNAMICS.read_text()
+        .replace("  !$omp parallel do\n", "")
         .replace("  !$omp end parallel do\n", "")
         .replace(
             "sv(i) = TIBPoint_Viscosity(Up(i), visc)",

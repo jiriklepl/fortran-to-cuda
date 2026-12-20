@@ -30,12 +30,10 @@ CHECKED_BOUNDS = (
 )
 
 # Two index values, for the first two iterations of four.
-FIRST_TWO_MAIN = (RESIDENT / "index_reach/first_two_main.f90").read_text()
+FIRST_TWO_MAIN = RESIDENT / "index_reach/first_two_main.f90"
 
 # The points read the cells that no point writes.
-FIRST_TWO_READ_MAIN = (
-    RESIDENT / "index_reach/first_two_read_main.f90"
-).read_text()
+FIRST_TWO_READ_MAIN = RESIDENT / "index_reach/first_two_read_main.f90"
 
 
 @pytest.mark.parametrize(
@@ -65,7 +63,7 @@ def test_check_reads_no_index_value_that_nest_does_not_reach(
 
 # The first call skips the elements of index value 0, and the second names
 # element 1 twice in the iterations that it does not skip.
-SKIPPING_MAIN = (RESIDENT / "index_reach/skipping_main.f90").read_text()
+SKIPPING_MAIN = RESIDENT / "index_reach/skipping_main.f90"
 
 
 def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
@@ -86,7 +84,7 @@ def test_skipped_index_value_runs_on_device_and_reached_duplicate_on_host(
 
 # The first call reaches no tuple, and the second, after the host clears the
 # flag, names element 1 twice.
-FLAGGED_MAIN = (RESIDENT / "index_reach/flagged_main.f90").read_text()
+FLAGGED_MAIN = RESIDENT / "index_reach/flagged_main.f90"
 
 
 def test_check_runs_again_after_host_changes_logical_condition(

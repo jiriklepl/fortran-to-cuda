@@ -13,6 +13,7 @@ from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.ir_support import narrow
 from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
 # A helper reads fields of a point.
 # The nest hands it each point in turn.
@@ -44,46 +45,12 @@ WALLS = dedent("""\
 
 # The routines of the points in a module of their own, the first handing the
 # point on to the second.
-SHAPES = dedent("""\
-    module shapes
-    implicit none
-    type point
-      integer :: xi, yj, zk
-      real(8) :: dist
-    end type
-    type(point), allocatable :: points(:)
-    contains
-    pure function weighted(p, f) result(r)
-      type(point), intent(in) :: p
-      real(8), intent(in) :: f(:,:,:)
-      real(8) :: r
-      r = p%dist * sampled(p, f)
-    end function
-
-    pure function sampled(q, f)
-      type(point), intent(in) :: q
-      real(8), intent(in) :: f(:,:,:)
-      real(8) :: sampled
-      sampled = f(q%xi, q%yj, q%zk)
-    end function
-    end module
-    """)
+SHAPES_SOURCE = RESIDENT / "element_versions/shapes.f90"
+SHAPES = SHAPES_SOURCE.read_text()
 
 # The nest that calls them, in another source.
-USER = dedent("""\
-    module user
-    use shapes, only: points, weighted
-    implicit none
-    real(8), allocatable :: u(:,:,:), w(:)
-    contains
-    subroutine sample()
-      integer :: i
-      do i = 1, size(points)
-        w(i) = weighted(points(i), u)
-      end do
-    end subroutine
-    end module
-    """)
+USER_SOURCE = RESIDENT / "element_versions/user.f90"
+USER = USER_SOURCE.read_text()
 
 
 def _prepare(tmp_path, texts, *selected):
@@ -94,10 +61,10 @@ def _prepare(tmp_path, texts, *selected):
     The records leave out the source, and the line, which is that of the
     source as the pass reads it.
     """
-    sources = []
-    for name, text in texts.items():
-        sources.append(tmp_path / name)
-        sources[-1].write_text(text)
+    sources = [
+        resolve_source(source, tmp_path / name)
+        for name, source in texts.items()
+    ]
     prepared = prepare(
         ResidentProject(tuple(sources), Selection(selected)),
         tmp_path / "prepared",
@@ -489,7 +456,9 @@ def test_version_in_another_source_hands_element_on_to_version_of_its_own(
     tmp_path,
 ):
     prepared, records = _prepare(
-        tmp_path, {"shapes.f90": SHAPES, "user.f90": USER}, "user::sample"
+        tmp_path,
+        {"shapes.f90": SHAPES_SOURCE, "user.f90": USER_SOURCE},
+        "user::sample",
     )
     assert (
         prepared["selection"]["entries"],
@@ -539,7 +508,9 @@ def test_version_names_array_by_name_routine_sees_it_by(
         end module
         """)
     prepared, records = _prepare(
-        tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
+        tmp_path,
+        {"shapes.f90": SHAPES_SOURCE, "user.f90": user},
+        "user::sample",
     )
     assert prepared["selection"]["entries"] == 1
     assert {
@@ -3144,7 +3115,9 @@ def test_call_that_stays_leaves_no_version_in_another_source(
         end module
         """).format(statement=statement)
     _prepared, records = _prepare(
-        tmp_path, {"shapes.f90": SHAPES, "user.f90": user}, "user::sample"
+        tmp_path,
+        {"shapes.f90": SHAPES_SOURCE, "user.f90": user},
+        "user::sample",
     )
     (record,) = records
     assert record["reason"] == reason

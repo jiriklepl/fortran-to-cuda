@@ -14,11 +14,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
-    ("case", "filename"),
-    [("CDU", "cdu.f90"), ("CDV", "cvd.f90"), ("CDW", "cdw.f90")],
+    ("case", "source"),
+    [
+        pytest.param(name, path, id=f"{name}-{path.name}")
+        for name, path in STENCILS.items()
+    ],
 )
-def test_stencil_scalar_motion_and_fusion(case: str, filename: str) -> None:
-    function = lower_file(STENCILS / Path(filename).stem / filename, case)
+def test_stencil_scalar_motion_and_fusion(case: str, source: Path) -> None:
+    function = lower_file(source, case)
     original, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)
     )

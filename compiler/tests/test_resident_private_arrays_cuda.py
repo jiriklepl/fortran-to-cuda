@@ -5,6 +5,7 @@ of the native build.
 
 import os
 import subprocess
+from pathlib import Path
 from typing import NamedTuple
 
 import pytest
@@ -15,13 +16,13 @@ from compiler.tests.test_resident_private_arrays import EXCHANGE, FILTER
 
 pytestmark = pytest.mark.cuda
 
-MAIN = (RESIDENT / "private_arrays/filtering.f90").read_text()
+MAIN = RESIDENT / "private_arrays/filtering.f90"
 
 
 class Filter(NamedTuple):
     """A module that filters a field, and what its preparation and run show."""
 
-    module_text: str
+    module_text: Path
 
     # The name of the module, which names its file and which the main program
     # uses.
@@ -62,10 +63,13 @@ class Filter(NamedTuple):
 def test_filtered_field_is_native_one(
     tmp_path, module_text, name, selection, buffers, launches, resident_builder
 ):
-    module, source = tmp_path / f"{name}.f90", tmp_path / "filtering.f90"
-    module.write_text(module_text)
-    source.write_text(MAIN.replace("use filters", f"use {name}"))
-    project = ResidentProject((module, source), selection)
+    source = MAIN
+    if name != "filters":
+        source = tmp_path / MAIN.name
+        source.write_text(
+            MAIN.read_text().replace("use filters", f"use {name}")
+        )
+    project = ResidentProject((module_text, source), selection)
     prepared = prepare(
         project, tmp_path / "prepared", fortran=resident_builder.get_fortran()
     )

@@ -4,6 +4,7 @@ announces it in its **Host access**: the device's copy, and the kept answer of
 an **Index check**, see the change.
 """
 
+from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -11,12 +12,13 @@ import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
 # ``read_f`` is an entry that reads the **Element field** ``points%left``.
 # ``add_a`` writes ``va`` through the **Index array** ``xis``: its call makes an
 # **Index check** and keeps the answer.
-WALLS = (RESIDENT / "host_writes/walls.f90").read_text()
+WALLS_SOURCE = RESIDENT / "host_writes/walls.f90"
+WALLS = WALLS_SOURCE.read_text()
 
 # Host statements between two calls of an entry.
 # Natively ``w(5)`` is 8.0 after statements that set ``points(5)%left`` to 8.
@@ -62,7 +64,7 @@ class HostStatement(NamedTuple):
 
     entry: str = "read_f"
     declarations: str = ""
-    module: str = WALLS
+    module: str | Path = WALLS_SOURCE
 
 
 def write_single(statement: str, entry: str = "read_f") -> HostStatement:
@@ -353,22 +355,22 @@ CHANGES = {
 # A function of another module reads an element field that an entry changes,
 # under a USE of its own, in a host loop of a selected routine: the PRINT keeps
 # the loop on the host.
-GASES = (RESIDENT / "host_writes/buoyancy/gases.f90").read_text()
+GASES = RESIDENT / "host_writes/buoyancy/gases.f90"
 
 # Natively each ``w(i)`` is 2 + 3 + 4.
-BUOYANT = (RESIDENT / "host_writes/buoyancy/buoyant.f90").read_text()
+BUOYANT = RESIDENT / "host_writes/buoyancy/buoyant.f90"
 
 BUOYANT_ENTRIES = ("forces::bump", "forces::buoyancy")
 
 
 # ``shift`` stays on the host: it writes ``lefts`` through the pointer ``lp``.
 # The entry ``fill`` reads ``lefts``.
-POINTED = (RESIDENT / "host_writes/pointed/pointed.f90").read_text()
+POINTED = RESIDENT / "host_writes/pointed/pointed.f90"
 
 # Natively each call of ``fill`` adds ``lefts(i)`` to ``v(2 * i)``: first
 # ``2 * i + 4``, then ``2 * i + 7``.
 # The sum is 2000013000000.
-SHIFTING = (RESIDENT / "host_writes/pointed/shifting.f90").read_text()
+SHIFTING = RESIDENT / "host_writes/pointed/shifting.f90"
 
 SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
 
@@ -377,12 +379,12 @@ SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
 # handed.
 # ``fill`` stays on the host, for a read of ``v`` that the write of another
 # iteration may meet: it reads the field by the name of the array.
-HANDED = (RESIDENT / "host_writes/handed/handed.f90").read_text()
+HANDED = RESIDENT / "host_writes/handed/handed.f90"
 
 # Natively the first call of ``fill`` sets ``v(2 * i)`` to ``2 * i + 5``, and
 # the second to ``2 * i + 8``; the other cells keep their numbers.
 # The sum is 2000041000136.
-HANDING = (RESIDENT / "host_writes/handed/handing.f90").read_text()
+HANDING = RESIDENT / "host_writes/handed/handing.f90"
 
 HANDED_ENTRIES = ("walls::shift", "walls::fill")
 
@@ -409,15 +411,14 @@ def prepare_program(tmp_path, module_text, program_text, routines):
 
     Returns the program as the preparation writes it.
     """
-    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
-    module.write_text(module_text)
-    program.write_text(program_text)
+    module = resolve_source(module_text, tmp_path / "module.f90")
+    program = resolve_source(program_text, tmp_path / "program.f90")
     prepare(
         ResidentProject((module, program), Selection(routines)),
         tmp_path / "prepared",
         fortran=require_fortran(),
     )
-    return (tmp_path / "prepared/sources/program.f90").read_text()
+    return (tmp_path / "prepared/sources" / program.name).read_text()
 
 
 def prepare_host_writes(tmp_path, host: HostStatement) -> str:
@@ -566,7 +567,7 @@ def test_pointer_at_characters_gets_no_access(tmp_path):
 
 def test_host_loop_writing_through_pointer_takes_target(tmp_path):
     prepare_program(tmp_path, POINTED, SHIFTING, SHIFTING_ENTRIES)
-    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    text = (tmp_path / "prepared/sources" / POINTED.name).read_text()
     shift = text[text.index("subroutine shift") : text.index("subroutine fill")]
 
     # Whether the domain keeps what the pointer points at is asked where the
@@ -578,7 +579,7 @@ def test_host_loop_writing_through_pointer_takes_target(tmp_path):
 
 def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):
     prepare_program(tmp_path, HANDED, HANDING, HANDED_ENTRIES)
-    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    text = (tmp_path / "prepared/sources" / HANDED.name).read_text()
     fill = text[text.index("subroutine fill") :]
 
     # The entry binds the field as its dummy argument's: the loop asks for it
@@ -591,7 +592,7 @@ def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):
 
 def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):
     prepare_program(tmp_path, GASES, BUOYANT, BUOYANT_ENTRIES)
-    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    text = (tmp_path / "prepared/sources" / GASES.name).read_text()
     buoyancy = text[text.index("subroutine buoyancy") :]
 
     # The field comes back before the loop, under the name the USE of the block

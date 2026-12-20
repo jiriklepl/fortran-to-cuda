@@ -17,11 +17,11 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.source_paths import RESIDENT
 
-SOURCE_SOURCE = RESIDENT / "inlining/halos.f90"
-SOURCE = SOURCE_SOURCE.read_text()
+HALOS_PATH = RESIDENT / "inlining/halos.f90"
+HALOS_TEXT = HALOS_PATH.read_text()
 
 
-def inline_edge_calls(source=SOURCE, callers=("halos::both",)):
+def inline_edge_calls(source=HALOS_TEXT, callers=("halos::both",)):
     return inline_calls(source, callers, ["halos::edge"])
 
 
@@ -64,7 +64,10 @@ def test_each_call_becomes_statements_its_arguments_select():
 
     # The callee, like the caller, may be named by a pattern, such as one for
     # whichever module it stands in.
-    assert inline_calls(SOURCE, ("*::both",), ["*::edge"]) == (text, records)
+    assert inline_calls(HALOS_TEXT, ("*::both",), ["*::edge"]) == (
+        text,
+        records,
+    )
 
     # The callee's loop variable gets a name of its own per call, declared after
     # the caller's declarations.
@@ -79,9 +82,9 @@ def test_each_call_becomes_statements_its_arguments_select():
     # are.
     assert (
         text[: text.index("subroutine both")]
-        == SOURCE[: SOURCE.index("subroutine both")]
+        == HALOS_TEXT[: HALOS_TEXT.index("subroutine both")]
     )
-    assert inline_edge_calls(callers=("halos::edge",)) == (SOURCE, [])
+    assert inline_edge_calls(callers=("halos::edge",)) == (HALOS_TEXT, [])
 
 
 @pytest.mark.parametrize(
@@ -126,8 +129,8 @@ def test_each_call_becomes_statements_its_arguments_select():
             "it has a RETURN statement",
         ),
         (
-            SOURCE[
-                SOURCE.index("    if (component==1)") : SOURCE.index(
+            HALOS_TEXT[
+                HALOS_TEXT.index("    if (component==1)") : HALOS_TEXT.index(
                     "  end subroutine edge"
                 )
             ],
@@ -139,8 +142,8 @@ def test_each_call_becomes_statements_its_arguments_select():
 def test_call_that_text_substitution_would_not_reproduce_stays_call(
     old, new, reason
 ):
-    assert old in SOURCE
-    changed = SOURCE.replace(old, new)
+    assert old in HALOS_TEXT
+    changed = HALOS_TEXT.replace(old, new)
     text, records = inline_edge_calls(changed)
     assert "reason" in records[0]
     assert reason in records[0]["reason"]
@@ -756,10 +759,10 @@ def test_local_assigned_value_of_another_type_keeps_assignment(tmp_path):
 
 
 def test_call_that_if_statement_guards_stays_call():
-    guarded = SOURCE.replace(
+    guarded = HALOS_TEXT.replace(
         "    call edge(u, 1)\n", "    if (n > 0) call edge(u, 1)\n"
     )
-    assert guarded != SOURCE
+    assert guarded != HALOS_TEXT
     text, records = inline_edge_calls(guarded)
     assert "reason" in records[0]
     assert records[0]["reason"] == "the call is not a statement of its own"
@@ -935,7 +938,7 @@ def test_dummy_that_takes_its_shape_from_call_is_written_as_elements_it_stands_f
 def test_argument_statements_change_is_not_substituted():
     # n is assigned in the callee; a caller variable of that name passed for a
     # scalar would change meaning.
-    changed = SOURCE.replace(
+    changed = HALOS_TEXT.replace(
         """\
     integer, intent(in) :: component
     integer :: i, n
@@ -972,7 +975,7 @@ def test_nests_of_inlined_calls_share_callers_entry(tmp_path):
     fortran = find_fortran_compiler()
     if fortran is None:
         pytest.skip("gfortran is required")
-    source = SOURCE_SOURCE
+    source = HALOS_PATH
 
     def prepare_and_summarize(name, **options):
         project = ResidentProject(

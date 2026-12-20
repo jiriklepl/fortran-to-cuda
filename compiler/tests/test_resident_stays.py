@@ -17,7 +17,7 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
     require_fortran,
 )
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
 WORK_SOURCE = RESIDENT / "stays/work/work.f90"
 WORK = WORK_SOURCE.read_text()
@@ -60,9 +60,8 @@ def _audit_host_code(tmp_path, work, main, **options):
     The findings are keyed by the text of their statement, such as
     `x(1 : 50) = x(1 : 50) + 1`.
     """
-    module, source = tmp_path / "work.f90", tmp_path / "main.f90"
-    module.write_text(work)
-    source.write_text(main)
+    module = resolve_source(work, tmp_path / "work.f90")
+    source = resolve_source(main, tmp_path / "main.f90")
     prepared = prepare(
         ResidentProject(
             (module, source), Selection(("work::scale",)), **options
@@ -81,7 +80,7 @@ def _audit_host_code(tmp_path, work, main, **options):
 
 
 def test_host_code_of_caller_runs_in_stay_its_callee_opened(tmp_path):
-    audit = _audit_host_code(tmp_path, WORK, MAIN)
+    audit = _audit_host_code(tmp_path, WORK_SOURCE, MAIN_SOURCE)
 
     # The caller hands x to a call in which entries run: x may be on the device
     # when its statement runs.
@@ -105,7 +104,7 @@ def test_host_code_runs_in_stay_that_edit_opens(tmp_path):
     audit = _audit_host_code(
         tmp_path,
         WORK.replace("!$fort enter\n", ""),
-        MAIN,
+        MAIN_SOURCE,
         edit=insert_enter_directive,
     )
     assert audit["x(1 : 50) = x(1 : 50) + 1"] == (

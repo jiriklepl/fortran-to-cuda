@@ -5,51 +5,29 @@ time: the values are the native program's.
 
 import os
 import subprocess
-from textwrap import dedent
 
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.test_resident_element_versions import SHAPES, USER
+from compiler.tests.source_paths import RESIDENT
+from compiler.tests.test_resident_element_versions import (
+    SHAPES_SOURCE,
+    USER_SOURCE,
+)
 
 pytestmark = pytest.mark.cuda
 
 # Points that read a field in an order of their own, and the samples they take.
-MAIN = dedent("""\
-    program sampling
-    use shapes, only: point, points
-    use user, only: sample, u, w
-    implicit none
-    integer :: i
-    allocate(points(7), u(3, 4, 2), w(7))
-    do i = 1, 7
-      points(i) = point(1 + mod(2 * i, 3), 1 + mod(i, 4), 1 + mod(i, 2), 0.25d0 * i)
-    end do
-    u = reshape([(1d0 * i, i = 1, 24)], [3, 4, 2])
-    w = 0
-    !$fort enter
-    call sample()
-    !$fort leave
-    print '(7f10.4)', w
-    !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "element_versions/sampling.f90"
 
 
 def test_samples_that_routine_takes_of_each_element_are_native_ones(
     tmp_path,
     resident_builder,
 ):
-    sources = []
-    for name, text in (
-        ("shapes.f90", SHAPES),
-        ("user.f90", USER),
-        ("sampling.f90", MAIN),
-    ):
-        sources.append(tmp_path / name)
-        sources[-1].write_text(text)
+    sources = (SHAPES_SOURCE, USER_SOURCE, MAIN)
     prepared = prepare(
-        ResidentProject(tuple(sources), Selection(("user::sample",))),
+        ResidentProject(sources, Selection(("user::sample",))),
         tmp_path / "prepared",
         fortran=resident_builder.get_fortran(),
     )
@@ -58,7 +36,7 @@ def test_samples_that_routine_takes_of_each_element_are_native_ones(
         prepared,
         tmp_path / "built",
         name="sampling",
-        programs={"sampling": sources[-1]},
+        programs={"sampling": MAIN},
     )
 
     def run(name, **variables):

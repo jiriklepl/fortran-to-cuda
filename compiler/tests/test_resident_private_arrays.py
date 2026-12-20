@@ -573,14 +573,13 @@ def test_loops_dimensions_follow_arrays_own_where_no_one_layout_is_named():
         assert "u(j, i, k) = 0.5 * (line(i-1, k, j) + line(i+1, k, j))" in text
 
 
-FILTER_SOURCE = RESIDENT / "private_arrays/filters.f90"
-FILTER = FILTER_SOURCE.read_text()
+FILTER = RESIDENT / "private_arrays/filters.f90"
 
 
 def test_filter_with_line_buffer_becomes_entries_whose_loops_all_run_at_once(
     tmp_path,
 ):
-    source = FILTER_SOURCE
+    source = FILTER
     result = prepare(
         ResidentProject((source,), Selection(("filters::smooth",))),
         tmp_path / "prepared",
@@ -629,14 +628,13 @@ def test_filter_with_line_buffer_becomes_entries_whose_loops_all_run_at_once(
 
 # The same work with the line handed to an internal routine, and with a
 # LOGICAL buffer beside the REAL one.
-EXCHANGE_SOURCE = RESIDENT / "private_arrays/exchange.f90"
-EXCHANGE = EXCHANGE_SOURCE.read_text()
+EXCHANGE = RESIDENT / "private_arrays/exchange.f90"
 
 
 def test_entries_filter_line_passed_to_internal_routine(
     tmp_path,
 ):
-    source = EXCHANGE_SOURCE
+    source = EXCHANGE
     selection = Selection(("exchange::smooth",), inline=("*::smooth::line",))
     result = prepare(
         ResidentProject((source,), selection),

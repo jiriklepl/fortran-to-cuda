@@ -9,8 +9,8 @@ import subprocess
 import pytest
 
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_helpers import COUNTED, VECTORS, WALLS
+from compiler.tests.source_paths import RESIDENT, resolve_source
+from compiler.tests.test_resident_helpers import COUNTED, VECTORS, WALLS_SOURCE
 from compiler.tests.test_resident_index_reads_cuda import (
     build_and_run,
     list_launches,
@@ -18,32 +18,34 @@ from compiler.tests.test_resident_index_reads_cuda import (
 
 pytestmark = pytest.mark.cuda
 
-MAIN = (RESIDENT / "helpers/law.f90").read_text()
+MAIN = RESIDENT / "helpers/law.f90"
 
 
 @pytest.mark.parametrize(
-    "walls", [WALLS, COUNTED, VECTORS], ids=["capped", "counted", "vectors"]
+    "walls",
+    [WALLS_SOURCE, COUNTED, VECTORS],
+    ids=["capped", "counted", "vectors"],
 )
 def test_wall_law_runs_on_device_with_host_results(
     tmp_path, walls, resident_builder
 ):
-    module, source = tmp_path / "walls.f90", tmp_path / "law.f90"
-    module.write_text(walls)
+    module = resolve_source(walls, tmp_path / "walls.f90")
+    source = MAIN
 
     # Where the points keep a mean velocity, what the three steps left of it is
     # printed too.
-    source.write_text(
-        MAIN.replace(
-            "  !$fort close\n",
-            """\
+    if walls is VECTORS:
+        source = tmp_path / MAIN.name
+        source.write_text(
+            MAIN.read_text().replace(
+                "  !$fort close\n",
+                """\
   print '(3es25.17)', points(7)%mean, points(64)%mean
   print *, count(points%seen)
   !$fort close
 """,
+            )
         )
-        if walls is VECTORS
-        else MAIN
-    )
 
     project = ResidentProject(
         (module, source), Selection(("walls::viscs",), minimum_nests=1)
@@ -99,9 +101,9 @@ def test_wall_law_runs_on_device_with_host_results(
 # Functions that a loop references with keywords, which fparser reads as
 # structure constructors, one of them in another order than its dummy
 # arguments.
-KEYWORDS = (RESIDENT / "helpers/keywords/keywords.f90").read_text()
+KEYWORDS = RESIDENT / "helpers/keywords/keywords.f90"
 
-KEYWORDS_PROGRAM = (RESIDENT / "helpers/keywords/main.f90").read_text()
+KEYWORDS_PROGRAM = RESIDENT / "helpers/keywords/main.f90"
 
 
 def test_functions_referenced_with_keywords_run_on_device_with_host_results(

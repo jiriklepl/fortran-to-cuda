@@ -704,11 +704,8 @@ def test_marker_comments_remain_discovery_metadata_without_file_header(
 def test_repository_stencils_lower_to_four_ordered_loop_regions(
     component: str,
 ) -> None:
-    name = {"u": "cdu", "v": "cvd", "w": "cdw"}[component]
-    function = lower_file(
-        STENCILS / name / f"{name}.f90",
-        f"CD{component.upper()}",
-    )
+    entry = f"CD{component.upper()}"
+    function = lower_file(STENCILS[entry], entry)
     assert (
         sum(
             isinstance(statement, Loop)

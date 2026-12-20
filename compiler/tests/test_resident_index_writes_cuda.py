@@ -24,7 +24,7 @@ from compiler.tests.test_resident_index_writes import (
 pytestmark = pytest.mark.cuda
 
 # Four zeros, and index values that name each element once.
-STEPPING = (RESIDENT / "index_writes/stepping.f90").read_text()
+STEPPING = RESIDENT / "index_writes/stepping.f90"
 
 
 @pytest.mark.parametrize(
@@ -55,7 +55,7 @@ def test_index_writes_keep_native_values(
 # Point i adds to the cells from 2i + 1 on, as many as it has.
 # Each starts with one, and the nest gives it 3 more: then each two points
 # next to each other add to two cells together.
-BOUNDING = (RESIDENT / "index_writes/bounding.f90").read_text()
+BOUNDING = RESIDENT / "index_writes/bounding.f90"
 
 
 def test_nest_changing_its_loop_bound_keeps_native_values(
@@ -79,7 +79,7 @@ def test_nest_changing_its_loop_bound_keeps_native_values(
 # The first flag is set for the even points only, so that each point that it
 # chooses has a cell of its own; the second for all, so that two points add to
 # each cell.
-SELECTING = (RESIDENT / "index_writes/selecting.f90").read_text()
+SELECTING = RESIDENT / "index_writes/selecting.f90"
 
 
 def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
@@ -99,7 +99,7 @@ def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
 # it adds to cell 2i.
 # In the second call it has the left i + 1: points 2m - 1 and 2m add to cell
 # 2m.
-HALVING = (RESIDENT / "index_writes/halving.f90").read_text()
+HALVING = RESIDENT / "index_writes/halving.f90"
 
 
 def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(
@@ -117,7 +117,7 @@ def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(
 
 # Point i has the cell i, which the nest halves: points 2m - 1 and 2m add to
 # cell m.
-SHARING = (RESIDENT / "index_writes/sharing.f90").read_text()
+SHARING = RESIDENT / "index_writes/sharing.f90"
 
 
 def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(
@@ -134,7 +134,7 @@ def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(
 # Point i adds to the cells from 2i + 1 on, as many as the first count says: in
 # the first call to one, and in the second to three, so that each two points
 # next to each other add to one cell.
-COUNTING = (RESIDENT / "index_writes/counting.f90").read_text()
+COUNTING = RESIDENT / "index_writes/counting.f90"
 
 
 def test_check_of_writes_runs_again_where_element_passed_as_value_changes(

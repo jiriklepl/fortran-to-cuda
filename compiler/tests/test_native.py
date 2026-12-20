@@ -256,17 +256,11 @@ CASES = [
         Case(
             name,
             name,
-            STENCILS / Path(filename).stem / filename,
+            source,
             "MomentumAdvection",
-            driver=STENCILS
-            / Path(filename).stem
-            / filename.replace(".f90", "_main.f90"),
+            driver=source.with_name(f"{source.stem}_main.f90"),
         )
-        for name, filename in (
-            ("CDU", "cdu.f90"),
-            ("CDV", "cvd.f90"),
-            ("CDW", "cdw.f90"),
-        )
+        for name, source in STENCILS.items()
     ],
 ]
 

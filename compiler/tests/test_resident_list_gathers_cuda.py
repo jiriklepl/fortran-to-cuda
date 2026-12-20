@@ -16,21 +16,22 @@ from compiler.resident.project import (
     Selection,
     prepare,
 )
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, resolve_source
 from compiler.tests.test_resident_list_gathers import (
     DUMMY_TABLE,
-    ELEMENT_DRIVER,
-    ELEMENT_WALLS,
+    ELEMENT_DRIVER_SOURCE,
+    ELEMENT_WALLS_SOURCE,
     INTERPOLATING,
     INTERPOLATING_RANK_TWO,
     WALLS,
-    WALLS_HELPER,
-    WALLS_RANK_TWO,
+    WALLS_HELPER_SOURCE,
+    WALLS_RANK_TWO_SOURCE,
+    WALLS_SOURCE,
 )
 
 pytestmark = pytest.mark.cuda
 
-WALLS_NESTED_HELPER = (RESIDENT / "list_gathers/nested_helper.f90").read_text()
+WALLS_NESTED_HELPER = RESIDENT / "list_gathers/nested_helper.f90"
 
 
 class _Run(NamedTuple):
@@ -63,16 +64,11 @@ def _run_interpolating(
     A ``driver``, the source of a module ``driver``, holds the selected
     ``interpolate`` in place of ``walls``.
     """
-    module, program = tmp_path / "walls.f90", tmp_path / "interpolating.f90"
-    module.write_text(walls)
-    program.write_text(program_text)
+    module = resolve_source(walls, tmp_path / "walls.f90")
+    program = resolve_source(program_text, tmp_path / "interpolating.f90")
     modules, selected = (module,), "walls::interpolate"
     if driver is not None:
-        (tmp_path / "driver.f90").write_text(driver)
-        modules, selected = (
-            (module, tmp_path / "driver.f90"),
-            "driver::interpolate",
-        )
+        modules, selected = (module, driver), "driver::interpolate"
     prepared = prepare(
         ResidentProject(
             (*modules, program), Selection((selected, *also_select))
@@ -127,7 +123,7 @@ def _count_launches(trace):
 def test_interpolations_from_gathered_lists_are_native_ones(
     tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, resident_builder, WALLS)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -185,7 +181,10 @@ def test_rank_two_table_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
     run = _run_interpolating(
-        tmp_path, resident_builder, WALLS_RANK_TWO, INTERPOLATING_RANK_TWO
+        tmp_path,
+        resident_builder,
+        WALLS_RANK_TWO_SOURCE,
+        INTERPOLATING_RANK_TWO,
     )
     assert not run.prepared["selection"]["rejected"]
     assert [
@@ -221,7 +220,7 @@ def test_multiline_list_reference_interpolations_are_native_ones(
 def test_helper_list_read_interpolations_are_native_ones(
     tmp_path, resident_builder
 ):
-    run = _run_interpolating(tmp_path, resident_builder, WALLS_HELPER)
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_HELPER_SOURCE)
     assert not run.prepared["selection"]["rejected"]
     assert [
         (record["lists"], record["compiled"])
@@ -247,13 +246,15 @@ def test_nested_element_version_helper_lists_are_native_ones(
 def test_element_helper_of_another_source_interpolations_are_native(
     tmp_path, resident_builder
 ):
-    program = INTERPOLATING.replace("use walls\n", "use walls\nuse driver\n")
+    program = INTERPOLATING.read_text().replace(
+        "use walls\n", "use walls\nuse driver\n"
+    )
     run = _run_interpolating(
         tmp_path,
         resident_builder,
-        ELEMENT_WALLS,
+        ELEMENT_WALLS_SOURCE,
         program.replace("call interpolate()", "call interpolate(u)"),
-        driver=ELEMENT_DRIVER,
+        driver=ELEMENT_DRIVER_SOURCE,
     )
     assert not run.prepared["selection"]["rejected"]
     assert [
@@ -271,8 +272,8 @@ def _count_uploads(trace):
 def test_repeated_calls_without_list_change_upload_copies_once(
     tmp_path, resident_builder
 ):
-    program = (RESIDENT / "list_gathers/repeated_calls.f90").read_text()
-    run = _run_interpolating(tmp_path, resident_builder, WALLS, program)
+    program = RESIDENT / "list_gathers/repeated_calls.f90"
+    run = _run_interpolating(tmp_path, resident_builder, WALLS_SOURCE, program)
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 10, "\n".join(run.trace[-40:])
@@ -288,7 +289,7 @@ def test_refreshing_one_gather_does_not_invalidate_another(
 ):
     loop = WALLS[WALLS.index("  do i =") : WALLS.index("end subroutine")]
     walls = WALLS.replace("end subroutine", loop + "end subroutine")
-    program = (RESIDENT / "list_gathers/repeated.f90").read_text()
+    program = RESIDENT / "list_gathers/repeated.f90"
     run = _run_interpolating(tmp_path, resident_builder, walls, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 12
@@ -301,8 +302,8 @@ def test_refreshing_one_gather_does_not_invalidate_another(
 def test_host_mutations_in_one_stay_without_bound_element_field(
     tmp_path, resident_builder
 ):
-    walls = (RESIDENT / "list_gathers/mutate_in_stay/walls.f90").read_text()
-    program = (RESIDENT / "list_gathers/mutate_in_stay/main.f90").read_text()
+    walls = RESIDENT / "list_gathers/mutate_in_stay/walls.f90"
+    program = RESIDENT / "list_gathers/mutate_in_stay/main.f90"
     run = _run_interpolating(
         tmp_path,
         resident_builder,
@@ -317,7 +318,7 @@ def test_host_mutations_in_one_stay_without_bound_element_field(
 def test_dummy_table_refreshes_when_different_tables_passed(
     tmp_path, resident_builder
 ):
-    program = (RESIDENT / "list_gathers/two_tables.f90").read_text()
+    program = RESIDENT / "list_gathers/two_tables.f90"
     run = _run_interpolating(tmp_path, resident_builder, DUMMY_TABLE, program)
     assert run.values == run.native_values
     assert _count_launches(run.trace) == 2
@@ -401,7 +402,7 @@ def test_entry_writing_gathered_field_refuses_gather_and_matches_native(
             end subroutine
             end module"""),
     )
-    program = (RESIDENT / "list_gathers/writer.f90").read_text()
+    program = RESIDENT / "list_gathers/writer.f90"
     run = _run_interpolating(
         tmp_path,
         resident_builder,

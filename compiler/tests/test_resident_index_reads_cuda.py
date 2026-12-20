@@ -14,7 +14,7 @@ import pytest
 
 from compiler.resident.build import FORTRAN_OPTIONS
 from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, resolve_source
 from compiler.tests.test_resident_index_reads import (
     BESIDE,
     CALLER_LOOP,
@@ -47,29 +47,29 @@ pytestmark = pytest.mark.cuda
 
 # Each point writes an even cell from itself and the odd cell on its right.
 # Then one point reads the cell that another writes.
-MAIN = (RESIDENT / "index_reads/filling.f90").read_text()
+MAIN = RESIDENT / "index_reads/filling/main.f90"
 
 
 # The first nest writes each cell, the second reads the next one: joined, the
 # read of one iteration would race the write of another.
-PASSING = (RESIDENT / "index_reads/passing.f90").read_text()
+PASSING = RESIDENT / "index_reads/passing.f90"
 
 
 # Odd points have no neighbour on the left, 0; no left names the cell of
 # another point.
-GUARDING = (RESIDENT / "index_reads/guarding.f90").read_text()
+GUARDING = RESIDENT / "index_reads/guarding/main.f90"
 
 
 # Point i writes cell 2i + 2.
 # When the call checks, no point reads a cell that another writes; in the nest,
 # every point reads cell 4, which point 1 writes.
-SHIFTING = (RESIDENT / "index_reads/shifting.f90").read_text()
+SHIFTING = RESIDENT / "index_reads/shifting.f90"
 
 
 # Point i writes cell 10i + 100.
 # Each call first moves every read 3 cells on: in the first call to 10i + 87,
 # which no point writes, and in the second to 10i + 90, the cell of point i - 1.
-TWICE = (RESIDENT / "index_reads/twice.f90").read_text()
+TWICE = RESIDENT / "index_reads/twice/main.f90"
 
 
 # Point i writes cell 10i + 100, and its left starts at 10i + 84.
@@ -185,7 +185,7 @@ FLAGGING = dedent("""\
 
 # Point i writes cell 2i + 2. Half of its left, 2i + 1, is i without the
 # fraction, so it reads cell 2i, the cell of point i - 1.
-HALVING = (RESIDENT / "index_reads/halving.f90").read_text()
+HALVING = RESIDENT / "index_reads/halving/main.f90"
 
 
 # Point i writes cell 2i + 2 of v and reads cell 2i + 3, which no point
@@ -272,9 +272,8 @@ def build_and_run(
 
     Returns the runs of both.
     """
-    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
-    module.write_text(module_text)
-    program.write_text(program_text)
+    module = resolve_source(module_text, tmp_path / "module.f90")
+    program = resolve_source(program_text, tmp_path / "program.f90")
     prepared = prepare(
         ResidentProject((module, program), Selection(routines)),
         tmp_path / "prepared",
@@ -538,7 +537,7 @@ def test_reads_that_pointer_moves_keep_native_values(
     assert not launches, "\n".join(device.trace[-40:])
 
 
-CALLING_IN_LOOP = (RESIDENT / "index_reads/calling_in_loop.f90").read_text()
+CALLING_IN_LOOP = RESIDENT / "index_reads/calling_in_loop/main.f90"
 
 
 def test_caller_loop_keeps_scalar_checked_nest_on_host(
@@ -559,7 +558,7 @@ def test_caller_loop_keeps_scalar_checked_nest_on_host(
 
 # Three calls: disjoint reads (device), own-iteration read (device), and
 # cross-iteration read (host).
-DEEPER_READING = (RESIDENT / "index_reads/deeper_reading.f90").read_text()
+DEEPER_READING = RESIDENT / "index_reads/deeper_reading/main.f90"
 
 
 def test_read_one_loop_deeper_than_write_runs_and_falls_back(
@@ -572,24 +571,24 @@ def test_read_one_loop_deeper_than_write_runs_and_falls_back(
     assert len(list_launches(device.trace)) == 2
 
 
-HELPER_NEAR = FILL.replace(
-    "(v(points(i)%left) + ", "(near(v, points(i)%left) + "
-).replace(
-    "end module",
-    dedent("""\
+HELPER_NEAR = (
+    FILL.read_text()
+    .replace("(v(points(i)%left) + ", "(near(v, points(i)%left) + ")
+    .replace(
+        "end module",
+        dedent("""\
         pure real(8) function near(f, k)
           real(8), intent(in) :: f(:)
           integer, intent(in) :: k
           near = f(k)
         end function
         end module"""),
+    )
 )
 
-HELPER_NEAR_MAIN = (RESIDENT / "index_reads/helper_near_main.f90").read_text()
+HELPER_NEAR_MAIN = RESIDENT / "index_reads/helper_near_main.f90"
 
-HELPER_LOOP_NON_ONE = (
-    RESIDENT / "index_reads/helper_loop_non_one.f90"
-).read_text()
+HELPER_LOOP_NON_ONE = RESIDENT / "index_reads/helper_loop_non_one/main.f90"
 
 
 def test_helper_read_runs_and_falls_back(tmp_path, resident_builder):
