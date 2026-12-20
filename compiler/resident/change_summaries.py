@@ -681,49 +681,29 @@ class _Routine(NamedTuple):
     own_changes: _Changes
 
 
-class ChangeSummaries(Mapping[str, ChangeSummary]):
-    """
-    The summary of each routine of the sources, by its qualified name as
-    ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
+_STATEFUL_INTRINSICS = {
+    INTRINSIC + name
+    for name, intrinsic in INTRINSIC_ROUTINES.items()
+    if intrinsic.external_state
+}
 
-    With ``compiles_openmp``, the summaries read each source as
-    ``write_openmp_source`` writes it.
+
+class FunctionSummaries:
+    """
+    Summarize calls in expressions using all the sources for resolution.
+
+    Splits ask about few functions. Read bodies only as calls reach them.
+    ``ChangeSummaries`` reads all bodies up front for queries that can
+    cross into **Outside code** and back through callbacks.
     """
 
     def __init__(
         self,
-        texts: Iterable[str],
-        outside_code: Iterable[str] = (),
+        texts: Sequence[str],
+        outside_code: Sequence[str] = (),
         compiles_openmp: bool = False,
     ):
-        texts = list(texts)
-        outside_code = tuple(outside_code)
-
-        # Whether a line that only OpenMP compiles is the statement it holds,
-        # or a comment.
         self.compiles_openmp = compiles_openmp
-
-        # The first line that only OpenMP compiles of each source that does
-        # not parse with these lines as statements.
-        # Its lines stay comments, which give reasons, but what its modules
-        # bring with them is not seen.
-        self.unreadable_lines: list[str] = []
-
-        openmp_texts = [write_openmp_source(text) for text in texts]
-        if compiles_openmp:
-            for text, source in zip(texts, openmp_texts, strict=True):
-                if source is None:
-                    self.unreadable_lines.append(
-                        next(
-                            line.strip()
-                            for line in text.splitlines()
-                            if OPENMP_ONLY_LINE.match(line)
-                        )
-                    )
-            texts = [
-                text if source is None else source
-                for text, source in zip(texts, openmp_texts, strict=True)
-            ]
 
         # What the modules of the sources declare: what ``Names`` of their
         # routines read (see ``summarize_changes`` for ``outside_code``).
@@ -752,101 +732,58 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             texts, units, named, self.modules, outside_code
         )
 
-        routines = [
-            _read_routine(scopes, self.routines, compiles_openmp)
-            for scopes in named
-        ]
-
-        # The scopes of each routine of the sources, whose statements
-        # ``trace_statement_changes`` reads.
         self._scopes = {scopes.routine.qualified: scopes for scopes in named}
+        self._called: dict[str, frozenset[str]] = {}
+        self._accessing_external_state: set[str] = set()
+        self._summaries: dict[str, ChangeSummary] = {}
 
-        # The summaries of the routines of the sources, of intrinsic routines
-        # and of **Outside code**, which calls may run.
-        # **Outside code** may call a routine with BIND(C) by its label, one
-        # that a procedure pointer handed to it points to, and a binding of
-        # an object of a type that extends one of its own.
-        self._callees = _follow_calls(
-            self.routines.bound_variables,
-            routines,
-            self.routines.bound_to_c
-            | self.routines.pointer_targets
-            | self.routines.outside_overrides,
+    def _read_body(self, qualified: str) -> _Routine:
+        """Read one routine and record which routines it can call."""
+        routine = _read_routine(
+            self._scopes[qualified], self.routines, self.compiles_openmp
         )
-        self._summaries = {
-            routine.qualified: self._callees[routine.qualified]
-            for routine in routines
-        }
-        self._called = {
-            routine.qualified: frozenset(
-                call.callee
-                for call in routine.own_changes.calls
-                if call.callee in self._summaries
-            )
-            for routine in routines
-        }
-
-        stateful_intrinsics = {
-            INTRINSIC + name
-            for name, intrinsic in INTRINSIC_ROUTINES.items()
-            if intrinsic.external_state
-        }
-        self._accessing_external_state = {
-            routine.qualified
-            for routine in routines
-            if any(
-                call.calls_outside() or call.callee in stateful_intrinsics
-                for call in routine.own_changes.calls
-            )
-        }
-
-        # What all the routines of the sources hand to **Outside code**.
-        self.handed = Handed(variables=self.routines.bound_variables)
-        for summary in self.values():
-            self.handed = self.handed.join(summary.handed)
-
-        # The summaries of the sources as a compiler with OpenMP reads them:
-        # these where no source has a line that only OpenMP compiles.
-        self.with_openmp = (
-            self
-            if compiles_openmp or openmp_texts == texts
-            else ChangeSummaries(texts, outside_code, compiles_openmp=True)
+        calls = routine.own_changes.calls
+        self._called[qualified] = frozenset(
+            call.callee for call in calls if call.callee in self._scopes
         )
-
-    def __getitem__(self, qualified: str) -> ChangeSummary:
-        return self._summaries[qualified]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._summaries)
-
-    def __len__(self) -> int:
-        return len(self._summaries)
+        if any(
+            call.calls_outside() or call.callee in _STATEFUL_INTRINSICS
+            for call in calls
+        ):
+            self._accessing_external_state.add(qualified)
+        return routine
 
     def list_called_routines(self, qualified: str) -> frozenset[str]:
         """
         List the routines of the sources that a routine's body calls by name.
         """
+        if qualified not in self._called:
+            self._read_body(qualified)
         return self._called[qualified]
 
-    def find_common_block(self, variable: Variable) -> str | None:
-        """Find the COMMON block of a variable, empty for blank COMMON."""
-        scopes = self._scopes.get(variable.scope)
-        node = (
-            scopes.routine.node
-            if scopes is not None
-            else self.modules.find_module(variable.scope)
-        )
-        if node is None:
-            return None
+    def _summarize_functions(self, functions: frozenset[str]) -> bool:
+        """Follow just the calls of these functions, refusing outside calls."""
+        if functions.issubset(self._summaries):
+            return True
 
-        return self.modules.read_scope(node).common_blocks.get(variable.name)
+        # Stop on any call to outside code.
+        # Then no callback from elsewhere can affect these summaries.
+        bodies: list[_Routine] = []
+        for name in walk_closure(functions, self.list_called_routines):
+            if name not in self._scopes:
+                return False
+            body = self._read_body(name)
+            if (
+                body.own_changes.reasons
+                or name in self._accessing_external_state
+            ):
+                return False
+            bodies.append(body)
 
-    def is_module_or_common(self, variable: Variable) -> bool:
-        """Tell whether a variable belongs to a module or stands in COMMON."""
-        return (
-            variable.scope not in self._scopes
-            or self.find_common_block(variable) is not None
-        )
+        followed = _follow_calls(frozenset(), bodies, frozenset())
+        for body in bodies:
+            self._summaries[body.qualified] = followed[body.qualified]
+        return True
 
     def may_access_external_state(self, qualified: str) -> bool:
         """
@@ -856,6 +793,8 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
         For a known summary, only **Outside code** has no body to inspect.
         """
         for routine in walk_closure([qualified], self.list_called_routines):
+            if routine not in self._called:
+                self._read_body(routine)
             if routine in self._accessing_external_state or any(
                 kind_of(statement)
                 in INPUT_OUTPUT_STATEMENTS | {"Stop_Stmt", "Error_Stop_Stmt"}
@@ -882,6 +821,138 @@ class ChangeSummaries(Mapping[str, ChangeSummary]):
             call.callee
             for call in found.calls
             if not call.callee.startswith(INTRINSIC)
+        )
+
+    def list_repeatable_functions(
+        self, expression: Base, scopes: Scopes
+    ) -> frozenset[str] | None:
+        """
+        List the functions that may run again or at another time.
+
+        Return None if any target is unknown, may change something, stop,
+        do I/O or access external state. Callers must also protect what the
+        functions read.
+        """
+        functions = self.list_functions(expression, scopes)
+        if functions is None or not self._summarize_functions(functions):
+            return None
+        if any(
+            not self._summaries[function].changes_nothing()
+            or self.may_access_external_state(function)
+            for function in functions
+        ):
+            return None
+        return functions
+
+    def list_internal_bodies(
+        self, functions: Iterable[str], host: str
+    ) -> Iterator[Base]:
+        """Yield bodies inside ``host`` reached from these functions."""
+        for called in walk_closure(functions, self.list_called_routines):
+            if called.startswith(host + "::"):
+                yield self._scopes[called].routine.node
+
+
+class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
+    """
+    The summary of each routine of the sources, by its qualified name as
+    ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
+
+    With ``compiles_openmp``, the summaries read each source as
+    ``write_openmp_source`` writes it.
+    """
+
+    def __init__(
+        self,
+        texts: Iterable[str],
+        outside_code: Iterable[str] = (),
+        compiles_openmp: bool = False,
+    ):
+        texts = list(texts)
+        outside_code = tuple(outside_code)
+
+        # The first line that only OpenMP compiles of each source that does
+        # not parse with these lines as statements.
+        # Its lines stay comments, which give reasons, but what its modules
+        # bring with them is not seen.
+        self.unreadable_lines: list[str] = []
+
+        openmp_texts = [write_openmp_source(text) for text in texts]
+        if compiles_openmp:
+            for text, source in zip(texts, openmp_texts, strict=True):
+                if source is None:
+                    self.unreadable_lines.append(
+                        next(
+                            line.strip()
+                            for line in text.splitlines()
+                            if OPENMP_ONLY_LINE.match(line)
+                        )
+                    )
+            texts = [
+                text if source is None else source
+                for text, source in zip(texts, openmp_texts, strict=True)
+            ]
+
+        super().__init__(texts, outside_code, compiles_openmp)
+        routines = [self._read_body(name) for name in self._scopes]
+
+        # The summaries of the routines of the sources, of intrinsic routines
+        # and of **Outside code**, which calls may run.
+        # **Outside code** may call a routine with BIND(C) by its label, one
+        # that a procedure pointer handed to it points to, and a binding of
+        # an object of a type that extends one of its own.
+        self._callees = _follow_calls(
+            self.routines.bound_variables,
+            routines,
+            self.routines.bound_to_c
+            | self.routines.pointer_targets
+            | self.routines.outside_overrides,
+        )
+        self._summaries = {
+            routine.qualified: self._callees[routine.qualified]
+            for routine in routines
+        }
+
+        # What all the routines of the sources hand to **Outside code**.
+        self.handed = Handed(variables=self.routines.bound_variables)
+        for summary in self.values():
+            self.handed = self.handed.join(summary.handed)
+
+        # The summaries of the sources as a compiler with OpenMP reads them:
+        # these where no source has a line that only OpenMP compiles.
+        self.with_openmp = (
+            self
+            if compiles_openmp or openmp_texts == texts
+            else ChangeSummaries(texts, outside_code, compiles_openmp=True)
+        )
+
+    def __getitem__(self, qualified: str) -> ChangeSummary:
+        return self._summaries[qualified]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._summaries)
+
+    def __len__(self) -> int:
+        return len(self._summaries)
+
+    def find_common_block(self, variable: Variable) -> str | None:
+        """Find the COMMON block of a variable, empty for blank COMMON."""
+        scopes = self._scopes.get(variable.scope)
+        node = (
+            scopes.routine.node
+            if scopes is not None
+            else self.modules.find_module(variable.scope)
+        )
+        if node is None:
+            return None
+
+        return self.modules.read_scope(node).common_blocks.get(variable.name)
+
+    def is_module_or_common(self, variable: Variable) -> bool:
+        """Tell whether a variable belongs to a module or stands in COMMON."""
+        return (
+            variable.scope not in self._scopes
+            or self.find_common_block(variable) is not None
         )
 
     def list_statement_changes(

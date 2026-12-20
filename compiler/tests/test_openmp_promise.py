@@ -94,7 +94,18 @@ def write_fill_with_pure_function():
             pytest.param(write_fill_source(directive), id=directive)
             for directive in [
                 DIRECTIVE,
-                DIRECTIVE + "".join(f"\n! {i}" for i in range(1, 11)),
+                dedent(f"""\
+                    {DIRECTIVE}
+                    ! 1
+                    ! 2
+                    ! 3
+                    ! 4
+                    ! 5
+                    ! 6
+                    ! 7
+                    ! 8
+                    ! 9
+                    ! 10"""),
                 DIRECTIVE + " ! if(.false.)",
             ]
         ],
