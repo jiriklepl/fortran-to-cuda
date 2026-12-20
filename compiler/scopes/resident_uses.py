@@ -35,6 +35,7 @@ from compiler.frontend.component_bindings import (
     Member,
     find_declaring_type,
     find_member,
+    find_source_scope,
     list_array_components,
 )
 from compiler.frontend.source_effects import (
@@ -62,6 +63,7 @@ from compiler.scopes.associate_names import (
     find_leading_name,
     find_stand_in,
 )
+from compiler.scopes.helper_closure import is_intrinsic_shadowed
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
     bind_actuals,
@@ -89,6 +91,7 @@ from compiler.scopes.resident_syntax import (
     FUNCTION_NAMES,
     LEAVING,
     OPAQUE,
+    REENTRANT,
     UNRESOLVED,
     collect_allocation_shapes,
     collect_assigned_names,
@@ -588,32 +591,35 @@ class _ArrayUses:
         return access.binding
 
     def _moves_allocation(self, call: Base) -> bool:
-        """
-        Tell whether a CALL is the intrinsic ``MOVE_ALLOC`` of two whole arrays.
-
-        Such a call, ``call move_alloc(from, to)``, is noted here (see
-        ``collect_array_uses``). Either array may be an array component of an
-        object, named whole.
-        """
-        if get_reference_name(call) != "move_alloc":
-            return False
-        if self.analysis._list_candidates(
-            self.routine.scope, get_designator(call)
+        """Note what MOVE_ALLOC may finalize and which allocation moves."""
+        if get_reference_name(call) != "move_alloc" or is_intrinsic_shadowed(
+            self.analysis, self.routine, "move_alloc"
         ):
             return False
 
         given = {
             name: value
             for value, name in pair_actuals(
-                ("from", "to"), list_actual_arguments(call)[:2]
+                ("from", "to", "stat", "errmsg"), list_actual_arguments(call)
             )
             if name is not None
         }
+        if "to" in given and self._may_finalize(given["to"]):
+            # A FINAL binding may launch an Entry and then read its result.
+            self.calls.add(REENTRANT)
+
         if not (
             self._is_whole_array(given.get("from"))
             and self._is_whole_array(given.get("to"))
         ):
             return False
+
+        for name in ("stat", "errmsg"):
+            if name in given:
+                self.written.update(
+                    self.collect_named_arrays(given[name])
+                    | self.find_component_array(given[name])
+                )
 
         self.moved.add(id(given["from"]))
         self.released.update(
@@ -621,6 +627,43 @@ class _ArrayUses:
             | self.find_component_array(given["to"])
         )
         return True
+
+    def _may_finalize(self, destination: Base) -> bool:
+        """Only an object of derived type can run a FINAL binding."""
+        scope = find_source_scope(
+            self.analysis, destination, self.routine.scope
+        )
+        if kind_of(destination) == "Name":
+            binding = self.analysis._find_binding(scope, destination)
+        else:
+            access = find_known_access(self.analysis, scope, destination)
+            binding = access.binding if access is not None else None
+
+        if binding is None or binding.dtype.startswith("class"):
+            return True
+        if not binding.dtype.startswith("type"):
+            return False
+
+        declared = DERIVED_TYPE.fullmatch(binding.dtype)
+        if declared is None:
+            return True
+
+        # A parent or a component may itself have a FINAL binding.
+        schema = self.analysis.derived_types.resolve(
+            binding.declaring_scope or scope, declared[1]
+        )
+        return (
+            schema is None
+            or schema.reason is not None
+            or schema.parent is not None
+            or any(
+                kind_of(item) == "Final_Binding" for item in walk(schema.node)
+            )
+            or any(
+                kind_of(member.dtype) != "Intrinsic_Type_Spec"
+                for member in schema.members.values()
+            )
+        )
 
     def _is_whole_array(self, node: Base | None) -> bool:
         """
@@ -1144,9 +1187,9 @@ def collect_array_uses(
     target, input, and an argument of a routine that does not take it
     INTENT(IN).
 
-    ``MOVE_ALLOC(from, to)`` touches no value. The allocation of ``from`` goes
-    on under the other name, with whatever is kept of it, so ``from`` is no use
-    at all; what ``to`` held before is deallocated.
+    ``MOVE_ALLOC(from, to)`` transfers the allocation of ``from`` without
+    reading its values. What ``to`` held before is deallocated and can run
+    a FINAL binding.
     """
     uses = _ArrayUses(facts, routine)
     for node in nodes:
