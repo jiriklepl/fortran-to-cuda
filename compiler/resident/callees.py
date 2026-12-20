@@ -1415,7 +1415,8 @@ def _read_operand_type(
     if found is None:
         return None
 
-    declared, rank = found.declaration, found.declaration.rank
+    declared = found.declaration
+    rank = _read_rank(declared)
     if kind == "Part_Ref":
         rank = _read_selected_rank(operand, rank, at, scopes)
     elif kind == "Data_Ref":
@@ -1426,7 +1427,7 @@ def _read_operand_type(
             if component is None or rank is None:
                 return None
             declared = component
-            rank += component.rank or 0
+            rank += _read_rank(component) or 0
     category = _categorize(declared.dtype)
     if category is None or rank is None:
         return None
@@ -1578,8 +1579,8 @@ def takes_arguments(
     return True
 
 
-def _read_argument_rank(declared: Declaration) -> int | None:
-    """Treat bounds containing ``..`` as unknown for generic resolution."""
+def _read_rank(declared: Declaration) -> int | None:
+    """Treat bounds containing ``..`` as unknown for calls and operations."""
     if declared.bounds is not None and ".." in declared.bounds:
         return None
     return declared.rank
@@ -1598,7 +1599,7 @@ def _read_dummy_type(dummy: str, names: Names) -> DummyType:
     type_and_kind = _read_type_and_kind(
         declared.dtype, names.find_module_variable
     )
-    rank = _read_argument_rank(declared)
+    rank = _read_rank(declared)
     if type_and_kind is None or rank is None:
         return DummyType(None, optional)
     return DummyType(ArgumentType(type_and_kind, rank), optional)
@@ -1628,7 +1629,7 @@ def _read_argument_type(
     type_and_kind = _read_type_and_kind(
         found.declaration.dtype, declaring.find_visible_module_variable
     )
-    rank = _read_argument_rank(found.declaration)
+    rank = _read_rank(found.declaration)
     if type_and_kind is None or rank is None:
         return None
     return ArgumentType(type_and_kind, rank)
