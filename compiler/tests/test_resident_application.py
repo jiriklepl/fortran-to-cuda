@@ -487,7 +487,7 @@ def test_description_that_cannot_be_followed_is_refused(tmp_path):
         )
 
 
-def test_edit_can_add_directives_to_sources_application_does_not_own(
+def test_edit_adds_directives_without_changing_original_sources(
     tmp_path,
 ):
     source = tmp_path / "pair.f90"

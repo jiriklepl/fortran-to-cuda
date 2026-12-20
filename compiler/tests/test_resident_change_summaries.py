@@ -2558,6 +2558,16 @@ ARRAYS_WITH_SET = dedent("""\
         ),
         pytest.param("real :: field(4), value = 1", True, id="other kind"),
         pytest.param(
+            "real(rp) :: field(len('..')), value = 1",
+            True,
+            id="uncertain rank for generic resolution",
+        ),
+        pytest.param(
+            "real(rp) :: field(len(')..'),4), value = 1",
+            True,
+            id="parenthesis in character literal",
+        ),
+        pytest.param(
             "real(rp) :: field(4, 4), value = 1", True, id="other rank"
         ),
     ],

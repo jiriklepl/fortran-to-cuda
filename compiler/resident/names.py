@@ -1944,6 +1944,7 @@ class Names(VisibleNames):
         axes = found.axes
         if axes and axes[-1].upper.strip() == "*":
             raise Unchanged(f"{name} has no declared extent")
+
         # Names counts written dimensions, including the single ``..``.
         return len(axes) if axes is not None else 1
 
