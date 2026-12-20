@@ -334,22 +334,59 @@ def test_real_literal_precision_is_preserved(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("expression", ["a(1) + 1_{}", "1_{} + a(1)"])
 @pytest.mark.parametrize(
-    ("kind", "message"),
+    ("kind", "declaration", "message"),
     [
-        ("ik", "unresolved INTEGER kind parameter ik"),
-        ("67", "unsupported INTEGER kind 67"),
-        ("bad", "unsupported INTEGER kind 67"),
+        ("ik", "", "unresolved INTEGER kind parameter ik"),
+        ("67", "", "unsupported INTEGER kind 67"),
+        ("ik", "integer, parameter :: ik = 67", "unsupported INTEGER kind 67"),
+        (
+            "ik",
+            "integer(4), parameter :: ik = 67",
+            "unsupported INTEGER kind 67",
+        ),
+        (
+            "ik",
+            "integer, parameter :: ik = 8_67",
+            "unsupported INTEGER kind 67",
+        ),
+        (
+            "ik",
+            "integer, parameter :: ik = selected_int_kind(39)",
+            "unsupported INTEGER kind -1",
+        ),
+        (
+            "ik",
+            "use iso_c_binding, only: ik => c_long_double",
+            "unsupported INTEGER kind 10",
+        ),
+        (
+            "knd",
+            "integer :: knd",
+            "unresolved INTEGER kind parameter knd",
+        ),
+        (
+            "ik",
+            "use iso_fortran_env, only: ik => real128, ik => int16",
+            "unresolved INTEGER kind parameter ik",
+        ),
+        (
+            "ik",
+            dedent("""\
+                use iso_fortran_env, only: ik => real128
+                use iso_c_binding, only: ik => c_bool"""),
+            "unresolved INTEGER kind parameter ik",
+        ),
     ],
 )
 def test_real_operand_requires_valid_integer_literal_kind(
-    tmp_path: Path, expression: str, kind: str, message: str
+    tmp_path: Path, expression: str, kind: str, declaration: str, message: str
 ) -> None:
     path = write_source_file(
         tmp_path,
         write_one_routine(
-            dedent("""\
-                real(8), intent(inout) :: a(:)
-                integer, parameter :: bad = 67"""),
+            dedent(f"""\
+                {declaration}
+                real(8), intent(inout) :: a(:)"""),
             f"a(1) = {expression.format(kind)}",
             "a",
         ),
@@ -367,8 +404,17 @@ def test_real_operand_requires_valid_integer_literal_kind(
         "8",
         "16",
         "ik",
+        "selected",
+        "wide",
+        "suffix",
+        "explicit",
+        "named",
         "int8",
         "int16",
+        "real128",
+        "c_bool",
+        "c_char",
+        "c_float128",
         "c_int",
         "c_int64_t",
         "byte",
@@ -384,17 +430,23 @@ def test_integer_literal_converts_to_kind_of_real_operand(
         tmp_path,
         write_one_routine(
             dedent(f"""\
-                use iso_fortran_env, only: int8, int16
-                use iso_c_binding, only: c_int, c_int64_t, byte => c_int8_t
+                use iso_fortran_env, only: int8, int16, real128
+                use iso_c_binding, only: c_int, c_int64_t, byte => c_int8_t, &
+                                        c_bool, c_char, c_float128
                 real({precision}), intent(inout) :: a(:)
-                integer, parameter :: ik = 8"""),
+                integer, parameter :: ik = 8
+                integer, parameter :: selected = selected_int_kind(15)
+                integer, parameter :: wide = selected_int_kind(r=38)
+                integer, parameter :: suffix = 8_4
+                integer(4), parameter :: explicit = 8
+                integer(kind=c_int), parameter :: named = 8"""),
             dedent(f"""\
                 a(1) = a(1) + 1_{kind}
                 a(2) = 1_{kind} + a(2)"""),
             "a",
         ),
     )
-    first, second = lower_file(path, "entry").body.statements
+    *_, first, second = lower_file(path, "entry").body.statements
     assert narrow(narrow(first, Assignment).value, Binary).right == Literal(
         "1.0", dtype
     )
