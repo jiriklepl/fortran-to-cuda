@@ -254,8 +254,9 @@ def write_cmake_lists(
         "cmake_minimum_required(VERSION 3.24)",
         f"project({name} LANGUAGES C CXX Fortran CUDA)",
         "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
-        # Missing CUDA libraries would search every PATH entry on each
-        # configure. OpenMP and the application's libraries may need PATH.
+        # By default, CMake searches PATH for missing CUDA libraries on
+        # each configure.
+        # OpenMP and the application's libraries may need PATH.
         "if(DEFINED CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH)",
         '  set(_ftc_find_env "${CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH}")',
         "endif()",
@@ -851,6 +852,7 @@ def build_project(
         definitions=definitions,
         strict_fp=strict_fp,
     )
+
     text = write_cmake_lists(
         name,
         [
@@ -868,12 +870,14 @@ def build_project(
         strict_fp=strict_fp,
     )
     (directory / "CMakeLists.txt").write_text(text)
+
     output = configure_and_compile(
         directory,
         toolchain=toolchain,
         jobs=jobs,
         checks_from=library.checks_from,
     )
+
     if any(
         read_identity(path)["sha256"] != digest
         for path, digest in inputs.items()
