@@ -2159,10 +2159,10 @@ def _read_actual(
     # ``a`` of ``a(i)%b``.
     # A literal such as ``'abc'(1:2)`` starts from none.
     named = list_names_in(actual)
-    if not named:
+    standing = scopes.find_referenced_variable(named[0], at) if named else None
+    if standing is None:
         return _Actual(None, False)
 
-    standing = scopes.find_standing_for(named[0], at)
     variable = find_variable_at(standing.name, standing.at, scopes)
     aliased = scopes.may_designate_pointer(
         actual, at

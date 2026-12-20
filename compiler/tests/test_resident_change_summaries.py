@@ -257,6 +257,39 @@ def test_array_constructor_call_changes_counter_through_wrapper(constructor):
         assert not summaries[name].changes_nothing()
 
 
+@pytest.mark.parametrize(
+    ("selector", "exposed"), [("1", False), ("size(1)", True)]
+)
+def test_implied_do_call_with_associate_name_changes_counter(selector, exposed):
+    source = dedent(f"""\
+        module expose
+          integer, volatile :: size(1) = [1]
+        end module
+        module lines
+          implicit none
+          integer :: calls = 0
+        contains
+          integer function width()
+            use expose
+            integer :: i, y(1)
+            associate (k => {selector})
+              y = [(i, i=1,counted(k))]
+            end associate
+            width = y(1)
+          end function
+          integer function counted(n)
+            integer, intent(in) :: n
+            calls = calls + 1
+            counted = n
+          end function
+        end module
+        """)
+
+    summaries = summarize_changes([source])
+    assert summaries["lines::width"].variables == {Variable("lines", "calls")}
+    assert summaries.may_access_external_state("lines::width") is exposed
+
+
 STEP = dedent("""\
     module config
       implicit none
