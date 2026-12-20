@@ -800,7 +800,7 @@ def test_stay_ends_before_function_receives_component(tmp_path, actual):
 
 
 class CallbackCase(NamedTuple):
-    kind: str
+    type_spec: str
     syntax: str
     array: str
     reference: str
@@ -811,18 +811,28 @@ class CallbackCase(NamedTuple):
         )
         return CALLBACK_CALLS[self.syntax].format(x=actual)
 
+    def write_prepared_call(self):
+        """Expand whole-array associate names as preparation does."""
+        if self.reference == "alias" and self.array == "whole":
+            return self._replace(reference="direct").write_call()
+        return self.write_call()
+
     def count_expected_launches(self):
         """Require host execution for unresolved component handovers."""
         if self.array == "section" and self.reference == "alias":
-            return SECTION_ALIAS_LAUNCHES[self.kind][self.syntax]
-        return COMPONENT_LAUNCHES[self.kind]
+            return SECTION_ALIAS_LAUNCHES[self.type_spec][self.syntax]
+        return COMPONENT_LAUNCHES[self.type_spec]
 
 
 COMPONENT_LAUNCHES = {"integer": 1, "integer(c_int)": 0}
+
+# For a section alias, passing the array positionally ends the Stay even
+# when its component has the default INTEGER type spec.
 SECTION_ALIAS_LAUNCHES = {
     "integer": {"positional": 0, "keyword": 1, "mixed": 0},
     "integer(c_int)": {"positional": 0, "keyword": 0, "mixed": 0},
 }
+
 CALLBACK_CALLS = {
     "positional": "call q({x}, 1)",
     "keyword": "call q(a=1, x={x})",
@@ -862,11 +872,13 @@ def test_callback_keywords_cover_pairs():
 
     assert len(set(CALLBACK_PAIRS)) == len(CALLBACK_PAIRS)
     assert set(CALLBACK_PAIRS) <= set(ALL_CALLBACKS)
+    missing = collect_pairs(ALL_CALLBACKS) - collect_pairs(CALLBACK_PAIRS)
+    assert not missing, sorted(missing)
+
     for case in ALL_CALLBACKS:
         if case.array == "whole" and case.reference == "direct":
             assert case in CALLBACK_PAIRS
-    missing = collect_pairs(ALL_CALLBACKS) - collect_pairs(CALLBACK_PAIRS)
-    assert not missing, sorted(missing)
+
     assert {case.count_expected_launches() for case in CUDA_CALLBACKS} == {0, 1}
 
 
@@ -900,7 +912,7 @@ def write_keyword_callback_solver(case):
         subroutine write_values(a, x)
           integer, intent(in) :: x""")
     return (
-        write_solver(case.kind)
+        write_solver(case.type_spec)
         .replace("subroutine write_values(a)", header)
         .replace("call write_values(d%bcs)", "call work(write_values, d)")
         .replace("end module", callback + "end module")
@@ -917,11 +929,8 @@ def test_callback_keywords_follow_interface(tmp_path, case):
     ).select_source("solver.f90")
     assert prepared["selection"]["entries"] == 1
     work = read_routine_text(text, "work")
-    # Preparation substitutes whole-array associate names.
-    call = case.write_call()
-    if case.reference == "alias" and case.array == "whole":
-        call = case._replace(reference="direct").write_call()
-    before = work[: work.index(call)]
+    before = work[: work.index(case.write_prepared_call())]
+
     launches = case.count_expected_launches()
     assert ("resident%end_epoch()" in before) == (launches == 0)
     if launches:

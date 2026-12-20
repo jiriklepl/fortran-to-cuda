@@ -21,7 +21,8 @@ and [ELMM comparisons](#elmm-preparation-versus-builds).
 ## Component callbacks
 
 The default callback tests keep six whole-array regressions and cover every
-pair of component kinds, call forms, array forms and references in ten cases.
+pair across four choices in ten cases. These vary the component type spec,
+call syntax, whole array or full section, and direct or associated reference.
 Each case goes through preparation and GNU Fortran. Four also compare native
 and resident output and check launch counts with the graph queue on and off.
 
