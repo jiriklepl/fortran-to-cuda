@@ -2000,6 +2000,46 @@ def _judge_nest(nest: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     }
 
 
+def _list_lent_storage(
+    extracted: Mapping[str, Any],
+    packages: Sequence[dict[str, Any]],
+    accessed: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep temporaries that Entries use within a single epoch."""
+    generated: dict[str, set[int]] = {}
+
+    def record_exit(item: Mapping[str, Any]) -> None:
+        generated.setdefault(item["procedure"], set()).add(item["first_line"])
+
+    for statement in accessed:
+        if statement.get("leave"):
+            record_exit(statement)
+    for call in extracted["copies"]:
+        if "leave" in call:
+            record_exit(call)
+    for package in packages:
+        for item in package["entries"]:
+            nests = item["entry_nests"]
+            if nests["fallback"].get("leave"):
+                record_exit(nests)
+        for nest in package["rejected"]:
+            if nest.get("leave"):
+                record_exit(nest)
+
+    resources = {
+        resource["resource"]
+        for package in packages
+        for item in package["entries"]
+        for resource in item["entry_nests"]["resources"]
+        if resource["rank"]
+    }
+    return [
+        item
+        for item in extracted["list_temporaries"](generated)
+        if item["resource"] in resources
+    ]
+
+
 def _find_host_access(
     extracted: Mapping[str, Any],
     packages: Sequence[dict[str, Any]],
@@ -2019,28 +2059,6 @@ def _find_host_access(
     (see ``_settle_array_statements``) and the original nests of the rewritten
     reductions whose nests compiled (see ``_settle_reductions``).
     """
-    # Temporary arrays of the selected routines that entries keep on the device:
-    # the domain lends their storage, so their ALLOCATE and DEALLOCATE are no
-    # host statements that need anything.
-    resources = {
-        resource["resource"]
-        for package in packages
-        for item in package["entries"]
-        for resource in item["entry_nests"]["resources"]
-        if resource["rank"]
-    }
-    temporaries = [
-        item
-        for item in extracted.get("temporaries", ())
-        if item["resource"] in resources
-    ]
-    lent = {
-        (item["source"], *span)
-        for item in temporaries
-        for key in ("allocate", "deallocate")
-        for span in item[key]
-    }
-
     # Host statements in the body of a loop count where the host runs the loop,
     # not where it is an entry.
     reached = [
@@ -2053,15 +2071,8 @@ def _find_host_access(
         for package in packages
         for item in package.get("host_statements", ())
     ]
-    reached = [
-        item
-        for item in reached
-        if (item["source"], item["first_line"], item["last_line"]) not in lent
-    ]
-
     judge = HostAudit(extracted, packages, watched, gathered=gathered)
     audited = judge.list_findings(reached)
-    findings = [finding for finding, _statement in audited]
 
     # A nest that stays on the host is host code like any statement, and is
     # judged the same way.
@@ -2089,6 +2100,8 @@ def _find_host_access(
         }
         for package in packages
     ]
+
+    findings = [finding for finding, _statement in audited]
 
     # Each of them gets the **Host access** it needs generated around it.
     accessed = [
@@ -2163,6 +2176,26 @@ def _find_host_access(
             for nest in nests
             if nest["arrays"] or nest["leave"] or nest["publish"]
         ]
+
+    # Remove Host access for ALLOCATE and DEALLOCATE only after all
+    # generated exits are known and the domain can lend storage.
+    temporaries = _list_lent_storage(extracted, judged, accessed)
+    lent = {
+        (item["source"], *span)
+        for item in temporaries
+        for key in ("allocate", "deallocate")
+        for span in item[key]
+    }
+
+    def needs_access(item: Mapping[str, Any]) -> bool:
+        return (
+            item["source"],
+            item["first_line"],
+            item["last_line"],
+        ) not in lent
+
+    findings = [item for item in findings if needs_access(item)]
+    accessed = [item for item in accessed if needs_access(item)]
     return _HostAccess(temporaries, findings, accessed, judged, judge.bound)
 
 

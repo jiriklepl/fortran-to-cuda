@@ -6,7 +6,7 @@ others do with arrays.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypedDict
 
@@ -15,6 +15,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
     find_statement_of,
+    get_designator,
     get_item_span,
     kind_of,
     list_children,
@@ -23,10 +24,13 @@ from compiler.frontend.syntax import (
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
-    find_procedure,
+    find_procedure as find_routine,
+)
+from compiler.scopes.resident_calls import (
     is_followable,
     list_call_sites,
     list_called,
+    may_be_ours,
 )
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_loops import holds_entries
@@ -564,9 +568,8 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
 
     Those of its internal routines are left out.
     """
-    assert routine.execution is not None
     found: list[Base] = []
-    pending = [next(walk_ancestors(routine.execution), routine.execution)]
+    pending = [routine.scope.node]
     while pending:
         node = pending.pop()
         if kind_of(node) == "Internal_Subprogram_Part":
@@ -579,6 +582,69 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
             if isinstance(child, Base)
         ]
     return found
+
+
+def find_epoch_exits(
+    facts: ExportFacts,
+    selected: Collection[str],
+    generated: Mapping[str, set[int]],
+) -> dict[str, set[int]]:
+    """
+    Find the lines that can end the epoch, directly or through calls.
+
+    Even a routine with no executable statements can hold a leave directive.
+    Attribute its effects to the call in the caller's own source order.
+    """
+    exits = {name: set(lines) for name, lines in generated.items()}
+    calls: dict[str, set[str]] = {}
+
+    def visit(name: str) -> set[str]:
+        routine = find_routine(facts.analysis, name)
+        if routine is None:
+            return set()
+
+        lines = {
+            get_item_span(node)[0]
+            for node in _list_own_nodes(routine)
+            if kind_of(node) == "Comment"
+            and node.item is not None
+            and _CLOSING.match(str(node))
+        }
+
+        # An unresolved call through a pointer can reach a routine with
+        # an exit even when there is no edge to it in the call graph.
+        calls[name] = set()
+        for call, names in list_call_sites(facts, routine):
+            if names:
+                calls[name].update(names)
+                continue
+
+            designator = get_designator(call)
+            if kind_of(designator) == "Procedure_Designator" or (
+                may_be_ours(facts, routine, str(designator).lower())
+                and (
+                    kind_of(call) == "Call_Stmt"
+                    or facts.analysis._find_binding(routine.scope, designator)
+                    is None
+                )
+            ):
+                lines.add(get_item_span(find_statement_of(call))[0])
+
+        if lines:
+            exits.setdefault(name, set()).update(lines)
+        return calls[name]
+
+    compute_closure(selected, visit)
+    callers = invert_edges(calls)
+    closing = set(compute_closure(exits, lambda name: callers.get(name, ())))
+    for name in closing.intersection(selected):
+        routine = facts.analysis.routines[name]
+        exits.setdefault(name, set()).update(
+            get_item_span(find_statement_of(site.node))[0]
+            for site in list_call_sites(facts, routine)
+            if not closing.isdisjoint(site.names)
+        )
+    return exits
 
 
 def find_stay_spans(
@@ -748,7 +814,7 @@ def build_host_procedure_records(
         if name in records:
             return records[name]
 
-        routine = find_procedure(analysis, name)
+        routine = find_routine(analysis, name)
         if name in selected or routine is None or routine.execution is None:
             return None
 

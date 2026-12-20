@@ -74,6 +74,121 @@ def test_array_allocated_and_deallocated_in_each_call_is_lent_by_domain(
     assert "resident%release(" not in text
 
 
+EXITS = ("leave", "close", "end stay", "relay")
+
+
+def write_epoch_exit(exit_kind):
+    """End the epoch before old is deallocated."""
+    if exit_kind == "relay":
+        relay = dedent("""\
+            subroutine relay()
+            !$fort leave
+            end subroutine
+            end module
+            """)
+        return write_smooth("call relay()").replace("end module", relay)
+
+    text = write_smooth(f"!$fort {exit_kind}")
+    if exit_kind == "end stay":
+        text = text.replace("allocate(old(", "!$fort stay\nallocate(old(")
+    return text
+
+
+@pytest.mark.parametrize("exit_kind", EXITS)
+def test_epoch_end_before_deallocation_keeps_ordinary_allocation(
+    tmp_path, exit_kind
+):
+    result, text = prepare_sources(
+        tmp_path, {SOURCE.name: write_epoch_exit(exit_kind)}, ("smooth::twice",)
+    ).select_source(SOURCE.name)
+    assert result["temporaries"] == []
+    assert "%work(" not in text
+    exit_call = {
+        "leave": "resident%end_epoch()",
+        "close": "resident%close()",
+        "end stay": "resident%end_stay()",
+        "relay": "call relay()",
+    }[exit_kind]
+    assert (
+        text.index("allocate(old(")
+        < text.index(exit_call)
+        < text.index("deallocate(old)")
+    )
+    if exit_kind == "relay":
+        assert "resident%end_epoch()" in text
+
+
+def test_opaque_call_may_reach_exit_in_another_routine(tmp_path):
+    routines = dedent("""\
+        subroutine relay()
+        procedure(finish), pointer :: invoke
+        invoke => finish
+        call invoke()
+        end subroutine
+        subroutine finish()
+        !$fort leave
+        end subroutine
+        end module
+        """)
+    source = write_smooth("call relay()").replace("end module", routines)
+    result, _ = prepare_sources(
+        tmp_path, {SOURCE.name: source}, ("smooth::twice",), minimum_nests=2
+    )
+    assert result["temporaries"] == []
+
+
+def test_host_access_ending_epoch_keeps_ordinary_allocation(tmp_path):
+    # Host code touching a and also reaching an Entry needs a leave.
+    routines = dedent("""\
+        subroutine both(a)
+        real(8), contiguous, intent(inout) :: a(:,:,:)
+        !$omp single
+        call double(a)
+        if (a(1,1,1) > 0) a(1,1,1) = 0
+        !$omp end single
+        end subroutine
+        subroutine double(a)
+        real(8), contiguous, intent(inout) :: a(:,:,:)
+        integer :: i
+        do i = 1, n
+        a(i,1,1) = 2*a(i,1,1)
+        enddo
+        end subroutine
+        end module
+        """)
+    source = write_smooth("call both(a)").replace("end module", routines)
+    result, text = prepare_sources(
+        tmp_path, {SOURCE.name: source}, ("smooth::twice", "smooth::double")
+    ).select_source(SOURCE.name)
+    assert text.index("resident%end_epoch()") < text.index("call both(a)")
+    assert result["temporaries"] == []
+    assert "deallocate(old)" in text
+
+
+def test_exit_through_calls_only_prevents_lending_while_allocated(tmp_path):
+    routines = dedent("""\
+        subroutine relay()
+        call finish()
+        end subroutine
+        subroutine finish()
+        !$fort leave
+        end subroutine
+        end module
+        """)
+    source = write_smooth("call relay()").replace("end module", routines)
+    outside = source.replace(
+        "call relay()\ndeallocate(old)", "deallocate(old)\ncall relay()"
+    )
+    for name, text, lent in (
+        ("inside", source, False),
+        ("after", outside, True),
+    ):
+        result, _ = prepare_sources(
+            tmp_path / name, {SOURCE.name: text}, ("smooth::twice",)
+        )
+        assert bool(result["temporaries"]) is lent
+
+
 @pytest.mark.parametrize(
     ("argument", "lent"), [("old", True), ("x=old", False)]
 )
