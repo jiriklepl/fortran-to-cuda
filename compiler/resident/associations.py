@@ -1138,6 +1138,25 @@ class Scopes:
         found = self._find_around(name, at)
         return found if found is not None else self.names.find_named(name)
 
+    def find_referenced_variable(self, name: str, at: Base) -> Change | None:
+        """Follow associate names to a variable, if the selector names one."""
+        while isinstance(
+            found := self._find_construct_naming(name, at), _Associated
+        ):
+            selector = unwrap_substring(found.selector)
+            if kind_of(selector) == "Intrinsic_Function_Reference":
+                # The parser can read an imported array as an intrinsic.
+                name = get_reference_name(selector)
+            else:
+                path = read_path(selector)
+                if path is None:
+                    # An expression gives its value on entry to ASSOCIATE.
+                    return None
+                name = path[0]
+            at = found.construct
+
+        return Change(name, at)
+
     def find_declaration(self, name: str, at: Base) -> Declared | None:
         """
         Find the declaration of a whole variable at a statement.

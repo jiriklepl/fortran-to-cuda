@@ -58,6 +58,9 @@ from compiler.frontend.openmp import (
 )
 from compiler.frontend.resolver import SHAPING, Declared, Resolver
 from compiler.frontend.syntax import (
+    KEYWORD_ARGUMENTS,
+    find_parent_begun_by,
+    find_parent_of_kind,
     find_part,
     get_actual_value,
     get_array_specs,
@@ -1227,19 +1230,36 @@ def _list_specifications(node: Base) -> Iterator[Base]:
 
 def _may_access_exposed_storage(part: Base, scopes: Scopes) -> bool:
     """Tell whether a reference may see changes from outside the routine."""
-    # The parser can give an imported array such as size(1) an Intrinsic_Name.
-    # Resolve it like any other name before deciding what it accesses.
-    names = set(list_names_in(part))
-    names.update(
-        str(node).lower()
-        for node in walk_nodes(part)
-        if kind_of(node) == "Intrinsic_Name"
+    return any(
+        scopes.names.look_at(ref.at).find_exposure(ref.name) is not None
+        for ref in list_referenced_variables(part, scopes)
     )
 
-    # The ASSOCIATE statement already checks its selectors.
-    # An associate name need not stand for a variable, as in ASSOCIATE(n=>1).
-    lookup = scopes.names.look_at(part)
-    return any(lookup.find_exposure(name) is not None for name in names)
+
+def list_referenced_variables(part: Base, scopes: Scopes) -> Iterator[Change]:
+    """Yield names to resolve, including arrays parsed as intrinsics."""
+    for node in walk_nodes(part):
+        if kind_of(node) not in {"Name", "Intrinsic_Name"}:
+            continue
+
+        # In size(work, dim=dim), only the second dim names a variable.
+        if any(
+            find_parent_begun_by(node, kind) is not None
+            for kind in KEYWORD_ARGUMENTS | {"Entity_Decl", "Association"}
+        ):
+            continue
+
+        # In obj%field(i), resolve obj and i in this scope.
+        reference = find_parent_begun_by(node, "Part_Ref") or node
+        if (
+            find_parent_of_kind(reference, "Data_Ref") is not None
+            and find_parent_begun_by(reference, "Data_Ref") is None
+        ):
+            continue
+
+        variable = scopes.find_referenced_variable(str(node).lower(), part)
+        if variable is not None:
+            yield variable
 
 
 def list_own_statements(routine: Procedure) -> Iterator[Base]:

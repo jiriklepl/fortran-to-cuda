@@ -144,6 +144,7 @@ from .change_summaries import (
     ChangeSummaries,
     find_variable_at,
     list_explicit_calls,
+    list_referenced_variables,
     summarize_changes,
     write_openmp_source,
 )
@@ -548,13 +549,18 @@ class _LoopChanges:
                 return True
 
         return any(
-            self.may_change(self.scopes.find_standing_for(name, bound))
-            for name in list_names_in(bound)
+            self.may_change(ref)
+            for ref in list_referenced_variables(bound, self.scopes)
         )
 
     def may_change(self, bound: Change) -> bool:
         """Tell whether the loop may change what this name stands for."""
+        # A COMMON block has its own check below, by block name.
         name = bound.name
+        lookup = self.names.look_at(bound.at)
+        if lookup.find_exposure(name, include_common=False) is not None:
+            return True
+
         variable = find_variable_at(name, bound.at, self.scopes)
 
         # Summaries omit locals that live only for a BLOCK.

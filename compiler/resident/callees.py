@@ -1933,6 +1933,7 @@ def _may_redirect_call(body: Base) -> bool:
     for node in walk(body):
         if kind_of(node) != "Comment":
             continue
+
         directive = read_directive(node)
         if directive is None or re.match(r"(?i)declare\s*variant\b", directive):
             return True

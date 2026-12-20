@@ -655,8 +655,12 @@ def _read_exposures(
     for statement in list_children(specification):
         kind = kind_of(statement)
         if kind == "Common_Stmt":
-            names = list(get_array_specs(statement))
-        elif kind == "Equivalence_Stmt":
+            # A COMMON member may also be VOLATILE.
+            for name in get_array_specs(statement):
+                found.setdefault(name, _EXPOSING_STATEMENTS[kind])
+            continue
+
+        if kind == "Equivalence_Stmt":
             names = [
                 _read_object_name(item)
                 for item in list_equivalence_objects(statement)
@@ -1150,19 +1154,29 @@ class VisibleNames:
         """Find each meaning this name may have here."""
         return self.modules.resolver.find_origins(self.list_scopes(), name)
 
-    def find_exposure(self, name: str) -> str | None:
+    def find_exposure(
+        self, name: str, *, include_common: bool = True
+    ) -> str | None:
         """
         Find what lets code reach the variable that the lower-case ``name``
         stands for without naming it, as its declaring scope tells it (see
         ``_read_exposures``): ``VOLATILE`` or ``in COMMON``, for instance.
 
+        Pass include_common=False when checking COMMON blocks separately.
         Returns None where nothing does, and where the sources do not show
         where the variable is declared.
         """
         found = self.modules.resolver.find_declared(self.list_scopes(), name)
         if found is None:
             return None
-        return self.modules.read_declaring(found).exposures.get(found.name)
+
+        exposure = self.modules.read_declaring(found).exposures.get(found.name)
+        if (
+            not include_common
+            and exposure == _EXPOSING_STATEMENTS["Common_Stmt"]
+        ):
+            return None
+        return exposure
 
     def find_visible_module_variable(self, name: str) -> Entity | None:
         """Find a visible module variable, including names brought by BLOCKs."""

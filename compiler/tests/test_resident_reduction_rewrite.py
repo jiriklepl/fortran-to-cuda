@@ -907,12 +907,15 @@ def test_implied_do_control_in_copied_assignment_runs_once(tmp_path):
         .replace("bnorm = max(bnorm, half(t))", "bnorm = max(bnorm, t)")
         .replace(
             HALF,
-            """\
-      real(8), intent(in) :: x
-      integer :: i, y(1)
-      y = [(i, i=1,counted(1))]
-      half = x / 2 + y(1) + calls
-""",
+            indent(
+                dedent("""\
+                    real(8), intent(in) :: x
+                    integer :: i, y(1)
+                    y = [(i, i=1,counted(1))]
+                    half = x / 2 + y(1) + calls
+                    """),
+                " " * 6,
+            ),
         )
     )
     text, records = lower_reductions(source, ["solve::residual"])
