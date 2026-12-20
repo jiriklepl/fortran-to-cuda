@@ -433,6 +433,39 @@ NESTED_MAIN = dedent("""\
     """)
 
 
+def test_two_calls_handing_elements_in_one_statement_share_version():
+    source = NESTED.replace(
+        "scaled(points(i), scaled(points(i), 1d0))",
+        "scaled(points(i), 1d0) + scaled(points(i), 2d0)",
+    )
+    texts, records = prepare_helpers_across(
+        {"walls": source}, ["walls::sample"]
+    )
+    assert "scaled_fort_1(i, 1d0) + scaled_fort_1(i, 2d0)" in texts["walls"]
+    assert [item.get("version") for _, item in records] == [
+        "scaled_fort_1",
+        "scaled_fort_1",
+    ]
+
+
+def test_nested_calls_handing_different_arrays_each_get_refusal():
+    source = NESTED.replace("points(:)", "points(:), others(:)").replace(
+        "scaled(points(i), 1d0)", "scaled(others(i), 1d0)"
+    )
+    texts, records = prepare_helpers_across(
+        {"walls": source}, ["walls::sample"]
+    )
+    assert texts["walls"] == source
+    assert [item.get("handed") for _, item in records] == [
+        {"p": "points"},
+        {"p": "others"},
+    ]
+    assert (
+        _list_reasons(records)
+        == ["one statement hands it different elements"] * 2
+    )
+
+
 def test_call_inside_another_call_of_its_routine_calls_version_too(
     tmp_path,
 ):
@@ -440,7 +473,8 @@ def test_call_inside_another_call_of_its_routine_calls_version_too(
         {"walls": NESTED}, ["walls::sample"]
     )
     assert [record.get("version") for _source, record in records] == [
-        "scaled_fort_1"
+        "scaled_fort_1",
+        "scaled_fort_1",
     ]
     assert (
         "    w(i) = scaled_fort_1(i, scaled_fort_1(i, 1d0))\n" in texts["walls"]
@@ -1943,7 +1977,7 @@ def test_call_in_forall_or_where_that_assigns_to_its_array_stays(
     )
     texts = {"spare": SPARE, "fields": FIELDS, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [reason]
+    assert _list_reasons(records) == [reason] * statements.count("half(")
 
     printed = _run_before_and_after(
         tmp_path, texts.values(), rewritten.values(), SPARE_MAIN
@@ -2114,7 +2148,7 @@ def test_call_in_forall_or_where_that_assigns_to_another_array_calls_version(
         """)
     texts = {"spare": SPARE, "walls": walls}
     rewritten, records = prepare_helpers_across(texts, ["walls::sample"])
-    assert _list_reasons(records) == [None, None]
+    assert _list_reasons(records) == [None, None, None]
     assert rewritten["walls"].count("half_fort_1(") == 3
 
     # A function that gives one value has given it before its statement
