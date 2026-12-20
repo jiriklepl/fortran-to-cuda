@@ -29,9 +29,6 @@ struct Fixture {
     }
     fort_scope_stats_v2 stats() { return read_stats(context); }
     int observe_all() { const fort_buffer_t handles[2]={a,x}; return fort_scope_observe_v1(context,handles,2); }
-    fort_scope_stats_v2 completions() {
-        fort_scope_stats_v2 s{}; check(fort_scope_stats_get_v2(context,&s)); return s;
-    }
     void start_delay() {
         auto write=overwrite_all(); check(begin_access(context,a,&write,reinterpret_cast<void **>(&pa)));
         delayed<<<1,1,0,stream>>>(pa,1,cycles); check_cuda(cudaGetLastError());
@@ -56,14 +53,44 @@ int main(int argc,char **argv) {
         check(fort_scope_close(c)); return 0;
     }
     if (!has_device()) return 77;
+    if(!std::strcmp(mode,"restore")) {
+        int count=0, device=-1, previous=-1;
+        check_cuda(cudaGetDeviceCount(&count));
+        const int caller=count-1;
+        check_cuda(cudaSetDevice(caller));
+        size_t budget=0;
+        check(fort_scope_device_budget_default_v1(0,&budget));
+        check_cuda(cudaGetDevice(&device)); assert(device==caller);
+        fort_scope_t context=0; void *stream=nullptr;
+        check(fort_scope_create(0,&context));
+        check(fort_scope_gpu_enter(context,&previous,&stream));
+        check_cuda(cudaGetDevice(&device)); assert(previous==caller && device==0 && stream);
+        assert(fort_scope_execution_error(context,"failed")==FORT_SCOPE_EXECUTION);
+        check(fort_scope_gpu_leave(context,previous));
+        check_cuda(cudaGetDevice(&device)); assert(device==caller);
+        check(fort_scope_dispose_v1(context));
+        check_cuda(cudaGetDevice(&device)); assert(device==caller);
+        return 0;
+    }
     Fixture f;
-    if(!std::strcmp(mode,"independent")) {
+    if(!std::strcmp(mode,"exhaustion")) {
+        setenv("FORT_SCOPE_TEST_FAIL_EVENT","1",1);
+        auto read=read_all();
+        check(begin_access(f.context,f.x,&read,reinterpret_cast<void **>(&f.px)));
+        check(fort_scope_device_end(f.context,f.x));
+        assert(f.stats().stream_waits==1);
+        f.start_delay();
+        check(begin_access(f.context,f.a,&read));
+        assert(f.host_a[0]==1);
+        check(fort_scope_host_end(f.context,f.a));
+        assert(f.stats().stream_waits==2 && !f.stats().event_records);
+    } else if(!std::strcmp(mode,"independent")) {
         f.start_delay(); f.mark(); const auto before=f.stats().waits;
         auto access=read_all(); access.flags|=FORT_SCOPE_WRITE_ALL;
         check(begin_access(f.context,f.x,&access));
         f.host_x[0]=99; check(fort_scope_host_end(f.context,f.x));
         assert(f.stats().waits==before); f.pending();
-        assert(f.completions().independent_host_tasks==1);
+        assert(f.stats().independent_host_tasks==1);
     } else if(!std::strcmp(mode,"overlap")) {
         f.start_delay();
         auto read=read_all(),write=overwrite_all();
@@ -108,16 +135,16 @@ int main(int argc,char **argv) {
         delayed<<<1,1,0,f.stream>>>(static_cast<double *>(pointers[1]),22,0); check_cuda(cudaGetLastError());
         check(fort_scope_note_launch(f.context)); check(fort_scope_note_launch(f.context));
         check(fort_scope_device_end(f.context,f.a)); check(fort_scope_device_end(f.context,f.x));
-        const auto before=f.completions();
+        const auto before=f.stats();
         auto read=read_all(); bindings[0].access=bindings[1].access=read;
         check(fort_scope_access_begin_v1(f.context,bindings,2,0,nullptr));
         assert(f.host_a[0]==11 && f.host_x[0]==22);
-        assert(f.completions().event_records==before.event_records+1);
+        assert(f.stats().event_records==before.event_records+1);
         // A pageable download may already have completed before the runtime
         // queries its event. Both outcomes share the one recorded fence.
-        assert(f.completions().event_waits>=before.event_waits);
-        assert(f.completions().event_waits<=before.event_waits+1);
-        assert(f.completions().stream_waits==before.stream_waits);
+        assert(f.stats().event_waits>=before.event_waits);
+        assert(f.stats().event_waits<=before.event_waits+1);
+        assert(f.stats().stream_waits==before.stream_waits);
         check(fort_scope_host_end(f.context,f.a)); check(fort_scope_host_end(f.context,f.x));
     } else if(!std::strcmp(mode,"failed_download")) {
         // The download of x queues behind the delay and the marker, and the copy of a after it fails.
@@ -168,7 +195,7 @@ int main(int argc,char **argv) {
             check(begin_access(f.context,f.x,&write)); f.host_x[0]=round;
             check(fort_scope_host_end(f.context,f.x));
         }
-        const auto s=f.completions(); assert(s.event_records==3 && s.created_events==1 && s.reused_events==2);
+        const auto s=f.stats(); assert(s.event_records==3 && s.created_events==1 && s.reused_events==2);
     } else return 2;
     f.close(); std::puts("dependent host completion accepted");
 }

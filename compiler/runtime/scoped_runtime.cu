@@ -26,9 +26,17 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#ifndef FORT_SCOPE_CPU_TEST
+#ifdef FORT_SCOPE_CPU_TEST
+struct BackendResources {};
+struct BackendEvent {};
+#else
 #include <cuda_runtime.h>
 #include "scoped_cuda_resources.hpp"
+using BackendEvent = cudaEvent_t;
+struct BackendResources : fort_scoped::cuda_resources::Resources {
+    fort_scoped::graphs::Cache graphs;
+    std::vector<cudaEvent_t> completion_events, available_completion_events;
+};
 #endif
 
 namespace {
@@ -52,9 +60,7 @@ size_t multiply(size_t a, size_t b) {
 }
 struct Completion {
     bool complete = false;
-#ifndef FORT_SCOPE_CPU_TEST
-    cudaEvent_t event = nullptr;
-#endif
+    BackendEvent event{};
 };
 struct UploadReader {
     Region sections;
@@ -214,12 +220,7 @@ struct Context {
     std::vector<Buffer *> unfenced_upload_buffers;
     std::deque<std::shared_ptr<Completion>> completions;
     std::weak_ptr<Completion> tail_completion;
-#ifndef FORT_SCOPE_CPU_TEST
-    fort_scoped::graphs::Cache graphs;
-    std::vector<cudaEvent_t> completion_events, available_completion_events;
-    cudaStream_t stream = nullptr;
-    cudaMemPool_t pool = nullptr;
-#endif
+    BackendResources backend;
 };
 void drain_accesses(Context &c,const fort_scope_plan_binding *bindings,size_t count);
 void drain_resources(Context &c,const fort_buffer_t *buffers,size_t count);
@@ -244,10 +245,6 @@ void touch_device(Context &c,Buffer &b) noexcept {
 }
 std::mutex registry_mutex;
 std::mutex trace_mutex;
-#ifdef FORT_SCOPE_CPU_TEST
-// The bytes of the reference backend's device copies, of all contexts.
-std::atomic<size_t> reference_bytes{0};
-#endif
 std::unordered_map<fort_scope_t, std::shared_ptr<Context>> contexts;
 uint64_t next_token = 1;
 uint64_t token() {
@@ -302,7 +299,70 @@ void trace(const Context &c, const char *operation, const Buffer *b = nullptr, s
         std::cerr << '\n';
     } catch (...) {} // Reporting must never change numerical success.
 }
-#ifndef FORT_SCOPE_CPU_TEST
+void initialize(Context &c);
+void mark_context_pending(Context &c) noexcept;
+void release(Context &c, Buffer &b);
+void seal_uploads(Context &c);
+using ArgumentValues = fort_scoped::graphs::ArgumentValues;
+
+bool wait_available() noexcept { return !injected("FORT_SCOPE_TEST_FAIL_WAIT"); }
+void check_wait(Context &c) {
+    if (!wait_available()) {
+        c.poisoned = true;
+        throw Error(FORT_SCOPE_EXECUTION,"injected execution completion failure");
+    }
+}
+
+#ifdef FORT_SCOPE_CPU_TEST
+// Host copies and explicit completions make the reference backend deterministic.
+struct Backend {
+    static inline std::atomic<size_t> reference_bytes{0};
+    struct DeviceGuard { explicit DeviceGuard(Context &) {} };
+    static void create(Context &) {}
+    static size_t budget(int) { return std::numeric_limits<size_t>::max(); }
+    static void *stream(Context &) { return nullptr; }
+    static void enter(Context &, int &previous) { previous=0; }
+    static void leave(Context &, int) {}
+    static void allocate(Context &, Buffer &b) {
+        require(!injected("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
+        b.device = std::malloc(b.bytes);
+        require(b.device, FORT_SCOPE_RESOURCE, "device reference allocation failed");
+        reference_bytes += b.bytes;
+    }
+    static void release_device(Context &, Buffer &b) {
+        std::free(b.device);
+        reference_bytes -= b.bytes;
+    }
+    static void copy(Context &, const fort_physical::CopyOperation &op, char *to, const char *from, bool) {
+        const size_t slice = op.pitch*op.physical_height;
+        for (size_t z=0; z<op.depth; ++z)
+            for (size_t y=0; y<op.height; ++y)
+                std::memcpy(to+z*slice+y*op.pitch, from+z*slice+y*op.pitch, op.width);
+    }
+    static void record(Context &, Completion &) {}
+    static bool query(Context &, Completion &) { return false; }
+    static void recycle(Context &, Completion &) noexcept {}
+    static void synchronize(Context &, Completion &) {}
+    static void wait_stream(Context &c) {
+        check_wait(c);
+    }
+    static void before_enqueue(Context &) {}
+    template<class Prepare>
+    static void launch(Context &, uint64_t, const fort_scope_kernel_v1 *, size_t,
+                       KernelTracePositions, const ArgumentValues *const *, Prepare) {
+        // Decline before reserving buffers or submitting uploads.
+        throw Error(FORT_SCOPE_RESOURCE,"CUDA graphs unavailable in the CPU reference backend");
+    }
+    static bool ordered_release(Context &) { return false; }
+    static void clear_graphs(Context &) {}
+    static void close(Context &) {}
+    static bool dispose_device(Context &c) noexcept {
+        const bool settled = wait_available();
+        for (auto &entry : c.buffers) release(c, *entry.second);
+        return settled;
+    }
+};
+#else
 void cuda_check(Context &c, cudaError_t status, bool allocation = false) {
     if (status == cudaSuccess) return;
     // No numerical work can have run in a context without an initialized
@@ -325,30 +385,215 @@ void cuda_check(Context &c, cudaError_t status, bool allocation = false) {
     c.poisoned = true;
     throw Error(FORT_SCOPE_EXECUTION, cudaGetErrorString(status));
 }
-class DeviceGuard {
-    Context &context;
-    int previous;
-public:
-    explicit DeviceGuard(Context &c) : context(c), previous(0) {
-        cuda_check(c, cudaGetDevice(&previous));
-        if (previous != c.device) cuda_check(c, cudaSetDevice(c.device));
+
+// Callers differ in how they handle selection and restoration errors. The
+// public enter/leave pair explicitly sets the device even if it is unchanged.
+struct Backend {
+    static cudaError_t select_device(int device, int &previous, bool force=false) noexcept {
+        const auto status=cudaGetDevice(&previous);
+        if (status!=cudaSuccess || (!force && previous==device)) return status;
+        return cudaSetDevice(device);
     }
-    ~DeviceGuard() {
-        if (previous != context.device && cudaSetDevice(previous) != cudaSuccess) context.poisoned = true;
+    static cudaError_t restore_device(int device, int previous, bool force=false) noexcept {
+        return force || previous!=device ? cudaSetDevice(previous) : cudaSuccess;
+    }
+    struct DeviceGuard {
+        Context &context;
+        int previous=0;
+        explicit DeviceGuard(Context &c) : context(c) {
+            cuda_check(c,select_device(c.device,previous));
+        }
+        ~DeviceGuard() {
+            if (restore_device(context.device,previous)!=cudaSuccess) context.poisoned=true;
+        }
+    };
+    static void enter(Context &c, int &previous) { cuda_check(c,select_device(c.device,previous,true)); }
+    static void leave(Context &c, int previous) { cuda_check(c,restore_device(c.device,previous,true)); }
+    static void *stream(Context &c) { return c.backend.stream; }
+    static void create(Context &c) {
+        DeviceGuard guard(c);
+        const auto status = fort_scoped::cuda_resources::create(c.device,c.backend);
+        c.ready = c.backend.stream != nullptr; // Own partial initialization even on failure.
+        cuda_check(c,status,true);
+    }
+    static size_t budget(int device) {
+        int previous=0;
+        size_t free_bytes=0,total_bytes=0;
+        auto failed=[](cudaError_t status) {
+            if(status!=cudaSuccess) throw Error(FORT_SCOPE_RESOURCE,cudaGetErrorString(status));
+        };
+        failed(select_device(device,previous));
+        const auto status=cudaMemGetInfo(&free_bytes,&total_bytes);
+        failed(restore_device(device,previous));
+        failed(status);
+        // The driver, CUDA graphs and library plans allocate outside the
+        // budget: leave them a sixteenth of the device, at least 512 MiB.
+        const size_t reserve=std::max<size_t>(total_bytes/16,size_t(512)<<20);
+        require(free_bytes>reserve,FORT_SCOPE_RESOURCE,"the device has no free memory for a residency domain");
+        return free_bytes-reserve;
+    }
+    static void allocate(Context &c, Buffer &b) {
+        DeviceGuard guard(c);
+        if (c.backend.pool) cuda_check(c, cudaMallocFromPoolAsync(&b.device, b.bytes, c.backend.pool, c.backend.stream), true);
+        else cuda_check(c, cudaMalloc(&b.device, b.bytes), true);
+        mark_context_pending(c);
+    }
+    static void release_device(Context &c, Buffer &b) {
+        DeviceGuard guard(c);
+        if (c.backend.pool) { cuda_check(c, cudaFreeAsync(b.device, c.backend.stream)); mark_context_pending(c); }
+        else cuda_check(c, cudaFree(b.device));
+    }
+    static void copy(Context &c, const fort_physical::CopyOperation &op, char *to, const char *from, bool upload) {
+        const auto direction = upload ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
+        if (op.depth == 1) {
+            if (op.height == 1 || op.pitch == op.width)
+                cuda_check(c, cudaMemcpyAsync(to, from, op.width*op.height, direction, c.backend.stream));
+            else cuda_check(c, cudaMemcpy2DAsync(to, op.pitch, from, op.pitch, op.width, op.height, direction, c.backend.stream));
+        } else if (op.pitch == op.width && op.height == op.physical_height) {
+            cuda_check(c, cudaMemcpyAsync(to, from, op.width*op.height*op.depth, direction, c.backend.stream));
+        } else if (op.pitch == op.width) {
+            cuda_check(c, cudaMemcpy2DAsync(to, op.pitch*op.physical_height, from, op.pitch*op.physical_height, op.width*op.height, op.depth, direction, c.backend.stream));
+        } else {
+            cudaMemcpy3DParms parameters{};
+            parameters.srcPtr = make_cudaPitchedPtr(const_cast<char *>(from), op.pitch, op.pitch, op.physical_height);
+            parameters.dstPtr = make_cudaPitchedPtr(to, op.pitch, op.pitch, op.physical_height);
+            parameters.extent = make_cudaExtent(op.width, op.height, op.depth);
+            parameters.kind = direction;
+            cuda_check(c, cudaMemcpy3DAsync(&parameters, c.backend.stream));
+        }
+    }
+    static void record(Context &c, Completion &completion) {
+        DeviceGuard guard(c);
+        if (c.backend.available_completion_events.empty()) {
+            c.backend.completion_events.reserve(c.backend.completion_events.size()+1);
+            c.backend.available_completion_events.reserve(c.backend.completion_events.size()+1);
+            cuda_check(c,cudaEventCreateWithFlags(&completion.event,cudaEventDisableTiming),true);
+            c.backend.completion_events.push_back(completion.event);
+            ++c.stats.created_events;
+        } else {
+            completion.event = c.backend.available_completion_events.back();
+            c.backend.available_completion_events.pop_back();
+            ++c.stats.reused_events;
+        }
+        cuda_check(c,cudaEventRecord(completion.event,c.backend.stream));
+    }
+    static bool query(Context &c, Completion &completion) {
+        DeviceGuard guard(c);
+        ++c.stats.event_queries;
+        const auto status = cudaEventQuery(completion.event);
+        if (status == cudaErrorNotReady) return false;
+        cuda_check(c,status);
+        return true;
+    }
+    static void recycle(Context &c, Completion &completion) noexcept {
+        if (completion.event) {
+            // Capacity is reserved before event creation, so completion never
+            // allocates while reclaiming a borrowed-memory dependency.
+            c.backend.available_completion_events.push_back(completion.event);
+            completion.event = nullptr;
+        }
+    }
+    static void synchronize(Context &c, Completion &completion) {
+        DeviceGuard guard(c);
+        cuda_check(c,cudaEventSynchronize(completion.event));
+    }
+    static void wait_stream(Context &c) {
+        DeviceGuard guard(c);
+        cuda_check(c, cudaStreamSynchronize(c.backend.stream));
+    }
+    static void before_enqueue(Context &c) { initialize(c); }
+    // A recoverable failure to build or update a graph runs its kernels directly.
+    template<class Prepare>
+    static void launch(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
+                       KernelTracePositions positions, const ArgumentValues *const *values, Prepare prepare) {
+        prepare();
+        seal_uploads(c);
+        initialize(c);
+        DeviceGuard guard(c);
+        bool launch_attempted = false;
+        if (c.graphs_enabled) {
+            bool warmup = false;
+            auto status = c.backend.graphs.observe(key,kernels,count,c.stats,warmup);
+            if (status == cudaSuccess && !warmup)
+                status = c.backend.graphs.submit(key,kernels,count,c.backend.stream,c.stats,launch_attempted,values);
+            if (status == cudaSuccess && !warmup) {
+                c.stats.launches += count; mark_context_pending(c);
+                trace(c,"graph_submit",nullptr,count);
+                // These are submitted logical graph members, not individual CUDA
+                // launch API calls or evidence of device completion.
+                if (trace_enabled())
+                    for (size_t i=0;i<count;++i)
+                        trace(c,"graph_kernel",nullptr,0,positions.at(i));
+                return;
+            }
+            if (status == cudaSuccess) trace(c,"graph_warmup_direct",nullptr,count);
+            else {
+                if (launch_attempted || (status != cudaErrorMemoryAllocation && status != cudaErrorNotSupported))
+                    cuda_check(c,status);
+                const auto pending = cudaGetLastError();
+                if (pending != cudaSuccess && pending != status) cuda_check(c,pending);
+                ++c.stats.graph_resource_fallbacks;
+            }
+        }
+        for (size_t i=0; i<count; ++i) {
+            const auto &kernel=kernels[i];
+            cuda_check(c,cudaLaunchKernel(kernel.function,dim3(kernel.grid[0],kernel.grid[1],kernel.grid[2]),
+                dim3(kernel.block[0],kernel.block[1],kernel.block[2]),const_cast<void **>(kernel.arguments),kernel.shared_bytes,c.backend.stream));
+            ++c.stats.launches; ++c.stats.direct_kernels; mark_context_pending(c);
+            trace(c,"launch",nullptr,0,positions.at(i));
+        }
+        ++c.stats.direct_submissions;
+    }
+    static bool ordered_release(Context &c) { return c.backend.pool != nullptr; }
+    static void clear_graphs(Context &c) {
+        if (c.stats.live_graphs) {
+            DeviceGuard guard(c);
+            cuda_check(c,c.backend.graphs.clear(c.stats));
+        }
+    }
+    // Destroy the completion events, the pool and the stream of a context whose device is selected.
+    // Each goes even where another fails to; returns the first failure.
+    static cudaError_t free_device_resources(Context &c) noexcept {
+        cudaError_t status = cudaSuccess;
+        for (auto &event : c.backend.completion_events) {
+            const auto next = event ? cudaEventDestroy(event) : cudaSuccess;
+            if (status == cudaSuccess) status = next;
+            event = nullptr;
+        }
+        c.backend.completion_events.clear(); c.backend.available_completion_events.clear();
+        const auto next = fort_scoped::cuda_resources::destroy(c.backend);
+        return status == cudaSuccess ? next : status;
+    }
+    static void close(Context &c) {
+        if (c.ready) {
+            DeviceGuard guard(c);
+            cuda_check(c, free_device_resources(c));
+            c.ready = false;
+        }
+    }
+    static bool dispose_device(Context &c) noexcept {
+        if (!c.ready) return true;
+        int previous = c.device;
+        const bool selected = select_device(c.device,previous)==cudaSuccess;
+        const bool settled = wait_available() && cudaStreamSynchronize(c.backend.stream)==cudaSuccess;
+        (void)c.backend.graphs.clear(c.stats);
+        for (auto &entry : c.buffers) {
+            auto &b = *entry.second;
+            if (!b.device) continue;
+            (void)cudaFree(b.device);
+            b.device = nullptr; c.stats.allocated_bytes -= b.bytes;
+        }
+        (void)free_device_resources(c);
+        if (selected) (void)restore_device(c.device,previous);
+        // A failure to free is not left for the caller's next CUDA call to report.
+        (void)cudaGetLastError();
+        return settled;
     }
 };
 #endif
 void initialize(Context &c) {
     if (c.ready) return;
-#ifndef FORT_SCOPE_CPU_TEST
-    DeviceGuard guard(c);
-    fort_scoped::cuda_resources::Resources resources;
-    const auto status = fort_scoped::cuda_resources::create(c.device, resources);
-    c.stream = resources.stream;
-    c.pool = resources.pool;
-    c.ready = c.stream != nullptr; // Own partial initialization even on failure.
-    cuda_check(c, status, true);
-#endif
+    Backend::create(c);
     c.ready = true;
     trace(c, "initialize");
 }
@@ -364,14 +609,7 @@ void complete_through(Context &c, std::shared_ptr<Completion> target) noexcept {
         auto completion = c.completions.front();
         c.completions.pop_front();
         completion->complete = true;
-#ifndef FORT_SCOPE_CPU_TEST
-        if (completion->event) {
-            // Capacity is reserved before event creation, so completion never
-            // allocates while reclaiming a borrowed-memory dependency.
-            c.available_completion_events.push_back(completion->event);
-            completion->event = nullptr;
-        }
-#endif
+        Backend::recycle(c,*completion);
         if (completion == target) break;
     }
 }
@@ -383,39 +621,16 @@ void complete_all(Context &c) noexcept {
 }
 bool completion_ready(Context &c, std::shared_ptr<Completion> completion) {
     if (completion->complete) return true;
-#ifdef FORT_SCOPE_CPU_TEST
-    (void)c;
-    return false; // Deterministic reference: completion is explicit.
-#else
-    DeviceGuard guard(c);
-    ++c.stats.event_queries;
-    const auto status = cudaEventQuery(completion->event);
-    if (status == cudaErrorNotReady) return false;
-    cuda_check(c,status);
+    if (!Backend::query(c,*completion)) return false;
     complete_through(c,completion);
     return true;
-#endif
 }
 std::shared_ptr<Completion> record_completion(Context &c) {
     if (injected("FORT_SCOPE_TEST_FAIL_EVENT")) throw std::bad_alloc();
     auto completion = std::make_shared<Completion>();
     c.completions.push_back(completion);
     try {
-#ifndef FORT_SCOPE_CPU_TEST
-        DeviceGuard guard(c);
-        if (c.available_completion_events.empty()) {
-            c.completion_events.reserve(c.completion_events.size()+1);
-            c.available_completion_events.reserve(c.completion_events.size()+1);
-            cuda_check(c,cudaEventCreateWithFlags(&completion->event,cudaEventDisableTiming),true);
-            c.completion_events.push_back(completion->event);
-            ++c.stats.created_events;
-        } else {
-            completion->event = c.available_completion_events.back();
-            c.available_completion_events.pop_back();
-            ++c.stats.reused_events;
-        }
-        cuda_check(c,cudaEventRecord(completion->event,c.stream));
-#endif
+        Backend::record(c,*completion);
         ++c.stats.event_records;
         c.tail_completion = completion;
         return completion;
@@ -461,15 +676,9 @@ void seal_uploads(Context &c) {
 }
 void wait_completion(Context &c, std::shared_ptr<Completion> completion) {
     if (completion->complete) return;
-    if (injected("FORT_SCOPE_TEST_FAIL_WAIT")) {
-        c.poisoned = true;
-        throw Error(FORT_SCOPE_EXECUTION,"injected execution completion failure");
-    }
+    check_wait(c);
     if (completion_ready(c,completion)) return;
-#ifndef FORT_SCOPE_CPU_TEST
-    DeviceGuard guard(c);
-    cuda_check(c,cudaEventSynchronize(completion->event));
-#endif
+    Backend::synchronize(c,*completion);
     ++c.stats.waits; ++c.stats.event_waits;
     complete_through(c,completion);
     trace(c,"wait");
@@ -497,17 +706,7 @@ void allocate(Context &c, Buffer &b) {
     require(!fail_after || c.stats.allocations < std::strtoull(fail_after, nullptr, 10),
             FORT_SCOPE_RESOURCE, "injected pre-operation allocation failure");
     initialize(c);
-#ifdef FORT_SCOPE_CPU_TEST
-    require(!injected("FORT_SCOPE_TEST_FAIL_ALLOC"), FORT_SCOPE_RESOURCE, "injected device allocation failure");
-    b.device = std::malloc(b.bytes);
-    require(b.device, FORT_SCOPE_RESOURCE, "device reference allocation failed");
-    reference_bytes += b.bytes;
-#else
-    DeviceGuard guard(c);
-    if (c.pool) cuda_check(c, cudaMallocFromPoolAsync(&b.device, b.bytes, c.pool, c.stream), true);
-    else cuda_check(c, cudaMalloc(&b.device, b.bytes), true);
-    mark_context_pending(c);
-#endif
+    Backend::allocate(c,b);
     ++c.stats.allocations;
     c.stats.allocated_bytes += b.bytes;
     c.stats.peak_device_bytes = std::max(c.stats.allocated_bytes, c.stats.peak_device_bytes);
@@ -515,15 +714,7 @@ void allocate(Context &c, Buffer &b) {
 }
 void wait(Context &c) {
     if (!c.pending) { complete_all(c); return; }
-#ifdef FORT_SCOPE_CPU_TEST
-    if (injected("FORT_SCOPE_TEST_FAIL_WAIT")) {
-        c.poisoned = true;
-        throw Error(FORT_SCOPE_EXECUTION, "injected execution completion failure");
-    }
-#else
-    DeviceGuard guard(c);
-    cuda_check(c, cudaStreamSynchronize(c.stream));
-#endif
+    Backend::wait_stream(c);
     c.pending = false;
     complete_all(c);
     ++c.stats.waits; ++c.stats.stream_waits;
@@ -562,39 +753,14 @@ void copy(Context &c, Buffer &b, const Box &box, bool upload) {
     allocate(c, b);
     if (upload) note_upload_reader(c,b,box);
     auto *host = static_cast<char *>(b.host), *device = static_cast<char *>(b.device);
-#ifndef FORT_SCOPE_CPU_TEST
-    DeviceGuard guard(c);
-    const auto direction = upload ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost;
-#endif
+    Backend::DeviceGuard guard(c);
     plan.visit([&](const fort_physical::CopyOperation &op) {
         // An operation that cannot be queued, once as many as the variable says are queued.
         if (const char *after = injected("FORT_SCOPE_TEST_FAIL_COPY_AFTER"))
             if (c.stats.uploads + c.stats.downloads >= std::strtoull(after, nullptr, 10)) throw std::bad_alloc();
         auto *to = upload ? device+op.offset : host+op.offset;
         const auto *from = upload ? host+op.offset : device+op.offset;
-#ifdef FORT_SCOPE_CPU_TEST
-        const size_t slice = op.pitch*op.physical_height;
-        for (size_t z=0; z<op.depth; ++z)
-            for (size_t y=0; y<op.height; ++y)
-                std::memcpy(to+z*slice+y*op.pitch, from+z*slice+y*op.pitch, op.width);
-#else
-        if (op.depth == 1) {
-            if (op.height == 1 || op.pitch == op.width)
-                cuda_check(c, cudaMemcpyAsync(to, from, op.width*op.height, direction, c.stream));
-            else cuda_check(c, cudaMemcpy2DAsync(to, op.pitch, from, op.pitch, op.width, op.height, direction, c.stream));
-        } else if (op.pitch == op.width && op.height == op.physical_height) {
-            cuda_check(c, cudaMemcpyAsync(to, from, op.width*op.height*op.depth, direction, c.stream));
-        } else if (op.pitch == op.width) {
-            cuda_check(c, cudaMemcpy2DAsync(to, op.pitch*op.physical_height, from, op.pitch*op.physical_height, op.width*op.height, op.depth, direction, c.stream));
-        } else {
-            cudaMemcpy3DParms parameters{};
-            parameters.srcPtr = make_cudaPitchedPtr(const_cast<char *>(from), op.pitch, op.pitch, op.physical_height);
-            parameters.dstPtr = make_cudaPitchedPtr(to, op.pitch, op.pitch, op.physical_height);
-            parameters.extent = make_cudaExtent(op.width, op.height, op.depth);
-            parameters.kind = direction;
-            cuda_check(c, cudaMemcpy3DAsync(&parameters, c.stream));
-        }
-#endif
+        Backend::copy(c,op,to,from,upload);
         if (upload) ++c.stats.uploads; else ++c.stats.downloads;
         // A wait from here on waits for the operation, also where the next one fails.
         mark_context_pending(c);
@@ -858,48 +1024,6 @@ void begin_accesses(Context &c, const fort_scope_plan_binding *bindings, size_t 
     }
     acquire_prepared_accesses(c,prepared,device,devices);
 }
-#ifndef FORT_SCOPE_CPU_TEST
-// A recoverable failure to build or update the graph runs the kernels as direct launches instead.
-void submit_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
-                  KernelTracePositions positions,const fort_scoped::graphs::ArgumentValues *const *values) {
-    seal_uploads(c);
-    initialize(c);
-    DeviceGuard guard(c);
-    bool launch_attempted = false;
-    if (c.graphs_enabled) {
-        bool warmup = false;
-        auto status = c.graphs.observe(key,kernels,count,c.stats,warmup);
-        if (status == cudaSuccess && !warmup)
-            status = c.graphs.submit(key,kernels,count,c.stream,c.stats,launch_attempted,values);
-        if (status == cudaSuccess && !warmup) {
-            c.stats.launches += count; mark_context_pending(c);
-            trace(c,"graph_submit",nullptr,count);
-            // These are submitted logical graph members, not individual CUDA
-            // launch API calls or evidence of device completion.
-            if (trace_enabled())
-                for (size_t i=0;i<count;++i)
-                    trace(c,"graph_kernel",nullptr,0,positions.at(i));
-            return;
-        }
-        if (status == cudaSuccess) trace(c,"graph_warmup_direct",nullptr,count);
-        else {
-            if (launch_attempted || (status != cudaErrorMemoryAllocation && status != cudaErrorNotSupported))
-                cuda_check(c,status);
-            const auto pending = cudaGetLastError();
-            if (pending != cudaSuccess && pending != status) cuda_check(c,pending);
-            ++c.stats.graph_resource_fallbacks;
-        }
-    }
-    for (size_t i=0; i<count; ++i) {
-        const auto &kernel=kernels[i];
-        cuda_check(c,cudaLaunchKernel(kernel.function,dim3(kernel.grid[0],kernel.grid[1],kernel.grid[2]),
-            dim3(kernel.block[0],kernel.block[1],kernel.block[2]),const_cast<void **>(kernel.arguments),kernel.shared_bytes,c.stream));
-        ++c.stats.launches; ++c.stats.direct_kernels; mark_context_pending(c);
-        trace(c,"launch",nullptr,0,positions.at(i));
-    }
-    ++c.stats.direct_submissions;
-}
-#endif
 // Submit the queued tasks as one graph of the kernels (their launches).
 void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, const QueuedTask *const *tasks,
                    size_t count, KernelTracePositions positions,
@@ -942,20 +1066,14 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
             if (prepared.reconciled) ++resource.reconciliations;
         }
     }
-#ifdef FORT_SCOPE_CPU_TEST
-    (void)key;
-    (void)kernels;
-    (void)positions;
-    (void)values;
-    throw Error(FORT_SCOPE_RESOURCE,"CUDA graphs unavailable in the CPU reference backend");
-#else
-    std::vector<fort_buffer_t> handles;
-    handles.reserve(resources.size());
-    for (const auto &resource : resources) handles.push_back(resource.actual->handle);
-    reserve_devices(c,handles.data(),handles.size());
-    for (auto &resource : resources)
-        for (const auto &parts : resource.uploads) copy_region(c,*resource.actual,parts,true);
-    submit_graph(c,key,kernels,count,positions,values);
+    Backend::launch(c,key,kernels,count,positions,values,[&]() {
+        std::vector<fort_buffer_t> handles;
+        handles.reserve(resources.size());
+        for (const auto &resource : resources) handles.push_back(resource.actual->handle);
+        reserve_devices(c,handles.data(),handles.size());
+        for (auto &resource : resources)
+            for (const auto &parts : resource.uploads) copy_region(c,*resource.actual,parts,true);
+    });
     for (auto &resource : resources) {
         auto &b = *resource.actual;
         if (resource.state) {
@@ -965,7 +1083,6 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
         c.stats.reconciliations += resource.reconciliations;
         trace(c,"device_commit",&b);
     }
-#endif
 }
 void apply_queued(AccessState &state,const QueuedBinding &binding) {
     if (device_effects_keep_state(state,*binding.effects)) return;
@@ -1194,9 +1311,7 @@ void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,co
         require(!b.bytes || b.device,FORT_SCOPE_STATE,"reserve queued device storage before enqueue");
     }
     owned->bindings=plan.bindings; owned->buffers=plan.buffers;
-#ifndef FORT_SCOPE_CPU_TEST
-    initialize(c); // Device availability is checked before accepting work.
-#endif
+    Backend::before_enqueue(c);
     apply_queued(c,*owned);
     try { c.commands.push_back(std::move(owned)); }
     catch (...) { unqueue(*owned); throw; }
@@ -1241,14 +1356,7 @@ void publish(Context &c, Buffer &b) {
 }
 void release(Context &c, Buffer &b) {
     if (!b.device) return;
-#ifdef FORT_SCOPE_CPU_TEST
-    std::free(b.device);
-    reference_bytes -= b.bytes;
-#else
-    DeviceGuard guard(c);
-    if (c.pool) { cuda_check(c, cudaFreeAsync(b.device, c.stream)); mark_context_pending(c); }
-    else cuda_check(c, cudaFree(b.device));
-#endif
+    Backend::release_device(c,b);
     b.device = nullptr;
     c.stats.allocated_bytes -= b.bytes;
     trace(c, "release", &b, b.bytes);
@@ -1500,25 +1608,7 @@ extern "C" int fort_scope_device_budget_default_v1(int device, size_t *out) {
             *out=size_t(count)<<shift;
             return;
         }
-#ifdef FORT_SCOPE_CPU_TEST
-        *out=std::numeric_limits<size_t>::max();
-#else
-        int previous=0;
-        size_t free_bytes=0,total_bytes=0;
-        auto failed=[](cudaError_t status) {
-            if(status!=cudaSuccess) throw Error(FORT_SCOPE_RESOURCE,cudaGetErrorString(status));
-        };
-        failed(cudaGetDevice(&previous));
-        if(previous!=device) failed(cudaSetDevice(device));
-        const auto status=cudaMemGetInfo(&free_bytes,&total_bytes);
-        if(previous!=device) failed(cudaSetDevice(previous));
-        failed(status);
-        // The driver, CUDA graphs and library plans allocate outside the
-        // budget: leave them a sixteenth of the device, at least 512 MiB.
-        const size_t reserve=std::max<size_t>(total_bytes/16,size_t(512)<<20);
-        require(free_bytes>reserve,FORT_SCOPE_RESOURCE,"the device has no free memory for a residency domain");
-        *out=free_bytes-reserve;
-#endif
+        *out=Backend::budget(device);
     });
 }
 extern "C" int fort_scope_domain_budget_get_v1(fort_scope_domain_t h,size_t *budget,size_t *unclaimed) {
@@ -1657,12 +1747,8 @@ extern "C" int fort_scope_external_execute_v1(fort_scope_t h,const fort_scope_ex
             for(size_t i=0;i<views.size();++i) views[i].device=devices[i];
             int started=-1, result=FORT_SCOPE_EXECUTION;
             try {
-#ifndef FORT_SCOPE_CPU_TEST
-                DeviceGuard guard(c);
-                void *stream=reinterpret_cast<void *>(c.stream);
-#else
-                void *stream=nullptr;
-#endif
+                Backend::DeviceGuard guard(c);
+                void *stream=Backend::stream(c);
                 result=worker(user,views.data(),views.size(),stream,&started);
             } catch(...) {
                 submission_uncertain=true;
@@ -1790,23 +1876,14 @@ extern "C" int fort_scope_gpu_enter(fort_scope_t h, int *previous, void **stream
     return with(h, [&](Context &c) {
         require(previous && stream, FORT_SCOPE_ARGUMENT, "missing GPU entry outputs");
         initialize(c);
-#ifdef FORT_SCOPE_CPU_TEST
-        *previous = 0; *stream = nullptr;
-#else
-        cuda_check(c, cudaGetDevice(previous));
-        cuda_check(c, cudaSetDevice(c.device));
-        *stream = reinterpret_cast<void *>(c.stream);
-#endif
+        Backend::enter(c,*previous);
+        *stream=Backend::stream(c);
     });
 }
 extern "C" int fort_scope_gpu_leave(fort_scope_t h, int previous) {
     // Restoration is required even when a numerical error poisoned the scope.
     return with_failed(h, [&](Context &c) {
-#ifndef FORT_SCOPE_CPU_TEST
-        cuda_check(c, cudaSetDevice(previous));
-#else
-        (void)c; (void)previous;
-#endif
+        Backend::leave(c,previous);
     });
 }
 extern "C" int fort_scope_note_launch(fort_scope_t h) {
@@ -1858,24 +1935,6 @@ extern "C" int fort_scope_stats_get_v2(fort_scope_t h, fort_scope_stats_v2 *out)
     return with_failed(h, [&](Context &c) { require(out, FORT_SCOPE_ARGUMENT, "missing stats output"); *out = c.stats; });
 }
 namespace {
-#ifndef FORT_SCOPE_CPU_TEST
-// Destroy the completion events, the pool and the stream of a context whose device is selected.
-// Each goes even where another fails to; returns the first failure.
-cudaError_t free_device_resources(Context &c) noexcept {
-    cudaError_t status = cudaSuccess;
-    for (auto &event : c.completion_events) {
-        const auto next = event ? cudaEventDestroy(event) : cudaSuccess;
-        if (status == cudaSuccess) status = next;
-        event = nullptr;
-    }
-    c.completion_events.clear(); c.available_completion_events.clear();
-    fort_scoped::cuda_resources::Resources resources{c.stream, c.pool};
-    const auto next = fort_scoped::cuda_resources::destroy(resources);
-    if (status == cudaSuccess) status = next;
-    c.stream = resources.stream; c.pool = resources.pool;
-    return status;
-}
-#endif
 // Take the context out of the registry: its handle is stale from here on.
 std::shared_ptr<Context> take_from_registry(fort_scope_t handle) {
     std::lock_guard<std::mutex> lock(registry_mutex);
@@ -1885,49 +1944,13 @@ std::shared_ptr<Context> take_from_registry(fort_scope_t handle) {
     contexts.erase(found);
     return c;
 }
-// Wait until the device no longer uses the host memory the context borrows.
-// All of that use is on the context's stream.
-// Returns whether its end was seen.
-bool settle(Context &c) noexcept {
-    if (injected("FORT_SCOPE_TEST_FAIL_WAIT")) return false;
-#ifdef FORT_SCOPE_CPU_TEST
-    (void)c;
-    return true;
-#else
-    return cudaStreamSynchronize(c.stream) == cudaSuccess;
-#endif
-}
 // Free what the context keeps, without publishing any value or running any queued work.
 // Each kind of resource goes apart from the others: a failure to free one keeps none of the rest.
 // Returns whether the device's use of the caller's host memory was seen to end.
 bool dispose(Context &c) noexcept {
     // Work still queued was never submitted, and never runs.
     drop_queued_commands(c);
-#ifdef FORT_SCOPE_CPU_TEST
-    const bool settled = settle(c);
-    for (auto &entry : c.buffers) release(c, *entry.second);
-#else
-    // A context that never used the device keeps nothing on it.
-    bool settled = true;
-    if (c.ready) {
-        int previous = c.device;
-        const bool selected = cudaGetDevice(&previous) == cudaSuccess &&
-                              (previous == c.device || cudaSetDevice(c.device) == cudaSuccess);
-        settled = settle(c);
-        (void)c.graphs.clear(c.stats);
-        for (auto &entry : c.buffers) {
-            auto &b = *entry.second;
-            if (!b.device) continue;
-            (void)cudaFree(b.device);
-            b.device = nullptr; c.stats.allocated_bytes -= b.bytes;
-        }
-        (void)free_device_resources(c);
-        c.stream = nullptr; c.pool = nullptr; c.ready = false;
-        if (selected && previous != c.device) (void)cudaSetDevice(previous);
-        // A failure to free is not left for the caller's next CUDA call to report.
-        (void)cudaGetLastError();
-    }
-#endif
+    const bool settled = Backend::dispose_device(c);
     c.completions.clear(); c.unfenced_upload_buffers.clear();
     // Unfinished accesses and workspace leases go with the context.
     c.buffers.clear(); c.identities.clear(); c.workspaces.clear(); c.workspace_bytes = 0;
@@ -1952,7 +1975,7 @@ extern "C" int fort_scope_dispose_v1(fort_scope_t h) {
 }
 #ifdef FORT_SCOPE_CPU_TEST
 // For the tests of the reference backend: the bytes of all contexts' device copies.
-extern "C" size_t fort_scope_test_reference_bytes() { return reference_bytes.load(); }
+extern "C" size_t fort_scope_test_reference_bytes() { return Backend::reference_bytes.load(); }
 // For the tests of the reference backend: the hashes the context keeps parsed lists of sections under,
 // and the lists its bound counts.
 extern "C" int fort_scope_test_parsed_access_lists(fort_scope_t h, size_t *hashes, size_t *lists) {
@@ -1974,17 +1997,8 @@ extern "C" int fort_scope_close(fort_scope_t h) {
         for(const auto &entry:c.buffers) require(!entry.second->prepared,FORT_SCOPE_STATE,"unfinished buffer access at context close");
         require(c.workspaces.empty(),FORT_SCOPE_STATE,"context closed with outstanding workspace leases");
         flush_commands(c);
-#ifndef FORT_SCOPE_CPU_TEST
-        if (c.stats.live_graphs) {
-            DeviceGuard guard(c);
-            cuda_check(c,c.graphs.clear(c.stats));
-        }
-#endif
-#ifndef FORT_SCOPE_CPU_TEST
-        const bool ordered_release = c.pool != nullptr;
-#else
-        const bool ordered_release = false;
-#endif
+        Backend::clear_graphs(c);
+        const bool ordered_release = Backend::ordered_release(c);
         // Close has no intervening host consumer. Queue every publication and
         // retirement on the same stream before its one completion wait. Keep
         // immediate publication for the synchronous allocator/reference path.
@@ -1996,13 +2010,7 @@ extern "C" int fort_scope_close(fort_scope_t h) {
         });
         for (auto &entry : c.buffers) release(c, *entry.second);
         wait(c);
-#ifndef FORT_SCOPE_CPU_TEST
-        if (c.ready) {
-            DeviceGuard guard(c);
-            cuda_check(c, free_device_resources(c));
-            c.ready = false;
-        }
-#endif
+        Backend::close(c);
         c.buffers.clear(); c.identities.clear(); c.closed = true;
         trace(c, "close");
         statistics_trace(c);
