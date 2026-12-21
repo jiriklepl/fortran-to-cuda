@@ -976,8 +976,7 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
     assert "CUDA GPU Kernel Summary" in Path(report["nsys"]["stats_file"]).read_text()
     assert "cuda_gpu_kern_sum" in report["nsys"]["csv_files"]
     assert nsys_commands[0][1]["POISSON_SOLVER_KERNEL_CACHE_DIR"].endswith("timing-cache")
-    assert "--trace=cuda,nvtx" in nsys_commands[0][0]
-    assert not any(arg.startswith("--cuda-graph-trace") for arg in nsys_commands[0][0])
+    assert [arg for arg in nsys_commands[0][0] if arg.startswith("--") and "trace" in arg] == ["--trace=cuda,nvtx"]
 
     # A profile that fails leaves the comparison passed and says what went wrong.
     fake_nsys.write_text(

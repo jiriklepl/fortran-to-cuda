@@ -120,8 +120,8 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
 
 - Include module and host-associated arrays reached through callees. Generated blocks can import visible
   module arrays. Private, hidden or unresolved effects can force publication.
-- A type-bound call includes possible bindings in related types. A dummy Routine includes the Routines
-  passed by its callers. Unresolved dispatch can require publication. Outside code has the
+- A type-bound call includes all bindings of its name, even on unrelated types. A call through a
+  Dummy argument stays opaque even when some callers name a target. Outside code has the
   [effects declared by the application](resident-rewrites.md#specialization).
 - The runtime finds overlapping registered parts by storage, even under a different name. A read of
   `faces(i,j)%points(k)%flux` may refresh only the Element field, checking each List.
@@ -170,13 +170,12 @@ version 2. The Entry ABI is 3. The common runtime ABI is **2**.
 Rebuild all clients, Entries, Fortran modules and the Runtime library together.
 Compare `fort_scope_abi_version()` with `FORT_SCOPE_ABI_VERSION` before using the runtime.
 The common version also appears in the runtime manifest and in `scoped.abi_version`.
-The graph, external-call and trace interfaces retain their independent version 1.
+The launch queue, external-call and trace interfaces retain their independent version 1.
 
 | Removed ABI 1 interface | ABI 2 replacement |
 | --- | --- |
 | `fort_scope_stats_get` and `fort_scope_stats` | `fort_scope_stats_get_v2` and `fort_scope_stats_v2` |
 | `fort_scope_completion_stats_get_v1` and `fort_scope_residency_stats_get_v1` | Read both groups of counters from `fort_scope_stats_v2`. |
-| `fort_scope_graph_stats_get_v1` and `fort_scope_graph_queue_stats_get_v1` | Read `queue_submissions` and `direct_kernels` in `fort_scope_stats_v2`. |
 | `fort_scope_host_begin` | Pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1` with `device=0`. |
 | `fort_scope_device_begin` | Call `fort_scope_access_begin_v1` with one binding, `device=1` and one output pointer. |
 
@@ -274,20 +273,32 @@ generated host loops can run even after previous operations have completed.
 Each batch launches its kernels directly in order on the context stream. A merged launch counts as one
 kernel. The queue owns the argument values and section coordinates until submission or cancellation.
 
-The version 1 enqueue calls retain their `fort_scope_graph_` names. Tracing emits one `launch`
-per kernel. Read the following counters from `fort_scope_stats_v2` in ABI 2.
+Tracing emits one `launch` per kernel. Read these counters from `fort_scope_stats_v2`.
 
 | Counter | What it counts |
 | --- | --- |
 | `direct_kernels` | Successful queued kernel launches, including any before a failure in the same batch |
 | `direct_submissions`, `queue_submissions` | Fully submitted batches |
 | `launches` | Queued kernels launched plus launches recorded with `fort_scope_note_launch` |
-| Graph counters | Always zero |
 
-Set these policies before creating the context. A host access drains conflicting tasks and dependencies.
+Set the [queue variables](#environment-variables) before creating the context.
+A host access drains conflicting tasks and dependencies.
 An explicit flush trades batching for overlap. Cancellation only discards unsubmitted work.
 
-| Environment variable | Effect |
-| --- | --- |
-| `FORT_SCOPE_GRAPH_QUEUE_WORK` | Submit at 2¹⁸ device threads by default. Zero removes this threshold. |
-| `FORT_SCOPE_GRAPH_QUEUE=0` | Submit each task immediately. |
+### Environment variables
+
+A value that a variable does not take stops the run with a message naming the variable and what it takes.
+No variable takes an empty value, a sign, or blanks or text around the number.
+
+| Variable | Takes | Default | Effect | Read |
+| --- | --- | --- | --- | --- |
+| `FORT_SCOPE_GRAPH_QUEUE` | `0` or `1` | `1` | `0` submits each task immediately. | Context creation |
+| `FORT_SCOPE_GRAPH_QUEUE_WORK` | 0 to 2⁶⁴ − 1 | 2¹⁸ | Submit at this many device threads. Zero removes the threshold. | Context creation |
+| `FORT_RUNTIME_TRACE` | `0` or `1` | `0` | `1` writes a trace to standard error. | Checked at context creation |
+| `FORT_RESIDENT_DEVICE_BUDGET` | Positive bytes below 2⁶⁴, optionally with `K`, `M` or `G` in either case | From free device memory | Limit the domain's device memory. | Domain creation without `budget` |
+| `FORT_RESIDENT_HOST_THREADS` | 1 to 2147483647 | The application's count | Limit OpenMP host threads during an epoch. | Epoch start without `keep_team` |
+| `FORT_RESIDENT_WORK_SHAPES` | 1 to 2147483647 | 8 | Keep this many idle Slots per Site of Lent storage. | Domain creation |
+
+The two integer `FORT_RESIDENT_` variables also refuse values longer than 16 characters.
+In the C API, `fort_scope_create` returns `FORT_SCOPE_ARGUMENT` for an invalid value,
+as does `fort_scope_device_budget_default_v1` for the budget. `fort_scope_error` gives the message.

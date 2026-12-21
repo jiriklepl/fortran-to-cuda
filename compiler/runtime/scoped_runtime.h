@@ -120,7 +120,8 @@ int fort_scope_set_device_budget(fort_scope_t context, size_t bytes);
  * (bytes, or a count with K, M or G) when set, otherwise the memory free on the
  * device now less a reserve of one sixteenth of the device, at least 512 MiB,
  * for what the driver and libraries allocate outside the budget. Selects the
- * device to ask it and restores the caller's selection. */
+ * device to ask it and restores the caller's selection. Returns ARGUMENT when
+ * the variable has any other value. */
 int fort_scope_device_budget_default_v1(int device, size_t *bytes);
 /* The context's budget and the part of it that no field copy or external
  * workspace claims at this moment. Fields that are not on the device
@@ -268,7 +269,7 @@ int fort_scope_gpu_enter(fort_scope_t context, int *previous_device, void **stre
 int fort_scope_gpu_leave(fort_scope_t context, int previous_device);
 int fort_scope_note_launch(fort_scope_t context);
 /* Each batch launches its kernels directly in order on the context stream.
- * The version 1 enqueue interfaces still require a nonzero code key.
+ * The version 1 enqueue interfaces require a nonzero code key.
  * A device pointer argument must refer to reserved context storage.
  * A failed launch poisons the context and must never be replayed as native
  * work. The CPU reference backend returns RESOURCE when it would submit. */
@@ -292,11 +293,11 @@ typedef struct fort_scope_graph_task_v1 {
  * queued tasks and dependency ancestors; independent work remains queued.
  * Explicit flush permits callers to trade submission batching for overlap.
  * Cancel discards only work that has never been submitted and is explicit.
- * The queue also submits itself once the launches it holds start 2^18 device
- * threads or more, so that the device does not wait for work of that size;
- * FORT_SCOPE_GRAPH_QUEUE_WORK sets another count, and 0 none.
- * Both policies are captured at creation. FORT_SCOPE_GRAPH_QUEUE=0 submits
- * each accepted task immediately. */
+ * The queue submits a batch when its kernels reach 2^18 device threads.
+ * FORT_SCOPE_GRAPH_QUEUE_WORK sets the threshold. Zero removes it.
+ * FORT_SCOPE_GRAPH_QUEUE=0 submits each accepted task immediately.
+ * fort_scope_create captures both settings and returns FORT_SCOPE_ARGUMENT
+ * if either setting or FORT_RUNTIME_TRACE has an invalid value. */
 int fort_scope_graph_enqueue_v1(fort_scope_t context, uint64_t code_key,
                                 const fort_scope_graph_task_v1 *task, const size_t *argument_sizes);
 /* Defer one launch whose kernel runs several members concurrently. Each member
@@ -304,7 +305,7 @@ int fort_scope_graph_enqueue_v1(fort_scope_t context, uint64_t code_key,
  * writes a section that another member writes, judged on the actual sections;
  * otherwise this returns BOUNDARY and queues nothing, and the caller runs the
  * members one after another. An accepted launch carries the union of the
- * members' effects. Other statuses are those of graph_enqueue. */
+ * members' effects. Other statuses match fort_scope_graph_enqueue_v1. */
 typedef struct fort_scope_graph_member_v1 {
     const fort_scope_plan_binding *bindings;
     size_t binding_count;

@@ -17,7 +17,7 @@ from compiler.tests.source_paths import SCOPED
 def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("cuda_queue_executable")
     return scoped_cuda.build_scoped_client(
-        directory, SCOPED / "graphs/queue.cu"
+        directory, SCOPED / "launches/queue.cu"
     )
 
 

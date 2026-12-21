@@ -42,9 +42,8 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.arguments import map_actual_arguments
+from compiler.frontend.call_bindings import has_separate_shape
 from compiler.frontend.component_bindings import find_member, find_source_scope
-from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -55,13 +54,9 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     get_actual_value,
-    get_array_specs,
     get_assignment_target,
-    get_bound_name,
-    get_call_receiver,
     get_designator,
     get_item_span,
-    get_keyword,
     get_parent,
     get_pointer_target,
     get_result_name,
@@ -79,7 +74,10 @@ from compiler.frontend.syntax import (
     unwrap_parentheses,
     walk_ancestors,
 )
-from compiler.resident.callees import OPERATIONS, list_possible_implicit_calls
+from compiler.resident.callees import (
+    OPERATIONS,
+    pair_call_arguments,
+)
 from compiler.scopes.associate_names import (
     find_associated_array,
     find_leading_name,
@@ -88,14 +86,12 @@ from compiler.scopes.associate_names import (
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
-    find_bound_targets,
-    find_object_type,
     find_routine,
-    list_scope_nodes,
+    list_call_sites,
 )
 from compiler.scopes.resident_export import make_host_statement_id
 from compiler.scopes.resident_facts import CallSite, ExportFacts
-from compiler.scopes.resident_followed import HostRecord, list_possible_calls
+from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
     OPAQUE,
@@ -417,39 +413,26 @@ def _is_simply_contiguous(
 
 
 def _find_reached_procedures(
-    facts: ExportFacts, routine: Routine, node: Base, names: Iterable[str]
+    analysis: SourceEffects, site: CallSite
 ) -> Iterator[tuple[Routine, dict[str, Base]]]:
-    """
-    Find each routine that a call or a reference may reach.
-
-    Yield each routine whose arguments fit, with actual arguments by dummy
-    name. ``names`` covers calls other than through a type binding.
-    """
-    analysis = facts.analysis
-    designator = get_designator(node)
-    if kind_of(designator) == "Procedure_Designator":
-        receiver = get_call_receiver(designator)
-        assert receiver is not None
-        targets = (
-            find_bound_targets(
-                facts,
-                find_object_type(analysis, routine, receiver),
-                get_bound_name(designator),
-            )
-            or set()
-        )
-        reached = sorted((name, int(first)) for name, first in targets)
-    else:
-        reached = [(name, 0) for name in sorted(set(names))]
-
-    actuals = list_actual_arguments(node)
-    for name, first in reached:
-        callee = find_routine(analysis, name)
+    """Match the written arguments after removing the passed object by name."""
+    for target in site.call.callees.routines:
+        callee = find_routine(analysis, target.routine)
         if callee is None:
             continue
-
-        associated = map_actual_arguments(callee.arguments[first:], actuals)
-        if associated is not None:
+        actuals = (
+            list_operands(site.node)
+            if site.call.implicit_binding
+            else site.call.actuals
+        )
+        associated: dict[str, Base] = {}
+        for value, dummy in pair_call_arguments(
+            callee.arguments, actuals, target
+        ):
+            if dummy is None:
+                break
+            associated[dummy] = value
+        else:
             yield callee, associated
 
 
@@ -624,22 +607,15 @@ def _list_handing_sites(
     if is_declared_pure(routine.scope.node):
         return
 
-    for site in list_possible_calls(facts, routine):
-        if OPAQUE not in site.names or not _calls_pure_scalar_function(
-            facts.analysis, routine, site.node
+    for site in list_call_sites(facts, routine):
+        if (
+            site.call.implicit_binding
+            or not site.call.callees.reason
+            or not _calls_pure_scalar_function(
+                facts.analysis, routine, site.node
+            )
         ):
             yield site
-
-    # A defined operation can hand any operand to an Entry, even an
-    # INTENT(IN) array whose next host write would go unnoticed.
-    for operation in list_possible_implicit_calls(
-        facts.modules,
-        routine.qualified,
-        list_scope_nodes(routine.scope),
-        defines_io=facts.analysis.defines_io,
-        operations_only=True,
-    ):
-        yield CallSite(operation, [OPAQUE])
 
 
 def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
@@ -652,9 +628,9 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
 
         targets: set[str] = set()
         for site in _list_handing_sites(facts, routine):
-            if OPAQUE in site.names:
+            if site.call.callees.reason:
                 return (OPAQUE,)
-            targets.update(site.names)
+            targets.update(site.list_source_targets())
         return targets
 
     return sorted(compute_closure(callees or [OPAQUE], visit))
@@ -672,12 +648,7 @@ def _may_take_integer_array(
 
     # DIMENSION can give the shape separately, even for an implicitly
     # typed Dummy argument with no binding.
-    spec = find_part(routine.scope.node, "Specification_Part")
-    return any(
-        kind_of(statement) in SHAPING
-        and get_array_specs(statement).get(name) is not None
-        for statement in list_children(spec)
-    )
+    return has_separate_shape(routine.scope, name)
 
 
 def _find_handing_calls(
@@ -707,72 +678,51 @@ def _find_handing_calls(
 
         targets = _collect_pointer_targets(analysis, routine)
         for site in _list_handing_sites(facts, routine):
-            if kind_of(site.node) in OPERATIONS:
-                values = list_operands(site.node)
-                if (
-                    kind_of(site.node) == "Assignment_Stmt"
-                    and not facts.may_assign_integer
-                ):
-                    values = [get_assignment_target(site.node)]
-                operands = [
-                    write_text_of(value)
-                    for value in values
-                    if _cannot_track_component(
-                        analysis,
-                        routine,
-                        targets,
-                        value,
-                        integer_dummy=False,
-                    )
-                ]
-                if operands:
-                    record = _build_call_record(routine, site.node, [], {})
-                    record["untracked"] = operands
-                    record["untracked_reaches"] = [OPAQUE]
-                    yield record
-                continue
-
             scope = find_source_scope(analysis, site.node, routine.scope)
             reached: dict[str, None] = {}
             handed: dict[int, _Handed] = {}
             untracked: list[str] = []
 
-            # A callback's keywords refer to its interface.
-            # Matching them by name to the implementation can pair the
-            # array with a scalar, as in q(x, a) for writer(a, x).
-            opaque = OPAQUE in site.names
-            designator = str(get_designator(site.node)).lower()
-            keyword_callback = designator in routine.arguments and any(
-                get_keyword(item) for item in list_actual_arguments(site.node)
-            )
-            if opaque or keyword_callback:
-                for argument in list_actual_arguments(site.node):
-                    value = get_actual_value(argument)
+            found = site.call.callees
+            operation = site.call.implicit_binding
+            if operation or found.reason:
+                values = (
+                    list_operands(site.node)
+                    if operation
+                    else [get_actual_value(item) for item in site.call.actuals]
+                )
+                if (
+                    kind_of(site.node) == "Assignment_Stmt"
+                    and not facts.may_assign_integer
+                ):
+                    values = [get_assignment_target(site.node)]
+                for value in values:
                     if _cannot_track_component(
                         analysis, routine, targets, value, integer_dummy=False
                     ):
                         untracked.append(write_text_of(value))
-                if untracked and not opaque:
-                    reached.update(dict.fromkeys(site.names))
 
-            for target, associated in _find_reached_procedures(
-                facts, routine, site.node, () if opaque else site.names
-            ):
+            plans: list[dict[int, _Handed]] = []
+            for target, associated in _find_reached_procedures(analysis, site):
+                plan: dict[int, _Handed] = {}
+                plans.append(plan)
                 callee = target.qualified
                 for position, (key, value) in enumerate(associated.items()):
                     dummy = target.scope.bindings.get(key)
 
                     # Even a contiguous component can be bound under a Dummy
                     # argument when Host access cannot track the same storage.
-                    if _may_take_integer_array(
-                        target, key, dummy
-                    ) and _cannot_track_component(
-                        analysis,
-                        routine,
-                        targets,
-                        value,
-                        integer_dummy=dummy is not None
-                        and dummy.dtype == "integer",
+                    if (
+                        not operation
+                        and _may_take_integer_array(target, key, dummy)
+                        and _cannot_track_component(
+                            analysis,
+                            routine,
+                            targets,
+                            value,
+                            integer_dummy=dummy is not None
+                            and dummy.dtype == "integer",
+                        )
                     ):
                         untracked.append(write_text_of(value))
                         reached[callee] = None
@@ -796,25 +746,35 @@ def _find_handing_calls(
                     ):
                         continue
 
-                    known = handed.get(position)
-                    handed[position] = _Handed(
+                    plan[position] = _Handed(
                         actual,
                         value,
-                        dummy.intent != "out" or bool(known and known.copy_in),
-                        dummy.intent != "in" or bool(known and known.copy_back),
-                        "optional" in dummy.attributes
-                        or bool(known and known.optional),
+                        dummy.intent != "out",
+                        dummy.intent != "in",
+                        "optional" in dummy.attributes,
                     )
                     reached[callee] = None
+                handed.update(plan)
 
             if untracked or handed:
+                # A temporary replaces the argument for every possible target.
+                # A different binding can write through the original descriptor.
+                safe = (
+                    not operation
+                    and kind_of(site.node) != "Data_Ref"
+                    and not found.reason
+                    and not found.outside
+                    and len(plans) == len(found.routines)
+                    and all(plan == handed for plan in plans)
+                )
                 record = _build_call_record(
-                    routine, site.node, list(reached), handed
+                    routine, site.node, list(reached), handed, safe=safe
                 )
                 if untracked:
                     record["untracked"] = sorted(set(untracked))
                     record["untracked_reaches"] = _list_untracked_reach(
-                        facts, record["callees"]
+                        facts,
+                        [] if found.reason else site.list_source_targets(),
                     )
                 yield record
 
@@ -911,6 +871,19 @@ def find_copied_calls(
     # A leave is inserted at every matching call.
     # Any can fall between allocation and deallocation of Lent storage.
     for (caller, call), record in calls.items():
+        if record["arguments"]:
+            # Replay finds calls by text after splicing.
+            # Identical calls can bind different targets in different BLOCKs.
+            routine = facts.analysis.routines[caller]
+            scopes = {
+                id(find_source_scope(facts.analysis, site.node, routine.scope))
+                for site in facts.resolved_sites[caller]
+                if normalize_text_of(site.node) == call
+            }
+            if len(scopes) > 1:
+                record["leave"] = "identical calls occur in different scopes"
+                for argument in record["arguments"]:
+                    argument["tested"] = False
         if "leave" in record or "untracked" in record:
             if record["kind"] in OPERATIONS:
                 routine = find_routine(facts.analysis, caller)
@@ -921,7 +894,7 @@ def find_copied_calls(
                     if kind_of(node) == record["kind"]
                 )
             else:
-                nodes = (site.node for site in facts.call_sites[caller])
+                nodes = (site.node for site in facts.resolved_sites[caller])
             statements = [
                 find_exit_statement(node)
                 for node in nodes
@@ -936,6 +909,8 @@ def _build_call_record(
     node: Base,
     callees: list[str],
     handed: Mapping[int, _Handed],
+    *,
+    safe: bool,
 ) -> CopiedCall:
     """
     Build the record of a call that hands copies.
@@ -948,6 +923,8 @@ def _build_call_record(
     arguments: list[CopiedArgument] = []
     leave: list[str] = []
 
+    if handed and not safe and kind_of(node) not in OPERATIONS:
+        leave.append("the possible callees may require different copies")
     if kind_of(node) == "Assignment_Stmt":
         leave.append("a defined assignment hands them")
     elif kind_of(node) != "Call_Stmt":
@@ -980,7 +957,8 @@ def _build_call_record(
                 "copy_back": item.copy_back,
                 "pointer": whole and "pointer" in binding.attributes,
                 "whole": whole,
-                "tested": whole
+                "tested": safe
+                and whole
                 and binding.dtype in _COPIED_TYPES
                 and not absent,
             }

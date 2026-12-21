@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import (
     MisplacedArgument,
+    map_actual_arguments,
     match_actuals_to_dummies,
 )
 from compiler.frontend.component_bindings import (
@@ -27,6 +27,7 @@ from compiler.frontend.component_bindings import (
     find_source_scope,
 )
 from compiler.frontend.kinds import PLAIN_TYPES, is_double_literal
+from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_scopes import (
     Binding,
     ComponentSchema,
@@ -35,12 +36,15 @@ from compiler.frontend.source_scopes import (
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    find_part,
+    get_array_specs,
     get_header_binding,
     get_intrinsic_type_spec,
     get_keyword,
     kind_of,
     list_children,
     list_prefix_specs,
+    require_header,
     require_part,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
@@ -652,15 +656,10 @@ class _OriginalTypes:
         self,
         callee: Routine,
         actuals: Sequence[Base | None],
-        *,
-        known: bool = False,
     ) -> None:
         """
         Check that each actual argument associates with its dummy argument:
         type, kind, rank and, where written, storage.
-
-        With ``known`` only the actual arguments whose type can be told are
-        checked; one whose type cannot may be of any.
         """
         for dummy, actual in zip(callee.arguments, actuals, strict=True):
             declaration = callee.scope.bindings[dummy]
@@ -668,15 +667,7 @@ class _OriginalTypes:
             if actual is None:
                 continue
 
-            try:
-                typed = self.read_actual_type(self.caller_scope, actual)
-            except OriginalCallBudgetExceeded:
-                raise
-            except CompilationError:
-                if known:
-                    continue
-                raise
-
+            typed = self.read_actual_type(self.caller_scope, actual)
             if expected.schema is not None:
                 if (
                     expected.schema is not typed.schema
@@ -702,27 +693,65 @@ class _OriginalTypes:
                 )
 
 
-def find_called_procedure(
-    analysis: SourceEffects, scope: Scope, call_node: Base
-) -> Routine:
-    """
-    Find the routine that a CALL statement calls, for what it may reach rather
-    than how its arguments associate.
+def has_separate_shape(scope: Scope, name: str) -> bool:
+    """Tell whether a separate statement supplies array bounds."""
+    spec = find_part(scope.node, "Specification_Part")
+    return any(
+        kind_of(statement) in SHAPING
+        and get_array_specs(statement).get(name) is not None
+        for statement in list_children(spec)
+    )
 
-    As ``resolve_original_call``, or, where the type of an actual argument
-    cannot be told (an expression of an intrinsic function), the one routine of
-    a generic name that the other arguments leave: the call calls one of them,
-    and no other fits.
+
+def matches_generic_arguments(
+    analysis: SourceEffects,
+    scope: Scope,
+    callee: Routine,
+    actuals: Sequence[Base],
+) -> bool:
+    """Exclude a generic specific only on a known type, kind or rank mismatch.
+
+    A component's rank can decide the call even when another argument's
+    type is unknown. An ELEMENTAL routine may also take arrays.
     """
-    try:
-        return resolve_original_call(analysis, scope, call_node)
-    except OriginalCallBudgetExceeded:
-        raise
-    except CompilationError:
-        types = _OriginalTypes(analysis, scope)
-        return _resolve_candidates(
-            analysis, scope, call_node, partial(types.associate, known=True)
-        )
+    given = map_actual_arguments(callee.arguments, actuals)
+    if given is None:
+        # Keywords in an external interface can differ from the definition.
+        return callee.source_kind == "external"
+
+    types = _OriginalTypes(analysis, scope)
+    elemental = "elemental" in list_prefix_specs(
+        require_header(callee.scope.node)
+    )
+    for name, actual in given.items():
+        dummy = callee.scope.bindings.get(name)
+        if dummy is None or dummy.dtype not in PLAIN_TYPES:
+            continue
+        try:
+            typed = types.read_actual_type(scope, actual)
+        except CompilationError:
+            continue
+        if typed.dtype not in PLAIN_TYPES:
+            continue
+        if (
+            dummy.dtype != typed.dtype
+            or (
+                not elemental
+                and dummy.rank != typed.rank
+                and not has_separate_shape(callee.scope, name)
+                and typed.binding is not None
+                and typed.binding.declaring_scope is not None
+                and not has_separate_shape(
+                    typed.binding.declaring_scope, typed.binding.name
+                )
+            )
+            or (
+                None not in (dummy.kind, typed.kind)
+                and dummy.kind != typed.kind
+            )
+        ):
+            return False
+    return True
 
 
 def resolve_original_call(

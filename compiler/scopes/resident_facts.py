@@ -8,7 +8,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import NamedTuple, TypedDict, cast
+from importlib.resources import files
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from fparser.two.utils import Base, walk
 
@@ -17,47 +18,41 @@ from compiler.frontend.syntax import (
     find_parent_past,
     find_part,
     get_array_specs,
-    get_extended_type,
     get_module_name,
     get_parent,
     kind_of,
     list_attributes,
     list_children,
     list_declared_names,
-    require_part,
+    parse_fortran,
 )
-from compiler.resident.callees import list_specific_names
-from compiler.resident.names import Modules
+from compiler.frontend.uses import read_use_statement
+from compiler.resident.callees import (
+    INTRINSIC,
+    Call,
+    Callees,
+    DummyRoutine,
+    list_specific_names,
+)
 from compiler.scopes.resident_syntax import DERIVED_TYPE
 
-
-class BoundProcedures(TypedDict):
-    """
-    The specific and generic bindings of the derived types by type and name, and
-    each type's parents.
-    """
-
-    # By type and binding name: the routines bound under the name, each with
-    # whether the object is passed as its first argument.
-    # None where one of them is not known.
-    specific: dict[tuple[str, str], set[tuple[str, bool]] | None]
-
-    # By type and generic name: the names of the specific bindings it stands
-    # for.
-    generic: dict[tuple[str, str], set[str]]
-
-    # By type: the types it extends directly.
-    parents: dict[str, set[str]]
+if TYPE_CHECKING:
+    from compiler.resident.change_summaries import CallModel
 
 
 class CallSite(NamedTuple):
-    """
-    A CALL statement or a reference that may be one of a function, and the
-    routines it may reach.
-    """
+    """A call with its syntax, possible targets and argument association."""
 
     node: Base
-    names: list[str]
+    call: Call
+
+    def list_source_targets(self) -> list[str]:
+        """List source targets, even where other targets are unknown."""
+        return [
+            target.routine
+            for target in self.call.callees.routines
+            if not target.routine.startswith(INTRINSIC)
+        ]
 
 
 class NodeAnswers:
@@ -98,31 +93,53 @@ class ExportFacts:
 
     analysis: SourceEffects
 
+    outside_code: Sequence[str] = ()
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
-
-    # By routine and dummy procedure: the routines that calls give it
-    # (``resident_calls.list_given_routines``).
-    given_procedures: dict[tuple[str, str], tuple[str, ...]] = field(
-        default_factory=dict
-    )
 
     # By outermost routine: the arrays of which it hands parts on
     # (``resident_parts.find_handed_parts``).
     handed_parts: dict[str, set[str]] = field(default_factory=dict)
 
-    # By routine: its calls and references in the order of its statements
-    # (``resident_calls.list_call_sites``).
-    call_sites: dict[str, list[CallSite]] = field(default_factory=dict)
+    # Callback collection uses direct sites to avoid recursive resolution.
+    direct_sites: dict[str, list[CallSite]] = field(default_factory=dict)
+
+    # Sites after adding known callback targets and checking generic calls.
+    resolved_sites: dict[str, list[CallSite]] = field(default_factory=dict)
+
+    given: dict[DummyRoutine, Callees] | None = None
 
     # What a call may reach (``resident_calls.list_callees``), and what a loop
     # is (``resident_loops``).
     answers: NodeAnswers = field(default_factory=NodeAnswers)
 
-    @cached_property
-    def modules(self) -> Modules:
-        """Read visible definitions of assignment, operators and FINAL."""
-        return Modules(self.analysis.resolver)
+    _model: CallModel | None = field(default=None, init=False)
+
+    def get_call_model(self) -> CallModel:
+        """Read the scopes and call targets of the prepared sources once."""
+        from compiler.resident.change_summaries import read_call_model
+
+        if self._model is not None:
+            return self._model
+        texts, trees = self.analysis.texts, self.analysis.trees
+        # Direct device clients import the runtime's types and C interfaces.
+        # An erroneous publication here would invalidate live device handles.
+        if "fort_scoped_memory" not in self.analysis.modules and any(
+            read_use_statement(node).module == "fort_scoped_memory"
+            for tree in trees
+            for node in walk(tree)
+            if kind_of(node) == "Use_Stmt"
+        ):
+            interface = (
+                files("compiler.runtime")
+                .joinpath("scoped_memory.f90")
+                .read_text()
+            )
+            texts = (*texts, interface)
+            trees = [*trees, parse_fortran(interface)]
+        self._model = read_call_model(texts, trees, self.outside_code)
+        return self._model
 
     @cached_property
     def may_assign_integer(self) -> bool:
@@ -155,14 +172,6 @@ class ExportFacts:
         return not self.analysis.assignment_specs
 
     @cached_property
-    def bound_procedures(self) -> BoundProcedures:
-        """
-        Collect what the derived types of the sources bind
-        (``_collect_bound_procedures``).
-        """
-        return _collect_bound_procedures(self.analysis)
-
-    @cached_property
     def assigned_pointers(self) -> set[str]:
         """
         List the last names of the pointers that pointer assignments of the
@@ -177,21 +186,6 @@ class ExportFacts:
         (``_collect_routine_pointers``).
         """
         return _collect_routine_pointers(self.analysis)
-
-    @cached_property
-    def procedure_names(self) -> set[str]:
-        """
-        List the last names of all routines of the sources.
-
-        The last name of ``flow::scale`` is ``scale``.
-        """
-        return {
-            key.rsplit("::", 1)[-1]
-            for key in (
-                *self.analysis.routines,
-                *self.analysis.numerical_helpers,
-            )
-        }
 
 
 def _collect_assigned_pointers(analysis: SourceEffects) -> set[str]:
@@ -289,74 +283,3 @@ def _list_assignment_routines(spec: Base) -> list[str]:
 
     module = get_module_name(owner)
     return [f"{module}::{name}" for name in list_specific_names(block)]
-
-
-def _collect_bound_procedures(analysis: SourceEffects) -> BoundProcedures:
-    """
-    Collect the routines that the derived types of the sources bind.
-
-    They come by type and binding name, with each type's parents (see
-    ``BoundProcedures``). A type is known by its name alone: a binding name maps
-    to the routines bound under it in all types of that name. A routine is not
-    known here where a binding is bound to a routine of another module, or has a
-    PASS attribute that names another argument. A generic binding stands for its
-    specific ones, which ``find_bound_targets`` resolves.
-    """
-    found: dict[tuple[str, str], set[tuple[str, bool]] | None] = {}
-    generics: dict[tuple[str, str], set[str]] = {}
-    parents: dict[str, set[str]] = {}
-    for module, scope in analysis.modules.items():
-        for definition in walk(scope.node):
-            if kind_of(definition) != "Derived_Type_Def":
-                continue
-
-            header = require_part(definition, "Derived_Type_Stmt")
-            (owner,) = list_declared_names(header)
-            extended = get_extended_type(header)
-            if extended is not None:
-                parents.setdefault(owner, set()).add(extended)
-            for binding in walk(definition):
-                if kind_of(binding) == "Generic_Binding":
-                    names = binding.items[2]
-                    generics.setdefault(
-                        (owner, str(binding.items[1]).lower()), set()
-                    ).update(
-                        str(item).lower()
-                        for item in (
-                            list_children(names)
-                            if kind_of(names) != "Name"
-                            else (names,)
-                        )
-                    )
-                    continue
-
-                if kind_of(binding) != "Specific_Binding":
-                    continue
-
-                key = owner, str(binding.items[3]).lower()
-                attributes = {
-                    item.split("(")[0].strip()
-                    for item in str(binding.items[1] or "").lower().split(",")
-                }
-                if "deferred" in attributes:
-                    # Its implementations are the bindings of the same name in
-                    # the extending types.
-                    found.setdefault(key, set())
-                    continue
-
-                procedure = (
-                    module
-                    + "::"
-                    + str(binding.items[4] or binding.items[3]).lower()
-                )
-                known = (
-                    procedure in analysis.routines
-                    or procedure in analysis.numerical_helpers
-                )
-                implementations = found.get(key, set())
-                if not known or "pass" in attributes or implementations is None:
-                    found[key] = None
-                else:
-                    implementations.add((procedure, "nopass" not in attributes))
-                    found[key] = implementations
-    return {"specific": found, "generic": generics, "parents": parents}

@@ -17,7 +17,7 @@ from compiler.tests.source_paths import SCOPED
 def build_cuda_launch_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("cuda_launch_executable")
     return scoped_cuda.build_scoped_client(
-        directory, SCOPED / "graphs/launches.cu"
+        directory, SCOPED / "launches/launches.cu"
     )
 
 

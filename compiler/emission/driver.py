@@ -38,9 +38,8 @@ def generate_sources(
     """
     Generate the files of an entry: its sources and those of the runtime.
 
-    This emits the shared graph backend. Nothing is written: callers own
-    storage and publication. ``common_header`` is the file name that the CUDA
-    source includes.
+    The caller stores and publishes the files. The CUDA source includes
+    the header named by ``common_header``.
 
     Raises CompilationError where ``common_header`` holds a quote or a
     newline.

@@ -39,7 +39,7 @@ class SourceInputs:
             self.sources = {
                 path: sha256(data).hexdigest() for path, data in raw.items()
             }
-            self._texts = {
+            self.texts = {
                 path: data.decode().replace("\r\n", "\n").replace("\r", "\n")
                 for path, data in raw.items()
             }
@@ -58,7 +58,7 @@ class SourceInputs:
         its form. An INCLUDE line stays an INCLUDE statement. Invalid Fortran
         raises ``CompilationError``.
         """
-        text = self._texts[str(path)]
+        text = self.texts[str(path)]
         try:
             if path.suffix.lower() in _FREE_FORM:
                 return take_fortran_tree(text)
