@@ -106,6 +106,8 @@ def test_assignment_and_deallocation_finalize_destination(
         ("call reset(obj)", "CALL reset(obj)"),
         ("call reset(err=obj)", "CALL reset(err = obj)"),
         ("call inspect(make())", "CALL inspect(make())"),
+        ("call inspect(build())", "CALL inspect(build())"),
+        ("call inspect(obj)", None),
     ],
 )
 def test_call_guards_output_and_temporary(tmp_path, action, expected):
@@ -117,6 +119,9 @@ def test_call_guards_output_and_temporary(tmp_path, action, expected):
         subroutine inspect(x)
           type(token), intent(in) :: x
         end subroutine
+        type(token) function build()
+          build%id = 1
+        end function
         function make() result(x)
           type(token) :: x
           x%id = 1
@@ -124,7 +129,7 @@ def test_call_guards_output_and_temporary(tmp_path, action, expected):
         """)
     assert prepare_step(
         tmp_path, action, declaration="type(token), save :: obj", extra=extra
-    ) == [expected]
+    ) == ([expected] if expected else [])
 
 
 def test_keyword_named_err_does_not_exit_block(tmp_path):
@@ -159,4 +164,67 @@ def test_finalizer_reentry_keeps_live_temporary_on_host(tmp_path):
         < text.index("resident%end_epoch()")
         < text.index("deallocate(other)")
         < text.index("deallocate(old)")
+    )
+
+
+@pytest.mark.parametrize("intent", ["in", "out"])
+def test_interface_body_finalizes_only_output(tmp_path, intent):
+    declaration = dedent(f"""\
+        type(token), save :: obj
+        interface
+          subroutine reset(x)
+            import token
+            type(token), intent({intent}) :: x
+          end subroutine
+        end interface
+        """)
+    source = (
+        FINAL.read_text()
+        .replace("type(token) :: obj", declaration)
+        .replace("if (k==1) return", "call reset(obj)")
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=("reset",)
+    )
+    assert [
+        item["text"] for item in report["audit"] if item["access"] == "leave"
+    ] == (["CALL reset(obj)"] if intent == "out" else [])
+
+
+def test_label_cannot_skip_handover(tmp_path):
+    source = FINAL.read_text().replace(
+        "if (k==1) return",
+        dedent("""\
+            if (k==1) go to 10
+            10 return"""),
+    )
+    with pytest.raises(ValueError, match="label.*Host access"):
+        prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+
+
+def test_implicit_local_finalizes_at_return(tmp_path):
+    source = (
+        FINAL.read_text()
+        .replace("implicit none", "")
+        .replace("integer, intent(in) :: k", "implicit type(token) (o)")
+        .replace("type(token) :: obj", "integer, intent(in) :: k")
+        .replace("obj%id = k", "print *, obj%id")
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+    assert [
+        item["text"] for item in report["audit"] if item["access"] == "leave"
+    ] == [
+        "IF (k == 1) RETURN",
+        "END SUBROUTINE",
+    ]
+
+
+def test_substring_assignment_keeps_unrelated_arrays_on_device(tmp_path):
+    assert (
+        prepare_step(
+            tmp_path,
+            "msg(k)(2:3) = 'ab'",
+            declaration="character(len=10) :: msg(2)",
+        )
+        == []
     )

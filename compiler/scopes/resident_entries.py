@@ -423,17 +423,22 @@ def export_resident_entries(
     launching = {*launching, *held_reaching}
 
     asking = {*selected_routines, *followed}
-    # A callback may run any routine, including one we did not follow.
-    # Every route from unguarded host code into an Entry crosses a call
-    # to guarded code, or a call whose targets are unknown.
-    facts.unguarded_reentry = any(
+
+    # A callback can enter through an external function whose body has no
+    # array analysis. A main program cannot be a callback.
+    unguarded = {
+        name
+        for name in facts.get_call_model().scopes
+        if name not in asking and not _PROGRAM.fullmatch(name)
+    }
+    facts.unguarded_reentry = bool(unguarded - analysis.routines.keys()) or any(
         site.call.callees.reason
         or not asking.isdisjoint(site.list_source_targets())
         or bool(facts.callbacks.get(id(site.node)))
-        for name, routine in analysis.routines.items()
-        if name not in asking and not _PROGRAM.fullmatch(name)
-        for site in list_call_sites(facts, routine)
+        for name in sorted(unguarded)
+        for site in list_call_sites(facts, analysis.routines[name])
     )
+
     host_procedure, host_procedures = build_host_procedure_records(
         facts, asking
     )

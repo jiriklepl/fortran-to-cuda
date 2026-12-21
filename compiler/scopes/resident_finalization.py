@@ -42,6 +42,7 @@ def _may_exit_block(node: Base) -> bool:
         return True
     if kind == "End_Block_Stmt":
         return True
+
     # Unlike a keyword argument named err, an I/O branch names a label.
     if not kind.endswith("_Spec") or len(list_children(node)) != 2:
         return False
@@ -58,6 +59,9 @@ def may_finalize(
     facts: ExportFacts, routine: Routine, destination: Base
 ) -> bool:
     """Can replacing or releasing this object run a FINAL binding?"""
+    if find_part(destination, "Substring_Range") is not None:
+        return False
+
     declared = find_declared_type(facts.analysis, routine, destination)
     if declared is None or declared.polymorphic:
         return True
@@ -87,25 +91,26 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
     sites: set[int] = set()
     for scopes in model.scopes.values():
         routine = scopes.routine.node
-        if finalizes_locals(routine, scopes.names):
+        local = finalizes_locals(routine, scopes.names)
+        if local:
             sites.add(id(find_fallthrough(routine)))
-            sites.update(
-                id(node)
-                for node in walk(find_part(routine, "Execution_Part"))
-                if kind_of(node) == "Return_Stmt"
-            )
-        for block in walk(find_part(routine, "Execution_Part")):
-            if kind_of(block) == "Block_Construct" and finalizes_locals(
-                block, scopes.names
+
+        for node in walk(find_part(routine, "Execution_Part")):
+            if local and kind_of(node) == "Return_Stmt":
+                sites.add(id(node))
+            if kind_of(node) == "Block_Construct" and finalizes_locals(
+                node, scopes.names
             ):
                 sites.update(
-                    id(node) for node in walk(block) if _may_exit_block(node)
+                    id(item) for item in walk(node) if _may_exit_block(item)
                 )
+
     at_call = {
         name
         for name, scopes in model.scopes.items()
         if finalizes_at_call(scopes.routine.node, model.modules)
     }
+
     for body in facts.analysis.routines.values():
         for site in list_call_sites(facts, body):
             found = site.call.callees

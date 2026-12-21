@@ -27,7 +27,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import get_label, kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
@@ -613,6 +613,15 @@ class _ProcedureScan:
             first = min(self.spans(node)[0] for node in nodes)
             last = max(self.spans(node)[1] for node in nodes)
             text = " ".join(write_text_of(node) for node in nodes)
+
+            # A branch to a label skips code inserted before that label.
+            if used.get("reentrant") and any(
+                get_label(node) is not None for node in nodes
+            ):
+                raise ValueError(
+                    f"{self.routine.qualified}:{first}: label can bypass Host access "
+                    f"before re-entry or finalization in {text}"
+                )
 
             statement: HostStatement = {
                 "procedure": self.procedure,

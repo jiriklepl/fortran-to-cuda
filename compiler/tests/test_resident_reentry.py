@@ -15,16 +15,25 @@ REENTRY = RESIDENT / "reentry"
 
 
 @pytest.mark.cuda
-def test_pointer_callback_reads_latest_increment(tmp_path, resident_builder):
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("callback.f90", "3\n3\n6\n6\n"),
+        ("external.f90", "1\n2\n2\n3\n4\n4\n"),
+    ],
+)
+def test_pointer_callback_reads_latest_increment(
+    tmp_path, resident_builder, source, expected
+):
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
-        (REENTRY / "callback.f90",),
+        (REENTRY / source,),
         {"main": REENTRY / "main.f90"},
         ("work::step", "work::advance"),
     )
     output = check_queue_modes(binaries, "main", tmp_path, launches=2)
-    assert output == "3\n3\n6\n6\n"
+    assert output == expected
 
 
 def test_forwarded_callback_keeps_target_and_uncertainty(tmp_path):
@@ -43,11 +52,16 @@ def test_forwarded_callback_keeps_target_and_uncertainty(tmp_path):
         )
         .replace("call apply(touch)", "call relay(touch)")
     )
+    check_dispatch(tmp_path, source, "CALL f")
+
+
+def check_dispatch(tmp_path, source, statement):
+    """Keep the supplied callback visible and guard unknown targets."""
     report, _ = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step", "work::advance")
     )
     assert "work::touch" in report["followed"]
-    (call,) = [item for item in report["audit"] if item["text"] == "CALL f"]
+    (call,) = [item for item in report["audit"] if item["text"] == statement]
     assert call["calls"] == ["$unresolved", "work::touch"]
     assert call["access"] == "leave"
 
@@ -96,9 +110,14 @@ def test_function_callback_guards_unseen_caller(tmp_path, declaration):
           end subroutine
         end module
         """)
+    check_dispatch(tmp_path, source, "k = g()")
+
+
+def test_external_function_can_reenter_before_read(tmp_path):
     report, _ = prepare_sources(
-        tmp_path, {"work.f90": source}, ("work::step", "work::advance")
+        tmp_path, (REENTRY / "external.f90",), ("work::step", "work::advance")
     )
-    (call,) = [item for item in report["audit"] if item["text"] == "k = g()"]
-    assert call["calls"] == ["$unresolved", "work::touch"]
-    assert call["access"] == "leave"
+    assert any(
+        item["text"] == "CALL p(other)" and item["access"] == "leave"
+        for item in report["audit"]
+    )
