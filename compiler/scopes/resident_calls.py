@@ -16,7 +16,10 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import (
     Actual,
 )
-from compiler.frontend.call_bindings import matches_generic_arguments
+from compiler.frontend.call_bindings import (
+    has_separate_shape,
+    matches_generic_arguments,
+)
 from compiler.frontend.component_bindings import find_member, find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
@@ -168,19 +171,17 @@ def calls_pure_scalar_function(
 
         # A derived result can be finalized by the caller.
         result = get_result_name(require_header(target.scope.node))
-        declared = target.scope.bindings.get(result)
-        if (
-            declared is None
-            or declared.rank
-            or declared.dtype.startswith(("type", "class"))
-        ):
-            return False
-
-        return all(
-            (binding := target.scope.bindings.get(item)) is not None
-            and not binding.rank
-            for item in target.arguments
-        )
+        for item in (*target.arguments, result):
+            binding = target.scope.bindings.get(item)
+            if (
+                binding is None
+                or binding.rank
+                or has_separate_shape(target.scope, item)
+            ):
+                return False
+            if item == result and binding.dtype.startswith(("type", "class")):
+                return False
+        return True
     return False
 
 

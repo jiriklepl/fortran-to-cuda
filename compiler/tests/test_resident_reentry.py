@@ -217,3 +217,47 @@ def test_pure_callback_reads_device_write_and_keeps_epoch(
     )
     output = check_queue_modes(binaries, "main", tmp_path, launches=4)
     assert output == "1\n2\n3\n4\n"
+
+
+def test_intrinsic_result_type_does_not_prove_pure_callback(tmp_path):
+    source = (REENTRY / "pure.f90").read_text().replace("read_at", "integer")
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source},
+        ("work::step", "work::advance", "work::apply"),
+    )
+    (call,) = [item for item in report["audit"] if item["text"] == "k = f(1)"]
+    assert call["access"] == "leave"
+
+
+@pytest.mark.parametrize("separate", [False, True])
+@pytest.mark.parametrize("array", ["i", "value"])
+def test_array_callback_keeps_guard_for_both_declarations(
+    tmp_path, array, separate
+):
+    source = (REENTRY / "pure.f90").read_text()
+    declaration = (
+        "integer, intent(in) :: i" if array == "i" else "integer :: value"
+    )
+    shaped = (
+        dedent(f"""\
+            {declaration}
+            dimension {array}(1)""")
+        if separate
+        else f"{declaration}(1)"
+    )
+    expression = "f([1])" if array == "i" else "sum(f(1))"
+    source = (
+        source.replace(declaration, shaped, 1)
+        .replace("value = a(i)", "value = a(1)")
+        .replace("k = f(1)", f"k = {expression}")
+    )
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source},
+        ("work::step", "work::advance", "work::apply"),
+    )
+    (call,) = [
+        item for item in report["audit"] if item["text"].startswith("k = ")
+    ]
+    assert call["access"] == "leave"

@@ -1033,7 +1033,24 @@ def get_routine_interface(statement: Base) -> str | None:
     None for ``procedure() :: work`` and for a type, ``procedure(real)``.
     """
     interface = statement.items[0]
-    return str(interface).lower() if kind_of(interface) == "Name" else None
+    if kind_of(interface) != "Name":
+        return None
+
+    # fparser can read a bare intrinsic type as a name.
+    # PROCEDURE(integer) supplies no guarantee about the function's purity.
+    name = str(interface).lower()
+    if name in {
+        "integer",
+        "real",
+        "logical",
+        "complex",
+        "doubleprecision",
+        "doublecomplex",
+        "character",
+        "byte",
+    }:
+        return None
+    return name
 
 
 def list_type_parameters(statement: Base) -> list[str]:

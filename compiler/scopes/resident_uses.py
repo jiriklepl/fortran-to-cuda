@@ -643,10 +643,11 @@ class _ArrayUses:
         self.calls.update(self.facts.callbacks.get(id(site.node), ()))
         self.calls.update(site.list_source_targets())
         if found.reason:
+            # Even a PURE callback can read module data.
+            self.calls.add(OPAQUE)
+
             # An unknown target can run an Entry and then read its result.
             # Publishing alone would leave that Entry active.
-            self.calls.add(OPAQUE)
-            # A PURE callback can still read module data, so keep OPAQUE.
             if call.receiver is not None or (
                 self.facts.unguarded_reentry
                 and not calls_pure_scalar_function(
