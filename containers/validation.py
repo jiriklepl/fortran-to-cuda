@@ -25,7 +25,10 @@ class VTKComparison(TypedDict):
 
 
 def validate_log(
-    text: str, expected_max_steps: int | None = None, *, expected_completed_steps: int | None = None
+    text: str,
+    expected_max_steps: int | None = None,
+    *,
+    expected_completed_steps: int | None = None,
 ) -> dict[str, Any]:
     failures = [
         "ELMM Abort:",
@@ -40,12 +43,27 @@ def validate_log(
         if marker.lower() in text.lower():
             raise ValueError(f"Application reported failure: {marker}")
     steps = [int(s) for s in re.findall(r"tstep:\s*(\d+)", text)]
-    if not steps or max(steps) <= 0 or not re.search(r"(?m)^\s*saved\.\s*$", text):
-        raise ValueError("Application did not complete timesteps and save final results")
-    natural_end = "Time limit reached." in text or "Steady state reached." in text
-    if not natural_end and (expected_max_steps is None or max(steps) != expected_max_steps):
-        raise ValueError("Application stopped before the requested step/time limit")
-    if expected_completed_steps is not None and max(steps) != expected_completed_steps:
+    if (
+        not steps
+        or max(steps) <= 0
+        or not re.search(r"(?m)^\s*saved\.\s*$", text)
+    ):
+        raise ValueError(
+            "Application did not complete timesteps and save final results"
+        )
+    natural_end = (
+        "Time limit reached." in text or "Steady state reached." in text
+    )
+    if not natural_end and (
+        expected_max_steps is None or max(steps) != expected_max_steps
+    ):
+        raise ValueError(
+            "Application stopped before the requested step/time limit"
+        )
+    if (
+        expected_completed_steps is not None
+        and max(steps) != expected_completed_steps
+    ):
         raise ValueError(
             f"Workload differs from baseline: completed {max(steps)} timesteps, expected {expected_completed_steps}"
         )
@@ -96,7 +114,9 @@ def read_vtk(path: Path, *, require_flow_fields: bool = True) -> VTK:
         if dimensions[0] != "DIMENSIONS":
             raise ValueError("Missing VTK dimensions")
         shape = tuple(map(int, dimensions[1:]))
-        for label, n in zip(("X_COORDINATES", "Y_COORDINATES", "Z_COORDINATES"), shape):
+        for label, n in zip(
+            ("X_COORDINATES", "Y_COORDINATES", "Z_COORDINATES"), shape
+        ):
             parts = line().split()
             if parts[0] != label or int(parts[1]) != n:
                 raise ValueError("Unexpected VTK coordinates")
@@ -124,7 +144,9 @@ def read_vtk(path: Path, *, require_flow_fields: bool = True) -> VTK:
                 raise ValueError("Duplicate VTK field")
             fields[parts[1]] = values(count * components, parts[2])
     if require_flow_fields and ("u" not in fields or "p" not in fields):
-        raise ValueError("Validation requires final velocity u and pressure p fields")
+        raise ValueError(
+            "Validation requires final velocity u and pressure p fields"
+        )
     if len(fields) <= 3:
         raise ValueError("VTK requires at least one numeric field")
     return shape, fields
@@ -156,7 +178,11 @@ def compare_vtk(
             worst = max(worst, error)
             if error > atol + rtol * abs(a):
                 failures += 1
-        checks[name] = {"max_absolute_error": worst, "failed_values": failures, "values": len(expected)}
+        checks[name] = {
+            "max_absolute_error": worst,
+            "failed_values": failures,
+            "values": len(expected),
+        }
     return {
         "passed": all(c["failed_values"] == 0 for c in checks.values()),
         "atol": atol,

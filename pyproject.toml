@@ -65,9 +65,7 @@ fix = false
 # Parent dirs of sources, used when importing.
 # `from compiler.ir import ...` or `from fields import ...`
 src = [".", "containers"]
-# TODO - When I'm the sole dev on this repo, remove containers (and thus format it)
 extend-exclude = [
-    "containers",
     "benchmarks"
 ]
 

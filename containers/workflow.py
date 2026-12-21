@@ -29,16 +29,34 @@ COMPILER = Path(os.environ.get("COMPILER_ROOT", WORKSPACE)).resolve()
 
 
 def source_identity(root: Path) -> SourceIdentity:
-    excluded = {".git", ".cache", ".venv", "work", "results", "__pycache__", ".pytest_cache"}
+    excluded = {
+        ".git",
+        ".cache",
+        ".venv",
+        "work",
+        "results",
+        "__pycache__",
+        ".pytest_cache",
+    }
     hashes: dict[str, str] = {}
     for directory, children, files in os.walk(root):
         children[:] = sorted(set(children) - excluded)
         for name in sorted(files):
             path = Path(directory) / name
             if path.suffix != ".pyc":
-                hashes[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
-    return {"commit": commit.stdout.strip() if commit.returncode == 0 else None, "files": hashes}
+                hashes[str(path.relative_to(root))] = hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
+    commit = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return {
+        "commit": commit.stdout.strip() if commit.returncode == 0 else None,
+        "files": hashes,
+    }
 
 
 def visible_gpu_uuids() -> list[str]:
@@ -47,7 +65,9 @@ def visible_gpu_uuids() -> list[str]:
 
     def check(status: int) -> None:
         if status:
-            raise RuntimeError(f"CUDA driver device probe failed (status {status})")
+            raise RuntimeError(
+                f"CUDA driver device probe failed (status {status})"
+            )
 
     check(cuda.cuInit(0))
     count = ctypes.c_int()
@@ -66,9 +86,15 @@ def visible_gpu_uuids() -> list[str]:
 def selected_gpu(requested: str | None = None) -> dict[str, Any]:
     smi = shutil.which("nvidia-smi")
     if not smi:
-        raise RuntimeError("nvidia-smi is unavailable; run inside the allocated GPU environment")
+        raise RuntimeError(
+            "nvidia-smi is unavailable; run inside the allocated GPU environment"
+        )
     result = subprocess.run(
-        [smi, "--query-gpu=index,uuid,name,compute_cap,driver_version", "--format=csv,noheader,nounits"],
+        [
+            smi,
+            "--query-gpu=index,uuid,name,compute_cap,driver_version",
+            "--format=csv,noheader,nounits",
+        ],
         capture_output=True,
         text=True,
         check=True,
@@ -76,7 +102,11 @@ def selected_gpu(requested: str | None = None) -> dict[str, Any]:
     devices: list[dict[str, Any]]
     devices = [
         dict(
-            zip(("index", "uuid", "name", "compute_capability", "driver"), (part.strip() for part in row), strict=True)
+            zip(
+                ("index", "uuid", "name", "compute_capability", "driver"),
+                (part.strip() for part in row),
+                strict=True,
+            )
         )
         for row in csv.reader(result.stdout.splitlines())
     ]
@@ -90,17 +120,31 @@ def selected_gpu(requested: str | None = None) -> dict[str, Any]:
         if d["uuid"] == identifier
     ]
     if len(devices) != len(visible):
-        raise RuntimeError("CUDA devices cannot be matched to NVIDIA GPU metadata (MIG is unsupported)")
+        raise RuntimeError(
+            "CUDA devices cannot be matched to NVIDIA GPU metadata (MIG is unsupported)"
+        )
     if requested is not None:
-        devices = [d for d in devices if requested == str(d["cuda_ordinal"]) or d["uuid"].startswith(requested)]
+        devices = [
+            d
+            for d in devices
+            if requested == str(d["cuda_ordinal"])
+            or d["uuid"].startswith(requested)
+        ]
     if not devices:
-        raise RuntimeError("selected GPU is absent or excluded by CUDA_VISIBLE_DEVICES")
+        raise RuntimeError(
+            "selected GPU is absent or excluded by CUDA_VISIBLE_DEVICES"
+        )
     if requested is not None and len(devices) != 1:
         raise ValueError("GPU selector must identify exactly one allocated GPU")
     return devices[0]
 
 
-def doctor(args: argparse.Namespace, *, require_gpu: bool = False, fortran: str | None = None) -> dict[str, Any]:
+def doctor(
+    args: argparse.Namespace,
+    *,
+    require_gpu: bool = False,
+    fortran: str | None = None,
+) -> dict[str, Any]:
     from memory import memory_headroom
 
     fortran = fortran or os.environ.get("FC", "gfortran")
@@ -116,11 +160,18 @@ def doctor(args: argparse.Namespace, *, require_gpu: bool = False, fortran: str 
         path = shutil.which(name)
         result["tools"][name] = {"path": path}
         if path:
-            probe = subprocess.run([path, "--version"], capture_output=True, text=True, check=True)
+            probe = subprocess.run(
+                [path, "--version"], capture_output=True, text=True, check=True
+            )
             result["tools"][name]["version"] = probe.stdout.strip()
     try:
         result["gpu"] = selected_gpu(args.gpu)
-    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.CalledProcessError,
+    ) as error:
         if require_gpu:
             raise
         result["gpu"] = {"available": False, "reason": str(error)}
@@ -133,13 +184,25 @@ def doctor(args: argparse.Namespace, *, require_gpu: bool = False, fortran: str 
         architecture = gpu["compute_capability"].replace(".", "")
         explicit = args.arch.removeprefix("sm_").replace(".", "")
         if explicit not in {"auto", "native", architecture}:
-            raise ValueError(f"requested architecture {args.arch} differs from selected GPU sm_{architecture}")
-        toolchain = discover_toolchain(languages=("cuda",), nvcc=args.nvcc, cuda_host=args.cuda_host, arch=architecture)
+            raise ValueError(
+                f"requested architecture {args.arch} differs from selected GPU sm_{architecture}"
+            )
+        toolchain = discover_toolchain(
+            languages=("cuda",),
+            nvcc=args.nvcc,
+            cuda_host=args.cuda_host,
+            arch=architecture,
+        )
         supported = subprocess.run(
-            [toolchain["nvcc"], "--list-gpu-code"], capture_output=True, text=True, check=True
+            [toolchain["nvcc"], "--list-gpu-code"],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout
         if "sm_" + architecture not in supported.split():
-            raise RuntimeError(f"selected nvcc cannot generate sm_{architecture}; use a compatible CUDA image/toolkit")
+            raise RuntimeError(
+                f"selected nvcc cannot generate sm_{architecture}; use a compatible CUDA image/toolkit"
+            )
         result["toolchain"] = toolchain
         os.environ["CUDA_VISIBLE_DEVICES"] = gpu["uuid"]
     return result
@@ -175,18 +238,31 @@ def plotting_python() -> str:
             continue
         seen.add(executable)
         try:
-            result = subprocess.run([executable, "-c", probe], capture_output=True, text=True, timeout=20)
+            result = subprocess.run(
+                [executable, "-c", probe],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
         except (OSError, subprocess.TimeoutExpired) as error:
             failures.append(executable + ": " + str(error))
             continue
         if result.returncode == 0:
             return executable
-        failures.append(executable + ": " + (result.stderr.strip() or "Matplotlib/NumPy probe failed"))
+        failures.append(
+            executable
+            + ": "
+            + (result.stderr.strip() or "Matplotlib/NumPy probe failed")
+        )
     prefix = (
-        "PLOT_PYTHON is unusable" if explicit is not None else "No plotting interpreter with Matplotlib/NumPy found"
+        "PLOT_PYTHON is unusable"
+        if explicit is not None
+        else "No plotting interpreter with Matplotlib/NumPy found"
     )
     raise RuntimeError(
-        prefix + "; set PLOT_PYTHON to a Python 3.9+ interpreter with those packages. " + " | ".join(failures)
+        prefix
+        + "; set PLOT_PYTHON to a Python 3.9+ interpreter with those packages. "
+        + " | ".join(failures)
     )
 
 
@@ -195,7 +271,14 @@ def plot_experiment(report: Path, output: Path) -> None:
     interpreter = plotting_python()
     print("Plotting interpreter:", interpreter, flush=True)
     subprocess.run(
-        [interpreter, str(HERE / "plot_experiment.py"), "--report", str(report), "--output-dir", str(output)],
+        [
+            interpreter,
+            str(HERE / "plot_experiment.py"),
+            "--report",
+            str(report),
+            "--output-dir",
+            str(output),
+        ],
         check=True,
     )
 
@@ -214,14 +297,33 @@ def main() -> None:
             "--output",
             "-o",
             type=Path,
-            default=Path(os.environ.get("OUTPUT_DIR", "/output" if Path("/output").exists() else WORKSPACE / "out")),
+            default=Path(
+                os.environ.get(
+                    "OUTPUT_DIR",
+                    "/output"
+                    if Path("/output").exists()
+                    else WORKSPACE / "out",
+                )
+            ),
         )
-        child.add_argument("--work-dir", type=Path, default=os.environ.get("WORK_DIR"))
+        child.add_argument(
+            "--work-dir", type=Path, default=os.environ.get("WORK_DIR")
+        )
         if name != "reproduce-plots":
-            child.add_argument("--arch", default=os.environ.get("CUDA_ARCH", "auto"))
-            child.add_argument("--gpu", help="Visible CUDA ordinal or GPU UUID; defaults to first visible GPU")
+            child.add_argument(
+                "--arch", default=os.environ.get("CUDA_ARCH", "auto")
+            )
+            child.add_argument(
+                "--gpu",
+                help="Visible CUDA ordinal or GPU UUID; defaults to first visible GPU",
+            )
             child.add_argument("--nvcc", default=os.environ.get("NVCC"))
-            child.add_argument("--cuda-host", default=os.environ.get("CUDAHOSTCXX", os.environ.get("CUDA_HOST_CXX")))
+            child.add_argument(
+                "--cuda-host",
+                default=os.environ.get(
+                    "CUDAHOSTCXX", os.environ.get("CUDA_HOST_CXX")
+                ),
+            )
         if name == "reproduce-plots":
             child.add_argument("--experiment", type=Path, required=True)
     args = parser.parse_args()
@@ -236,6 +338,11 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         raise SystemExit(1)
