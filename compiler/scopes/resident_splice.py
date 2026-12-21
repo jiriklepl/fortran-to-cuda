@@ -1390,6 +1390,29 @@ def _write_fallback(
     )
 
 
+def _write_callback_guard(
+    margin: str, callback: str, targets: Sequence[str]
+) -> list[str]:
+    """Leave before an unknown callback can re-enter and read stale data."""
+    matches = " .or. &\n                ".join(
+        f"associated(fort_callback, {target})" for target in targets
+    )
+    block = dedent(f"""\
+        block
+          use fort_resident_application, only: resident
+          intrinsic :: associated
+          procedure({callback}), pointer :: fort_callback
+          if (resident%active) then
+            fort_callback => {callback}
+            if (.not. ( &
+                {matches})) &
+              call resident%end_epoch()
+          end if
+        end block
+        """)
+    return indent(block, margin).splitlines()
+
+
 def _write_domain_block(
     margin: str, active: str, action: str, statements: bool
 ) -> list[str]:
@@ -1963,7 +1986,11 @@ def write_host_access_block(
         # Entries run somewhere inside these statements, beside host code that
         # uses the same arrays: no hand-over of arrays covers that.
         # The values come back and stay until the application enters again.
-        body = _write_domain_block(margin, active, "end_epoch", False)
+        body = (
+            _write_callback_guard(margin, code["callback"], code["targets"])
+            if code.get("targets")
+            else _write_domain_block(margin, active, "end_epoch", False)
+        )
         return (
             "\n".join(
                 _wrap_in_condition(inner, [*body, ORIGINAL])
@@ -2101,6 +2128,7 @@ def _merge_on_shared_lines(
             "condition",
             "action",
             "condition_names",
+            "targets",
             "runs",
             "arrays",
             "opens",

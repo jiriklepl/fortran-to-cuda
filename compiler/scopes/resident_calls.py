@@ -153,6 +153,60 @@ def find_callback_interface(
     return None
 
 
+def find_testable_callback(
+    facts: ExportFacts, routine: Routine, node: Base
+) -> str | None:
+    """Find a callback whose known targets can be tested at dispatch."""
+    if (
+        kind_of(node) != "Call_Stmt"
+        or id(node) in facts.finalizations
+        or id(node) in facts.callbacks
+    ):
+        return None
+
+    sites = list(list_call_sites(facts, routine, node))
+    if len(sites) != 1 or sites[0].node is not node:
+        return None
+    site = sites[0]
+    if find_callback_interface(facts.analysis, routine, site) is None:
+        return None
+
+    # A match cannot excuse evaluation, a copy or finalization at the caller.
+    for value in site.call.actuals:
+        if kind_of(value) != "Name":
+            return None
+        binding = facts.analysis._find_binding(routine.scope, value)
+        if (
+            binding is None
+            or not binding.rank
+            or not binding.contiguous
+            or binding.dtype.startswith(("type", "class"))
+        ):
+            return None
+
+    # Only use names that denote the same specific module routine here.
+    model = facts.get_call_model()
+    scopes = model.scopes[routine.qualified]
+    reserved = {"resident", "associated", "fort_callback"}
+    name = str(get_designator(node)).lower()
+    if name in reserved:
+        return None
+    targets = site.list_source_targets()
+    for target in targets:
+        short = target.rsplit("::", 1)[-1]
+        callee = facts.analysis.routines.get(target)
+        if (
+            short in reserved
+            or callee is None
+            or callee.source_kind != "module"
+            or kind_of(callee.scope.node) != "Subroutine_Subprogram"
+            or resolve_name_at(short, node, scopes, model.routines)
+            != Callees((Callee(target),))
+        ):
+            return None
+    return name if targets else None
+
+
 def calls_pure_scalar_function(
     analysis: SourceEffects, routine: Routine, site: CallSite
 ) -> bool:

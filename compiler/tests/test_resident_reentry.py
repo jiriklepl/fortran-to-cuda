@@ -305,3 +305,37 @@ def test_indirect_caller_or_actual_keeps_guard(tmp_path, declaration, dispatch):
     ]
     assert call["access"] == "leave"
     assert call["calls"] == ["$unresolved", "boundaries::right"]
+
+
+def test_public_dispatch_checks_forwarded_targets(tmp_path):
+    report, _ = prepare_sources(tmp_path, (FORWARD,), SELECTED)
+    (call,) = [
+        item for item in report["audit"] if item["text"] == "CALL callback(x)"
+    ]
+    assert call["access"] == "leave"
+    assert call["calls"] == [
+        "$unresolved",
+        "boundaries::left",
+        "boundaries::right",
+    ]
+    assert call.get("unless") == "callback is left or right"
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("unknown", [False, True])
+def test_forwarded_callback_launches_only_for_guarded_targets(
+    tmp_path, resident_builder, unknown
+):
+    main = (REENTRY / "main.f90").read_text()
+    if unknown:
+        main = main.replace(
+            "  allocate(a(1000))",
+            "  procedure(face), pointer :: chosen\n  chosen => other\n  allocate(a(1000))",
+        ).replace("  call step(2)", "  call left(a)\n  call forward(a, chosen)")
+    _, binaries = build_programs(
+        tmp_path, resident_builder, (FORWARD,), {"main": main}, SELECTED
+    )
+    output = check_queue_modes(
+        binaries, "main", tmp_path, launches=4 if unknown else 6
+    )
+    assert output == ("3\n5\n5\n" if unknown else "3\n8\n")

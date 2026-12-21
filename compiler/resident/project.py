@@ -87,7 +87,7 @@ from compiler.scopes.resident_splice import (
     may_hold_kept,
     splice_resident_entries,
 )
-from compiler.scopes.resident_syntax import OPAQUE
+from compiler.scopes.resident_syntax import OPAQUE, UNRESOLVED
 
 type _Edit = Callable[[dict[Path, str]], Mapping[Path, str]]
 
@@ -164,8 +164,7 @@ class AuditFinding(TypedDict):
     text: str
     access: str
 
-    # The test of a call that hands the array over only where it holds (see
-    # ``compiler.resident.copies``).
+    # When a copy or callback needs no handover.
     unless: NotRequired[str]
 
 
@@ -642,29 +641,47 @@ class HostAudit:
         found: list[tuple[AuditFinding, dict[str, Any]]] = []
         for statement in statements:
             need = self.find_need(statement)
-            if need is not None:
-                found.append(
-                    (
-                        {
-                            "id": statement["id"],
-                            "routine": statement["routine"],
-                            # Lines of the preprocessed source the entries were
-                            # exported from.
-                            "source": statement["source"],
-                            "first_line": statement["first_line"],
-                            "last_line": statement["last_line"],
-                            "arrays": need.arrays,
-                            "calls": statement["calls"],
-                            "text": statement["text"],
-                            "access": need.access,
-                        },
-                        {
-                            **statement,
-                            "arrays": need.records,
-                            "gathering": statement["routine"] in self.gatherers,
-                        },
-                    )
-                )
+            if need is None:
+                continue
+            finding: AuditFinding = {
+                "id": statement["id"],
+                "routine": statement["routine"],
+                "source": statement["source"],
+                "first_line": statement["first_line"],
+                "last_line": statement["last_line"],
+                "arrays": need.arrays,
+                "calls": statement["calls"],
+                "text": statement["text"],
+                "access": need.access,
+            }
+            code = {
+                **statement,
+                "arrays": need.records,
+                "gathering": statement["routine"] in self.gatherers,
+            }
+
+            # Keep the fallback for an unseen caller. A matching callback
+            # can skip it only if ordinary dispatch needs no Host access.
+            if callback := statement.get("callback"):
+                calls = [
+                    name for name in statement["calls"] if name != UNRESOLVED
+                ]
+                known = {
+                    **statement,
+                    "calls": calls,
+                    "reentrant": False,
+                    "opaque": False,
+                }
+                if (
+                    need.access == LEAVE
+                    and all(name in self.selected for name in calls)
+                    and self.find_need(known) is None
+                ):
+                    targets = [name.rsplit("::", 1)[-1] for name in calls]
+                    code["targets"] = targets
+                    finding["unless"] = f"{callback} is {' or '.join(targets)}"
+
+            found.append((finding, code))
         return found
 
 

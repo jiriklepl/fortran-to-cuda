@@ -27,7 +27,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
-from compiler.frontend.syntax import get_label, kind_of, list_children
+from compiler.frontend.syntax import (
+    get_label,
+    get_source_line,
+    kind_of,
+    list_children,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
@@ -37,7 +42,7 @@ from compiler.scopes.regions import (
     extract_entry_nests,
     list_do_line_comments,
 )
-from compiler.scopes.resident_calls import list_callees
+from compiler.scopes.resident_calls import find_testable_callback, list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_finalization import list_host_nodes
 from compiler.scopes.resident_followed import HostRecord
@@ -633,6 +638,19 @@ class _RoutineScan:
                 **build_statement_form(nodes),
                 "acknowledged": acknowledged,
             }
+
+            if (
+                used.get("reentrant")
+                and len(nodes) == 1
+                and first == last
+                and (
+                    callback := find_testable_callback(
+                        self.facts, self.routine, nodes[0]
+                    )
+                )
+                and ";" not in get_source_line(nodes[0])
+            ):
+                statement["callback"] = callback
 
             # The statements that open the parts of a construct take their
             # access before the first of them: what stands between them is not
