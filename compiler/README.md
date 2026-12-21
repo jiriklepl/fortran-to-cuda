@@ -100,6 +100,7 @@ This may point to `rewritten/`. Inserted calls shift line numbers in `sources/`.
 ### Python API
 
 Prepare the [box application](tests/apps/box/) without CUDA. Choose a fresh `out` path.
+This example changes the output file name in the prepared copy of `main.f90`.
 
 ```python
 from pathlib import Path
@@ -108,20 +109,37 @@ from compiler.resident.project import ResidentProject, Selection, prepare
 src = Path("compiler/tests/apps/box")
 out = Path("out/box")
 units = "params fields boundaries sources stepper diagnostics main".split()
+main = (src / "main.f90").resolve()
+
+
+def rename_output(texts):
+    return {main: texts[main].replace("'field.bin'", "'box.bin'")}
+
+
 project = ResidentProject(
     sources=tuple(src / f"{unit}.f90" for unit in units),
     selection=Selection(
         ("stepper::diffuse", "stepper::store", "boundaries::*"), minimum_nests=2
     ),
     defines=("DOUBLE",),
+    edit=rename_output,
 )
 prepared = prepare(project, out / "prepared", fortran="gfortran")
 print(prepared["selection"])
 ```
 
-For custom preparation, `ResidentProject.rewrites` acts on preprocessed sources before export.
-`edit(texts)` receives all sources after Entry calls are inserted and before directives expand.
-Return the changed texts and any new files. See [TOML equivalents](../docs/residency.md#source-edits).
+FTC applies `ResidentProject.rewrites` to preprocessed sources, then calls `edit(texts)` twice.
+
+1. **Before export**, FTC calls `edit` on the configured texts to validate the edits
+   and find Routines that open a stay.
+2. **After inserting Entry calls**, FTC calls `edit` on the updated texts and applies the returned changes
+   before expanding directives.
+
+Each call receives all source texts keyed by their original, resolved paths.
+Return only changed texts using those same keys. FTC rejects unknown paths and leaves input files intact.
+
+In TOML, use [source edits](../docs/residency.md#source-edits) to change existing sources.
+List additional GPU build inputs in `extra_sources` under `[build.gpu]`.
 
 To prepare and build both executables from a TOML description, use the [CDU example](../benchmarks/cdu/cdu.toml).
 Match the compiler names and architecture to your toolchain.
