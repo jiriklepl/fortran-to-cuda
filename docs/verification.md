@@ -57,8 +57,7 @@ FORT_TEST_CALLBACK_EXHAUSTIVE=1 python -m pytest -k callback_keywords \
 ## Push checks
 
 [Enable hooks](../README.md#development-setup) once per checkout.
-[Pre-push](../scripts/pre-push) checks [standards](#coding-standards) on every commit the push adds,
-so a violation fixed in a later commit still stops it. This needs the remote's `main`.
+[Pre-push](../scripts/pre-push) checks [standards](#coding-standards) on every commit the push adds. Remote's `main` branch needs to be present.
 Tests run on each pushed tip in a temporary directory. You can keep editing.
 
 | Changes in tested paths | Pytest selection |
@@ -95,9 +94,9 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 | `python scripts/check_glossary.py GLOSSARY.md` | Glossary |
 | `python scripts/check_standards.py` | All standards violations in staged files |
 
-[The standards checker](../scripts/check_standards.py) reports every violation in the files it selects,
-including lines you did not change. When the glossary's terms or _Avoid_ words change,
-it also checks glossary terms in all other compiler modules.
+[The standards checker](../scripts/check_standards.py) reports every violation in staged files,
+including on lines you did not change. The options below check other files instead.
+When the glossary's terms or _Avoid_ words change, it also checks glossary terms in all other compiler modules.
 
 - `compiler/` — Comment and docstring length, positional fparser reads, multiline Fortran and glossary terms.
 - `scripts/` — Comment and docstring length.
@@ -105,7 +104,7 @@ it also checks glossary terms in all other compiler modules.
 
 | Setting or option | Scope |
 | --- | --- |
-| `STANDARDS_BASE=REV` or `--base REV` | Files that differ between `REV` and the index, in place of staged files |
+| `STANDARDS_BASE=REV` or `--base REV` | Override the default staged comparison against `HEAD` |
 | `--all` | All tracked and non-ignored Python modules in scope |
 | `--base REV --commit TIP` | Files that differ between `REV` and `TIP`, using the checkout's checker and `TIP`'s glossary |
 | `--summary` | Counts by rule and distinct files |
@@ -140,7 +139,7 @@ A push replacing commits runs the check as a warning.
 | Option | Use |
 | --- | --- |
 | `--base <parent>` | Compare a stacked branch against its parent |
-| `--each` | Run pre-commit and changed tests on each rebased commit. Standards cover every file changed since the base. |
+| `--each` | Run pre-commit and changed tests on each rebased commit. |
 
 ### Exit codes for standards and rebases
 

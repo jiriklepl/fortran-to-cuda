@@ -1,7 +1,5 @@
 #!/bin/sh
 # Check lint, formatting, coding standards and GLOSSARY.md.
-# STANDARDS_BASE selects the files changed since that revision for the standards
-# check, in place of the staged ones.
 
 root=$(git rev-parse --show-toplevel) || exit 1
 scripts_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1

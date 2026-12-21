@@ -226,16 +226,9 @@ require_python() {
     fi
 }
 
-# Check the coding standards of each pushed commit, oldest first,
-# using the current checkout's checker and settings.
-# Commits in the remote's main or already in the pushed ref there are left out.
-# Other remote branches do not count: this repository may know them from before
-# they were deleted.
-# A commit is compared with its parent when that parent was just checked:
-# the files it leaves alone passed there.
-# Any other commit, such as a merge, is compared with its merge base with the
-# remote's main, which covers every file the branch changed.
-# Without a merge base, as on an orphan branch, every file counts as changed.
+# Check the coding standards of each pushed commit, oldest first.
+# Compare it with its parent if that just passed, or else with its merge base
+# with the remote's main. Without a merge base, check every file.
 if [ -n "$remote_main" ] && [ -n "$pushed_tips" ]; then
     if ! new_commits=$(git rev-list --reverse --topo-order --parents \
         $pushed_tips --not "$remote_main" $remote_commits); then

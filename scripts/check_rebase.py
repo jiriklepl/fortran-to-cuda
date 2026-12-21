@@ -562,8 +562,6 @@ def check_each_commit(
     failures: list[CommitFailure] = []
     passed: set[str] = set()
     for commit in rebased_commits:
-        # Files unchanged since a parent that passed need no second check.
-        # A merge can bring in a new glossary, so check the whole branch there.
         parents = list_parents(root, commit.sha)
         is_parent_clean = len(parents) == 1 and parents[0] in passed
         standards_base = parents[0] if is_parent_clean else new_base.sha
