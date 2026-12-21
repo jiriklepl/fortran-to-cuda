@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   pre-commit:
-    name: pre-commit (ruff, glossary, compiler standards)
+    name: pre-commit (ruff, glossary, coding standards)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

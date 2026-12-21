@@ -84,7 +84,7 @@ extend-exclude = [
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "PT"]
 
 [tool.ruff.lint.pycodestyle]
-# scripts/check_standards.py runs W505 on changed compiler modules.
+# scripts/check_standards.py runs W505 on compiler modules and scripts.
 max-doc-length = 80
 
 [tool.ruff.lint.isort]
