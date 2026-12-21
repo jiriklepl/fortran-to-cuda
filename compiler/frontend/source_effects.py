@@ -12,7 +12,6 @@ import re
 from collections.abc import Iterable, Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base, walk
 
@@ -48,7 +47,6 @@ from compiler.frontend.syntax import (
     find_header,
     find_kind_selector,
     find_part,
-    get_header_binding,
     get_header_prefix,
     get_intrinsic_type_spec,
     get_module_name,
@@ -59,7 +57,6 @@ from compiler.frontend.syntax import (
     list_dummy_argument_names,
     list_written_in,
     read_entity_name,
-    read_label,
     require_header,
     require_part,
 )
@@ -70,9 +67,6 @@ from compiler.frontend.uses import (
     read_use_statement,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
-
-if TYPE_CHECKING:
-    from compiler.scopes.resident_entries import _BoundProcedures
 
 __all__ = [
     "Binding",
@@ -389,16 +383,6 @@ class SourceEffects:
     # array is native metadata (``find_component_access``).
     _native_metadata = False
 
-    # Kept by ``scopes.resident_entries`` once worked out: the last names of all
-    # routines.
-    # ``hasattr`` tells whether it has been.
-    procedure_names: set[str]
-
-    # Kept by ``scopes.resident_entries`` once worked out: what derived types
-    # bind.
-    # ``hasattr`` tells whether it has been.
-    bound_procedures: _BoundProcedures
-
     def __init__(
         self,
         paths: Iterable[Path],
@@ -426,13 +410,6 @@ class SourceEffects:
         self.modules, self.routines = {}, {}
         self.functions: set[str] = set()
         self.numerical_helpers: dict[str, Routine] = {}
-
-        # C labels of Routine bodies, including external functions.
-        # None stands for an unknown label.
-        self.binding_labels: set[str | None] = set()
-
-        # Defined input or output, including type-bound generics.
-        self.defines_io = False
 
         # Generic specs of defined assignment, including imports and bindings.
         self.assignment_specs: list[Base] = []
@@ -472,6 +449,11 @@ class SourceEffects:
 
         inputs = SourceInputs(paths)
         self.sources = inputs.sources
+
+        # BLOCK and ASSOCIATE scopes belong to individual nodes.
+        # The resident resolver must read the same trees as the export.
+        self.texts = tuple(inputs.texts.values())
+        self.trees: list[Base] = []
 
         # The declarations whose kinds are evaluated once the imports of their
         # scopes are known.
@@ -530,6 +512,7 @@ class SourceEffects:
         source_nodes = 0
         for filename in inputs.paths:
             tree = inputs.parse(filename)
+            self.trees.append(tree)
             for node in list_children(tree):
                 if (
                     kind_of(node) == "Main_Program"
@@ -555,21 +538,11 @@ class SourceEffects:
 
             for node in walk(tree):
                 source_nodes += isinstance(node, Base)
-                if kind_of(node) == "Dtio_Generic_Spec":
-                    self.defines_io = True
                 if (
                     kind_of(node) == "Generic_Spec"
                     and str(node).lower() == "assignment(=)"
                 ):
                     self.assignment_specs.append(node)
-
-                if kind_of(node) in {
-                    "Function_Subprogram",
-                    "Subroutine_Subprogram",
-                }:
-                    header = require_header(node)
-                    if get_header_binding(header) is not None:
-                        self.binding_labels.add(read_label(header))
 
                 if kind_of(node) != "Module":
                     continue

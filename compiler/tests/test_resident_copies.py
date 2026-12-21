@@ -16,11 +16,14 @@ import subprocess
 from pathlib import Path
 from textwrap import dedent, indent
 
+import pytest
+
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
 
@@ -95,7 +98,7 @@ def prepare_work(
     calls,
     *,
     more="",
-    procedures=("work::scale", "work::middle"),
+    routines=("work::scale", "work::middle"),
     work=WORK,
 ):
     return prepare_sources(
@@ -104,7 +107,7 @@ def prepare_work(
             "work.f90": work.format(more=more),
             "main.f90": MAIN.format(calls=calls),
         },
-        procedures,
+        routines,
     ).select_source("work.f90")
 
 
@@ -287,7 +290,7 @@ def test_arrays_handed_whole_are_tested_together(tmp_path):
         tmp_path,
         "call pair(a, a)",
         more=more,
-        procedures=("work::both", "work::pair"),
+        routines=("work::both", "work::pair"),
     )
     assert [row["tested"] for row in result["copies"]] == [
         "is_contiguous(y) .and. is_contiguous(w)"
@@ -331,7 +334,7 @@ def test_dummy_that_hands_on_to_such_dummy_is_left_as_it_is(tmp_path):
         tmp_path,
         "call top(a)",
         more=more,
-        procedures=("work::scale", "work::middle", "work::top"),
+        routines=("work::scale", "work::middle", "work::top"),
     )
     assert [row["procedure"] for row in result["copies"]] == ["work::middle"]
     assert "call middle(z)\n" in read_routine_text(text, "top")
@@ -397,7 +400,7 @@ def test_pointer_is_pointed_at_and_its_temporary_follows_dummy(tmp_path):
         tmp_path,
         "shared => a(:, 1:10:2)\n  call pointed(.true.)",
         more=more,
-        procedures=("work::reader", "work::filler", "work::pointed"),
+        routines=("work::reader", "work::filler", "work::pointed"),
     )
     assert [(row["text"], row["tested"]) for row in result["copies"]] == [
         ("CALL reader(shared, total)", "is_contiguous(shared)"),
@@ -478,7 +481,7 @@ def test_section_only_read_by_routine_with_entries_is_copied_and_released(
         tmp_path,
         "call sections(a)",
         more=more,
-        procedures=(
+        routines=(
             "work::scale",
             "work::reader",
             "work::quiet",
@@ -555,7 +558,7 @@ def test_where_no_temporary_can_stand_in_stay_ends_where_test_fails(
         tmp_path,
         "call either(a(1:10:2, :), a(1:10:2, :))",
         more=more,
-        procedures=("work::scale", "work::total_of", "work::either"),
+        routines=("work::scale", "work::total_of", "work::either"),
     )
     assert [
         (row["text"], row["leave"], row.get("tested"), row.get("untested"))
@@ -619,7 +622,7 @@ def test_statement_with_two_references_that_hand_copies_is_not_tested(
         tmp_path,
         "call two(a, a)",
         more=more,
-        procedures=("work::total_of", "work::two"),
+        routines=("work::total_of", "work::two"),
     )
     assert [row["untested"] for row in result["copies"]] == [
         "the statement cannot be written in a branch of its own"
@@ -659,7 +662,7 @@ def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
   call plain(a)
   call host(a(1:10:2, :))""",
         more=more,
-        procedures=("work::scale", "work::plain", "work::host"),
+        routines=("work::scale", "work::plain", "work::host"),
     )
     assert result["copies"] == []
     assert "fort_copy" not in text
@@ -667,3 +670,144 @@ def test_host_calls_passing_contiguous_arrays_or_routines_stay_unchanged(
     assert [
         (row["text"], row["arrays"], row["access"]) for row in result["audit"]
     ] == [("CALL report(y)", ["y"], "arrays")]
+
+
+def test_binding_passes_object_at_named_dummy_and_copies_other_arguments(
+    tmp_path,
+):
+    for binding, args in (
+        ("", "self, x"),
+        (", pass(self)", "x, self"),
+        (", nopass", "x"),
+    ):
+        receiver = "class(box) :: self" if "self" in args else ""
+        work = (
+            WORK.replace(
+                "real(8), pointer",
+                dedent(f"""\
+                    type box
+                    contains
+                      procedure{binding} :: scale
+                    end type
+                    type(box) :: b
+                    real(8), pointer"""),
+            )
+            .replace(
+                "subroutine scale(x)",
+                dedent(f"""\
+                    subroutine scale({args})
+                      {receiver}"""),
+            )
+            .replace("call scale(y)", "call b%scale(y)")
+        )
+        result, text = prepare_work(
+            tmp_path / args, "call middle(a)", work=work
+        )
+        (copy,) = result["copies"]
+        assert copy["arrays"] == ["y"]
+        middle = read_routine_text(text, "middle")
+        assert "call b % scale(fort_copy1)" in middle
+        assert "y = fort_copy1" in middle
+
+
+@pytest.mark.parametrize(
+    ("intent", "statement"),
+    [
+        ("in", "shared(i, j) = 2 * x(i, j)"),
+        ("out", "x(i, j) = 2"),
+        ("inout", "x(i, j) = 2 * x(i, j)"),
+    ],
+)
+def test_unrelated_binding_cannot_replace_writers_argument(
+    tmp_path, intent, statement
+):
+    work = write_ambiguous_binding(intent, statement)
+    result, text = prepare_work(tmp_path, "call middle(a(::2,:))", work=work)
+    (copy,) = result["copies"]
+    assert "leave" in copy
+    middle = read_routine_text(text, "middle")
+    assert middle.index("resident%end_epoch()") < middle.index(
+        "call b%scale(y)"
+    )
+    assert "fort_copy" not in middle
+
+
+def write_ambiguous_binding(intent, statement):
+    """The actual binding writes through a descriptor. Another takes a copy."""
+    declarations = dedent("""\
+        type box
+        contains
+          procedure, nopass :: scale => write_y
+        end type
+        type unrelated
+        contains
+          procedure, nopass :: scale
+        end type
+        type(box) :: b
+        real(8), pointer""")
+    writer = dedent("""\
+        subroutine write_y(x)
+          real(8), intent(inout) :: x(:, :)
+          x(1,1) = 3
+        end subroutine""")
+    work = (
+        WORK.replace("real(8), pointer", declarations)
+        .replace("call scale(y)", "call b%scale(y)")
+        .replace("intent(inout) :: x", f"intent({intent}) :: x")
+        .replace("x(i, j) = 2 * x(i, j)", statement)
+    )
+    return work.format(more=writer)
+
+
+def test_defined_operator_cannot_keep_temporary_after_call(tmp_path):
+    operation = dedent("""\
+        real(8) :: n
+        n = .measure. y""")
+    work = (
+        WORK.replace(
+            "pointer :: shared(:, :) => null()", "allocatable :: shared(:, :)"
+        )
+        .replace(
+            "contains",
+            """\
+interface operator(.measure.)
+  module procedure measure
+end interface
+contains""",
+        )
+        .replace("call scale(y)", indent(operation, "    ").lstrip())
+    )
+    measure = dedent("""\
+        real(8) function measure(x)
+          real(8), contiguous, intent(in) :: x(:,:)
+          integer :: i, j
+          do j = 1, size(x, 2)
+            do i = 1, size(x, 1)
+              shared(i,j) = x(i,j)
+            end do
+          end do
+          measure = 1
+        end function""")
+    result, text = prepare_work(
+        tmp_path,
+        "call middle(a(::2,:))",
+        work=work,
+        more=measure,
+        routines=("work::middle", "work::measure"),
+    )
+    assert result["selection"]["entries"] == 1
+    middle = read_routine_text(text, "middle")
+    assert middle.index("resident%end_epoch()") < middle.index(".measure. y")
+
+
+def test_identical_calls_in_different_blocks_preserve_writes(tmp_path):
+    result, text = prepare_work(
+        tmp_path,
+        "call middle(a(::2,:))",
+        work=(RESIDENT / "copies/block_calls.f90").read_text(),
+        routines=("readers::scale", "work::middle"),
+    )
+    assert result["selection"]["entries"] == 1
+    middle = read_routine_text(text, "middle")
+    assert "fort_copy" not in middle.split("use writers")[1]
+    assert middle.count("resident%end_epoch()") == 2

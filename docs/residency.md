@@ -120,8 +120,8 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
 
 - Include module and host-associated arrays reached through callees. Generated blocks can import visible
   module arrays. Private, hidden or unresolved effects can force publication.
-- A type-bound call includes possible bindings in related types. A dummy Routine includes the Routines
-  passed by its callers. Unresolved dispatch can require publication. Outside code has the
+- A type-bound call includes all bindings of its name, even on unrelated types. A call through a
+  Dummy argument stays opaque even when some callers name a target. Outside code has the
   [effects declared by the application](resident-rewrites.md#specialization).
 - The runtime finds overlapping registered parts by storage, even under a different name. A read of
   `faces(i,j)%points(k)%flux` may refresh only the Element field, checking each List.

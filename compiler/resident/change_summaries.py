@@ -49,7 +49,9 @@ from typing import NamedTuple
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.arguments import map_actual_arguments
+from compiler.frontend.arguments import (
+    map_actual_arguments,
+)
 from compiler.frontend.openmp import (
     NAME,
     DirectivePart,
@@ -91,7 +93,6 @@ from compiler.resident.callees import (
     Callee,
     Callees,
     IntrinsicRoutine,
-    OutsideCall,
     OutsideCode,
     SourceRoutines,
     is_block_local,
@@ -99,7 +100,7 @@ from compiler.resident.callees import (
     list_changed_dummies,
     list_hidden_calls,
     list_value_dummies,
-    read_outside_call,
+    pair_call_arguments,
     read_redefinitions,
     read_source_routines,
     resolve_call,
@@ -593,10 +594,6 @@ class _Call(NamedTuple):
     # Each **Actual argument**, by the **Dummy argument** it is for.
     actuals: Mapping[str, _Actual]
 
-    # The local designator of an explicit call of Outside code.
-    outside_name: str | None = None
-    outside_call: OutsideCall | None = None
-
     def calls_outside(self) -> bool:
         """Tell whether this call runs **Outside code**."""
         return self.callee in {OUTSIDE, DESCRIBED_OUTSIDE}
@@ -699,6 +696,44 @@ class _Routine(NamedTuple):
     own_changes: _Changes
 
 
+class CallModel(NamedTuple):
+    """The scopes and routines needed for call resolution, before summaries."""
+
+    modules: Modules
+    scopes: dict[str, Scopes]
+    routines: SourceRoutines
+
+
+def read_call_model(
+    texts: Sequence[str], trees: Sequence[Base], outside_code: Sequence[str]
+) -> CallModel:
+    """Read call targets from the same trees that the caller will walk."""
+    units = map_units(trees)
+    modules = Modules(Resolver(units.get, outside_code))
+    named = [
+        Scopes(routine, Names(routine, modules))
+        for tree in trees
+        for routine in list_procedures(tree, units)
+    ]
+    repeated = sorted(
+        qualified
+        for qualified, count in Counter(
+            scopes.routine.qualified for scopes in named
+        ).items()
+        if count > 1
+    )
+    if repeated:
+        raise ValueError(
+            "Expected one routine of each qualified name, found more of "
+            + ", ".join(repeated)
+        )
+    return CallModel(
+        modules,
+        {scopes.routine.qualified: scopes for scopes in named},
+        read_source_routines(texts, trees, units, named, modules, outside_code),
+    )
+
+
 class FunctionSummaries:
     """
     Summarize calls in expressions using all the sources for resolution.
@@ -716,34 +751,9 @@ class FunctionSummaries:
     ):
         self.compiles_openmp = compiles_openmp
 
-        # What the modules of the sources declare: what ``Names`` of their
-        # routines read (see ``summarize_changes`` for ``outside_code``).
-        self.modules = Modules(Resolver.read(texts, outside_code))
-
-        # A submodule's ancestors may stand in other sources.
-        units = map_units(map(parse_fortran, texts))
-        named = [
-            Scopes(routine, Names(routine, self.modules))
-            for text in texts
-            for routine in list_procedures(parse_fortran(text), units)
-        ]
-        repeated = sorted(
-            qualified
-            for qualified, count in Counter(
-                scopes.routine.qualified for scopes in named
-            ).items()
-            if count > 1
+        self.modules, self._scopes, self.routines = read_call_model(
+            texts, list(map(parse_fortran, texts)), outside_code
         )
-        if repeated:
-            raise ValueError(
-                "Expected one routine of each qualified name, found more of "
-                + ", ".join(repeated)
-            )
-        self.routines = read_source_routines(
-            texts, units, named, self.modules, outside_code
-        )
-
-        self._scopes = {scopes.routine.qualified: scopes for scopes in named}
         self._specification_calls: dict[str, _Changes] = {}
         self._called: dict[str, frozenset[str]] = {}
         self._accessing_external_state: set[str] = set()
@@ -954,19 +964,6 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
             routine.qualified: self._callees[routine.qualified]
             for routine in routines
         }
-
-        # Host access needs the same distinction between described and
-        # other Outside code after rewriting the callers.
-        self.outside_calls: dict[str, set[OutsideCall]] = {}
-        for routine in routines:
-            for call in routine.own_changes.calls:
-                if (
-                    call.outside_name is not None
-                    and call.outside_call is not None
-                ):
-                    self.outside_calls.setdefault(call.outside_name, set()).add(
-                        call.outside_call
-                    )
 
         # What all the routines of the sources hand to **Outside code**.
         self.handed = Handed(variables=self.routines.bound_variables)
@@ -2040,13 +2037,15 @@ def _add_call(
     matched: list[tuple[Callee, dict[str, Base]]] = []
     for callee in callees.routines:
         dummies = routines.dummy_names[callee.routine]
-        found = _match_actuals(
-            [dummy for dummy in dummies if dummy != callee.passed], call.actuals
-        )
-        if found is not None:
+        associated: dict[str, Base] = {}
+        for value, name in pair_call_arguments(dummies, call.actuals, callee):
+            if name is None:
+                break
+            associated[name] = value
+        else:
             if callee.passed is not None and call.receiver is not None:
-                found[callee.passed] = call.receiver
-            matched.append((callee, found))
+                associated[callee.passed] = call.receiver
+            matched.append((callee, associated))
 
     outside = [
         (code, found)
@@ -2139,16 +2138,6 @@ def _add_outside_call(
         _Call(
             DESCRIBED_OUTSIDE if code.described else OUTSIDE,
             {},
-            get_reference_name(at)
-            if kind_of(at)
-            in {
-                "Call_Stmt",
-                "Function_Reference",
-                "Part_Ref",
-                "Structure_Constructor",
-            }
-            else None,
-            read_outside_call(code, scopes.names.modules),
         )
     )
     interface = code.interface

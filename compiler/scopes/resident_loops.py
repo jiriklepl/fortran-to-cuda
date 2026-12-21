@@ -497,11 +497,7 @@ def holds_entries(
             is_around_nests(facts, loop)
             or is_over_parts_of_nests(facts, routine, loop)
         )
-        or any(
-            name in launching
-            for call in walk(loop, (Call_Stmt, Part_Ref))
-            for name in list_callees(facts, routine, call)
-        )
+        or any(name in launching for name in list_callees(facts, routine, loop))
     )
 
 

@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import NamedTuple
 
-from fparser.two.Fortran2003 import Call_Stmt, Name, Part_Ref
+from fparser.two.Fortran2003 import Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
@@ -405,8 +405,7 @@ class DecidedBranches:
         return any(
             name in self.launching
             for statement in statements
-            for call in walk(statement, (Call_Stmt, Part_Ref))
-            for name in list_callees(self.facts, self.routine, call)
+            for name in list_callees(self.facts, self.routine, statement)
         )
 
     def find_host_only_branches(self) -> list[Base] | None:

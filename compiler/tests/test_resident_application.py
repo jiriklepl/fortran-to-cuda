@@ -1519,55 +1519,16 @@ def test_type_bound_call_takes_host_access_from_reachable_bindings(
         ("frames::step", "frames::save_all", "frames::frame_save"),
     )
 
-    # save is bound to a selected routine: the calls through it hand nothing
-    # over, in every step.
-    # fill is deferred; the one routine an extending type binds under that
-    # name reads the array and is host code.
-    # What an unrelated type binds under the same names, which would change the
-    # array, is not reached.
-    (finding,) = prepared["audit"]
-    assert (
-        finding["procedure"],
-        finding["text"],
-        finding["calls"],
-        finding["access"],
-    ) == (
-        "frames::frame_save",
-        "CALL self % fill(a)",
-        ["frames::plane_fill"],
-        "arrays",
-    )
-
-    # The array comes back where a frame is due and stays on the device: the
-    # bound routine only reads it.
+    # An unrelated type also binds both names and writes a.
+    assert {item["text"]: item["calls"] for item in prepared["audit"]} == {
+        "CALL self % fill(a)": ["frames::plane_fill", "frames::record_fill"],
+    }
     text = prepared_texts["frames.f90"]
-    save = text[
-        text.index("subroutine frame_save") : text.index(
-            "subroutine plane_fill"
-        )
-    ]
-    assert (
-        save.index("if (due) then")
-        < save.index("call resident%observe([ &\n          resident%held(a)])")
-        < save.index("call self%fill(a)")
-    )
-    assert "host_modify" not in text
-
-    # The loop over the frames only hands the array on, to a selected routine:
-    # nothing happens there.
-    # That it names the list of frames, an array no entry keeps, is no use of an
-    # array that needs anything.
-    assert (
-        "resident"
-        not in text[
-            text.index("subroutine save_all") : text.index(
-                "subroutine frame_save"
-            )
-        ]
-    )
+    for routine in ("frame_save", "save_all"):
+        assert "resident%host_takes" in read_routine_text(text, routine)
 
 
-def test_call_through_component_is_bound_in_type_component_is_declared_with(
+def test_call_through_component_includes_every_binding(
     tmp_path,
 ):
     prepared, prepared_texts = prepare_sources(
@@ -1576,17 +1537,16 @@ def test_call_through_component_is_bound_in_type_component_is_declared_with(
         ("stores::step", "stores::frame_save"),
     )
 
-    # The object is two components deep in the dummy argument: its type is the
-    # one the declarations lead to, and the routine another type binds under
-    # the same name, which is selected and would change the array, is not what
-    # the call may reach.
+    # A nested component still reaches both bindings.
+    # One runs an Entry and writes the array, so publication alone
+    # would leave it active.
     (finding,) = prepared["audit"]
     assert (finding["text"], finding["calls"], finding["access"]) == (
         "CALL self % kept % profiles % save(a)",
-        ["stores::profile_save"],
-        "arrays",
+        ["stores::frame_save", "stores::profile_save"],
+        "leave",
     )
-    assert "host_modify" not in prepared_texts["stores.f90"]
+    assert "resident%end_epoch()" in prepared_texts["stores.f90"]
 
 
 @pytest.mark.parametrize(
@@ -1636,7 +1596,10 @@ def test_host_access_does_not_repeat_function_call_in_loop_bound(
     )
     text = texts["work.f90"]
     scale = read_routine_text(text, "scale")
-    assert f"fort_host = resident%active{comparison}\n" in scale
+    if bound.startswith("draw("):
+        assert "call resident%publish()" in scale
+    else:
+        assert f"fort_host = resident%active{comparison}\n" in scale
     assert f"do i = 1, {bound}" in scale
     if bound.startswith(("pick(", "draw(")):
         assert scale.count(bound) == 1
@@ -1978,24 +1941,17 @@ def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
             for item in prepared["audit"]
         ]
 
-    # Every call of smooth gives it halo, a selected routine: the call through
-    # the dummy hands the array on.
-    assert list_findings("one", "") == []
-
-    # Another call gives it a routine that is host code: the array may end up
-    # there, or in an entry.
+    # Even where callers name a routine, another can use a pointer.
+    opaque = ("CALL boundary(a)", ["$unresolved", "sweeps::halo"], "publish")
+    assert list_findings("one", "") == [opaque]
     assert list_findings("two", "call smooth(a, fixed)\n") == [
-        ("CALL boundary(a)", ["sweeps::fixed", "sweeps::halo"], "leave")
+        (
+            "CALL boundary(a)",
+            ["$unresolved", "sweeps::fixed", "sweeps::halo"],
+            "publish",
+        )
     ]
-
-    # smooth itself is given to a routine, which may call it with anything.
-    ((text, calls, _access),) = list_findings(
-        "handed", "call apply(a, smooth)\n"
-    )[-1:]
-    assert (text, calls) == (
-        "CALL boundary(a)",
-        ["$unresolved_procedure::sweeps::smooth::boundary"],
-    )
+    assert opaque in list_findings("handed", "call apply(a, smooth)\n")
 
 
 WEIGHTED = dedent("""\

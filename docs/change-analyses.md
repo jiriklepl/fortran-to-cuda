@@ -19,7 +19,6 @@ meaning for each analysis. For example, an empty list of known callees cannot es
 | Where was a variable declared? | `Names.find_variable` | Preserves the declaring scope |
 | Which names can change? | `resident.associations.list_changes` | Names as written, including namelist READ objects |
 | Which references can change? | `list_changed_references` | An unresolved call may change every name in its arguments. |
-| What can a call reach? | `scopes.resident_calls.list_callees` | Known source Routines only |
 
 - **Reach** — `Names.find_reach` may return `CALLS` or `ANYTHING` without following calls.
 - **Exposure and aliasing** — `find_exposure`, `find_include`, `read_aliasing` and `may_redefine`.
@@ -82,8 +81,10 @@ synchronization and external state. The split passes also protect the names anot
 Nest writes, including those captured by internal routines. Private array expansion
 checks what the loop can change, including module and COMMON variables.
 
-`resident.callees.resolve_call` considers generic specifics, type bindings, defined operators,
-assignments, intrinsics and Outside code. It can include multiple possible callees.
+Selection, export and change summaries use `read_call_model` on their own parse trees.
+`resident.callees.list_calls` and `list_hidden_calls` cover generic specifics, type bindings,
+defined operations, assignments, intrinsics and Outside code. `resolve_call` joins explicit targets.
+Export keeps the passed object's Dummy argument by name. A known target can coexist with an Opaque call.
 A matching source Routine or intrinsic operation can rule out an outside candidate unless an
 inner import may hide it. Defined operations can retain an operand through a pointer.
 

@@ -18,13 +18,14 @@ SELECTED = ("work::step", "work::increment")
 KEYWORDS = "to=other, from=box"
 
 
-def write_move(arguments="box, other", *, dtype="type(token)"):
+def write_move(arguments="box, other", *, dtype="type(token)", final=True):
     """Vary the argument order and the declarations of both allocatables."""
-    return (
+    source = (
         WORK.read_text()
         .replace("move_alloc(box, other)", f"move_alloc({arguments})")
         .replace("type(token), allocatable", f"{dtype}, allocatable")
     )
+    return source if final else source.replace("    final :: finish", "")
 
 
 def write_renamed_move(arguments):
@@ -74,9 +75,10 @@ def test_move_alloc_hands_back_arrays_before_final(source, name, tmp_path):
     )
 
 
+@pytest.mark.parametrize("final", [True, False])
 @pytest.mark.parametrize("dtype", ["integer", "type(plain)"])
 def test_move_alloc_without_final_leaves_unrelated_arrays_on_device(
-    dtype, tmp_path
+    dtype, final, tmp_path
 ):
     plain = dedent("""\
         type plain
@@ -84,7 +86,7 @@ def test_move_alloc_without_final_leaves_unrelated_arrays_on_device(
         end type
         type token
         """)
-    source = write_move(dtype=dtype).replace("type token", plain)
+    source = write_move(dtype=dtype, final=final).replace("type token", plain)
     report, text = prepare_sources(
         tmp_path, {WORK.name: source}, ("work::step",), minimum_nests=1
     ).select_source(WORK.name)
@@ -109,8 +111,11 @@ def test_move_alloc_may_finalize_old_destination_even_with_integer_source(
     assert finding["access"] == "leave"
 
 
-def test_move_alloc_preserves_status_write_before_destination(tmp_path):
-    source = write_move("stat=a(1), from=box, to=other", dtype="integer")
+@pytest.mark.parametrize("final", [True, False])
+def test_move_alloc_preserves_status_write_before_destination(tmp_path, final):
+    source = write_move(
+        "stat=a(1), from=box, to=other", dtype="integer", final=final
+    )
     report, text = prepare_sources(
         tmp_path, {WORK.name: source}, ("work::step",), minimum_nests=1
     ).select_source(WORK.name)

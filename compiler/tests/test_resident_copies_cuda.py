@@ -23,6 +23,7 @@ from compiler.tests.resident_application_support import (
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
+from compiler.tests.test_resident_copies import write_ambiguous_binding
 
 pytestmark = pytest.mark.cuda
 
@@ -68,3 +69,27 @@ def test_arrays_handed_through_copies_get_native_results(
     # pointer, which needs none.
     assert count_launches(device.trace) > 0
     assert count_events(device.trace, "retire") == 2 * 4
+
+
+@pytest.mark.parametrize("blocks", [False, True], ids=["bindings", "blocks"])
+def test_host_replay_preserves_strided_write(
+    tmp_path, resident_builder, blocks
+):
+    main = RESIDENT / "copies/strided.f90"
+    if blocks:
+        source = RESIDENT / "copies/block_calls.f90"
+        selected = ("readers::scale", "work::middle")
+    else:
+        source = write_ambiguous_binding("in", "shared(i,j) = 2 * x(i,j)")
+        selected = ("work::scale", "work::middle")
+
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": source},
+        {"strided": main},
+        selected,
+    )
+    replay, native = run_twins(binaries, "strided", tmp_path)
+    assert int(native.output) == 3
+    assert replay.output == native.output

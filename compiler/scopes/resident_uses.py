@@ -16,20 +16,15 @@ from typing import NamedTuple, TypedDict
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
     Assignment_Stmt,
-    Call_Stmt,
     Data_Ref,
     Deallocate_Stmt,
-    Function_Reference,
     Name,
-    Part_Ref,
     Read_Stmt,
-    Structure_Constructor,
     Type_Declaration_Stmt,
 )
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import pair_actuals
-from compiler.frontend.call_bindings import find_called_procedure
 from compiler.frontend.component_bindings import (
     ComponentAccess,
     Member,
@@ -48,40 +43,29 @@ from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_parent_of_kind,
     find_part,
-    get_argument_list,
-    get_assignment_target,
-    get_designator,
-    get_reference_name,
     kind_of,
     list_actual_arguments,
-    list_children,
     list_names_given_values,
     list_reference_parts,
 )
 from compiler.ir import CompilationError
 from compiler.resident.callees import (
+    INTRINSIC,
     INTRINSIC_ROUTINES,
-    names_declared_intrinsic,
+    Callee,
 )
 from compiler.scopes.associate_names import (
     find_leading_name,
     find_stand_in,
 )
-from compiler.scopes.helper_closure import is_intrinsic_shadowed
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
     bind_actuals,
-    find_bound_targets,
-    find_first_dummy,
-    find_object_type,
     find_routine,
-    list_assigning_routines,
-    list_given_routines,
-    list_scope_nodes,
+    list_call_sites,
     list_writable_actuals,
-    may_be_ours,
 )
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_parts import is_one_index, is_whole_part
 from compiler.scopes.resident_records import (
     ArrayItem,
@@ -93,7 +77,6 @@ from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
     DO_STATEMENT,
     EXISTS,
-    FUNCTION_NAMES,
     LEAVING,
     OPAQUE,
     REENTRANT,
@@ -342,7 +325,7 @@ class _ArrayUses:
         self.passed: set[int] = set()
 
         # Of those, the names of arrays handed as sections (see
-        # ``note_whole_arguments``).
+        # ``note_arguments``).
         self.sectioned: set[int] = set()
 
         # The resources of the arrays handed as sections.
@@ -495,43 +478,29 @@ class _ArrayUses:
             else set()
         )
 
-    def note_written_arguments(
-        self, procedure: str | None, arguments: Base | None, first: int = 0
+    def note_arguments(
+        self,
+        arguments: Sequence[Base],
+        target: Callee | None = None,
     ) -> None:
         """
-        Note the arrays among the actual arguments that the callee may change.
-
-        ``first`` is the position of the first actual argument among the
-        dummies: one where the object of a type-bound call is passed ahead of
-        them.
-        """
-        for value in list_writable_actuals(
-            find_routine(self.analysis, procedure),
-            list_children(arguments),
-            first,
-        ):
-            self.written.update(
-                self.collect_named_arrays(value)
-                | self.find_component_array(value)
-            )
-
-    def note_whole_arguments(
-        self, arguments: Base | None, procedure: str | None = None
-    ) -> None:
-        """
-        Note the actual arguments that are handed over as they stand in memory.
+        Note the arrays a call may change and those handed over in place.
 
         Those are whole arrays, parts that stand in memory as arrays, and
         sections that a dummy of assumed shape takes where they stand: with no
-        copy made at the call, ``procedure`` sees to them as it sees to an array
+        copy made at the call, the callee sees to them as it sees to an array
         (an entry binds them, or the domain gives them back first). An array
         component of an object (``profiles%flux``) stands in memory as an array
         does, and counts as one.
         """
         analysis = self.analysis
         for value, dummy in bind_actuals(
-            find_routine(analysis, procedure), list_children(arguments)
+            find_routine(analysis, target.routine) if target else None,
+            arguments,
+            target,
         ):
+            if dummy is None or dummy.intent != "in":
+                self._note_written_argument(value)
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
                 # stands for all of it.
@@ -580,6 +549,12 @@ class _ArrayUses:
                 self.passed.add(id(named))
                 self.sectioned.add(id(named))
 
+    def _note_written_argument(self, value: Base) -> None:
+        """Note the arrays a callee may change through one actual argument."""
+        self.written.update(
+            self.collect_named_arrays(value) | self.find_component_array(value)
+        )
+
     def _find_held_array(self, reference: Base) -> Binding | None:
         """
         Find the array component of one object that a reference names.
@@ -597,21 +572,13 @@ class _ArrayUses:
         return access.binding
 
     def _moves_allocation(self, call: Base) -> bool:
-        """Note what MOVE_ALLOC may finalize and which allocation moves."""
-        if kind_of(get_designator(call)) == "Procedure_Designator":
-            return False
+        """
+        Tell whether a CALL is the intrinsic ``MOVE_ALLOC`` of two whole arrays.
 
-        name = get_reference_name(call)
-        scope = find_source_scope(self.analysis, call, self.routine.scope)
-        declared = names_declared_intrinsic(
-            self.analysis.resolver, list_scope_nodes(scope), name, "move_alloc"
-        )
-        if not declared and (
-            name != "move_alloc"
-            or is_intrinsic_shadowed(self.analysis, self.routine, name)
-        ):
-            return False
-
+        Such a call, ``call move_alloc(from, to)``, is noted here (see
+        ``collect_array_uses``). Either array may be an array component of an
+        object, named whole.
+        """
         given = {
             name: value
             for value, name in pair_actuals(
@@ -695,74 +662,44 @@ class _ArrayUses:
             and self._find_held_array(node) is not None
         )
 
-    def _note_call(self, call: Base) -> None:
-        """Note what one CALL statement reaches and may change."""
-        analysis, routine = self.analysis, self.routine
-        if self._moves_allocation(call):
+    def _note_call(self, site: CallSite) -> None:
+        """Note the effects of every possible target, including unknown ones."""
+        call = site.call
+        found = call.callees
+        if (
+            found.routines == (Callee(INTRINSIC + "move_alloc"),)
+            and not found.reason
+            and not found.outside
+            and self._moves_allocation(site.node)
+        ):
             return
+        self.calls.update(self.facts.callbacks.get(id(site.node), ()))
+        self.calls.update(site.list_source_targets())
+        if found.reason:
+            self.calls.add(OPAQUE)
+            if call.receiver is not None:
+                # A pointer component can run an Entry and read its result.
+                self.calls.add(REENTRANT)
+        if found.reason or found.outside:
+            self.calls.add(UNRESOLVED)
+            self.note_arguments(call.actuals)
+            if call.receiver is not None:
+                self.written.update(self.note_handed_object(call.receiver))
 
-        designator = get_designator(call)
-        arguments = get_argument_list(call)
-        if kind_of(designator) == "Procedure_Designator":
-            self.note_whole_arguments(arguments)
-            self._note_bound_call(designator, arguments)
-            return
-
-        try:
-            procedure = find_called_procedure(
-                analysis, routine.scope, call
-            ).qualified
-            self.calls.add(procedure)
-        except CompilationError:
-            procedure = None
-
-        self.note_whole_arguments(arguments, procedure)
-        if procedure is None:
-            candidates = analysis._list_candidates(routine.scope, designator)
-            name = str(designator).lower()
-            given = list_given_routines(self.facts, routine, name)
-            if given:
-                # Through a dummy procedure: each routine that a call of this
-                # one gives it.
-                self.calls.update(given)
-                for item in given:
-                    self.note_written_arguments(item, arguments)
-                return
-
-            self.calls.update(candidates or (UNRESOLVED,))
-            if not candidates and may_be_ours(self.facts, routine, name):
-                self.calls.add(OPAQUE)
-
-        self.note_written_arguments(procedure, arguments)
-
-    def _note_bound_call(
-        self, designator: Base, arguments: Base | None
-    ) -> None:
-        """
-        Note what a call through a type-bound procedure reaches and may change.
-
-        It may reach every routine bound under the name, if they are known. The
-        object is handed to the routine with all the arrays it holds, ahead of
-        the actual arguments, unless the binding passes nothing.
-        """
-        analysis, routine = self.analysis, self.routine
-        targets = find_bound_targets(
-            self.facts,
-            find_object_type(analysis, routine, designator.items[0]),
-            str(designator.items[2]).lower(),
-        )
-        held = self.note_handed_object(designator.items[0])
-        if not targets:
-            self.calls.update((UNRESOLVED, OPAQUE))
-            self.note_written_arguments(None, arguments)
-            self.written.update(held)
-
-        for procedure, object_first in targets or ():
-            self.calls.add(procedure)
-            self.note_written_arguments(procedure, arguments, int(object_first))
-            first = find_first_dummy(analysis, procedure)
-            if object_first and (first is None or first.intent != "in"):
-                self.written.update(held)
+        for target in found.routines:
+            if target.routine.startswith(INTRINSIC):
+                for value in list_writable_actuals(None, call.actuals):
+                    self._note_written_argument(value)
+                continue
+            self.note_arguments(call.actuals, target)
+            if target.passed and call.receiver is not None:
+                held = self.note_handed_object(call.receiver)
+                callee = find_routine(self.analysis, target.routine)
+                dummy = (
+                    callee.scope.bindings.get(target.passed) if callee else None
+                )
+                if dummy is None or dummy.intent != "in":
+                    self.written.update(held)
 
     def note_handed_object(self, name: Base) -> set[str]:
         """
@@ -788,75 +725,6 @@ class _ArrayUses:
         for array in held:
             self.arrays.setdefault(array.root, array)
         return {array.root for array in held}
-
-    def note_calls_in(self, node: Base) -> None:
-        """
-        Note what the CALL statements, function references and defined
-        assignments of ``node`` reach.
-        """
-        analysis, scope = self.analysis, self.routine.scope
-        for call in walk(node, Call_Stmt):
-            self.calls.update(self.facts.callbacks.get(id(call), ()))
-            self._note_call(call)
-
-        for reference in walk(node, Function_Reference):
-            if kind_of(reference.items[0]) == "Procedure_Designator":
-                self.note_whole_arguments(reference.items[1])
-                self._note_bound_call(reference.items[0], reference.items[1])
-
-        # A reference with arguments reads as an element of an array, one
-        # without as the constructor of a type.
-        for reference in walk(
-            node, (Part_Ref, Function_Reference, Structure_Constructor)
-        ):
-            self.calls.update(self.facts.callbacks.get(id(reference), ()))
-            if kind_of(reference.items[0]) not in FUNCTION_NAMES:
-                continue
-
-            candidates = (
-                analysis._list_candidates(scope, reference.items[0]) or ()
-            )
-            if (
-                len(candidates) == 1
-                and candidates[0] in analysis.functions
-                and analysis._find_binding(scope, reference.items[0]) is None
-            ):
-                self.calls.add(candidates[0])
-                self.note_whole_arguments(reference.items[1], candidates[0])
-                self.note_written_arguments(candidates[0], reference.items[1])
-            elif (
-                not candidates
-                and get_reference_name(reference) in self.facts.routine_pointers
-                and analysis._find_binding(scope, get_designator(reference))
-                is None
-            ):
-                # A function that a pointer at a routine points at, which
-                # cannot be told.
-                self.calls.update((UNRESOLVED, OPAQUE))
-
-        for statement in walk(node, Assignment_Stmt):
-            assigning = list_assigning_routines(
-                self.facts,
-                self.routine,
-                self.find_target_binding(get_assignment_target(statement)),
-            )
-            self.calls.update(
-                assigning if assigning is not None else (UNRESOLVED, OPAQUE)
-            )
-
-    def find_target_binding(self, target: Base) -> Binding | None:
-        """
-        Find the variable that an assignment target is, or is part of.
-
-        For ``p%left``, where ``p`` is an associate name of ``points(5)``, it is
-        the element field ``points%left``. None where it is not known.
-        """
-        access = self.find_access(target)
-        if access is not None:
-            return access.binding
-
-        name = find_leading_name(target)
-        return self.find_binding(name) if kind_of(name) == "Name" else None
 
     def is_through_pointer_component(self, reference: Base) -> bool:
         """
@@ -1067,7 +935,8 @@ class _ArrayUses:
         """
         self.others = collect_other_names(node)
         self.note_hidden_names(node)
-        self.note_calls_in(node)
+        for site in list_call_sites(self.facts, self.routine, node):
+            self._note_call(site)
         self.note_writes_in(node)
         inquired = (
             collect_inquired_arguments(node)

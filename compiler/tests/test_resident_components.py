@@ -270,8 +270,11 @@ def test_host_changes_component_before_entry_reads_dummy_argument(
     routine = prepare_solver_init(tmp_path, solver)
 
     before_change = routine[routine.index("v = 5") : routine.index(change)]
-    assert "call resident%host_takes" in before_change
-    assert "resident%held(d%bcs)" in before_change
+    if change.startswith("call unknown"):
+        assert "call resident%publish()" in before_change
+    else:
+        assert "call resident%host_takes" in before_change
+        assert "resident%held(d%bcs)" in before_change
 
 
 @pytest.mark.parametrize(
@@ -819,19 +822,13 @@ class CallbackCase(NamedTuple):
 
     def count_expected_launches(self):
         """Require host execution for unresolved component handovers."""
-        if self.array == "section" and self.reference == "alias":
-            return SECTION_ALIAS_LAUNCHES[self.type_spec][self.syntax]
         return COMPONENT_LAUNCHES[self.type_spec]
 
 
+# The callback may have another target even when write_values is known.
+# Publish tracked components before every call form, including section aliases.
+# An untracked component still ends the Stay.
 COMPONENT_LAUNCHES = {"integer": 1, "integer(c_int)": 0}
-
-# For a section alias, passing the array positionally ends the Stay even
-# when its component has the default INTEGER type spec.
-SECTION_ALIAS_LAUNCHES = {
-    "integer": {"positional": 0, "keyword": 1, "mixed": 0},
-    "integer(c_int)": {"positional": 0, "keyword": 0, "mixed": 0},
-}
 
 CALLBACK_CALLS = {
     "positional": "call q({x}, 1)",
@@ -925,6 +922,7 @@ def test_callback_keywords_follow_interface(tmp_path, case):
     launches = case.count_expected_launches()
     assert ("resident%end_epoch()" in before) == (launches == 0)
     if launches:
+        assert "resident%publish()" in before
         init = read_routine_text(text, "init")
         before_sum = init[init.index("call work(") : init.index("v = sum")]
         assert "resident%observe(" in before_sum
@@ -1064,7 +1062,7 @@ def test_stay_ends_before_function_pointer_can_forward_component(
     tmp_path, block, write_input
 ):
     solver = write_input(block=block)
-    routine = prepare_solver_init(tmp_path, solver)
+    routine = prepare_solver_init(tmp_path, solver).replace(" % ", "%")
 
     assert (
         "call resident%end_epoch()" in routine[: routine.index("v = q(d%bcs)")]
@@ -1077,7 +1075,9 @@ def test_stay_ends_before_function_pointer_receives_keyword_argument(tmp_path):
     )
     caller = prepare_solver_init(tmp_path, solver)
 
-    assert "resident%end_epoch()" in caller[: caller.index("v = q(a=d%bcs)")]
+    assert (
+        "resident%end_epoch()" in caller[: caller.index("v = q(a = d % bcs)")]
+    )
 
 
 def write_imported_solver(*, block):
@@ -1145,11 +1145,14 @@ def test_identical_calls_retain_opaque_target(tmp_path, pointer_first):
     solver = write_repeated_solver(pointer_first=pointer_first)
     routine = prepare_solver_init(tmp_path, solver)
 
-    before, between, _ = routine.split("v = q(d%bcs)")
+    before, between, _ = routine.replace(" % ", "%").split("v = q(d%bcs)")
     assert "call resident%end_epoch()" in before
     assert "call resident%end_epoch()" in between
 
-    assert "resident%end_epoch()" in routine[: routine.index("if (.true.)")]
+    assert (
+        "resident%end_epoch()"
+        in routine.split("if (.TRUE.) then")[1].split("v = q")[0]
+    )
 
     enter = dedent("""\
         !$fort enter
@@ -1786,3 +1789,28 @@ def test_assignment_from_bound_function_preserves_unrelated_entry(tmp_path):
     )
     caller = prepare_solver_init(tmp_path, source)
     assert "resident%end_epoch()" not in caller
+
+
+def test_generic_keywords_follow_interface_instead_of_external_body(tmp_path):
+    api = dedent("""\
+        interface update
+          subroutine put(x, values)
+            integer :: x(6), values
+          end subroutine
+        end interface
+        """)
+    external = dedent("""\
+        subroutine put(values, x)
+          use fft_dp, only: write_values
+          integer :: values(6), x
+          call write_values(values)
+        end subroutine
+        """)
+    solver = (
+        write_solver("integer(c_int)").replace(
+            "call write_values(d%bcs)", api + "call update(values=v, x=d%bcs)"
+        )
+        + external
+    )
+    caller = prepare_solver_init(tmp_path, solver)
+    assert "resident%end_epoch()" in caller[: caller.index("call update")]

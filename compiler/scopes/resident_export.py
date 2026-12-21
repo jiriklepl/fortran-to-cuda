@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from fparser.two.Fortran2003 import Call_Stmt, Data_Ref, Name, Part_Ref
+from fparser.two.Fortran2003 import Data_Ref, Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import ComponentAccess
@@ -1293,8 +1293,7 @@ class _SelectedProcedure(_ProcedureScan):
         self.scan_within(loop, outer)
         if len(self.found.entries) > mark.entries or any(
             name in self.asking
-            for call in walk(loop, (Call_Stmt, Part_Ref))
-            for name in list_callees(self.facts, self.routine, call)
+            for name in list_callees(self.facts, self.routine, loop)
         ):
             return True
 
