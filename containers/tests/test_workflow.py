@@ -11,12 +11,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-spec = importlib.util.spec_from_file_location("container_workflow", Path(__file__).resolve().parents[1] / "workflow.py")
+spec = importlib.util.spec_from_file_location(
+    "container_workflow", Path(__file__).resolve().parents[1] / "workflow.py"
+)
 workflow = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workflow)
 
 
-def test_source_identity_does_not_visit_results_or_caches(tmp_path, monkeypatch):
+def test_source_identity_does_not_visit_results_or_caches(
+    tmp_path, monkeypatch
+):
     (tmp_path / "source.py").write_text("source")
     for directory in ("results", ".cache"):
         (tmp_path / directory).mkdir()
@@ -33,10 +37,14 @@ def test_cuda_ordinal_is_not_nvml_physical_index(monkeypatch):
         workflow.subprocess,
         "run",
         lambda *a, **kw: SimpleNamespace(
-            stdout=("0, GPU-other, Other, 9.0, 555\n1, GPU-allocated, Allocated, 12.0, 555\n")
+            stdout=(
+                "0, GPU-other, Other, 9.0, 555\n1, GPU-allocated, Allocated, 12.0, 555\n"
+            )
         ),
     )
-    monkeypatch.setattr(workflow, "visible_gpu_uuids", lambda: ["GPU-allocated"])
+    monkeypatch.setattr(
+        workflow, "visible_gpu_uuids", lambda: ["GPU-allocated"]
+    )
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     assert workflow.selected_gpu("0")["uuid"] == "GPU-allocated"
     assert workflow.selected_gpu()["compute_capability"] == "12.0"
@@ -47,7 +55,11 @@ def test_cuda_ordinal_is_not_nvml_physical_index(monkeypatch):
 def test_unmatched_cuda_device_fails_instead_of_picking_nvml_first(monkeypatch):
     monkeypatch.setattr(workflow.shutil, "which", lambda name: "/tools/" + name)
     monkeypatch.setattr(
-        workflow.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="0, GPU-other, Other, 9.0, 555\n")
+        workflow.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            stdout="0, GPU-other, Other, 9.0, 555\n"
+        ),
     )
     monkeypatch.setattr(workflow, "visible_gpu_uuids", lambda: ["GPU-missing"])
     with pytest.raises(RuntimeError, match="cannot be matched"):
@@ -63,9 +75,15 @@ def test_only_resident_reports_are_plotted(tmp_path, monkeypatch):
     assert not (tmp_path / "figures").exists()
 
 
-def test_reproduce_plots_redraws_only_explicit_saved_report(tmp_path, monkeypatch):
+def test_reproduce_plots_redraws_only_explicit_saved_report(
+    tmp_path, monkeypatch
+):
     calls = []
-    monkeypatch.setattr(workflow, "plot_experiment", lambda report, output: calls.append((report, output)))
+    monkeypatch.setattr(
+        workflow,
+        "plot_experiment",
+        lambda report, output: calls.append((report, output)),
+    )
     monkeypatch.setattr(
         sys,
         "argv",
@@ -102,13 +120,21 @@ def test_plotting_falls_back_without_changing_compiler_python(monkeypatch):
     monkeypatch.delenv("PLOT_PYTHON", raising=False)
     monkeypatch.setenv("PYTHON", "/module/python3.12")
     monkeypatch.setattr(workflow.sys, "executable", "/module/python3.12")
-    available = {"/module/python3.12": "/module/python3.12", "python3": "/system/python3.9"}
-    monkeypatch.setattr(workflow.shutil, "which", lambda name: available.get(name))
+    available = {
+        "/module/python3.12": "/module/python3.12",
+        "python3": "/system/python3.9",
+    }
+    monkeypatch.setattr(
+        workflow.shutil, "which", lambda name: available.get(name)
+    )
     probes = []
 
     def probe(argv, **kwargs):
         probes.append(argv[0])
-        return SimpleNamespace(returncode=int(argv[0] == "/module/python3.12"), stderr="no matplotlib")
+        return SimpleNamespace(
+            returncode=int(argv[0] == "/module/python3.12"),
+            stderr="no matplotlib",
+        )
 
     monkeypatch.setattr(workflow.subprocess, "run", probe)
     assert workflow.plotting_python() == "/system/python3.9"
@@ -118,14 +144,19 @@ def test_plotting_falls_back_without_changing_compiler_python(monkeypatch):
 
 
 @pytest.mark.parametrize("successful", [True, False])
-def test_explicit_plot_python_is_honored_without_fallback(monkeypatch, successful):
+def test_explicit_plot_python_is_honored_without_fallback(
+    monkeypatch, successful
+):
     monkeypatch.setenv("PLOT_PYTHON", "/plots/python3.9")
     monkeypatch.setattr(workflow.shutil, "which", lambda name: name)
     probes = []
 
     def probe(argv, **kwargs):
         probes.append(argv[0])
-        return SimpleNamespace(returncode=0 if successful else 1, stderr="No module named matplotlib")
+        return SimpleNamespace(
+            returncode=0 if successful else 1,
+            stderr="No module named matplotlib",
+        )
 
     monkeypatch.setattr(workflow.subprocess, "run", probe)
     if successful:
@@ -136,7 +167,9 @@ def test_explicit_plot_python_is_honored_without_fallback(monkeypatch, successfu
     assert probes == ["/plots/python3.9"]
 
 
-def test_plotting_prefers_current_interpreter_when_dependencies_exist(monkeypatch):
+def test_plotting_prefers_current_interpreter_when_dependencies_exist(
+    monkeypatch,
+):
     monkeypatch.delenv("PLOT_PYTHON", raising=False)
     monkeypatch.setattr(workflow.shutil, "which", lambda name: name)
     probes = []
@@ -155,5 +188,9 @@ def test_plotter_parses_as_python39_without_compiler_imports():
 
     plotter = Path(__file__).resolve().parents[1] / "plot_experiment.py"
     tree = ast.parse(plotter.read_text(), feature_version=(3, 9))
-    imports = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    imports = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+    }
     assert not any(name and name.startswith("compiler") for name in imports)

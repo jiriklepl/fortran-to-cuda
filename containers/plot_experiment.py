@@ -16,24 +16,51 @@ from pathlib import Path
 from typing import Any
 
 PHASE_SPECS = (
-    ("initialization", "initialization_seconds", "Initialization", "#f59e0b", "#172033"),
+    (
+        "initialization",
+        "initialization_seconds",
+        "Initialization",
+        "#f59e0b",
+        "#172033",
+    ),
     ("loop", "loop_seconds", "Loop", "#0284c7", "#ffffff"),
-    ("finalization", "finalization_seconds", "Finalization", "#10b981", "#ffffff"),
+    (
+        "finalization",
+        "finalization_seconds",
+        "Finalization",
+        "#10b981",
+        "#ffffff",
+    ),
 )
 
 
-def summarize_phases(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]] | None:
-    timings: list[Mapping[str, Any]] = [row.get("application_timing") or {} for row in rows]
-    present = [any(timing.get(key) is not None for _phase, key, *_rest in PHASE_SPECS) for timing in timings]
+def summarize_phases(
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]] | None:
+    timings: list[Mapping[str, Any]] = [
+        row.get("application_timing") or {} for row in rows
+    ]
+    present = [
+        any(timing.get(key) is not None for _phase, key, *_rest in PHASE_SPECS)
+        for timing in timings
+    ]
     if not any(present):
         return None
     phases: dict[str, dict[str, Any]] = {}
     for phase, key, *_rest in PHASE_SPECS:
         values: list[Any] = [timing.get(key) for timing in timings]
-        if any(value is None or not math.isfinite(value) or value < 0 for value in values):
-            raise ValueError("incomplete or invalid resident application phase timings")
+        if any(
+            value is None or not math.isfinite(value) or value < 0
+            for value in values
+        ):
+            raise ValueError(
+                "incomplete or invalid resident application phase timings"
+            )
         samples = [float(value) for value in values]
-        phases[phase] = {"samples_seconds": samples, "median_seconds": statistics.median(samples)}
+        phases[phase] = {
+            "samples_seconds": samples,
+            "median_seconds": statistics.median(samples),
+        }
     return phases
 
 
@@ -56,26 +83,46 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
     diagnostics = value["diagnostics"]
     activity: Mapping[str, int]
     activity = (
-        diagnostics[2].get("gpu_activity", {}).get("gpu_kernels_by_routine", {}) if len(diagnostics) == 3 else {}
+        diagnostics[2].get("gpu_activity", {}).get("gpu_kernels_by_routine", {})
+        if len(diagnostics) == 3
+        else {}
     )
     if (
         value.get("status") != "passed"
         or len(diagnostics) != 3
-        or [row["mode"] for row in diagnostics] != ["native", "native", "resident"]
-        or any(activity.get(name, 0) <= 0 for name in ("dynamics::convection", "subgrid::sgs_sigma_uniform"))
+        or [row["mode"] for row in diagnostics]
+        != ["native", "native", "resident"]
+        or any(
+            activity.get(name, 0) <= 0
+            for name in ("dynamics::convection", "subgrid::sgs_sigma_uniform")
+        )
     ):
-        raise ValueError("successful resident diagnostics and GPU evidence required")
+        raise ValueError(
+            "successful resident diagnostics and GPU evidence required"
+        )
     for row in diagnostics[1:]:
-        if not row.get("fields") or not all(result["passed"] for result in row["fields"].values()):
+        if not row.get("fields") or not all(
+            result["passed"] for result in row["fields"].values()
+        ):
             raise ValueError("resident field validation failed")
         result = row.get("outputs" if natural else "vtk", {})
         if not result.get("passed"):
             raise ValueError("resident output validation failed")
-    if any(row["traced"] or not row.get("outputs" if natural else "vtk", {}).get("passed") for row in value["runs"]):
-        raise ValueError("all resident timing runs must be untraced and validated")
+    if any(
+        row["traced"]
+        or not row.get("outputs" if natural else "vtk", {}).get("passed")
+        for row in value["runs"]
+    ):
+        raise ValueError(
+            "all resident timing runs must be untraced and validated"
+        )
     summary: dict[str, Any] = {}
     for mode in ("native", "resident"):
-        rows = [row for row in value["runs"] if row["mode"] == mode and not row["warmup"]]
+        rows = [
+            row
+            for row in value["runs"]
+            if row["mode"] == mode and not row["warmup"]
+        ]
         if not rows or any(
             row["traced"]
             or not row.get("outputs" if natural else "vtk", {}).get("passed")
@@ -83,17 +130,28 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
             or row["wall_seconds"] <= 0
             for row in rows
         ):
-            raise ValueError("validated, untraced resident timing samples required")
+            raise ValueError(
+                "validated, untraced resident timing samples required"
+            )
         samples = [row["wall_seconds"] for row in rows]
-        entry: dict[str, Any] = {"samples_seconds": samples, "median_seconds": statistics.median(samples)}
+        entry: dict[str, Any] = {
+            "samples_seconds": samples,
+            "median_seconds": statistics.median(samples),
+        }
         phases = summarize_phases(rows)
         if phases is not None:
             entry["phases"] = phases
         summary[mode] = entry
     if ("phases" in summary["native"]) != ("phases" in summary["resident"]):
         raise ValueError("both modes must report phase timings together")
-    summary["speedup"] = summary["native"]["median_seconds"] / summary["resident"]["median_seconds"]
-    if "phases" in summary["native"] and summary["resident"]["phases"]["loop"]["median_seconds"] > 0:
+    summary["speedup"] = (
+        summary["native"]["median_seconds"]
+        / summary["resident"]["median_seconds"]
+    )
+    if (
+        "phases" in summary["native"]
+        and summary["resident"]["phases"]["loop"]["median_seconds"] > 0
+    ):
         summary["loop_speedup"] = (
             summary["native"]["phases"]["loop"]["median_seconds"]
             / summary["resident"]["phases"]["loop"]["median_seconds"]
@@ -115,12 +173,23 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
         medians = [row["median_seconds"] / baseline for row in rows]
         if has_phases:
             phase_heights = {
-                phase: [row["phases"][phase]["median_seconds"] / baseline for row in rows]
+                phase: [
+                    row["phases"][phase]["median_seconds"] / baseline
+                    for row in rows
+                ]
                 for phase, *_rest in PHASE_SPECS
             }
-            phase_totals = [sum(phase_heights[phase][idx] for phase, *_rest in PHASE_SPECS) for idx in range(len(rows))]
-            overheads = [max(0.0, medians[idx] - phase_totals[idx]) for idx in range(len(rows))]
-            bar_tops = [max(medians[idx], phase_totals[idx]) for idx in range(len(rows))]
+            phase_totals = [
+                sum(phase_heights[phase][idx] for phase, *_rest in PHASE_SPECS)
+                for idx in range(len(rows))
+            ]
+            overheads = [
+                max(0.0, medians[idx] - phase_totals[idx])
+                for idx in range(len(rows))
+            ]
+            bar_tops = [
+                max(medians[idx], phase_totals[idx]) for idx in range(len(rows))
+            ]
         else:
             phase_heights = {}
             overheads = [0.0, 0.0]
@@ -138,7 +207,15 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
                 for phase, _key, label, color, text_color in PHASE_SPECS
             ]
             if show_overhead:
-                segments.append(("overhead", "Process overhead", "#cbd5e1", "#172033", overheads))
+                segments.append(
+                    (
+                        "overhead",
+                        "Process overhead",
+                        "#cbd5e1",
+                        "#172033",
+                        overheads,
+                    )
+                )
             for _phase, label, color, text_color, heights in segments:
                 arr = np.asarray(heights, dtype=float)
                 ax.bar(
@@ -157,7 +234,11 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
                         text = (
                             f"{height:.2f}x"
                             if relative
-                            else (f"{height:.2f} s" if height >= 1.0 else f"{height:.3f} s")
+                            else (
+                                f"{height:.2f} s"
+                                if height >= 1.0
+                                else f"{height:.3f} s"
+                            )
                         )
                         ax.text(
                             position,
@@ -181,7 +262,13 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
                 columnspacing=1.1,
             )
         else:
-            ax.bar([0, 1], medians, width=0.58, color=["#475569", "#0284c7"], zorder=2)
+            ax.bar(
+                [0, 1],
+                medians,
+                width=0.58,
+                color=["#475569", "#0284c7"],
+                zorder=2,
+            )
         for position, row in enumerate(rows):
             samples = np.asarray(row["samples_seconds"]) / baseline
             ax.scatter(
@@ -207,7 +294,9 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
             xticks=[0, 1],
             xticklabels=["Native", "Resident GPU"],
             ylim=(0, (1.28 if has_phases else 1.18) * maximum),
-            ylabel="Complete wall time / native" if relative else "Complete wall time (s)",
+            ylabel="Complete wall time / native"
+            if relative
+            else "Complete wall time (s)",
         )
         ax.set_title(
             f"{value['case']} | {value['threads']} host threads, "
@@ -219,7 +308,9 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
         ax.grid(axis="y", alpha=0.2)
         ax.set_axisbelow(True)
         bar_note = (
-            "Dots: complete wall samples; stacked bars: phase medians" if has_phases else "Dots: samples; bars: medians"
+            "Dots: complete wall samples; stacked bars: phase medians"
+            if has_phases
+            else "Dots: samples; bars: medians"
         )
         fig.text(
             0.5,
@@ -231,7 +322,9 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
             linespacing=1.5,
         )
         fig.subplots_adjust(bottom=0.21, top=0.88, left=0.14, right=0.97)
-        name = "complete-wall-relative" if relative else "complete-wall-absolute"
+        name = (
+            "complete-wall-relative" if relative else "complete-wall-absolute"
+        )
         for extension in ("png", "svg", "pdf"):
             fig.savefig(output / f"{name}.{extension}", dpi=180)
         plt.close(fig)
@@ -240,11 +333,15 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
         {
             "report": str(report),
             "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
-            "plotter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "plotter_sha256": hashlib.sha256(
+                Path(__file__).read_bytes()
+            ).hexdigest(),
             "rendering_only": True,
             "validation_policy": policy,
             "files_sha256": {
-                str(path.relative_to(output)): hashlib.sha256(path.read_bytes()).hexdigest()
+                str(path.relative_to(output)): hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
                 for path in sorted(output.iterdir())
                 if path.is_file()
             },
