@@ -63,7 +63,7 @@ class DeclaredType(NamedTuple):
 
     name: str | None
     scope: Scope
-    polymorphic: bool
+    dtype: str
 
 
 def find_declared_type(
@@ -104,9 +104,7 @@ def find_declared_type(
         dtype, scope = member.dtype.replace(" ", ""), member.scope
 
     found = DERIVED_TYPE.fullmatch(dtype)
-    return DeclaredType(
-        found[1] if found else None, scope, dtype.startswith("class")
-    )
+    return DeclaredType(found[1] if found else None, scope, dtype)
 
 
 def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:

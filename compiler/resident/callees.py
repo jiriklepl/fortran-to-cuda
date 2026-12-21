@@ -1193,12 +1193,15 @@ def resolve_name_at(
         origins = lookup.find_origins(name) if found is not None else None
         meanings = () if origins is None else origins.declared
 
-    declaring = scopes.names.modules.read_declaring
-    if not any(
-        meaning.name in declaring(meaning).not_variables for meaning in meanings
-    ):
-        return None
-    return _resolve_name(name, lookup, routines)
+    for meaning in meanings:
+        scope = scopes.names.modules.read_declaring(meaning)
+        declared = scope.declarations.get(meaning.name)
+        if meaning.name in scope.not_variables or (
+            declared is not None
+            and re.search(r"\bexternal\b", declared.attributes)
+        ):
+            return _resolve_name(name, lookup, routines)
+    return None
 
 
 def read_redefinitions(
@@ -1306,11 +1309,11 @@ def _list_finalized(
     )
     header = find_part(scope, "Function_Stmt")
     result = get_result_name(header) if header is not None else None
-    attributed = modules.resolver.find_scope_names(scope).attributed
-    for name, declared in read_declarations(scope).items():
+    own = modules.read_scope(scope)
+    for name, declared in own.declarations.items():
         if where != "summary" and (
             (name in dummies or name == result) != (where == "call")
-            or _POINTER.search(declared.attributes)
+            or name in own.pointers
         ):
             continue
         attributes = normalize(declared.attributes)
@@ -1318,7 +1321,7 @@ def _list_finalized(
             "parameter" in attributes
         ):
             continue
-        if name in attributed:
+        if name in own.attributed:
             yield declared
             continue
 
@@ -1328,6 +1331,20 @@ def _list_finalized(
                 yield declared
         elif not declaration_keeps_value(declared, query="finalization"):
             yield declared
+
+
+def has_implicit_intrinsic_type(name: Base, scopes: Scopes) -> bool:
+    """An undeclared name has intrinsic type unless IMPLICIT says otherwise."""
+    if kind_of(name) != "Name":
+        return False
+
+    key = str(name).lower()
+    lookup = scopes.names.look_at(name)
+    return (
+        scopes.find(key, name) is None
+        and lookup.find_meaning(key) is None
+        and not _may_have_implicit_objects(lookup.list_scopes())
+    )
 
 
 def finalizes_locals(scope: Base, names: Names) -> bool:
@@ -1341,9 +1358,16 @@ def finalizes_locals(scope: Base, names: Names) -> bool:
 
 def finalizes_at_call(node: Base, modules: Modules) -> bool:
     """Check INTENT(OUT) before the body and temporary results after it."""
-    return _has_derived_result(node) or any(
-        _list_finalized(node, modules, where="call")
-    )
+    if _has_derived_result(node):
+        result = get_result_name(read_header(node))
+        if result not in modules.read_scope(node).pointers:
+            return True
+
+    # An IMPLICIT statement can also type a dummy with a separate INTENT.
+    if _may_have_implicit_objects((node,)):
+        return True
+
+    return any(_list_finalized(node, modules, where="call"))
 
 
 def list_lifetime_and_io_sites(

@@ -121,3 +121,52 @@ def test_external_function_can_reenter_before_read(tmp_path):
         item["text"] == "CALL p(other)" and item["access"] == "leave"
         for item in report["audit"]
     )
+
+
+@pytest.mark.parametrize("direct", [True, False], ids=["direct", "forwarded"])
+@pytest.mark.parametrize(
+    "separate", [True, False], ids=["statement", "attribute"]
+)
+def test_outside_code_retains_typed_function_argument(
+    tmp_path, direct, separate
+):
+    interface = dedent("""\
+        interface
+          subroutine register(p)
+            integer, external :: p
+          end subroutine
+        end interface
+        contains""")
+    source = (
+        (REENTRY / "external.f90")
+        .read_text()
+        .replace("contains", interface)
+        .replace("procedure(touch) :: f", "integer, external :: f")
+        .replace("k = f()", "call register(f)")
+        .replace("    print '(i0)', k", "")
+        .replace("    p => apply", "    call advance()")
+        .replace("call p(other)", "call finish()")
+    )
+    if direct:
+        source = source.replace("call apply(touch)", "call register(other)")
+    if separate:
+        name = "other" if direct else "f"
+        source = source.replace(
+            f"integer, external :: {name}",
+            dedent(f"""\
+                integer :: {name}
+                external :: {name}"""),
+        )
+
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source},
+        ("work::step", "work::advance"),
+        outside_code=("register", "finish"),
+    )
+    assert [
+        item["text"] for item in report["audit"] if item["access"] == "leave"
+    ] == [
+        "CALL register(other)" if direct else "CALL apply(touch)",
+        "CALL finish",
+    ]

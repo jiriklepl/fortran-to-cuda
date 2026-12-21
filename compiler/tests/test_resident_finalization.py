@@ -228,3 +228,113 @@ def test_substring_assignment_keeps_unrelated_arrays_on_device(tmp_path):
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "type(token), pointer :: ref",
+        dedent("""\
+            type(token) :: ref
+            pointer :: ref"""),
+    ],
+)
+def test_pointer_exit_does_not_finalize_target(tmp_path, declaration):
+    extra = dedent(f"""\
+        subroutine check_ref()
+          {declaration}
+          return
+        end subroutine
+        """)
+    assert prepare_step(tmp_path, "call check_ref()", extra=extra) == []
+
+
+def test_pointer_result_does_not_finalize_target(tmp_path):
+    extra = dedent("""\
+        type(token) function get() result(ref)
+          pointer :: ref
+          type(token), save, target :: saved
+          ref => saved
+        end function
+        """)
+    assert (
+        prepare_step(
+            tmp_path,
+            "ref => get()",
+            declaration="type(token), pointer :: ref",
+            extra=extra,
+        )
+        == []
+    )
+
+
+def test_implicit_output_finalizes_before_call(tmp_path):
+    extra = dedent("""\
+        subroutine reset(x)
+          implicit type(token) (x)
+          intent(out) :: x
+          print *, a(1)
+          x%id = 0
+        end subroutine
+        """)
+    source = (
+        FINAL.read_text()
+        .replace("type(token) :: obj", "type(token), save :: obj")
+        .replace("integer :: i\n", "")
+        .replace(
+            "obj%id = k",
+            dedent("""\
+                obj%id = k
+                call advance()
+                call reset(obj)
+                end subroutine
+                subroutine advance()
+                integer i"""),
+        )
+        .replace("if (k==1) return", "")
+        .replace("end module", extra + "end module")
+    )
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source},
+        ("work::step", "work::advance"),
+        minimum_nests=1,
+    )
+    assert any(
+        item["text"] == "CALL reset(obj)" and item["access"] == "leave"
+        for item in report["audit"]
+    )
+
+
+def test_parameterized_destination_finalizes_component(tmp_path):
+    box = dedent("""\
+        type box(n)
+          integer, len :: n
+          type(token) :: t
+          real :: x(n)
+        end type
+        contains
+          subroutine finish""")
+    source = (
+        FINAL.read_text()
+        .replace("contains\n  subroutine finish", box)
+        .replace("type(token) :: obj", "type(box(2)), save :: y, z")
+        .replace("obj%id = k", "")
+        .replace("if (k==1) return", "y = z")
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+    assert [
+        item["text"] for item in report["audit"] if item["access"] == "leave"
+    ] == ["y = z"]
+
+
+def test_implicit_integer_assignment_keeps_unrelated_arrays_on_device(tmp_path):
+    source = (
+        FINAL.read_text()
+        .replace("implicit none", "")
+        .replace("type(token) :: obj", "")
+        .replace("obj%id = k", "")
+        .replace("if (k==1) return", "j = k")
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+    assert report["audit"] == []

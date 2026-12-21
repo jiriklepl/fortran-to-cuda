@@ -11,7 +11,11 @@ from compiler.frontend.syntax import (
     list_children,
     require_part,
 )
-from compiler.resident.callees import finalizes_at_call, finalizes_locals
+from compiler.resident.callees import (
+    finalizes_at_call,
+    finalizes_locals,
+    has_implicit_intrinsic_type,
+)
 from compiler.scopes.resident_calls import find_declared_type, list_call_sites
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import LEAVING
@@ -63,10 +67,14 @@ def may_finalize(
         return False
 
     declared = find_declared_type(facts.analysis, routine, destination)
-    if declared is None or declared.polymorphic:
+    if declared is None:
+        scopes = facts.get_call_model().scopes[routine.qualified]
+        return not has_implicit_intrinsic_type(destination, scopes)
+    if declared.dtype.startswith("class"):
         return True
     if declared.name is None:
-        return False
+        # Parameterized types can contain finalizable components.
+        return declared.dtype.startswith("type")
 
     # A parent or a component may itself have a FINAL binding.
     schema = facts.analysis.derived_types.resolve(declared.scope, declared.name)
@@ -91,12 +99,12 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
     sites: set[int] = set()
     for scopes in model.scopes.values():
         routine = scopes.routine.node
-        local = finalizes_locals(routine, scopes.names)
-        if local:
+        finalizes_on_exit = finalizes_locals(routine, scopes.names)
+        if finalizes_on_exit:
             sites.add(id(find_fallthrough(routine)))
 
         for node in walk(find_part(routine, "Execution_Part")):
-            if local and kind_of(node) == "Return_Stmt":
+            if finalizes_on_exit and kind_of(node) == "Return_Stmt":
                 sites.add(id(node))
             if kind_of(node) == "Block_Construct" and finalizes_locals(
                 node, scopes.names

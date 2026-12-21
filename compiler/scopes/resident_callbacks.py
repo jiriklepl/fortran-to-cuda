@@ -25,7 +25,11 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.associations import list_reassociated_objects
-from compiler.resident.callees import may_mean_intrinsic, read_outside_call
+from compiler.resident.callees import (
+    may_mean_intrinsic,
+    read_outside_call,
+    resolve_name_at,
+)
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_declared_type,
@@ -174,6 +178,7 @@ def _read_callback(
     value = unwrap_parentheses(value)
     kind = kind_of(value)
     scope = find_source_scope(analysis, value, routine.scope)
+
     if kind in {"Name", "Part_Ref", "Data_Ref"}:
         declared = find_declared_type(analysis, routine, value)
         if declared is not None:
@@ -184,6 +189,24 @@ def _read_callback(
                 "c_funptr",
             ):
                 return {REENTRANT}
+
+            # INTEGER, EXTERNAL :: f types a function, not a variable.
+            if kind == "Name":
+                model = facts.get_call_model()
+                given = resolve_name_at(
+                    str(value).lower(),
+                    value,
+                    model.scopes[routine.qualified],
+                    model.routines,
+                )
+                if given is not None:
+                    targets = {target.routine for target in given.routines}
+                    if given.reason:
+                        targets.update(
+                            _find_targets(facts, scope, value, routine)
+                        )
+                        targets.add(REENTRANT)
+                    return targets
 
             # A data component can share a name with a pointer to a routine
             # in an unrelated type.
