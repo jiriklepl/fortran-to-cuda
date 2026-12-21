@@ -895,13 +895,19 @@ procedure_names = []
 def test_glossary_matches_procedure_in_prose_beside_syntax():
     result = collect_corrections(
         '''"""Read a procedure-pointer call from a Procedure_Designator."""
-# The PROCEDURE keyword in ``end procedure work``.
-# Select a procedure (the caller).
+# The PROCEDURE keyword in ``end   procedure work``.
+# Select a procedure (caller).
 # In each procedure, read integer :: i.
 # Use the PROCEDURE for this Entry.
 # For each procedure, pass its arguments.
 # Read Procedure_Name from Type_Bound_Procedure_Part.
 procedure_name = None
+# ``procedure(type(vector(3))), pointer :: scale``
+# ``procedure, pass (self) :: grow``
+# ``procedure add_ints, add_reals``
+# A Fortran `PROCEDURE` declaration uses the ``PROCEDURE`` keyword.
+# Read `procedure (work_i) :: work`.
+# Select a procedure (Entry), then inspect its Nests.
 '''
     )
     assert result == {
@@ -910,6 +916,7 @@ procedure_name = None
         5: 'use Routine instead of "PROCEDURE"',
         6: 'use Routine instead of "procedure"',
         8: 'use Routine instead of "procedure"',
+        14: 'use Routine instead of "procedure"',
     }
 
 
