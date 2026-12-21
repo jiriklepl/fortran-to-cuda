@@ -65,9 +65,7 @@ fix = false
 # Parent dirs of sources, used when importing.
 # `from compiler.ir import ...` or `from fields import ...`
 src = [".", "containers"]
-extend-exclude = [
-    "benchmarks"
-]
+extend-exclude = ["benchmarks"]
 
 [tool.ruff.lint]
 # E4   Import placement
@@ -80,6 +78,10 @@ extend-exclude = [
 # SIM  Needlessly complex code
 # PT   pytest conventions
 select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "PT"]
+
+[tool.ruff.lint.per-file-ignores]
+# Keep this standalone unittest suite runnable without pytest.
+"containers/tests/test_runs.py" = ["PT009", "PT027"]
 
 [tool.ruff.lint.pycodestyle]
 # scripts/check_standards.py runs W505 on changed compiler modules.

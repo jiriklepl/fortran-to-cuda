@@ -139,7 +139,7 @@ NSYS_STATS_REPORTS = (
     "cuda_gpu_mem_size_sum",
 )
 # The result of one long-run comparison: whether it passed, and the errors it found.
-Check: type = dict[str, bool | int | float | str | None]
+type Check = dict[str, bool | int | float | str | None]
 
 
 def find_nsys(nvcc: Path | None = None) -> tuple[str, str]:

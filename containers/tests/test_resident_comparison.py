@@ -143,7 +143,7 @@ def test_field_failure_exposes_comparison_details():
     reference = {"fields-U.bin": (np.array([1.0, 2.0, 3.0]), None)}
     actual = {"fields-U.bin": (np.array([1.0, 4.0, 3.0]), None)}
 
-    with pytest.raises(ValueError, match="fields-U.bin") as failure:
+    with pytest.raises(runner.FieldComparisonError) as failure:
         runner.checked_fields(actual, reference)
 
     assert "fields-U.bin" in str(failure.value)

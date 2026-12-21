@@ -78,15 +78,13 @@ def repository_provenance(
     command: Callable[..., tuple[str, float]],
 ) -> dict[str, Any]:
     """Require clean checkouts based on the described revisions; record what they hold."""
+
+    def git(root: Path, *arguments: str) -> str:
+        text, _elapsed = command(["git", "-C", root, *arguments], timeout=30)
+        return text.rstrip("\n")
+
     repositories: dict[str, dict[str, Any]] = {}
     for name, root in paths.items():
-
-        def git(root: Path, *arguments: str) -> str:
-            text, _elapsed = command(
-                ["git", "-C", root, *arguments], timeout=30
-            )
-            return text.rstrip("\n")
-
         if (
             Path(git(root, "rev-parse", "--show-toplevel")).resolve()
             != root.resolve()

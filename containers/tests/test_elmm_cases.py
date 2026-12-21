@@ -11,7 +11,7 @@ import elmm_cases as cases  # noqa: E402
 
 
 def test_channel_case_preserves_duration_and_original_inputs(tmp_path):
-    from configuration import prepare_config  # noqa: E402
+    from configuration import prepare_config
 
     upstream = tmp_path / "elmm/examples/channel"
     upstream.mkdir(parents=True)

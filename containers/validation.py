@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 # A legacy VTK file: its dimensions, and the values of its coordinates and fields, by name.
-VTK: type = "tuple[tuple[int, ...], dict[str, array[float]]]"
+type VTK = tuple[tuple[int, ...], dict[str, array[float]]]
 
 
 class VTKComparison(TypedDict):
@@ -117,7 +117,7 @@ def read_vtk(path: Path, *, require_flow_fields: bool = True) -> VTK:
         for label, n in zip(
             ("X_COORDINATES", "Y_COORDINATES", "Z_COORDINATES"),
             shape,
-            strict=True,
+            strict=False,
         ):
             parts = line().split()
             if parts[0] != label or int(parts[1]) != n:
