@@ -52,9 +52,9 @@ def read_kernel_threads(regions: Sequence[ParallelRegion]) -> int:
     """
     Read the threads of a block of the kernel that runs the regions.
 
-    It is their scheduled size, which the kernel's launch bound and every
-    launch of it take. Raises ValueError where the regions' sizes differ: a
-    group's kernel has one launch bound.
+    It is their scheduled size, which every launch of the kernel takes.
+    Raises ValueError where the regions' sizes differ: a group's kernel has
+    one launch bound.
     """
     threads = {read_region_schedule(region).cuda_threads for region in regions}
     if len(threads) != 1:
@@ -186,7 +186,8 @@ def render_grid_blocks(blocks: str) -> str:
 
 def _read_fixed_value(value: Expr | int) -> int | None:
     """
-    Read the value of a loop's bound or step that is fixed at compile time.
+    Read the value of a loop's lower bound or step that is fixed at compile
+    time.
 
     That is a literal or an INTEGER constant expression, such as ``2 + 1``.
     Returns None for any other, and for one that the default INTEGER cannot
@@ -204,9 +205,11 @@ def _list_fixed_values(region: ParallelRegion) -> Iterator[tuple[str, int]]:
     """
     List the lower bounds and strides of the region's loops that are fixed.
 
-    Each is ``(name, value)``. A kernel declares them where it runs instead of
-    taking them: it runs only where every loop has an iteration, so where
-    the bounds of each loop were evaluated.
+    Each is ``(name, value)``.
+    A kernel declares them itself instead of taking them.
+    That gives the values that the host evaluates: a kernel runs only where
+    each of its loops has an iteration, and so where the host evaluated the
+    bounds of each.
     """
     for axis, loop in enumerate(region.loops):
         for name, value in (
@@ -268,41 +271,25 @@ def list_kernel_arguments(region: ParallelRegion) -> list[KernelArgument]:
     ]
 
 
-def _list_read_only_arrays(region: ParallelRegion) -> frozenset[Symbol]:
-    """
-    List the arrays that the region's kernel takes and cannot write.
-
-    Arrays that the region's effects list as written are not among them, nor
-    are those that its body assigns, under a condition or in a sequential loop
-    too.
-    """
-    written = set(region.write_symbols) | block_writes(region.body)
-    return frozenset(
-        symbol
-        for symbol in list_region_symbols(region)
-        if symbol.rank and symbol not in written
-    )
-
-
 def _list_kernel_parameters(region: ParallelRegion) -> list[str]:
     """
     List the parameters of the region's kernel, as declared.
 
-    The values that the kernel does not change are ``const``.
+    What the kernel cannot change is ``const``: every extent and loop value,
+    and each scalar and array's data, except those that the region's effects
+    list as written or that its body assigns, under a condition or in a
+    sequential loop too.
     """
-    read_only = _list_read_only_arrays(region)
-    written = block_writes(region.body)
-    parameters: list[str] = []
-    for argument in list_abi_arguments(list_region_symbols(region)):
-        declaration = render_cpp_declaration(
-            argument, read_only=argument.symbol in read_only
-        )
-        value = argument.dimension is not None or not argument.symbol.rank
-        if value and (argument.dimension or argument.symbol not in written):
-            declaration = "const " + declaration
-        parameters.append(declaration)
+    written = set(region.write_symbols) | block_writes(region.body)
     return [
-        *parameters,
+        *(
+            render_cpp_declaration(
+                argument,
+                read_only=argument.dimension is not None
+                or argument.symbol not in written,
+            )
+            for argument in list_abi_arguments(list_region_symbols(region))
+        ),
         *(
             f"const {ctype} {name}"
             for ctype, name in _list_work_parameters(region)

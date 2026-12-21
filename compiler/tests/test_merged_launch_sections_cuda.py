@@ -1,12 +1,15 @@
 """
 Two regions that write one array share a launch while their actual sections stay
 apart.
+Direct, queued, merged and fallback launches give the results of the native
+build.
 """
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -89,10 +92,12 @@ def test_runtime_decides_whether_sections_of_one_array_share_launch(
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-# Regions 0 and 1 share a launch where [1,3] and [k,n] stay apart, and run
-# their own kernels where they meet. Region 2 reads u through a pointer to
-# const data, and writes v under a condition. Region 3 reads a bound from u,
-# which region 0 writes, so it is launched where it stands.
+# Regions 0 and 1 share a launch where [1,3] and [k,n] stay apart.
+# They run their own kernels where the sections meet.
+# Region 2 reads u through a pointer to const data, and writes v under a
+# condition.
+# Region 3 reads a bound from u, which region 0 writes, so it is launched where
+# it stands.
 GUARANTEES = dedent("""\
     module faces
     contains
@@ -110,15 +115,17 @@ GUARANTEES = dedent("""\
     do i = 1, n
     if (x(i) > 40d0) v(i) = v(i) + u(i)
     end do
-    do i = n, k + int(u(1)), -1
+    do i = 1, (n - k) * n + int(u(1))
     w(i) = 3d0 * x(i)
     end do
     end subroutine
     end module
     """)
 
-# Each call changes the bounds: 300 points fill no whole number of blocks,
-# [1,3] and [3,4] meet, and the last two calls leave regions with no work.
+# Each call changes the bounds.
+# 300 points fill no whole number of blocks.
+# The sections [1,3] and [3,4] meet.
+# The last two calls leave regions with no work.
 GUARANTEES_MAIN = dedent("""\
     program main
     use faces
@@ -173,6 +180,19 @@ def test_direct_queued_merged_and_fallback_launches_match_native(
         for group in report["scoped"]["graph_execution"]["groups"]
         if len(group["regions"]) > 1
     ] == [[0, 1]]
+
+    # Region 1 steps by a fixed -1, and the direct launch of region 3 runs a
+    # kernel with a fixed lower bound and stride.
+    (entry,) = prepared["entries"]
+    cuda = Path(entry, "shared_entry.cu").read_text()
+    for region, values in (
+        (1, ("stride0 = -1",)),
+        (3, ("lower0 = 1", "stride0 = 1")),
+    ):
+        kernel = cuda.split(f" kernel_region_{region}_device(", 1)[1]
+        kernel = kernel.split("\n}\n", 1)[0]
+        for value in values:
+            assert f"constexpr int fort_internal_{value};" in kernel
     native = run_program(binaries["main-native"], cwd=tmp_path).output
     for queue in ("0", "1"):
         device = run_program(
@@ -183,8 +203,9 @@ def test_direct_queued_merged_and_fallback_launches_match_native(
         )
         assert device.output == native, queue
 
-        # Call 1 queues regions 0 and 1 as one task, call 2 queues them one
-        # by one, and the last two calls leave regions 1 and 3 without work.
+        # Call 1 queues regions 0 and 1 as one task.
+        # Call 2 queues them one by one.
+        # The last two calls leave regions 1 and 3 without work.
         # Region 3 runs its own launch without the queue.
         assert count_events_per_call(device.trace, "queue_enqueue") == [
             2,
