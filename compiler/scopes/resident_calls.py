@@ -31,6 +31,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_bound_name,
     get_designator,
+    get_parent,
     get_result_name,
     get_routine_interface,
     is_declared_pure,
@@ -129,60 +130,63 @@ def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
     )
 
 
+def find_callback_interface(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> str | None:
+    """Find the explicit interface of a local non-pointer callback."""
+    if not site.call.callees.dummies or site.call.implicit_binding:
+        return None
+
+    call = site.node
+    scope = find_source_scope(analysis, call, routine.scope)
+    name = str(get_designator(call)).lower()
+    if scope is not routine.scope or name not in routine.arguments:
+        return None
+
+    for statement in list_children(find_part(scope.node, "Specification_Part")):
+        if (
+            kind_of(statement) == "Procedure_Declaration_Stmt"
+            and not list_attributes(statement)
+            and name in list_declared_names(statement)
+        ):
+            return get_routine_interface(statement)
+    return None
+
+
 def calls_pure_scalar_function(
     analysis: SourceEffects, routine: Routine, site: CallSite
 ) -> bool:
     """Tell whether a Dummy argument can only call a PURE scalar function."""
     # A PURE function cannot call the resident runtime.
-    # Require its explicit interface and leave hidden declarations unresolved.
-    if not site.call.callees.dummies or site.call.implicit_binding:
+    interface = find_callback_interface(analysis, routine, site)
+    if interface is None or kind_of(site.node) == "Call_Stmt":
         return False
 
-    call = site.node
-    scope = find_source_scope(analysis, call, routine.scope)
-    name = str(get_designator(call)).lower()
+    candidates = analysis._list_candidates(routine.scope, interface)
+    if len(candidates) != 1:
+        return False
+
+    target = find_routine(analysis, candidates[0])
     if (
-        scope is not routine.scope
-        or name not in routine.arguments
-        or kind_of(call) == "Call_Stmt"
+        target is None
+        or kind_of(target.scope.node) != "Function_Subprogram"
+        or not is_declared_pure(target.scope.node)
     ):
         return False
 
-    for statement in list_children(find_part(scope.node, "Specification_Part")):
+    # A derived result can be finalized by the caller.
+    result = get_result_name(require_header(target.scope.node))
+    for item in (*target.arguments, result):
+        binding = target.scope.bindings.get(item)
         if (
-            kind_of(statement) != "Procedure_Declaration_Stmt"
-            or list_attributes(statement)
-            or name not in list_declared_names(statement)
-            or (interface := get_routine_interface(statement)) is None
-        ):
-            continue
-
-        candidates = analysis._list_candidates(scope, interface)
-        if len(candidates) != 1:
-            return False
-
-        target = find_routine(analysis, candidates[0])
-        if (
-            target is None
-            or kind_of(target.scope.node) != "Function_Subprogram"
-            or not is_declared_pure(target.scope.node)
+            binding is None
+            or binding.rank
+            or has_separate_shape(target.scope, item)
         ):
             return False
-
-        # A derived result can be finalized by the caller.
-        result = get_result_name(require_header(target.scope.node))
-        for item in (*target.arguments, result):
-            binding = target.scope.bindings.get(item)
-            if (
-                binding is None
-                or binding.rank
-                or has_separate_shape(target.scope, item)
-            ):
-                return False
-            if item == result and binding.dtype.startswith(("type", "class")):
-                return False
-        return True
-    return False
+        if item == result and binding.dtype.startswith(("type", "class")):
+            return False
+    return True
 
 
 def bind_actuals(
@@ -251,9 +255,37 @@ def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
     return facts.direct_sites[name]
 
 
+def _has_only_direct_calls(
+    facts: ExportFacts, name: str, designators: set[int]
+) -> bool:
+    """Check every reference in the internal routine's lexical host."""
+    routine = facts.get_call_model().scopes[name].routine
+    short = name.rsplit("::", 1)[-1]
+    for node in walk(routine.hosts[0]):
+        kind = kind_of(node)
+        if kind in {"Entry_Stmt", "Include_Stmt"}:
+            return False
+        if kind == "Comment" and str(node).lstrip().startswith(("!$ ", "!$\t")):
+            return False
+        if kind != "Name" or str(node).lower() != short:
+            continue
+        parent = get_parent(node)
+        if (
+            kind_of(parent) in {"Subroutine_Stmt", "End_Subroutine_Stmt"}
+            and get_parent(parent) is routine.node
+        ):
+            continue
+        # A pointer assignment, passing the routine on, or even one call
+        # with an unknown actual leaves the set of targets open.
+        if id(node) not in designators:
+            return False
+    return True
+
+
 def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     """A caller can supply targets without proving completeness."""
     supplied: dict[DummyRoutine, list[Callees]] = {}
+    direct: dict[DummyRoutine, set[int]] = {}
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         for site in _list_direct_sites(facts, name):
@@ -267,10 +299,28 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                     given = resolve_name_at(
                         str(value).lower(), value, scopes, model.routines
                     )
-                    if given is not None:
-                        supplied.setdefault(
-                            DummyRoutine(target.routine, dummy), []
-                        ).append(given)
+                    if given is None:
+                        continue
+                    key = DummyRoutine(target.routine, dummy)
+                    supplied.setdefault(key, []).append(given)
+                    if (
+                        kind_of(site.node) == "Call_Stmt"
+                        and site.call.callees == Callees((Callee(key.routine),))
+                        and key.routine in model.scopes
+                        and model.scopes[key.routine].routine.is_internal()
+                        and len(given.routines) == 1
+                        and given == Callees(given.routines)
+                        and given.routines[0].routine in facts.analysis.routines
+                    ):
+                        direct.setdefault(key, set()).add(
+                            id(get_designator(site.node))
+                        )
+
+    facts.complete_callbacks = {
+        key
+        for key, sites in direct.items()
+        if _has_only_direct_calls(facts, key.routine, sites)
+    }
 
     def list_forwarded(key: DummyRoutine) -> Iterator[DummyRoutine]:
         for given in supplied.get(key, ()):
@@ -345,12 +395,29 @@ def _resolve_site_arguments(
                     )
     if found.dummies:
         given = _get_given(facts)
-        found = join_callees(
-            [
-                found,
-                *(given[dummy] for dummy in found.dummies if dummy in given),
-            ]
+        key = DummyRoutine(
+            routine.qualified, str(get_designator(site.node)).lower()
         )
+        if (
+            key in facts.complete_callbacks
+            and found.dummies == (key,)
+            and kind_of(site.node) == "Call_Stmt"
+            and find_callback_interface(facts.analysis, routine, site)
+            is not None
+            and all(kind_of(arg) == "Name" for arg in call.actuals)
+        ):
+            found = given[key]
+        else:
+            found = join_callees(
+                [
+                    found,
+                    *(
+                        given[dummy]
+                        for dummy in found.dummies
+                        if dummy in given
+                    ),
+                ]
+            )
     elif (
         kind_of(site.node) == "Call_Stmt"
         and call.receiver is None

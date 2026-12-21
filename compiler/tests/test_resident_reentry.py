@@ -261,3 +261,47 @@ def test_array_callback_keeps_guard_for_both_declarations(
         item for item in report["audit"] if item["text"].startswith("k = ")
     ]
     assert call["access"] == "leave"
+
+
+FORWARD = REENTRY / "forward.f90"
+SELECTED = (
+    "work::step",
+    "work::step::stage",
+    "work::step::extra",
+    "work::forward",
+    "boundaries::left",
+    "boundaries::right",
+)
+
+
+def test_internal_dispatch_covers_direct_callers(tmp_path):
+    report, _ = prepare_sources(tmp_path, (FORWARD,), SELECTED)
+    assert not [
+        item
+        for item in report["audit"]
+        if item["routine"] == "work::step::stage"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "dispatch"),
+    [
+        ("stage", "p => stage\n      call p(other, extra)"),
+        ("face", "p => other\n      call stage(p, extra)"),
+    ],
+)
+def test_indirect_caller_or_actual_keeps_guard(tmp_path, declaration, dispatch):
+    source = (
+        FORWARD.read_text()
+        .replace(
+            "    if (k == 1)",
+            f"    procedure({declaration}), pointer :: p\n    if (k == 1)",
+        )
+        .replace("call stage(left, extra)", dispatch)
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = [
+        item for item in report["audit"] if item["text"] == "CALL boundary(a)"
+    ]
+    assert call["access"] == "leave"
+    assert call["calls"] == ["$unresolved", "boundaries::right"]
