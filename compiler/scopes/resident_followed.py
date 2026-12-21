@@ -32,6 +32,7 @@ from compiler.scopes.resident_calls import (
     list_called,
 )
 from compiler.scopes.resident_facts import (
+    CallSite,
     ExportFacts,
 )
 from compiler.scopes.resident_finalization import (
@@ -598,6 +599,14 @@ def find_epoch_exits(
     exits = {name: set(lines) for name, lines in generated.items()}
     calls: dict[str, set[str]] = {}
 
+    def list_targets(site: CallSite) -> set[str]:
+        # A retained callback can reach a generated exit at registration
+        # or on a later call, even if the caller never invokes it directly.
+        targets = set(site.list_source_targets())
+        targets.update(facts.callbacks.get(id(site.node), ()))
+        targets.discard(REENTRANT)
+        return targets
+
     def visit(name: str) -> set[str]:
         routine = find_routine(facts.analysis, name)
         if routine is None:
@@ -629,7 +638,7 @@ def find_epoch_exits(
                 generated and site.call.implicit_binding
             ):
                 lines.add(get_item_span(find_statement_of(site.node))[0])
-            calls[name].update(site.list_source_targets())
+            calls[name].update(list_targets(site))
 
         if lines:
             exits.setdefault(name, set()).update(lines)
@@ -643,7 +652,7 @@ def find_epoch_exits(
         exits.setdefault(name, set()).update(
             get_item_span(find_statement_of(site.node))[0]
             for site in list_call_sites(facts, routine)
-            if not closing.isdisjoint(site.list_source_targets())
+            if not closing.isdisjoint(list_targets(site))
         )
     return exits
 

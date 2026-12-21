@@ -352,3 +352,25 @@ def test_implicit_integer_assignment_keeps_unrelated_arrays_on_device(tmp_path):
     )
     report, _ = prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
     assert report["audit"] == []
+
+
+@pytest.mark.parametrize("register_first", [False, True])
+def test_retained_callback_cannot_finalize_with_lent_storage(
+    tmp_path, register_first
+):
+    source = (REENTRY / "retained.f90").read_text()
+    if register_first:
+        source = source.replace("    call register(touch)\n", "").replace(
+            "    n = 8",
+            dedent("""\
+                call register(touch)
+                n = 8"""),
+        )
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source},
+        ("work::step", "work::advance"),
+        outside_code=("register", "finish"),
+        minimum_nests=2,
+    )
+    assert report["temporaries"] == []
