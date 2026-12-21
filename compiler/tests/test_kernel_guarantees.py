@@ -47,9 +47,9 @@ def prepare(
     source = dedent("""\
         module ex
         contains
-        subroutine three(u, x, v, w, n)
+        subroutine three(u, x, v, w, n, m)
         {declarations}
-        integer, intent(in) :: n
+        integer, intent(in) :: n, m
         integer :: i
         {body}
         end subroutine
@@ -337,3 +337,90 @@ def test_array_written_in_kernel_stays_writable_without_listed_write():
     assert read_array_parameter(kernel, "kernel_region_2_device", "u") == (
         WRITABLE
     )
+
+
+def read_body(cuda: str, function: str) -> str:
+    """Read the body of a generated function."""
+    return cuda.split(f" {function}(\n", 1)[1].split("\n}\n", 1)[0]
+
+
+def read_direct_arguments(cuda: str, kernel: str) -> list[str]:
+    """Read what the direct launch of a kernel passes."""
+    launch = re.search(rf"{kernel}<<<.*?>>>\(\n(.*?)\n\s*\);", cuda, re.DOTALL)
+    assert launch, kernel
+    return [line.strip().rstrip(",") for line in launch.group(1).splitlines()]
+
+
+def test_fixed_lower_bound_and_stride_reach_device_code_as_values():
+    cuda = emit(*prepare(EXAMPLE))
+    for function in (
+        "kernel_region_0_device",
+        "kernel_region_0_points",
+        "kernel_region_2_device",
+    ):
+        names = [p.rsplit(" ", 1)[1] for p in read_parameters(cuda, function)]
+        assert "fort_internal_lower0" not in names
+        assert "fort_internal_stride0" not in names
+
+        # The upper bound n varies between calls: its extent stays a value of
+        # the launch.
+        assert "fort_internal_extent0" in names
+        body = read_body(cuda, function)
+        assert "constexpr int fort_internal_lower0 = 1;" in body
+        assert "constexpr int fort_internal_stride0 = 1;" in body
+
+    # The launch passes what the kernel takes.
+    for region in range(3):
+        kernel = f"kernel_region_{region}_device"
+        arguments = read_direct_arguments(cuda, kernel)
+        assert len(arguments) == len(read_parameters(cuda, kernel))
+        assert "fort_internal_extent0" in arguments
+        assert "fort_internal_lower0" not in arguments
+
+
+@pytest.mark.parametrize(
+    ("header", "lower", "stride"),
+    [
+        pytest.param("i = 1, n", "1", "1", id="literal"),
+        pytest.param("i = m, n", None, "1", id="dummy-lower"),
+        pytest.param("i = n, 1, -1", None, "-1", id="negative-stride"),
+        pytest.param("i = 2 + 1, n, 2", "3", "2", id="folded"),
+        pytest.param("i = 1, n, m", "1", None, id="dummy-stride"),
+    ],
+)
+def test_only_fixed_loop_values_become_device_constants(header, lower, stride):
+    function, plan = prepare(
+        dedent(f"""\
+            do {header}
+              v(i) = x(i)
+            end do"""),
+        DECLARATIONS,
+    )
+    cuda = emit(function, plan)
+    kernel = "kernel_region_0_device"
+    names = [p.rsplit(" ", 1)[1] for p in read_parameters(cuda, kernel)]
+    body = read_body(cuda, kernel)
+    for name, value in (
+        ("fort_internal_lower0", lower),
+        ("fort_internal_stride0", stride),
+    ):
+        if value is None:
+            assert name in names
+            assert f"constexpr int {name}" not in body
+        else:
+            assert name not in names
+            assert f"constexpr int {name} = {value};" in body
+    assert len(read_direct_arguments(cuda, kernel)) == len(names)
+
+
+def test_kernel_values_stay_unchanged_as_const():
+    cuda = emit(*prepare(EXAMPLE))
+    for function in (
+        "kernel_region_0_device",
+        "kernel_region_0_points",
+        "kernel_group_0_1_device",
+    ):
+        for parameter in read_parameters(cuda, function):
+            if "*" in parameter or parameter.endswith(" fort_internal_point"):
+                continue
+            assert parameter.startswith("const "), (function, parameter)

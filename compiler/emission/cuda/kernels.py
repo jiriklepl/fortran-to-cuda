@@ -24,10 +24,11 @@ from compiler.emission.common.names import (
 )
 from compiler.emission.common.schedules import read_region_schedule
 from compiler.emission.common.symbols import list_region_symbols
-from compiler.ir import block_writes
+from compiler.ir import CompilationError, block_writes
+from compiler.ir.integers import evaluate_integer, fits_integer, write_integer
 
 if TYPE_CHECKING:
-    from compiler.ir import ParallelRegion, Symbol
+    from compiler.ir import Expr, ParallelRegion, Symbol
 
 
 def name_kernel(region: ParallelRegion) -> str:
@@ -141,9 +142,14 @@ def _write_point_loop(region: ParallelRegion) -> list[str]:
     """
     Write the loop in which a thread runs its own points of the region.
 
-    The thread starts at ``fort_internal_point``.
+    The thread starts at ``fort_internal_point``. The lower bounds and strides
+    fixed at compile time are declared first.
     """
     return [
+        *(
+            f"    constexpr int {name} = {write_integer(value)};"
+            for name, value in _list_fixed_values(region)
+        ),
         "    while (fort_internal_point < fort_internal_total) {",
         "        std::size_t fort_internal_index = fort_internal_point;",
         *indent(_write_ordinals(region, "fort_internal_index"), 2),
@@ -178,16 +184,52 @@ def render_grid_blocks(blocks: str) -> str:
     return f"{blocks} > {MAX_GRID_BLOCKS} ? {MAX_GRID_BLOCKS} : {blocks}"
 
 
+def _read_fixed_value(value: Expr | int) -> int | None:
+    """
+    Read the value of a loop's bound or step that is fixed at compile time.
+
+    That is a literal or an INTEGER constant expression, such as ``2 + 1``.
+    Returns None for any other, and for one that the default INTEGER cannot
+    hold: the bounds of the loops evaluate it where they run.
+    """
+    if isinstance(value, int):
+        return value if fits_integer(value) else None
+    try:
+        return evaluate_integer(value)
+    except CompilationError:
+        return None
+
+
+def _list_fixed_values(region: ParallelRegion) -> Iterator[tuple[str, int]]:
+    """
+    List the lower bounds and strides of the region's loops that are fixed.
+
+    Each is ``(name, value)``. A kernel declares them where it runs instead of
+    taking them: it runs only where every loop has an iteration, so where
+    the bounds of each loop were evaluated.
+    """
+    for axis, loop in enumerate(region.loops):
+        for name, value in (
+            (name_lower(axis), loop.lower),
+            (name_stride(axis), loop.step),
+        ):
+            fixed = _read_fixed_value(value)
+            if fixed is not None:
+                yield name, fixed
+
+
 def _list_work_parameters(region: ParallelRegion) -> Iterator[tuple[str, str]]:
     """
     List what follows the arrays and scalars in the parameters of a kernel.
 
-    Each is ``(C++ type, name)``: every loop's lower bound, stride and extent,
-    then the number of points.
+    Each is ``(C++ type, name)``: every loop's lower bound and stride that is
+    not fixed, and its extent, then the number of points.
     """
+    fixed = {name for name, _value in _list_fixed_values(region)}
     for axis in range(len(region.loops)):
-        yield "int", name_lower(axis)
-        yield "int", name_stride(axis)
+        for name in (name_lower(axis), name_stride(axis)):
+            if name not in fixed:
+                yield "int", name
         yield "std::size_t", name_extent(axis)
     yield "std::size_t", "fort_internal_total"
 
@@ -243,15 +285,28 @@ def _list_read_only_arrays(region: ParallelRegion) -> frozenset[Symbol]:
 
 
 def _list_kernel_parameters(region: ParallelRegion) -> list[str]:
+    """
+    List the parameters of the region's kernel, as declared.
+
+    The values that the kernel does not change are ``const``.
+    """
     read_only = _list_read_only_arrays(region)
+    written = block_writes(region.body)
+    parameters: list[str] = []
+    for argument in list_abi_arguments(list_region_symbols(region)):
+        declaration = render_cpp_declaration(
+            argument, read_only=argument.symbol in read_only
+        )
+        value = argument.dimension is not None or not argument.symbol.rank
+        if value and (argument.dimension or argument.symbol not in written):
+            declaration = "const " + declaration
+        parameters.append(declaration)
     return [
+        *parameters,
         *(
-            render_cpp_declaration(
-                argument, read_only=argument.symbol in read_only
-            )
-            for argument in list_abi_arguments(list_region_symbols(region))
+            f"const {ctype} {name}"
+            for ctype, name in _list_work_parameters(region)
         ),
-        *(f"{ctype} {name}" for ctype, name in _list_work_parameters(region)),
     ]
 
 

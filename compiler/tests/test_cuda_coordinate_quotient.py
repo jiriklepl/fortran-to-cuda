@@ -16,11 +16,13 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.emission.common.names import name_extent, name_lower, name_stride
 from compiler.emission.common.resources import read_common_header
 from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import (
     generate_kernel,
     generate_launch,
+    list_kernel_arguments,
     name_kernel,
 )
 from compiler.ir import (
@@ -204,17 +206,23 @@ def coordinate_program(tmp_path_factory):
             "visits+1",
             *(str(count) for count in counts),
         ]
+        # The kernel declares the bounds fixed at compile time itself.
+        work = {
+            "fort_internal_total": f"empty_axis < 0 ? {math.prod(counts)}ULL : 0ULL"
+        }
         for axis, ((lower, _upper, step), count) in enumerate(
             zip(bounds, counts, strict=True)
         ):
-            arguments.extend(
-                (
-                    str(lower),
-                    str(step),
-                    f"empty_axis == {axis} ? 0ULL : {count}ULL",
-                )
+            work[name_lower(axis)] = str(lower)
+            work[name_stride(axis)] = str(step)
+            work[name_extent(axis)] = (
+                f"empty_axis == {axis} ? 0ULL : {count}ULL"
             )
-        arguments.append(f"empty_axis < 0 ? {math.prod(counts)}ULL : 0ULL")
+        arguments.extend(
+            work[argument.value]
+            for argument in list_kernel_arguments(region)
+            if argument.value in work
+        )
         source.extend(
             [
                 f'extern "C" void case_{identifier}(int *out,int *visits,unsigned blocks,unsigned threads,int empty_axis) {{',
