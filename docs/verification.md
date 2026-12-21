@@ -14,6 +14,7 @@ Start with the affected tests and [check what skipped](#passed-or-skipped).
 | `python -m pyright` | All compiler type errors |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
 | `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
+| `python scripts/check_open_prs.py` | [Files shared with open pull requests](#open-pull-requests) |
 
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
@@ -78,6 +79,8 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 
 - **Workers** scale with CPU load and available memory (1,500 MB per worker, minimum one).
   Set `PYTEST_XDIST_AUTO_NUM_WORKERS=4` to override both limits.
+- **Open pull requests** that share files with a pushed branch are [named first](#open-pull-requests).
+  This never stops the push.
 - `--no-verify` skips local hooks for one commit or push. Avoid it for routine work.
 - **[CI](../.github/workflows/hooks.yml)** runs both hooks on PRs and pushes to `main`. CUDA tests skip there.
 
@@ -142,6 +145,48 @@ A push replacing commits runs the check as a warning.
 | `0` | Clean |
 | `1` | Findings or failed tests |
 | `2` | Incomplete check |
+
+## Open pull requests
+
+[Find open pull requests](../scripts/check_open_prs.py) that change the same files as you, drafts included.
+It needs [`gh`](https://cli.github.com) and a login (`gh auth login`).
+
+| When | Command |
+| --- | --- |
+| Before starting work on a branch | `python scripts/check_open_prs.py compiler/frontend scripts/pre-push` with the files or folders you plan to change |
+| Before a long test run | `python scripts/check_open_prs.py` to compare the current branch's commits |
+| On push | Pre-push checks each pushed branch |
+
+```text
+overlap: 2 of 3 open pull requests into main share files
+#12 (draft) Rename tests
+    https://github.com/mntjams/ftc/pull/12
+    shares compiler/tests/test_language.py, scripts/pre-push
+    conflicts in: compiler/tests/test_language.py
+#15 Time each push
+    https://github.com/mntjams/ftc/pull/15
+    shares scripts/pre-push, merges cleanly
+```
+
+| First line | Exit | Meaning |
+| --- | --- | --- |
+| `no overlap` | `0` | Every pull request was compared. None shares files. |
+| `overlap` | `1` | Every pull request was compared. Agree on an order with the authors of those listed. |
+| `unavailable` | `2` | Nothing was compared, for example without `gh`, a login or a network. |
+| `incomplete` | `2` | Some pull requests were not fully compared. Others may share files too. |
+
+- `conflicts in` lists every conflict of a merge with your branch.
+  Some can come from `main` when either branch is behind it.
+- `conflicts not checked` appears for planned paths and after a failed fetch.
+- A renamed file counts under its old and new path.
+
+| Option | Default |
+| --- | --- |
+| `--base release` | Base of the branch's own open pull request, or `main` |
+| `--branch my-branch` | Current branch, whose own pull request is left out |
+| `--tip my-branch` | `HEAD` |
+| `--remote upstream` | Remote chosen by `gh repo set-default`, or `origin` |
+| `--timeout 20` | 60 seconds for all network calls together |
 
 ## Supplying inputs
 
