@@ -85,6 +85,9 @@ Selection, export and change summaries use `read_call_model` on their own parse 
 `resident.callees.list_calls` and `list_hidden_calls` cover generic specifics, type bindings,
 defined operations, assignments, intrinsics and Outside code. `resolve_call` joins explicit targets.
 Export keeps the passed object's Dummy argument by name. A known target can coexist with an Opaque call.
+When a caller forwards a dummy procedure, export follows the chain of Dummy arguments
+to collect known targets. Even a direct caller naming a target cannot rule out a second caller
+using a procedure pointer.
 A matching source Routine or intrinsic operation can rule out an outside candidate unless an
 inner import may hide it. Defined operations can retain an operand through a pointer.
 

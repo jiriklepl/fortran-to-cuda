@@ -95,6 +95,9 @@ class ExportFacts:
 
     outside_code: Sequence[str] = ()
 
+    # An Opaque call may reach an unguarded caller of an Entry.
+    unguarded_reentry: bool = False
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 

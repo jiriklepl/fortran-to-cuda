@@ -676,9 +676,10 @@ class _ArrayUses:
         self.calls.update(self.facts.callbacks.get(id(site.node), ()))
         self.calls.update(site.list_source_targets())
         if found.reason:
+            # An unknown target can run an Entry and then read its result.
+            # Publishing alone would leave that Entry active.
             self.calls.add(OPAQUE)
-            if call.receiver is not None:
-                # A pointer component can run an Entry and read its result.
+            if call.receiver is not None or self.facts.unguarded_reentry:
                 self.calls.add(REENTRANT)
         if found.reason or found.outside:
             self.calls.add(UNRESOLVED)

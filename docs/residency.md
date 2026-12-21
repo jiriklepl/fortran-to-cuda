@@ -97,6 +97,10 @@ source allocation's registration under the new name. If the old target may run a
 FTC ends the epoch before the call. A finalizer can call an Entry and then read its result.
 Fortran runs the finalizer only when the old target was allocated.
 
+- **Callbacks.** Publishing before a callback lets it launch another Entry. If a Routine without
+  its own Host access can call back into guarded code and then read or deallocate an array,
+  FTC ends the epoch before dispatch through an Opaque call. A temporary live across the exit
+  uses ordinary allocation. Outside code may run callbacks at registration and again later.
 - **Guards.** Access occurs inside the branch that needs it. For host loops, FTC skips access when
   it can safely determine that no iteration runs. Empty, unallocated and unregistered arrays cost no transfer.
   An Entry declined by a binding, Index check, scalar condition or branch uses the same host access rules.

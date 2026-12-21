@@ -1942,16 +1942,21 @@ def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
         ]
 
     # Even where callers name a routine, another can use a pointer.
-    opaque = ("CALL boundary(a)", ["$unresolved", "sweeps::halo"], "publish")
+    opaque = ("CALL boundary(a)", ["$unresolved", "sweeps::halo"], "leave")
     assert list_findings("one", "") == [opaque]
     assert list_findings("two", "call smooth(a, fixed)\n") == [
         (
             "CALL boundary(a)",
             ["$unresolved", "sweeps::fixed", "sweeps::halo"],
-            "publish",
+            "leave",
         )
     ]
-    assert opaque in list_findings("handed", "call apply(a, smooth)\n")
+    # Calling apply here makes it a Followed routine. Its own callback
+    # now has Host access, so neither dispatch needs to end the epoch.
+    assert list_findings("handed", "call apply(a, smooth)\n") == [
+        ("CALL boundary(a)", ["$unresolved", "sweeps::halo"], "publish"),
+        ("CALL work(a, halo)", ["$unresolved", "sweeps::smooth"], "publish"),
+    ]
 
 
 WEIGHTED = dedent("""\

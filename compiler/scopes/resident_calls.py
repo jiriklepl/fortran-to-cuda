@@ -45,6 +45,7 @@ from compiler.resident.callees import (
     pair_call_arguments,
     resolve_name_at,
 )
+from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_syntax import DERIVED_TYPE
 
@@ -204,7 +205,21 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                         supplied.setdefault(
                             DummyRoutine(target.routine, dummy), []
                         ).append(given)
-    return {key: join_callees(values) for key, values in supplied.items()}
+
+    def list_forwarded(key: DummyRoutine) -> Iterator[DummyRoutine]:
+        for given in supplied.get(key, ()):
+            yield from given.dummies
+
+    # A dummy can pass through several routines, even around a cycle.
+    # Retain the reason the original call was opaque.
+    return {
+        key: join_callees(
+            given
+            for source in compute_closure([key], list_forwarded)
+            for given in supplied.get(source, ())
+        )
+        for key in supplied
+    }
 
 
 def _get_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
