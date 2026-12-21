@@ -443,7 +443,7 @@ class _Scope(NamedTuple):
     targets: frozenset[str]
 
     # Names that the scope gives a meaning other than a variable (routines,
-    # interfaces, EXTERNAL, PROCEDURE).
+    # interfaces, EXTERNAL statements, PROCEDURE declarations).
     not_variables: frozenset[str]
 
     # The variables that code may reach without naming them, with what lets
@@ -621,8 +621,9 @@ def _collect_attributed(
 
 def _collect_procedure_pointers(node: Base) -> frozenset[str]:
     """
-    Collect the procedure pointers that the PROCEDURE statements of a scope
-    declare: ``gp`` of ``procedure(f_i), pointer :: gp => null()``.
+    Collect the procedure pointers declared in a scope.
+
+    For example, ``gp`` in ``procedure(f_i), pointer :: gp => null()``.
     """
     return frozenset(
         name

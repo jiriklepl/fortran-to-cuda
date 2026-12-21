@@ -340,6 +340,27 @@ def compile_phrases(phrases: dict[str, str]) -> re.Pattern[str]:
     return re.compile(rf"\b(?:{pattern})\b" if pattern else r"(?!)", re.I)
 
 
+# Match fparser's spelling exactly so procedure_name still gets a finding.
+# Fortran examples and prose can use either case.
+FORTRAN_PROCEDURE = re.compile(
+    r"""
+    Procedure_(?:Stmt|Designator|(?:Component_|Entity_)?Name(?:_List)?)\b
+    | (?<=Type_Bound_)Procedure_Part\b
+    | (?i:
+        (?<=\bend\s)procedure
+        | procedure (?:
+            -pointers?\b | \s+keyword\b
+            # procedure(work_i)
+            | \s*\(\s*\w*\s*\)
+            # procedure :: add or procedure, pass(self) :: grow
+            | \s*(?:,\s*\w+(?:\(\w+\))?\s*)*::
+        )
+    )
+    """,
+    re.VERBOSE,
+)
+
+
 def find_glossary_terms(
     text: str,
     line: int,
@@ -363,6 +384,10 @@ def find_glossary_terms(
         # re.I also equates dotted İ with i, unlike str.lower.
         term = vocabulary.replacements.get(phrase)
         if term is None:
+            continue
+        if phrase == "procedure" and FORTRAN_PROCEDURE.match(
+            text, match.start()
+        ):
             continue
 
         wording = " ".join(text[match.start() : match.end()].split())
