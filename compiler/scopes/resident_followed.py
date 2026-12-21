@@ -34,6 +34,10 @@ from compiler.scopes.resident_calls import (
 from compiler.scopes.resident_facts import (
     ExportFacts,
 )
+from compiler.scopes.resident_finalization import (
+    find_fallthrough,
+    list_host_nodes,
+)
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, REENTRANT
 from compiler.scopes.resident_uses import (
@@ -687,7 +691,7 @@ def find_stay_spans(
     if not places:
         return None
 
-    end = read_statement_span(routine.execution)[1]
+    end = read_statement_span(find_fallthrough(routine.scope.node))[1]
     closing = [
         get_item_span(node)[0]
         for node in routine.execution.content
@@ -820,13 +824,15 @@ def build_host_procedure_records(
             return records[name]
 
         routine = find_routine(analysis, name)
-        if name in selected or routine is None or routine.execution is None:
+        if name in selected or routine is None:
+            return None
+
+        statements = list_host_nodes(facts, routine)
+        if not statements:
             return None
 
         try:
-            uses = collect_array_uses(
-                facts, routine, tuple(list_children(routine.execution))
-            )
+            uses = collect_array_uses(facts, routine, statements)
         except CompilationError:
             uses = ArrayUses(
                 arrays={},

@@ -98,6 +98,9 @@ class ExportFacts:
     # An Opaque call may reach an unguarded caller of an Entry.
     unguarded_reentry: bool = False
 
+    # Syntax nodes where Fortran may run a FINAL binding.
+    finalizations: set[int] = field(default_factory=set)
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 

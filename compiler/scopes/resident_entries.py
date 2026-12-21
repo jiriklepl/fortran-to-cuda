@@ -40,6 +40,7 @@ from compiler.scopes.resident_export import (
     make_host_statement_id,
 )
 from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_finalization import collect_finalizations
 from compiler.scopes.resident_followed import (
     HostRecord,
     Stays,
@@ -406,6 +407,7 @@ def export_resident_entries(
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
     selected_routines = _resolve_procedures(analysis, procedures)
+    facts.finalizations = collect_finalizations(facts)
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
     followed, reaching, launching = find_followed_procedures(

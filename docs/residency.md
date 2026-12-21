@@ -97,6 +97,11 @@ source allocation's registration under the new name. If the old target may run a
 FTC ends the epoch before the call. A finalizer can call an Entry and then read its result.
 Fortran runs the finalizer only when the old target was allocated.
 
+Other potential finalizations also end the epoch before host execution. Look for an access at
+assignment, deallocation, calls with `INTENT(OUT)` or temporary results, and exits from a Routine
+or `BLOCK`. A jump can bypass the closing statement, so the transfer can need its own access.
+An unrelated INTEGER assignment needs no handover for a visible FINAL binding.
+
 - **Callbacks.** Publishing before a callback lets it launch another Entry. If a Routine without
   its own Host access can call back into guarded code and then read or deallocate an array,
   FTC ends the epoch before dispatch through an Opaque call. A temporary live across the exit

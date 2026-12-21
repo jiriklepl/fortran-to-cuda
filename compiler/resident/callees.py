@@ -717,6 +717,7 @@ class SourceRoutines(NamedTuple):
     # no scope around it shows: one that extends another, or any where a
     # source declares ``class(*)``.
     finalizes_unseen: bool = False
+    defines_final: bool = False
 
 
 def read_source_routines(
@@ -916,6 +917,7 @@ def _read_derived_types(
         operators={
             spec: join_callees(found) for spec, found in operators.items()
         },
+        defines_final=finalizes,
         # A polymorphic object of a type without FINAL may be of an
         # extension with FINAL, or with a component of one.
         finalizes_unseen=finalizes
@@ -1246,9 +1248,9 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     finalizing = [
         block
         for block in blocks
-        if implicit or any(_list_finalized(block, scopes.names))
+        if implicit or any(_list_finalized(block, scopes.names.modules))
     ]
-    objects = list(_list_finalized(routine.node, scopes.names))
+    objects = list(_list_finalized(routine.node, scopes.names.modules))
     known = (
         resolve_redefinitions(read_redefinitions(scopes, finalizing, routines))
         if implicit or finalizing or objects
@@ -1274,7 +1276,9 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     return Call(known, [], implicit_binding=uncertain)
 
 
-def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
+def _list_finalized(
+    scope: Base, modules: Modules, *, at_call: bool | None = None
+) -> Iterator[Declaration]:
     """
     List the objects that the end of a routine or BLOCK construct may
     finalize (see ``resolve_end``).
@@ -1285,8 +1289,15 @@ def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
     dummies = (
         set(list_dummy_names(scope)) if kind_of(scope) in _ROUTINES else set()
     )
-    attributed = names.modules.resolver.find_scope_names(scope).attributed
+    header = find_part(scope, "Function_Stmt")
+    result = get_result_name(header) if header is not None else None
+    attributed = modules.resolver.find_scope_names(scope).attributed
     for name, declared in read_declarations(scope).items():
+        if at_call is not None and (
+            (name in dummies or name == result) != at_call
+            or _POINTER.search(declared.attributes)
+        ):
+            continue
         attributes = normalize(declared.attributes)
         if _INTRINSIC_TYPE.match(normalize(declared.dtype)) or (
             "parameter" in attributes
@@ -1302,6 +1313,26 @@ def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
                 yield declared
         elif not declaration_keeps_value(declared, query="finalization"):
             yield declared
+
+
+def finalizes_locals(scope: Base, names: Names) -> bool:
+    """A result belongs to the caller and INTENT(OUT) acts on entry."""
+    return any(
+        kind_of(scope) == "Block_Construct"
+        or not names.has_trivial_finalization(declared)
+        for declared in _list_finalized(scope, names.modules, at_call=False)
+    )
+
+
+def finalizes_at_call(node: Base, modules: Modules) -> bool:
+    """Check INTENT(OUT) before the body and temporary results after it."""
+    header = find_part(node, "Function_Stmt")
+    if header is not None and any(
+        kind_of(spec) == "Declaration_Type_Spec"
+        for spec in list_children(get_header_prefix(header))
+    ):
+        return True
+    return any(_list_finalized(node, modules, at_call=True))
 
 
 def list_lifetime_and_io_sites(

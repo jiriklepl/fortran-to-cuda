@@ -66,6 +66,7 @@ from compiler.scopes.resident_calls import (
     list_writable_actuals,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_finalization import may_finalize
 from compiler.scopes.resident_parts import is_one_index, is_whole_part
 from compiler.scopes.resident_records import (
     ArrayItem,
@@ -587,7 +588,9 @@ class _ArrayUses:
             )
             if name is not None
         }
-        if "to" in given and self._may_finalize(given["to"]):
+        if "to" in given and may_finalize(
+            self.facts, self.routine, given["to"]
+        ):
             # A FINAL binding may launch an Entry and then read its result.
             self.calls.add(REENTRANT)
 
@@ -610,43 +613,6 @@ class _ArrayUses:
             | self.find_component_array(given["to"])
         )
         return True
-
-    def _may_finalize(self, destination: Base) -> bool:
-        """Only an object of derived type can run a FINAL binding."""
-        scope = find_source_scope(
-            self.analysis, destination, self.routine.scope
-        )
-        if kind_of(destination) == "Name":
-            binding = self.analysis._find_binding(scope, destination)
-        else:
-            access = find_known_access(self.analysis, scope, destination)
-            binding = access.binding if access is not None else None
-
-        if binding is None or binding.dtype.startswith("class"):
-            return True
-        if not binding.dtype.startswith("type"):
-            return False
-
-        declared = DERIVED_TYPE.fullmatch(binding.dtype)
-        if declared is None:
-            return True
-
-        # A parent or a component may itself have a FINAL binding.
-        schema = self.analysis.derived_types.resolve(
-            binding.declaring_scope or scope, declared[1]
-        )
-        return (
-            schema is None
-            or schema.reason is not None
-            or schema.parent is not None
-            or any(
-                kind_of(item) == "Final_Binding" for item in walk(schema.node)
-            )
-            or any(
-                kind_of(member.dtype) != "Intrinsic_Type_Spec"
-                for member in schema.members.values()
-            )
-        )
 
     def _is_whole_array(self, node: Base | None) -> bool:
         """
@@ -936,6 +902,10 @@ class _ArrayUses:
         """
         self.others = collect_other_names(node)
         self.note_hidden_names(node)
+        if self.facts.finalizations and any(
+            id(item) in self.facts.finalizations for item in walk(node)
+        ):
+            self.calls.add(REENTRANT)
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
         self.note_writes_in(node)

@@ -91,6 +91,11 @@ using a procedure pointer.
 A matching source Routine or intrinsic operation can rule out an outside candidate unless an
 inner import may hide it. Defined operations can retain an operand through a pointer.
 
+`resolve_end` summarizes possible finalization over a whole Routine.
+Export uses the same declarations to distinguish local objects at scope exit from
+`INTENT(OUT)` arguments and function results at the caller. It checks assignment and
+deallocation against the destination type, including components and parents.
+
 - `outside_code` patterns describe names brought in by missing modules. Outside code can
   change Actual arguments and invoke Routines passed to it. An unmatched external call
   without a source definition makes the summary unknown.
