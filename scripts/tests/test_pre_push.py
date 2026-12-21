@@ -1483,12 +1483,17 @@ def test_compiler_test_path_with_space_runs_full_suite(repository):
     assert run.arguments[-1] == "-rfE"
 
 
-def test_earlier_commit_standards_violation_stops_push_before_tests(repository):
+def start_topic(repository: Repository) -> None:
+    """Branch `topic` off the remote's main."""
     start = repository.run_git("rev-parse", "HEAD")
     repository.run_git("update-ref", "refs/remotes/origin/main", start)
     repository.run_git("switch", "-q", "-c", "topic", start)
-    repository.commit_file("compiler/bad.py", LONG_COMMENT)
-    pushed = repository.commit_file("compiler/good.py", "answer = 1\n")
+
+
+def test_violation_fixed_at_tip_stops_push_before_tests(repository):
+    start_topic(repository)
+    bad = repository.commit_file("compiler/bad.py", LONG_COMMENT)
+    pushed = repository.commit_file("compiler/bad.py", "answer = 1\n")
 
     result = repository.push(
         f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
@@ -1498,11 +1503,89 @@ def test_earlier_commit_standards_violation_stops_push_before_tests(repository):
     hook_log = (repository.folder / ".git/pre-push.log").read_text()
     for output in (result.stderr, hook_log):
         assert "compiler/bad.py:1: wrap at 80 columns" in output
-        assert (
-            f"pre-push: compiler coding standards check of {pushed} failed"
-            in output
-        )
+        assert f"pre-push: coding standards check of {bad} failed" in output
     assert repository.read_runs() == []
+
+
+def test_moved_violation_from_main_stops_push(repository):
+    path = "compiler/example.py"
+    repository.commit_file(path, LONG_COMMENT + "answer = 42\n")
+    start_topic(repository)
+    pushed = repository.commit_file(path, "answer = 42\n" + LONG_COMMENT)
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 1
+    assert f"{path}:2: wrap at 80 columns" in result.stderr
+    assert repository.read_runs() == []
+
+
+def test_fix_of_violation_on_remote_passes(repository):
+    start_topic(repository)
+    remote = repository.commit_file("compiler/bad.py", LONG_COMMENT)
+    pushed = repository.commit_file("compiler/bad.py", "answer = 1\n")
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {remote}"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert len(repository.read_runs()) == 1
+
+
+AVOIDS_TITLE = "**Header**:\n_Avoid_: title\n"
+AVOIDS_HEADING = "**Header**:\n_Avoid_: heading\n"
+HEADING_FINDING = 'compiler/example.py:1: use Header instead of "heading"'
+
+
+def test_each_pushed_commit_follows_its_own_glossary(repository):
+    repository.commit_file("GLOSSARY.md", AVOIDS_TITLE)
+    start_topic(repository)
+    repository.commit_file("compiler/example.py", "read_heading = 1\n")
+    renamed = repository.commit(
+        **{
+            "compiler/example.py": "read_header = 1\n",
+            "GLOSSARY.md": AVOIDS_HEADING,
+        }
+    )
+    clean = repository.push(
+        f"refs/heads/topic {renamed} refs/heads/topic {ABSENT}"
+    )
+    assert clean.returncode == 0, clean.stderr
+
+    # The first commit leaves the module unchanged, the second one fixes it.
+    repository.run_git("switch", "-q", "-c", "split", "HEAD^")
+    glossary_only = repository.commit_file("GLOSSARY.md", AVOIDS_HEADING)
+    fixed = repository.commit_file("compiler/example.py", "read_header = 1\n")
+    result = repository.push(
+        f"refs/heads/split {fixed} refs/heads/split {ABSENT}"
+    )
+
+    assert result.returncode == 1
+    assert HEADING_FINDING in result.stderr
+    assert f"check of {glossary_only} failed" in result.stderr
+
+
+def test_merge_of_main_checks_branch_with_new_glossary(repository):
+    repository.commit_file("GLOSSARY.md", AVOIDS_TITLE)
+    start_topic(repository)
+    repository.commit_file("compiler/example.py", "read_heading = 1\n")
+    repository.run_git("switch", "-q", "main")
+    remote_main = repository.commit_file("GLOSSARY.md", AVOIDS_HEADING)
+    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
+    repository.run_git("switch", "-q", "topic")
+    repository.run_git("merge", "-q", "--no-edit", "main")
+    merge = repository.run_git("rev-parse", "HEAD")
+
+    result = repository.push(
+        f"refs/heads/topic {merge} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 1
+    assert HEADING_FINDING in result.stderr
+    assert f"check of {merge} failed" in result.stderr
 
 
 def test_standards_check_ignores_and_keeps_index_and_working_folder(repository):
@@ -1707,10 +1790,7 @@ def test_standards_checker_error_stops_push_before_tests(repository):
     hook_log = (repository.folder / ".git/pre-push.log").read_text()
     for output in (result.stderr, hook_log):
         assert "compiler/broken.py:1:" in output
-        assert (
-            f"pre-push: compiler coding standards check of {pushed} failed"
-            in output
-        )
+        assert f"pre-push: coding standards check of {pushed} failed" in output
     assert repository.read_runs() == []
 
 

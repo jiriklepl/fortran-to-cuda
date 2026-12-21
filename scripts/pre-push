@@ -1,12 +1,12 @@
 #!/bin/sh
-# Stops a push when compiler coding standards fail against the remote's main
+# Stops a push when a pushed commit fails the coding standards
 # or when a test fails,
 # warns about a pushed branch that does not contain the remote's main,
 # warns when a push replaces commits on the remote,
 # and names the open pull requests that share files with a pushed branch.
 #
-# Each pushed commit's compiler coding standards are checked against its merge
-# base with the remote's main before any tests run.
+# The standards of every commit new to the remote are checked before any tests
+# run.
 # The checks and tests run on committed trees, not on the working folder.
 # The folder stays free to edit during the run,
 # and uncommitted changes do not count.
@@ -77,8 +77,11 @@ trap 'rm -rf "$exports"' EXIT
 # which removes the exports.
 trap 'exit 1' HUP INT TERM
 
-# Unique commits pushed by any ref, excluding deletions.
-pushed_commits=
+# Tips of the pushed refs, excluding deletions.
+pushed_tips=
+
+# Commits that the pushed refs have on the remote.
+remote_commits=
 
 commits=
 
@@ -92,11 +95,7 @@ while read -r local_ref local_object remote_ref remote_object; do
     # An annotated tag is an object of its own; `^{commit}` follows it.
     commit=$(git rev-parse --verify --quiet "$local_object^{commit}")
 
-    # A commit that two refs push has its standards checked once.
-    case " $pushed_commits " in
-    *" $commit "*) ;;
-    *) pushed_commits="$pushed_commits $commit" ;;
-    esac
+    pushed_tips="$pushed_tips $commit"
 
     # The commit on the remote that the push changes:
     # the ref's commit there,
@@ -110,6 +109,7 @@ while read -r local_ref local_object remote_ref remote_object; do
         case $remote_object in
         *[!0]*)
             remote_commit=$(git rev-parse --verify --quiet "$remote_object^{commit}")
+            remote_commits="$remote_commits $remote_commit"
             base=$remote_commit
             ;;
         *) [ -n "$remote_main" ] && base=$(git merge-base "$remote_main" "$commit") ;;
@@ -226,12 +226,29 @@ require_python() {
     fi
 }
 
-# Check compiler coding standards against the remote's main before tests run.
-# Each commit is compared with its merge base with the remote's main,
+# Check the coding standards of each commit new to the remote, oldest first,
 # using the current checkout's checker and settings.
-if [ -n "$remote_main" ] && [ -n "$pushed_commits" ]; then
-    for commit in $pushed_commits; do
-        standards_base=$(git merge-base "$remote_main" "$commit" 2>/dev/null) || continue
+# A commit is compared with its parent when that parent was just checked:
+# the files it leaves alone passed there.
+# Any other commit, such as a merge, is compared with its merge base with the
+# remote's main, which covers every file the branch changed.
+if [ -n "$remote_main" ] && [ -n "$pushed_tips" ]; then
+    if ! new_commits=$(git rev-list --reverse --topo-order --parents \
+        $pushed_tips --not --remotes="$remote" $remote_commits); then
+        say "pre-push: could not list the pushed commits, nothing was pushed."
+        exit 1
+    fi
+
+    # Holds " <commit>;" for each checked commit, so that the two parents of a
+    # merge never match.
+    checked=
+
+    while read -r commit parents; do
+        [ -n "$commit" ] || continue
+        case $checked in
+        *" $parents;"*) standards_base=$parents ;;
+        *) standards_base=$(git merge-base "$remote_main" "$commit" 2>/dev/null) || continue ;;
+        esac
         require_python
         report=$("$python" "$scripts_dir/check_standards.py" \
             --base "$standards_base" --commit "$commit" 2>&1)
@@ -240,10 +257,13 @@ if [ -n "$remote_main" ] && [ -n "$pushed_commits" ]; then
             if [ -n "$report" ]; then
                 say "$report"
             fi
-            say "pre-push: compiler coding standards check of $commit failed, nothing was pushed."
+            say "pre-push: coding standards check of $commit failed, nothing was pushed."
             exit 1
         fi
-    done
+        checked="$checked $commit;"
+    done <<EOF
+$new_commits
+EOF
 fi
 
 if [ -z "$commits" ]; then
