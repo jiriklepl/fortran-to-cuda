@@ -130,10 +130,10 @@ def test_application_environment_strips_external_controls(
         "GPU-id",
         None,
         traced=False,
-        switches={"FORT_SCOPE_CUDA_GRAPHS": "0"},
+        switches={"FORT_SCOPE_GRAPH_QUEUE": "0"},
     )
-    assert switched["FORT_SCOPE_CUDA_GRAPHS"] == "0"
-    assert "FORT_SCOPE_CUDA_GRAPHS" not in runner.application_environment(
+    assert switched["FORT_SCOPE_GRAPH_QUEUE"] == "0"
+    assert "FORT_SCOPE_GRAPH_QUEUE" not in runner.application_environment(
         4, "GPU-id", None, traced=False
     )
     assert stated["FORT_RESIDENT_DEVICE_BUDGET"] == "16G"
@@ -714,7 +714,7 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(
         fortran=sys.executable,
         cuda_host=None,
         nvcc=None,
-        gpu_env=["FORT_SCOPE_CUDA_GRAPHS=0"],
+        gpu_env=["FORT_SCOPE_GRAPH_QUEUE=0"],
     )
     monkeypatch.setattr(
         runner,
@@ -808,7 +808,7 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(
                 env["OMP_NUM_THREADS"],
                 env.get("FORT_RESIDENT_HOST_THREADS"),
                 env.get("FORT_RESIDENT_DEVICE_BUDGET"),
-                env.get("FORT_SCOPE_CUDA_GRAPHS"),
+                env.get("FORT_SCOPE_GRAPH_QUEUE"),
             )
         )
         directory.mkdir(parents=True)
@@ -959,7 +959,7 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(
     assert report["gpu_budget"] == "free device memory"
     assert all(call[5] is None for call in calls)
     # A stated switch of the runtime goes to every GPU run, the validated one included, and to no native run.
-    assert report["gpu_environment"] == {"FORT_SCOPE_CUDA_GRAPHS": "0"}
+    assert report["gpu_environment"] == {"FORT_SCOPE_GRAPH_QUEUE": "0"}
     assert all(
         call[6] == (None if "native" in call[0] else "0") for call in calls
     )
@@ -1424,9 +1424,11 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
     assert nsys_commands[0][1]["POISSON_SOLVER_KERNEL_CACHE_DIR"].endswith(
         "timing-cache"
     )
-    # Kernels inside CUDA graphs only show up when the graph's nodes are traced.
-    assert "--trace=cuda,nvtx" in nsys_commands[0][0]
-    assert "--cuda-graph-trace=node" in nsys_commands[0][0]
+    assert [
+        arg
+        for arg in nsys_commands[0][0]
+        if arg.startswith("--") and "trace" in arg
+    ] == ["--trace=cuda,nvtx"]
 
     # A profile that fails leaves the comparison passed and says what went wrong.
     fake_nsys.write_text(
@@ -1549,12 +1551,12 @@ def test_traced_run_must_stay_on_device_and_solve_its_pressure_there():
 
 def test_runtime_switches_are_those_of_runtime_that_no_option_sets():
     assert runner.runtime_switches(
-        ["FORT_SCOPE_CUDA_GRAPHS=0", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"]
-    ) == {"FORT_SCOPE_CUDA_GRAPHS": "0", "FORT_SCOPE_GRAPH_QUEUE_WORK": "65536"}
+        ["FORT_SCOPE_GRAPH_QUEUE=0", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"]
+    ) == {"FORT_SCOPE_GRAPH_QUEUE": "0", "FORT_SCOPE_GRAPH_QUEUE_WORK": "65536"}
     assert runner.runtime_switches([]) == {}
     for stated, reason in (
         (["OMP_NUM_THREADS=2"], "FORT_NAME=VALUE"),
-        (["FORT_SCOPE_CUDA_GRAPHS"], "FORT_NAME=VALUE"),
+        (["FORT_SCOPE_GRAPH_QUEUE"], "FORT_NAME=VALUE"),
         (["FORT_X=$(reboot)"], "FORT_NAME=VALUE"),
         (["LD_PRELOAD=/tmp/x.so"], "FORT_NAME=VALUE"),
         (["FORT_RESIDENT_HOST_THREADS=8"], "--gpu-threads"),

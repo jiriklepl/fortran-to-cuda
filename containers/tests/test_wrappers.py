@@ -241,11 +241,11 @@ def test_node_default_submission_and_full_case(sandbox):
                 "sp",
                 "--fast-fp",
                 "--gpu-env",
-                "FORT_SCOPE_CUDA_GRAPHS=0",
+                "FORT_SCOPE_GRAPH_QUEUE=0",
                 "--gpu-env",
                 "FORT_SCOPE_GRAPH_QUEUE_WORK=65536",
             ),
-            "-sp-fast-scope_cuda_graphs-0-scope_graph_queue_work-65536",
+            "-sp-fast-scope_graph_queue-0-scope_graph_queue_work-65536",
         ),
     ],
 )
@@ -734,7 +734,7 @@ def test_node_dry_run_quotes_and_forwards_every_option(sandbox):
         "--cpus",
         "10",
         "--gpu-env",
-        "FORT_SCOPE_CUDA_GRAPHS=0",
+        "FORT_SCOPE_GRAPH_QUEUE=0",
         "--gpu-env",
         "FORT_SCOPE_GRAPH_QUEUE_WORK=65536",
         "--repeats",
@@ -769,7 +769,7 @@ def test_node_dry_run_quotes_and_forwards_every_option(sandbox):
     }.items():
         assert values(argv, option) == [expected]
     assert values(argv, "--gpu-env") == [
-        "FORT_SCOPE_CUDA_GRAPHS=0",
+        "FORT_SCOPE_GRAPH_QUEUE=0",
         "FORT_SCOPE_GRAPH_QUEUE_WORK=65536",
     ]
     assert not marker.exists()
@@ -806,7 +806,7 @@ def test_node_job_script_is_immutable(sandbox):
         ["--gpu-budget", "lots"],
         ["--gpu-budget", "0"],
         ["--gpu-env", "OMP_NUM_THREADS=2"],
-        ["--gpu-env", "FORT_SCOPE_CUDA_GRAPHS"],
+        ["--gpu-env", "FORT_SCOPE_GRAPH_QUEUE"],
         ["--gpu-env", "FORT_X=$(reboot)"],
         ["--gpu-env", "FORT_RESIDENT_HOST_THREADS=8"],
         ["--jobs", "9"],
@@ -841,7 +841,7 @@ def test_node_rejects_invalid_resources_before_dispatch(sandbox, args):
         ["--fast-fp"],
         ["--nsys"],
         ["--nsys-steps", "25"],
-        ["--gpu-env", "FORT_SCOPE_CUDA_GRAPHS=0"],
+        ["--gpu-env", "FORT_SCOPE_GRAPH_QUEUE=0"],
     ],
 )
 def test_node_extra_arguments_cannot_override_checked_options(sandbox, args):

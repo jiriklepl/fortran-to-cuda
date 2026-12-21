@@ -47,12 +47,12 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
   --gpu-threads N                 Threads of the GPU run while its fields are on the device (default: 1)
   --gpu-budget BYTES              Device memory the GPU run may hold, e.g. 16G (default: what is free)
   --gpu-env FORT_NAME=VALUE       A switch of the compiler's runtime for every GPU run, e.g.
-                                   FORT_SCOPE_CUDA_GRAPHS=0 (launches without CUDA graphs); may be repeated
+                                   FORT_SCOPE_GRAPH_QUEUE=0 (immediate submission); may be repeated
   --repeats N --warmups N          Defaults: 7 measured, 1 warmup
   --arch ARCH                     Default: auto, detected on the worker GPU
   -o, --output-dir DIR             Logs/results (default: results/runs/NODE-TIME-PRECISION[-GRID][-sSTEPS][-fast],
                                    with the ELMM and the case before the precision unless they are master and channel,
-                                   and each runtime switch after it, as scope_cuda_graphs-0)
+                                   and each runtime switch after it, as scope_graph_queue-0)
   --work-dir DIR                   Writable work (default: OUTPUT/work)
   --runtime auto|apptainer|native  Default: auto
   --sif FILE                      Or SIF_FILE; auto uses it when available

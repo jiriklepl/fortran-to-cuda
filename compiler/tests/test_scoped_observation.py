@@ -1,18 +1,14 @@
 """
-Observation and retirement of the CPU reference backend, and the graph cache on
-a simulated CUDA backend.
+Observation, retirement and launch validation on the CPU reference backend.
 """
 
 from __future__ import annotations
 
 import ctypes as c
-import shutil
-import subprocess
 
 import pytest
 
 from compiler.tests.scoped_runtime_support import (
-    RUNTIME,
     TOKEN,
     Scope,
     Status,
@@ -20,7 +16,6 @@ from compiler.tests.scoped_runtime_support import (
     make_access,
     make_kernel,
 )
-from compiler.tests.source_paths import SCOPED
 
 
 @pytest.mark.native
@@ -188,69 +183,3 @@ def test_reservation_changes_only_storage(runtime):
         == Status.UNINITIALIZED
     )
     scope.close()
-
-
-@pytest.fixture(scope="module", name="simulated_cuda")
-def build_simulated_cuda(tmp_path_factory):
-    compiler = shutil.which("g++")
-    if not compiler:
-        pytest.skip("g++ unavailable")
-
-    directory = tmp_path_factory.mktemp("simulated_graph_cuda")
-    sources = SCOPED / "simulated_graphs"
-    target = directory / "run"
-    result = subprocess.run(
-        [
-            compiler,
-            "-std=c++17",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-I",
-            str(sources),
-            "-I",
-            str(RUNTIME),
-            str(sources / "client.cpp"),
-            "-o",
-            str(target),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stderr
-    return target
-
-
-@pytest.mark.native
-@pytest.mark.parametrize(
-    ("mode", "capacity"),
-    [
-        *[
-            pytest.param(mode, None, id=mode)
-            for mode in (
-                "replay",
-                "topology",
-                "observe",
-                "keys",
-                "create",
-                "node",
-                "instantiate",
-                "update",
-                "launch",
-                "parameter_cache",
-                "parameter_cache_failure",
-            )
-        ],
-        ("bounded", "32"),
-        ("default", None),
-        ("eviction_failure", "1"),
-        ("replacement_failure", None),
-    ],
-)
-def test_simulated_cuda_graph_cache(simulated_cuda, mode, capacity):
-    command = [str(simulated_cuda), mode]
-    if capacity is not None:
-        command.append(capacity)
-    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stdout + result.stderr

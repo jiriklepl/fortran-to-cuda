@@ -196,9 +196,6 @@ def run_nsys_profile(
         "profile",
         "--force-overwrite=true",
         "--trace=cuda,nvtx",
-        # The generated kernels run as nodes of CUDA graphs. Traced per graph, a launch is one
-        # event and its kernels are missing from every kernel report; trace the nodes instead.
-        "--cuda-graph-trace=node",
         "--cuda-memory-usage=false",
         "--sample=none",
         "-o",
@@ -466,7 +463,7 @@ def verify_resident_execution(
         routine, backend = implementations[identity[1]]
         if backend == "generated_cpu":
             native[routine] += 1
-        elif backend == "cuda" and event[1] in {"launch", "graph_kernel"}:
+        elif backend == "cuda" and event[1] == "launch":
             kernels[routine] += 1
     if native:
         raise ValueError(
@@ -480,7 +477,7 @@ def verify_resident_execution(
     return {
         "gpu_kernels_by_routine": dict(sorted(kernels.items())),
         "generated_cpu_events": dict(native),
-        "evidence": "runtime launch/graph-kernel ledger matched to compiler implementation identities",
+        "evidence": "runtime launches matched to compiler implementation identities",
     }
 
 
@@ -559,7 +556,7 @@ def runtime_switches(stated: Sequence[str]) -> dict[str, str]:
     """The switches of the runtime that ``--gpu-env NAME=VALUE`` states, by name.
 
     A switch is an environment variable of the compiler's runtime (``FORT_...``), such as
-    ``FORT_SCOPE_CUDA_GRAPHS=0`` for launches without CUDA graphs. Nothing else of the environment
+    ``FORT_SCOPE_GRAPH_QUEUE=0`` for immediate submission. Nothing else of the environment
     can be set this way, nor a switch that an option of the runner sets. Raises ``ValueError`` for
     anything else, and for a switch stated twice.
     """
@@ -1731,7 +1728,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=[],
         metavar="FORT_NAME=VALUE",
         help="A switch of the compiler's runtime for every GPU run (validated, timed and "
-        "profiled), such as FORT_SCOPE_CUDA_GRAPHS=0; may be given more than once",
+        "profiled), such as FORT_SCOPE_GRAPH_QUEUE=0; may be given more than once",
     )
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=7)

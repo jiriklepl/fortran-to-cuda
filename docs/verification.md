@@ -43,7 +43,7 @@ The default callback tests keep six whole-array regressions and cover every
 pair across four choices in ten cases. These vary the component type spec,
 call syntax, whole array or full section, and direct or associated reference.
 Each case goes through preparation and GNU Fortran. Four also compare native
-and resident output and check launch counts with the graph queue on and off.
+and resident output and check launch counts with the launch queue on and off.
 
 Run all 24 combinations, including CUDA, with the following command.
 Append `-m 'not cuda'` for preparation and native tests only.
@@ -57,8 +57,8 @@ FORT_TEST_CALLBACK_EXHAUSTIVE=1 python -m pytest -k callback_keywords \
 ## Push checks
 
 [Enable hooks](../README.md#development-setup) once per checkout.
-[Pre-push](../scripts/pre-push) checks standards on each pushed commit against its merge base
-with remote `main`. Tests run on each pushed tip in a temporary directory. You can keep editing.
+[Pre-push](../scripts/pre-push) checks [standards](#coding-standards) on every commit the push adds. Remote's `main` branch needs to be present.
+Tests run on each pushed tip in a temporary directory. You can keep editing.
 
 | Changes in tested paths | Pytest selection |
 | --- | --- |
@@ -92,9 +92,11 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 | `python -m ruff check .` | Lint |
 | `python -m ruff format --check .` | Formatting |
 | `python scripts/check_glossary.py GLOSSARY.md` | Glossary |
-| `python scripts/check_standards.py` | New standards violations in staged files |
+| `python scripts/check_standards.py` | All standards violations in staged files |
 
-[The standards checker](../scripts/check_standards.py) ignores findings that move within a module.
+[The standards checker](../scripts/check_standards.py) reports every violation in staged files,
+including on lines you did not change. The options below check other files instead.
+When the glossary's terms or _Avoid_ words change, it also checks glossary terms in all other compiler modules.
 
 - `compiler/` — Comment and docstring length, positional fparser reads, multiline Fortran and glossary terms.
 - `scripts/` — Comment and docstring length.
@@ -102,9 +104,9 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 
 | Setting or option | Scope |
 | --- | --- |
-| `STANDARDS_BASE=REV` | Override the default staged comparison against `HEAD` |
+| `STANDARDS_BASE=REV` or `--base REV` | Override the default staged comparison against `HEAD` |
 | `--all` | All tracked and non-ignored Python modules in scope |
-| `--base REV --commit TIP` | Committed changes using the checkout's checker and `TIP`'s glossary |
+| `--base REV --commit TIP` | Files that differ between `REV` and `TIP`, using the checkout's checker and `TIP`'s glossary |
 | `--summary` | Counts by rule and distinct files |
 
 ## Types
@@ -137,7 +139,7 @@ A push replacing commits runs the check as a warning.
 | Option | Use |
 | --- | --- |
 | `--base <parent>` | Compare a stacked branch against its parent |
-| `--each` | Run pre-commit and changed tests on each rebased commit |
+| `--each` | Run pre-commit and changed tests on each rebased commit. |
 
 ### Exit codes for standards and rebases
 

@@ -1,4 +1,4 @@
-"""Shared graph execution configuration."""
+"""Host thread settings for offloaded entries."""
 
 from __future__ import annotations
 

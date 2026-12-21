@@ -60,7 +60,6 @@ _RUNTIME_FILES = {
     "section_copy.hpp": _RuntimeFile("section_copy.hpp"),
     "scoped_cuda_resources.hpp": _RuntimeFile("scoped_cuda_resources.hpp"),
     "scoped_faults.hpp": _RuntimeFile("scoped_faults.hpp"),
-    "scoped_graphs.hpp": _RuntimeFile("scoped_graphs.hpp"),
     "scoped_regions.hpp": _RuntimeFile("scoped_regions.hpp"),
     "scoped_runtime.cu": _RuntimeFile("scoped_runtime.cu", contract=True),
     "fort_scoped_memory.f90": _RuntimeFile("scoped_memory.f90"),

@@ -53,7 +53,6 @@ def test_time_loop_of_main_program_runs_its_nests_on_device(
         if line.startswith(
             (
                 "FORT_SCOPED launch ",
-                "FORT_SCOPED graph_kernel ",
                 "FORT_SCOPED download ",
             )
         )

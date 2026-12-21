@@ -440,12 +440,10 @@ def test_deferred_chain_exceeds_old_source_windows_without_executing(runtime):
 def test_context_captures_queue_policies_once(runtime, monkeypatch, capfd):
     monkeypatch.setenv("FORT_RUNTIME_TRACE", "1")
     monkeypatch.setenv("FORT_SCOPE_GRAPH_QUEUE", "0")
-    monkeypatch.setenv("FORT_SCOPE_CUDA_GRAPHS", "0")
 
     scope = Scope(runtime)
 
     monkeypatch.setenv("FORT_SCOPE_GRAPH_QUEUE", "1")
-    monkeypatch.setenv("FORT_SCOPE_CUDA_GRAPHS", "1")
     scope.close()
 
     (row,) = read_evidence(capfd.readouterr().err)
@@ -476,11 +474,12 @@ def test_enqueue_requires_owned_sizes_and_reserved_storage(runtime):
         )
         == 1
     )
-    assert (
-        runtime.fort_scope_graph_enqueue_v1(
-            scope.handle, 7, c.byref(task), (SIZE * 1)(0)
+    for width in (0, SIZE(-1).value):
+        assert (
+            runtime.fort_scope_graph_enqueue_v1(
+                scope.handle, 7, c.byref(task), (SIZE * 1)(width)
+            )
+            == Status.ARGUMENT
         )
-        == 1
-    )
     assert scope.read_stats().pending_tasks == 0
     scope.close()
