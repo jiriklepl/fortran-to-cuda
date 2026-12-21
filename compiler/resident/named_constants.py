@@ -33,8 +33,8 @@ from compiler.frontend.resolver import (
     list_whole_uses,
 )
 from compiler.resident.editing import INTEGER_LITERAL
-from compiler.resident.procedures import (
-    Procedure,
+from compiler.resident.routines import (
+    Routine,
     find_entity_bounds,
     find_entity_initializer,
     list_type_declarations,
@@ -92,7 +92,7 @@ class IntegerConstants:
         # The values that the scopes asked about last declare.
         self._values = NodeCache(_read_values)
 
-    def find_values(self, routine: Procedure) -> Mapping[str, int]:
+    def find_values(self, routine: Routine) -> Mapping[str, int]:
         """
         Find the value of each integer named constant that a routine sees, by
         lower-case name.

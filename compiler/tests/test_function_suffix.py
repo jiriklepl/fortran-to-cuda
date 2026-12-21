@@ -29,8 +29,8 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.resident.helpers import prepare_helpers
-from compiler.resident.procedures import collect_escaping_names
 from compiler.resident.reductions import lower_reductions
+from compiler.resident.routines import collect_escaping_names
 from compiler.scopes.regions import extract_entry_nests
 
 

@@ -12,8 +12,8 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.resident_components_support import (
     MAIN,
-    PROCEDURES,
     PROFILING_SOURCE,
+    ROUTINES,
 )
 
 pytestmark = pytest.mark.cuda
@@ -27,7 +27,7 @@ def test_profiles_kept_in_arrays_of_object_are_native_ones(
         resident_builder,
         (PROFILING_SOURCE,),
         {"profiled": MAIN},
-        PROCEDURES,
+        ROUTINES,
     )
     assert not prepared["selection"]["rejected"]
 

@@ -600,7 +600,7 @@ contains
   end subroutine
 
   ! An array is taken by the address of its first element and its extents. The
-  ! procedures that take application arrays do not declare them CONTIGUOUS:
+  ! routines that take application arrays do not declare them CONTIGUOUS:
   ! for an actual argument it cannot see to be contiguous, a compiler may then
   ! hand over a packed copy, whose address is not the array's and dies with
   ! the call. Whether the array is contiguous is asked when it is bound.
@@ -964,7 +964,7 @@ contains
   ! Host statements are about to read and change these arrays anywhere: their
   ! values come up to date on the host, and their device copies are outdated
   ! from now on. Nothing is held while the statements run, so they may hand
-  ! the arrays to procedures that ask the domain for them in turn. Anywhere
+  ! the arrays to routines that ask the domain for them in turn. Anywhere
   ! is what they may do, not what they do: of an array no value of which was
   ! defined yet, such as the storage the domain lends a temporary, they read
   ! nothing that comes back, and what they write defines no value for the

@@ -91,7 +91,7 @@ from compiler.resident.names import (
     read_path,
 )
 from compiler.resident.openmp_directives import read_directive
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     Declaration,
     collapse_blanks,
     is_unit,
@@ -455,7 +455,7 @@ _LATER_INTRINSIC_FUNCTIONS = frozenset(
 class Callee(NamedTuple):
     """A routine that a call may run."""
 
-    # Its qualified name (see ``procedures.Procedure``), or one that
+    # Its qualified name (see ``routines.Routine``), or one that
     # ``INTRINSIC`` starts.
     routine: str
 
@@ -641,7 +641,7 @@ def join_callees(found: Iterable[Callees]) -> Callees:
 class SourceRoutines(NamedTuple):
     """
     What a call needs to know of the routines of the sources, each by its
-    qualified name (see ``procedures.Procedure``).
+    qualified name (see ``routines.Routine``).
     """
 
     # The lower-case names of the **Dummy arguments** of each routine, in
@@ -732,7 +732,7 @@ def read_source_routines(
     ``texts`` (see ``SourceRoutines``).
 
     ``units`` maps the modules and submodules of the sources by name (see
-    ``procedures.map_units``).
+    ``routines.map_units``).
     ``outside_code`` names routines that are **Outside code** (see
     ``SourceRoutines.outside_code``).
     """
@@ -2060,7 +2060,7 @@ def _resolve_declared(
         return Callees(reason=f"calls the procedure pointer {name}")
     if kind_of(node) in _ROUTINES and name in list_dummy_names(node):
         return Callees(
-            reason=f"calls the dummy procedure {name}",
+            reason=f"calls the dummy routine {name}",
             dummies=(DummyRoutine(lookup.read_scope_name(found), name),),
         )
 
@@ -2070,7 +2070,7 @@ def _resolve_declared(
 
     declaration = _find_routine_declaration(node, name)
     if declaration is not None:
-        return _resolve_declared_procedure(
+        return _resolve_declared_routine(
             name, declaration, lookup.enter(node), routines
         )
 
@@ -2142,7 +2142,7 @@ def _find_routine_declaration(node: Base, name: str) -> Base | None:
     )
 
 
-def _resolve_declared_procedure(
+def _resolve_declared_routine(
     name: str, declaration: Base, lookup: VisibleNames, routines: SourceRoutines
 ) -> Callees:
     """

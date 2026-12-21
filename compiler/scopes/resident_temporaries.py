@@ -134,7 +134,6 @@ def _are_paired(
 def _list_temporaries(
     analysis: SourceEffects,
     routine: Routine,
-    procedure: str,
     exits: Collection[int] = (),
 ) -> list[Temporary]:
     """
@@ -278,7 +277,7 @@ def _list_temporaries(
 
         found.append(
             {
-                "procedure": procedure,
+                "routine": routine.qualified,
                 "source": str(routine.scope.path),
                 "name": binding.name,
                 "resource": binding.root,

@@ -9,7 +9,7 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.configure import find_procedures_without_openmp
+from compiler.resident.configure import find_routines_without_openmp
 from compiler.tests.resident_application_support import (
     read_execution_plans,
 )
@@ -392,7 +392,7 @@ def test_call_to_routine_without_openmp_keeps_promise(tmp_path):
 
 def test_routines_without_openmp_neither_contain_nor_call_openmp():
     text = (LANGUAGE / "openmp_promise.f90").read_text()
-    assert find_procedures_without_openmp([text]) == {
+    assert find_routines_without_openmp([text]) == {
         "plain",
         "twice",
         "chain",

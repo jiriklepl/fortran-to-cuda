@@ -106,7 +106,7 @@ INCLUDED_BODY = """    do j = 1, n
         a(j) = a(j) + points(j)%x(2)
     end do
 """,
-            [{"procedure": "lists::step", "line": 15, "names": ["p", "w"]}],
+            [{"routine": "lists::step", "line": 15, "names": ["p", "w"]}],
             id="names_of_construct_in_loop_become_variables_they_stand_for",
         ),
         pytest.param(
@@ -123,8 +123,8 @@ INCLUDED_BODY = """    do j = 1, n
     end do
 """,
             [
-                {"procedure": "lists::step", "line": 15, "names": ["p"]},
-                {"procedure": "lists::step", "line": 16, "names": ["c"]},
+                {"routine": "lists::step", "line": 15, "names": ["p"]},
+                {"routine": "lists::step", "line": 16, "names": ["c"]},
             ],
             id="inner_construct_is_written_out_with_names_of_outer_one",
         ),
@@ -142,8 +142,8 @@ INCLUDED_BODY = """    do j = 1, n
     end do
 """,
             [
-                {"procedure": "lists::step", "line": 15, "names": ["p"]},
-                {"procedure": "lists::step", "line": 16, "names": ["p"]},
+                {"routine": "lists::step", "line": 15, "names": ["p"]},
+                {"routine": "lists::step", "line": 16, "names": ["p"]},
             ],
             id="name_that_inner_construct_hides_stands_for_inner_variable",
         ),
@@ -161,8 +161,8 @@ INCLUDED_BODY = """    do j = 1, n
     end do
 """,
             [
-                {"procedure": "lists::step", "line": 15, "names": ["p"]},
-                {"procedure": "lists::step", "line": 16, "names": ["p"]},
+                {"routine": "lists::step", "line": 15, "names": ["p"]},
+                {"routine": "lists::step", "line": 16, "names": ["p"]},
             ],
             id="inner_selector_that_names_outer_associate_name_reads_outer_one",
         ),
@@ -183,11 +183,11 @@ INCLUDED_BODY = """    do j = 1, n
 """,
             [
                 {
-                    "procedure": "lists::step",
+                    "routine": "lists::step",
                     "line": 15,
                     "reason": "the selector of p reads m, which an inner scope hides",
                 },
-                {"procedure": "lists::step", "line": 16, "names": ["m"]},
+                {"routine": "lists::step", "line": 16, "names": ["m"]},
             ],
             id="construct_whose_selector_reads_name_inner_one_hides_stays",
         ),
@@ -203,7 +203,7 @@ INCLUDED_BODY = """    do j = 1, n
         a(m) = 9
     end do
 """,
-            [{"procedure": "lists::step", "line": 15, "names": ["m"]}],
+            [{"routine": "lists::step", "line": 15, "names": ["m"]}],
             id="associate_name_changes_only_variable_it_stands_for",
         ),
         # Only ``m%k`` stands where the inner construct hides ``m``.
@@ -223,8 +223,8 @@ INCLUDED_BODY = """    do j = 1, n
     end do
 """,
             [
-                {"procedure": "lists::step", "line": 15, "names": ["k"]},
-                {"procedure": "lists::step", "line": 16, "names": ["m"]},
+                {"routine": "lists::step", "line": 15, "names": ["k"]},
+                {"routine": "lists::step", "line": 16, "names": ["m"]},
             ],
             id="component_named_like_outer_associate_name_is_no_use_of_it",
         ),
@@ -239,7 +239,7 @@ INCLUDED_BODY = """    do j = 1, n
         call report(a(j), p = 1, label = 'p')
     end do
 """,
-            [{"procedure": "lists::step", "line": 15, "names": ["p"]}],
+            [{"routine": "lists::step", "line": 15, "names": ["p"]}],
             id="keyword_and_string_are_no_uses_of_name",
         ),
         pytest.param(
@@ -255,7 +255,7 @@ INCLUDED_BODY = """    do j = 1, n
         a(j) = 2 * a(j)
     end do
 """,
-            [{"procedure": "lists::step", "line": 16, "names": ["w"]}],
+            [{"routine": "lists::step", "line": 16, "names": ["w"]}],
             id="comment_before_construct_stays_before_its_statements",
         ),
         pytest.param(
@@ -269,7 +269,7 @@ INCLUDED_BODY = """    do j = 1, n
         points(j) % k = m
     end do
 """,
-            [{"procedure": "lists::step", "line": 15, "names": ["p", "k"]}],
+            [{"routine": "lists::step", "line": 15, "names": ["p", "k"]}],
             id="component_after_blank_is_no_use_of_name",
         ),
         pytest.param(
@@ -301,7 +301,7 @@ INCLUDED_BODY = """    do j = 1, n
                     """),
                 "  ",
             ),
-            [{"procedure": "lists::step", "line": 15, "names": ["p"]}],
+            [{"routine": "lists::step", "line": 15, "names": ["p"]}],
             id="function_that_is_handed_variable_of_loop_changes_no_subscript",
         ),
         # The inner construct's selector calls the function ``take``, which its
@@ -311,12 +311,12 @@ INCLUDED_BODY = """    do j = 1, n
             INNER_CALL,
             [
                 {
-                    "procedure": "lists::step",
+                    "routine": "lists::step",
                     "line": 15,
                     "reason": "the construct changes m, which a selector's subscripts read",
                 },
                 {
-                    "procedure": "lists::step",
+                    "routine": "lists::step",
                     "line": 16,
                     "reason": "the selector of take may call a function: take(m)",
                 },
@@ -330,12 +330,12 @@ INCLUDED_BODY = """    do j = 1, n
             INNER_CHANGE,
             [
                 {
-                    "procedure": "lists::step",
+                    "routine": "lists::step",
                     "line": 16,
                     "reason": "the construct changes m, which a selector's subscripts read",
                 },
                 {
-                    "procedure": "lists::step",
+                    "routine": "lists::step",
                     "line": 17,
                     "reason": "the selector of m may call a function: bump(m)",
                 },
@@ -359,7 +359,7 @@ INCLUDED_BODY = """    do j = 1, n
     end do
     end associate
 """,
-            [{"procedure": "lists::step", "line": 16, "names": ["k"]}],
+            [{"routine": "lists::step", "line": 16, "names": ["k"]}],
             id="element_of_outer_associate_name_is_written_out",
         ),
         # The array is a dummy argument of the internal routine alone.
@@ -394,7 +394,7 @@ INCLUDED_BODY = """    do j = 1, n
                     """),
                 "  ",
             ),
-            [{"procedure": "lists::step", "line": 20, "names": ["w"]}],
+            [{"routine": "lists::step", "line": 20, "names": ["w"]}],
             id="construct_of_internal_routine_reads_names_of_that_routine",
         ),
         # The included statements may change ``m``, or name ``p``.
@@ -403,7 +403,7 @@ INCLUDED_BODY = """    do j = 1, n
             INCLUDED_BODY,
             [
                 {
-                    "procedure": "lists::step",
+                    "routine": "lists::step",
                     "line": 15,
                     "reason": "the construct includes a file",
                 }
@@ -445,11 +445,11 @@ def test_construct_stays_where_inner_name_changes_what_its_selector_reads(
     )
     assert records == [
         {
-            "procedure": "lists::step",
+            "routine": "lists::step",
             "line": 15,
             "reason": "the construct changes m, which a selector's subscripts read",
         },
-        {"procedure": "lists::step", "line": 16, "names": [inner]},
+        {"routine": "lists::step", "line": 16, "names": [inner]},
     ]
 
 
@@ -674,7 +674,7 @@ def test_construct_that_shares_line_with_statement_stays(body):
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
     assert records[0] == {
-        "procedure": "lists::step",
+        "routine": "lists::step",
         "line": 15,
         "reason": "another statement shares a line with an ASSOCIATE or END ASSOCIATE statement",
     }
@@ -747,9 +747,7 @@ def test_construct_that_shares_line_with_statement_stays(body):
 def test_construct_whose_names_could_mean_other_variables_stays(body, reason):
     text, records = write_out_associations(body)
     assert text == HEAD + body + TAIL
-    assert records == [
-        {"procedure": "lists::step", "line": 15, "reason": reason}
-    ]
+    assert records == [{"routine": "lists::step", "line": 15, "reason": reason}]
 
 
 # In each, a statement assigns ``m`` by a specifier, or gives it other storage.
@@ -1296,7 +1294,7 @@ def test_construct_whose_selector_calls_function_stays(body, selector):
         text,
         [
             {
-                "procedure": "counter::step",
+                "routine": "counter::step",
                 "line": 18,
                 "reason": f"the selector of p may call a function: {selector}",
             }
@@ -1372,16 +1370,14 @@ SCALED = dedent("""\
 def test_element_of_array_of_another_source_is_written_out():
     text, records = expand_associations(SCALED, ["scaled::step"], [TABLES])
     assert "        a(i) = weights(i) * a(i)\n" in text
-    assert records == [
-        {"procedure": "scaled::step", "line": 10, "names": ["w"]}
-    ]
+    assert records == [{"routine": "scaled::step", "line": 10, "names": ["w"]}]
 
     # Without the source that declares it, the name may be a function's.
     assert expand_associations(SCALED, ["scaled::step"]) == (
         SCALED,
         [
             {
-                "procedure": "scaled::step",
+                "routine": "scaled::step",
                 "line": 10,
                 "reason": "the selector of w may call a function: weights(i)",
             }
@@ -1398,7 +1394,7 @@ def test_preparation_writes_out_element_of_array_of_another_source(
         ("scaled::step",),
     )
     assert [
-        (record["procedure"], record["names"])
+        (record["routine"], record["names"])
         for record in result["associations"]
     ] == [("scaled::step", ["w"])]
 
@@ -1936,9 +1932,9 @@ def test_selector_that_calls_function_named_like_intrinsic_one_stays():
     )
     assert "        a(i) = v(MAX(i, 1)) + v(MAX(i, 1))\n" in text
     assert records == [
-        {"procedure": "m::step", "line": 15, "names": ["p"]},
+        {"routine": "m::step", "line": 15, "names": ["p"]},
         {
-            "procedure": "m::step",
+            "routine": "m::step",
             "line": 18,
             "reason": "the selector of p may call a function: v(count(i))",
         },
@@ -1987,7 +1983,7 @@ def test_construct_whose_namelist_read_changes_subscript_stays(read):
     assert written == module
     assert records == [
         {
-            "procedure": "m::step",
+            "routine": "m::step",
             "line": 13,
             "reason": "the construct changes k, which a selector's subscripts read",
         }
@@ -2002,7 +1998,7 @@ def test_construct_whose_namelist_read_changes_no_subscript_is_written_out(
     )
     written, records = expand_associations(module, ["m::step"])
     assert "        b(i) = a(k)\n" in written
-    assert records == [{"procedure": "m::step", "line": 13, "names": ["p"]}]
+    assert records == [{"routine": "m::step", "line": 13, "names": ["p"]}]
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
         == "  10  10\n"
@@ -2044,7 +2040,7 @@ def test_construct_whose_internal_routine_reads_namelist_into_subscript_stays():
     assert written == module
     assert records == [
         {
-            "procedure": "m::step",
+            "routine": "m::step",
             "line": 12,
             "reason": "a call or another name may change k, which a selector's subscripts read",
         }
@@ -2084,7 +2080,7 @@ def test_construct_whose_internal_routine_reads_own_namelist_is_written_out(
         """)
     written, records = expand_associations(module, ["m::step"])
     assert "        b(i) = a(k)\n" in written
-    assert records == [{"procedure": "m::step", "line": 10, "names": ["p"]}]
+    assert records == [{"routine": "m::step", "line": 10, "names": ["p"]}]
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
         == "  10  10\n"
@@ -2126,7 +2122,7 @@ def test_construct_whose_read_of_host_namelist_changes_subscript_stays():
     assert written == module
     assert records == [
         {
-            "procedure": "m::step",
+            "routine": "m::step",
             "line": 16,
             "reason": "the construct changes k, which a selector's subscripts read",
         }
@@ -2188,7 +2184,7 @@ def test_construct_whose_namelist_read_of_module_may_change_subscript_stays(
     text = USING_STEP.format(use=use, declared=declared, subscript=subscript)
     assert expand_associations(text, ["m::step"], [SETTINGS]) == (
         text,
-        [{"procedure": "m::step", "line": 11, "reason": reason}],
+        [{"routine": "m::step", "line": 11, "reason": reason}],
     )
 
 
@@ -2218,7 +2214,7 @@ def test_construct_whose_selector_has_vector_subscript_stays():
     assert written == module
     assert records == [
         {
-            "procedure": "m::step",
+            "routine": "m::step",
             "line": 9,
             "reason": "the selector of p is no variable with scalar subscripts: a(idx)",
         }
@@ -2252,7 +2248,7 @@ def test_construct_whose_selector_has_scalar_subscripts_is_written_out(
     module = SUBSCRIPTED_STEP.format(subscript=subscript, use="p")
     text, records = expand_associations(module, ["m::step"])
     assert f"        b(i) = {written}\n" in text
-    assert records == [{"procedure": "m::step", "line": 9, "names": ["p"]}]
+    assert records == [{"routine": "m::step", "line": 9, "names": ["p"]}]
     assert (
         run_fortran_program(tmp_path / "original", [module, STEPPING])
         == printed
@@ -2359,7 +2355,7 @@ def test_loop_over_points_that_associates_each_is_entry(tmp_path: Path):
         result["selection"]["rejected"],
     ) == (1, [])
     assert [
-        (record["procedure"], record["names"])
+        (record["routine"], record["names"])
         for record in result["associations"]
     ] == [("lists::step", ["p"])]
 

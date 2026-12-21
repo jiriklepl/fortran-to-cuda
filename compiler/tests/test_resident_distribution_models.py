@@ -25,7 +25,7 @@ DEPENDENCE_REASON = (
 def test_nest_rejected_for_dependence(tmp_path: Path, opening: str) -> None:
     prepared = prepare_walls(tmp_path, opening, ("walls::fill",))
     (rejected,) = prepared["selection"]["rejected"]
-    assert rejected["procedure"] == "walls::fill"
+    assert rejected["routine"] == "walls::fill"
     assert DEPENDENCE_REASON in rejected["reason"]
     assert prepared["selection"]["entries"] == 0
 
@@ -35,6 +35,6 @@ def test_other_selected_routine_becomes_entry(tmp_path: Path) -> None:
         tmp_path, OPENINGS["real_bound"], ("walls::fill", "walls::other")
     )
     assert [
-        rejected["procedure"] for rejected in prepared["selection"]["rejected"]
+        rejected["routine"] for rejected in prepared["selection"]["rejected"]
     ] == ["walls::fill"]
     assert list_entry_routines(tmp_path) == ["walls::other"]

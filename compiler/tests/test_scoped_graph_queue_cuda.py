@@ -91,9 +91,9 @@ def test_queued_launches_keep_original_provenance(
     assert [row["implementation"] for row in launched] == expected
     assert all(row["bytes"] == "0" for row in launched)
     if not allocation_failure:
-        assert all(row["procedure"] == "b" * 64 for row in launched)
+        assert all(row["routine"] == "b" * 64 for row in launched)
     else:
-        assert all(row["procedure"] == "unknown" for row in launched)
+        assert all(row["routine"] == "unknown" for row in launched)
     assert sum(event == "launch" for event, _ in rows) == (3 if graphs else 9)
     assert sum(event == "graph_kernel" for event, _ in rows) == (
         6 if graphs else 0

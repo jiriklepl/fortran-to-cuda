@@ -44,8 +44,8 @@ def test_directives_identify_routines_opening_stay():
 class _Finding(NamedTuple):
     """What the audit says of one statement of host code."""
 
-    # The procedure the statement stands in, such as `$program::main`.
-    procedure: str
+    # The routine the statement stands in, such as `$program::main`.
+    routine: str
 
     # "arrays" where it takes arrays from the device, "publish" where it
     # brings every value back, "leave" where it ends the stay.
@@ -70,7 +70,7 @@ def _audit_host_code(tmp_path, work, main, **options):
     )
     return {
         item["text"].strip(): _Finding(
-            item["procedure"],
+            item["routine"],
             item["access"],
             item["arrays"],
         )
@@ -164,7 +164,7 @@ def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
     # Reached from step, relax and what it calls are selected: smooth's carried
     # loop is rejected where it stands.
     assert (reached["selection"]["entries"], reached["followed"]) == (2, [])
-    assert [item["procedure"] for item in reached["selection"]["rejected"]] == [
+    assert [item["routine"] for item in reached["selection"]["rejected"]] == [
         "grid::smooth"
     ]
 
@@ -177,7 +177,7 @@ def test_selection_reaches_all_routines_called_by_selected_routine(tmp_path):
 
     # The loop of the root runs around relax's entries on the host.
     assert sorted(
-        item["procedure"] for item in staged["selection"]["rejected"]
+        item["routine"] for item in staged["selection"]["rejected"]
     ) == ["grid::smooth", "grid::stages"]
 
 
@@ -471,7 +471,7 @@ def test_buffer_that_host_code_reaches_through_address_stays_on_host(
     # write_frame runs.
     # The fill stays on the host, and the call of the writer needs nothing.
     assert reached["selection"]["entries"] == 1
-    assert [item["procedure"] for item in reached["selection"]["rejected"]] == [
+    assert [item["routine"] for item in reached["selection"]["rejected"]] == [
         "addressed::fill"
     ]
     assert "frame%buffer" in reached["selection"]["rejected"][0]["reason"]

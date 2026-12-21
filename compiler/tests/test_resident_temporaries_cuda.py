@@ -40,7 +40,7 @@ def test_temporary_keeps_its_device_storage_from_call_to_call(
         minimum_nests=2,
     )
     assert prepared["temporaries"] == [
-        {"procedure": "smooth::twice", "name": "old"}
+        {"routine": "smooth::twice", "name": "old"}
     ]
 
     few, short = run_program(
@@ -83,7 +83,7 @@ def test_host_code_may_write_lent_temporary_before_any_entry_does(
         minimum_nests=2,
     )
     assert prepared["temporaries"] == [
-        {"procedure": "smooth::twice", "name": "old"}
+        {"routine": "smooth::twice", "name": "old"}
     ]
     assert [
         (finding["text"], finding["access"]) for finding in prepared["audit"]

@@ -64,9 +64,9 @@ from compiler.frontend.syntax import (
 )
 from compiler.frontend.uses import UseStatement, read_use_statement
 from compiler.resident.openmp_directives import list_threadprivate_names
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     Declaration,
-    Procedure,
+    Routine,
     collect_escaping_names,
     list_dummy_names,
     list_names_in,
@@ -316,7 +316,7 @@ class Variable(NamedTuple):
 
     # The lower-case name of the module that declares the variable, or the
     # qualified name of the routine or main program, as
-    # ``Procedure.qualified`` writes it: ``settings``, ``config::step`` or
+    # ``Routine.qualified`` writes it: ``settings``, ``config::step`` or
     # ``$program::main``.
     scope: str
 
@@ -971,14 +971,14 @@ class Modules:
             compute=read_exports,
         )
 
-    def may_redefine(self, routine: Procedure) -> bool:
+    def may_redefine(self, routine: Routine) -> bool:
         """
         Tell whether a routine that no name shows may be called in ``routine``
         (see ``read_redefinitions``).
         """
         return self.read_redefinitions(routine).may_run()
 
-    def read_redefinitions(self, routine: Procedure) -> Redefinitions:
+    def read_redefinitions(self, routine: Routine) -> Redefinitions:
         """
         Read what may call, in ``routine``, a routine that no name shows.
 
@@ -1388,7 +1388,7 @@ class Names(VisibleNames):
 
     dummies: set[str]
 
-    def __init__(self, scope: Procedure, modules: Modules):
+    def __init__(self, scope: Routine, modules: Modules):
         super().__init__(scope.chain, scope.qualified, modules)
         self.resolver = modules.resolver
         self.scopes = [modules.read_scope(node) for node in self.chain]

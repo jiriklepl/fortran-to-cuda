@@ -649,7 +649,7 @@ CALLBACK_DECLARATIONS = {
           end subroutine
         end interface"""),
     "external": "external :: f",
-    "procedure": dedent("""\
+    "routine": dedent("""\
         abstract interface
           subroutine iface()
           end subroutine
@@ -691,7 +691,7 @@ def test_call_through_dummy_argument_takes_index_array(tmp_path, declaration):
     )
     assert "work::touch" in result["followed"]
     assert [
-        (finding["procedure"], finding["text"], finding["arrays"])
+        (finding["routine"], finding["text"], finding["arrays"])
         for finding in result["audit"]
     ] == [
         ("work::step", "CALL f", []),

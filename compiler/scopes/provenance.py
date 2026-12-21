@@ -8,6 +8,8 @@ import json
 from hashlib import sha256
 from typing import Any
 
+_SCHEMA_VERSION = 2
+
 
 class Provenance:
     """
@@ -31,7 +33,7 @@ class Provenance:
         record = {"kind": kind, **facts}
         identity = sha256(
             json.dumps(
-                {"schema_version": 1, **record},
+                {"schema_version": _SCHEMA_VERSION, **record},
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode()
@@ -42,7 +44,7 @@ class Provenance:
     def make_report(self) -> dict[str, Any]:
         """Make the part of an entry's report that holds the records."""
         return {
-            "schema_version": 1,
+            "schema_version": _SCHEMA_VERSION,
             "available": True,
             "activation": "FORT_RUNTIME_TRACE=1",
             "runtime_api": [

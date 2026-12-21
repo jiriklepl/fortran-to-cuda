@@ -184,13 +184,13 @@ class Scope:
     issues: list[str] = field(default_factory=lambda: [])
 
     externals: set[str] = field(default_factory=lambda: set())
-    procedure_arguments: set[str] = field(default_factory=lambda: set())
+    routine_arguments: set[str] = field(default_factory=lambda: set())
 
     # Lexical routine bindings are distinct from module exports.
     # In particular, equal helper names in two CONTAINS owners must not collide.
-    procedures: dict[str, str] = field(default_factory=lambda: {})
+    routines: dict[str, str] = field(default_factory=lambda: {})
 
-    intrinsic_procedures: dict[str, str] = field(default_factory=lambda: {})
+    intrinsic_routines: dict[str, str] = field(default_factory=lambda: {})
     intrinsic_wildcards: set[str] = field(default_factory=lambda: set())
 
     # The routine, BLOCK or ASSOCIATE a scope is, as ``module::routine...``; a

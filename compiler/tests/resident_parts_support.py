@@ -17,7 +17,7 @@ from compiler.tests.source_paths import RESIDENT
 TRACERS_SOURCE = RESIDENT / "parts/tracers.f90"
 TRACERS = TRACERS_SOURCE.read_text()
 
-PROCEDURES = (
+ROUTINES = (
     "tracers::advance",
     "tracers::advance::sources",
     "tracers::tendency",

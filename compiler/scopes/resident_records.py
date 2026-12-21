@@ -224,7 +224,7 @@ class HostStatement(HostCode):
     Statements of an exported routine that stay host code and touch arrays.
     """
 
-    procedure: str
+    routine: str
     source: str
     first_line: int
     last_line: int
@@ -249,7 +249,7 @@ class Rejection(TypedDict, total=False):
     there where they are known.
     """
 
-    procedure: str
+    routine: str
     source: str
     first_line: int
     last_line: int
@@ -341,7 +341,7 @@ class EntryNests(EntryNestsRecord):
     reports and what the export adds.
     """
 
-    procedure: str
+    routine: str
     source: str
     input_path: str
     source_loop_spans: LineSpans
@@ -383,7 +383,7 @@ class Temporary(TypedDict):
     DEALLOCATE statements.
     """
 
-    procedure: str
+    routine: str
     source: str
     name: str
     resource: str

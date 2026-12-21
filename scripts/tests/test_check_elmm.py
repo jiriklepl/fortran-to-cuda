@@ -48,7 +48,7 @@ needs_fortran = pytest.mark.skipif(
 )
 
 
-def make_entry(procedure, *spans, directory="/out", sequential=0):
+def make_entry(routine, *spans, directory="/out", sequential=0):
     """
     Make an entry of `packages.json` whose **Entry nests** have `spans`.
 
@@ -56,7 +56,7 @@ def make_entry(procedure, *spans, directory="/out", sequential=0):
     """
     return {
         "entry_nests": {
-            "procedure": procedure,
+            "routine": routine,
             "source": f"{directory}/configured/step.f90",
             "source_loop_spans": [list(span) for span in spans],
         },
@@ -68,7 +68,7 @@ def make_entry(procedure, *spans, directory="/out", sequential=0):
 def write_preparation(folder, entries, rejected=(), audit=()):
     """
     Write the records of a preparation of `entries` into `folder`, where
-    `rejected` are the procedures of **Nests** that stay on the host.
+    `rejected` are the routines of **Nests** that stay on the host.
 
     Returns the side whose preparation it is.
     """
@@ -76,8 +76,8 @@ def write_preparation(folder, entries, rejected=(), audit=()):
     packages = [{"entries": entries}]
     selection = {
         "rejected": [
-            {"procedure": procedure, "reason": "Cannot parallelize"}
-            for procedure in rejected
+            {"routine": routine, "reason": "Cannot parallelize"}
+            for routine in rejected
         ]
     }
     audit_list = list(audit)
@@ -211,12 +211,12 @@ def test_added_entry_with_sequential_loops_and_gather_exits_2(tmp_path, capsys):
         ],
         audit=[
             {
-                "procedure": "m::ib::fort_gath1",
+                "routine": "m::ib::fort_gath1",
                 "text": "c(n) = p(e)%c",
                 "access": "arrays",
             },
             {
-                "procedure": "m::ib::fort_gath1_count",
+                "routine": "m::ib::fort_gath1_count",
                 "text": "t = size(p(e)%ip)",
                 "access": "read",
             },
@@ -293,7 +293,7 @@ def test_gather_increase_without_added_entry_exits_1_with_statements(
         [make_entry("m::ib", (1, 4))],
         audit=[
             {
-                "procedure": "m::ib::fort_gath1",
+                "routine": "m::ib::fort_gath1",
                 "text": "c(n) = p(e)%c",
                 "access": "arrays",
             }
@@ -315,7 +315,7 @@ def test_gather_decrease_reports_as_better(tmp_path, capsys):
         [make_entry("m::ib", (1, 4))],
         audit=[
             {
-                "procedure": "m::ib::fort_gath1",
+                "routine": "m::ib::fort_gath1",
                 "text": "c(n) = p(e)%c",
                 "access": "arrays",
             }
@@ -338,7 +338,7 @@ def test_leave_in_gather_routine_exits_1(tmp_path, capsys):
         [make_entry("m::ib", (1, 4)), make_entry("m::ib", (10, 14))],
         audit=[
             {
-                "procedure": "m::ib::fort_gath1",
+                "routine": "m::ib::fort_gath1",
                 "text": "CALL bad(a)",
                 "access": "leave",
             }
@@ -382,13 +382,16 @@ def test_null_selection_is_incomplete_preparation(tmp_path):
     assert f"its report is in {base.folder}" in str(error.value)
 
 
-def test_entry_without_spans_is_incomplete_preparation(tmp_path):
+def test_entry_with_old_routine_key_is_incomplete_preparation(tmp_path):
     base = write_preparation(tmp_path / "base", ENTRIES)
     packages = base.preparation / "packages.json"
-    packages.write_text(json.dumps([{"entries": [{"entry_nests": {}}]}]))
+    entry = make_entry("m::step", (1, 3))
+    nests = entry["entry_nests"]
+    nests["procedure"] = nests.pop("routine")
+    packages.write_text(json.dumps([{"entries": [entry]}]))
 
     with pytest.raises(
-        SetupError, match="is incomplete: a record lacks 'procedure'"
+        SetupError, match="is incomplete: a record lacks 'routine'"
     ):
         read_preparation(base)
 

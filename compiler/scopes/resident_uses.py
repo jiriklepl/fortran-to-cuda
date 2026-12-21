@@ -427,7 +427,7 @@ class _ArrayUses:
         on, and ``current = other`` sets them all. A name that only says whose
         component is meant, as in ``current%energy(k)``, names that component:
         the list is empty for it. It is empty too for the object that a
-        type-bound procedure is called through, ``average`` above (see
+        type-bound routine is called through, ``average`` above (see
         ``note_handed_object``).
         """
         scope = self.routine.scope
@@ -703,7 +703,7 @@ class _ArrayUses:
 
     def note_handed_object(self, name: Base) -> set[str]:
         """
-        Note the arrays of the object a type-bound procedure is called through.
+        Note the arrays of the object a type-bound routine is called through.
 
         The call hands them to the routine. Returns their resources.
         """

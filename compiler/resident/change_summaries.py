@@ -119,15 +119,15 @@ from compiler.resident.names import (
     read_generic_specs,
 )
 from compiler.resident.openmp_directives import read_directive
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     INPUT_OUTPUT_STATEMENTS,
-    Procedure,
+    Routine,
     collapse_blanks,
     collect_escaping_names,
     is_unit,
     list_dummy_names,
     list_names_in,
-    list_procedures,
+    list_routines,
     map_units,
     normalize,
 )
@@ -337,7 +337,7 @@ class ReasonKind(Enum):
     """Why a summary may not name all that its routine may change."""
 
     # A call that may run what the sources do not show, such as a routine
-    # that no source defines, a dummy procedure or a FINAL binding.
+    # that no source defines, a dummy routine or a FINAL binding.
     UNRESOLVED_CALL = "unresolved call"
 
     # A statement, or a line that a compiler may read as one, that the summary
@@ -395,7 +395,7 @@ class Handed(NamedTuple):
     described_routines: frozenset[str] = frozenset()
 
     # Why it may hand a routine that the sources do not show, such as a
-    # dummy procedure: any call of **Outside code** may run it.
+    # dummy routine: any call of **Outside code** may run it.
     reasons: frozenset[Reason] = frozenset()
 
     def join(self, other: Handed) -> Handed:
@@ -577,7 +577,7 @@ class _Actual(NamedTuple):
     routines: frozenset[str] = frozenset()
 
     # Why handing it to **Outside code** may run what the summary cannot
-    # name: it names a dummy procedure or a procedure pointer.
+    # name. It names a dummy routine or a pointer to a routine.
     unresolved: Reason | None = None
 
     # Whether it designates what only modules that no source holds bring:
@@ -713,7 +713,7 @@ def read_call_model(
     named = [
         Scopes(routine, Names(routine, modules))
         for tree in trees
-        for routine in list_procedures(tree, units)
+        for routine in list_routines(tree, units)
     ]
     repeated = sorted(
         qualified
@@ -908,7 +908,7 @@ class FunctionSummaries:
 class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
     """
     The summary of each routine of the sources, by its qualified name as
-    ``Procedure.qualified`` writes it: ``config::step``, ``$external::f``.
+    ``Routine.qualified`` writes it: ``config::step``, ``$external::f``.
 
     With ``compiles_openmp``, the summaries read each source as
     ``write_openmp_source`` writes it.
@@ -1394,7 +1394,7 @@ def _find_read_reference(
     return None
 
 
-def list_own_statements(routine: Procedure) -> Iterator[Base]:
+def list_own_statements(routine: Routine) -> Iterator[Base]:
     """
     List the statements and comments whose changes a routine's summary
     counts as its own: those of its execution part, and its comments anywhere

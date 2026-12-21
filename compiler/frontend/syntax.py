@@ -1028,7 +1028,7 @@ def declares_routine_pointers(statement: Base) -> bool:
 def get_routine_interface(statement: Base) -> str | None:
     """
     Read the lower-case name of the interface that a PROCEDURE statement
-    gives its procedures: ``work_i`` for ``procedure(work_i) :: work``.
+    gives its routines.
 
     None for ``procedure() :: work`` and for a type, ``procedure(real)``.
     """
@@ -1691,7 +1691,7 @@ def get_item_span(node: Base) -> tuple[int, int]:
     Read the first and last source line of a statement or comment.
 
     They are the ``item.span`` of a node that was read from a reader. A
-    construct has no lines of its own (``procedures.read_line_span`` finds them
+    construct has no lines of its own (``routines.read_line_span`` finds them
     from its statements), nor does a node made from a string: both raise
     ``ValueError``.
     """

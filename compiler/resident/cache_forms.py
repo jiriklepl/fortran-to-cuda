@@ -76,13 +76,13 @@ from compiler.resident.editing import (
     read_indent,
     wrap_statement,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     NEST_STATEMENTS,
     Loop,
     Place,
-    Procedure,
     Rewrite,
+    Routine,
     RoutinePatterns,
     list_names_in,
     normalize,
@@ -122,7 +122,7 @@ class ScratchRecord(TypedDict):
     it was private to, or the ``reason`` it stays.
     """
 
-    procedure: str
+    routine: str
     array: str
     line: NotRequired[int]
     forwarded: NotRequired[bool]
@@ -558,7 +558,7 @@ def _find_loop_of(node: Base, variable: str, top: Base) -> Base:
 
 
 def _find_scratch_arrays(
-    scope: Procedure, lines: Sequence[str], names: Names
+    scope: Routine, lines: Sequence[str], names: Names
 ) -> dict[str, int]:
     """
     Find the scratch arrays of a routine, each with the line of its loop.
@@ -861,7 +861,7 @@ class _Forwarded(NamedTuple):
 
 
 def _forward(
-    scope: Procedure, execution: Base, lines: Sequence[str], names: Names
+    scope: Routine, execution: Base, lines: Sequence[str], names: Names
 ) -> _Forwarded:
     """
     Forward the scratch arrays of a routine.
@@ -889,14 +889,14 @@ def _forward(
 
     records: list[ScratchRecord] = [
         {
-            "procedure": scope.qualified,
+            "routine": scope.qualified,
             "array": array,
             "line": scratch[array],
             "forwarded": True,
         }
         if array in forwarded
         else {
-            "procedure": scope.qualified,
+            "routine": scope.qualified,
             "array": array,
             "reason": forwarding.reasons[array],
         }
@@ -906,12 +906,12 @@ def _forward(
 
 
 def forward_scratch_arrays(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ScratchRecord]]:
     """
     Read the scratch arrays of the selected routines as what defines them.
 
-    ``text`` is one source. ``procedures`` are ``module::name`` values or globs,
+    ``text`` is one source. ``routines`` are ``module::name`` values or globs,
     as in a selection; ``sources`` are the texts of the project's other sources,
     where names that reach a routine through USE statements are declared.
     Returns the new text and a record for each array (see the module).
@@ -924,7 +924,7 @@ def forward_scratch_arrays(
 
         v(i) = (u((i+1)) * u((i+1))) - (u((i-1)) * u((i-1)))
     """
-    rewrite = Rewrite.begin(text, procedures, PRIVATE_MARKER)
+    rewrite = Rewrite.begin(text, routines, PRIVATE_MARKER)
     if rewrite is None:
         return text, []
 
@@ -934,7 +934,7 @@ def forward_scratch_arrays(
         rewrite.edits,
     )
     records: list[ScratchRecord] = []
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         found, noted, forwarded = _forward(
             scope, execution, lines, Names(scope, modules)
         )
@@ -1127,7 +1127,7 @@ def _collect_name_ids(statement: Base) -> set[int]:
 
 
 def _join(
-    scope: Procedure, execution: Base, lines: Sequence[str], names: Names
+    scope: Routine, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[StripRecord]]:
     """
     Join the loops over strips of a routine with the loops over their points.
@@ -1268,14 +1268,14 @@ def _join(
             )
 
         records.append(
-            {"procedure": scope.qualified, "line": first, "loops": len(strips)}
+            {"routine": scope.qualified, "line": first, "loops": len(strips)}
         )
 
     return changes, records
 
 
 def join_strips(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[StripRecord]]:
     """
     Join each loop over strips with the loop over the points of a strip.
@@ -1304,13 +1304,13 @@ def join_strips(
           end do
         end if
     """
-    rewrite = Rewrite.begin(text, procedures, PRIVATE_MARKER)
+    rewrite = Rewrite.begin(text, routines, PRIVATE_MARKER)
     if rewrite is None:
         return text, []
 
     modules = Modules.read(text, sources)
     records: list[StripRecord] = []
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         found, noted = _join(
             scope, execution, rewrite.lines, Names(scope, modules)
         )

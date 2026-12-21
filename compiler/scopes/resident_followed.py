@@ -48,7 +48,7 @@ from compiler.scopes.segments import (
 )
 
 
-def find_launching_procedures(
+def find_launching_routines(
     facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
     """
@@ -158,14 +158,14 @@ class _Reach:
 
 
 class Followed(NamedTuple):
-    """What ``find_followed_procedures`` finds."""
+    """What ``find_followed_routines`` finds."""
 
     # The followed routines, and those of them in whose calls an entry may run.
     followed: list[str]
     reaching: list[str]
 
     # All the routines in whose calls an entry may run (see
-    # ``find_launching_procedures``).
+    # ``find_launching_routines``).
     launching: set[str]
 
 
@@ -260,7 +260,7 @@ def _follow_calls(
     return reach
 
 
-def _find_procedures_naming_arrays(
+def _find_routines_naming_arrays(
     facts: ExportFacts, names: Collection[str]
 ) -> tuple[set[str], set[str]]:
     """
@@ -293,9 +293,9 @@ def find_reached_selection(
     """
     Find the routines that a selection reaches by calls where its entries run.
 
-    They are to be selected with it. Those are what ``find_followed_procedures``
+    They are to be selected with it. Those are what ``find_followed_routines``
     would follow, once they are selected: a loop that calls one launches entries
-    then (see ``find_reachable_procedures``), and one thread runs each of them,
+    then (see ``find_reachable_routines``), and one thread runs each of them,
     for its OpenMP directives go. So a routine called by the threads of a
     parallel construct of a reached one is reached too, and so is one with
     OpenMP directives that belong to a construct elsewhere, where every routine
@@ -308,7 +308,7 @@ def find_reached_selection(
     bear out goes, until nothing else does.
     """
     analysis = facts.analysis
-    anticipated = find_reachable_procedures(facts, selected)
+    anticipated = find_reachable_routines(facts, selected)
     orphaned = {
         name
         for name in anticipated
@@ -320,13 +320,13 @@ def find_reached_selection(
     called = _collect_callers(facts)
     callers = {
         name: called.get(name, set()) | naming
-        for name, naming in _find_naming_procedures(facts, orphaned).items()
+        for name, naming in _find_naming_routines(facts, orphaned).items()
     }
 
     team = _find_team_bound(facts, anticipated)
     serialized = set(anticipated) - team - _find_handed_to_c(facts, anticipated)
     while True:
-        followed = find_followed_procedures(
+        followed = find_followed_routines(
             facts,
             selected,
             anticipated=anticipated,
@@ -345,9 +345,7 @@ def find_reached_selection(
         serialized = settled
 
 
-def _find_team_bound(
-    facts: ExportFacts, procedures: Collection[str]
-) -> set[str]:
+def _find_team_bound(facts: ExportFacts, routines: Collection[str]) -> set[str]:
     """
     Find the given routines that need their team of threads.
 
@@ -364,8 +362,8 @@ def _find_team_bound(
         if routine.execution is not None
         and _TEAM.search(str(routine.execution))
     }
-    found = asking & set(procedures)
-    for name in sorted(set(procedures) - found) if asking else ():
+    found = asking & set(routines)
+    for name in sorted(set(routines) - found) if asking else ():
         routine = analysis.routines.get(name)
         if routine is None or routine.execution is None:
             continue
@@ -383,7 +381,7 @@ def _find_team_bound(
 
 
 def _find_handed_to_c(
-    facts: ExportFacts, procedures: Collection[str]
+    facts: ExportFacts, routines: Collection[str]
 ) -> set[str]:
     """
     Find the given routines whose address some routine hands to C.
@@ -399,14 +397,12 @@ def _find_handed_to_c(
         for match in _TO_C.finditer(str(routine.execution))
     }
     return {
-        name
-        for name in procedures
-        if name.rsplit("::", 1)[-1].lower() in handed
+        name for name in routines if name.rsplit("::", 1)[-1].lower() in handed
     }
 
 
-def _find_naming_procedures(
-    facts: ExportFacts, procedures: Collection[str]
+def _find_naming_routines(
+    facts: ExportFacts, routines: Collection[str]
 ) -> dict[str, set[str]]:
     """
     Find the routines whose statements name each of the given ones.
@@ -418,9 +414,9 @@ def _find_naming_procedures(
         name: re.compile(
             rf"\b{re.escape(name.rsplit('::', 1)[-1])}\b", re.IGNORECASE
         )
-        for name in procedures
+        for name in routines
     }
-    found: dict[str, set[str]] = {name: set() for name in procedures}
+    found: dict[str, set[str]] = {name: set() for name in routines}
     if not words:
         return found
 
@@ -432,7 +428,7 @@ def _find_naming_procedures(
     return found
 
 
-def find_reachable_procedures(
+def find_reachable_routines(
     facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
     """
@@ -451,19 +447,17 @@ def find_reachable_procedures(
 
 
 def _collect_with_their_calls(
-    facts: ExportFacts, procedures: Collection[str]
+    facts: ExportFacts, routines: Collection[str]
 ) -> set[str]:
     """
     Collect the given routines and all that they call in turn, by any call.
     """
     return set(
-        compute_closure(
-            sorted(procedures), lambda name: list_called(facts, name)
-        )
+        compute_closure(sorted(routines), lambda name: list_called(facts, name))
     )
 
 
-def find_followed_procedures(
+def find_followed_routines(
     facts: ExportFacts,
     selected: Collection[str],
     *,
@@ -502,11 +496,11 @@ def find_followed_procedures(
     chosen = set(selected)
 
     # Routines that are about to be selected launch entries as well (see
-    # ``find_reachable_procedures``).
-    launching = find_launching_procedures(facts, {*selected, *anticipated})
+    # ``find_reachable_routines``).
+    launching = find_launching_routines(facts, {*selected, *anticipated})
 
     reach = _follow_calls(facts, selected, launching, serialized)
-    naming, unknown = _find_procedures_naming_arrays(facts, reach.seen - chosen)
+    naming, unknown = _find_routines_naming_arrays(facts, reach.seen - chosen)
     barred = (
         _collect_with_their_calls(facts, reach.threaded)
         | _collect_with_their_calls(facts, reach.looped) - set(serialized)
@@ -651,7 +645,7 @@ def find_epoch_exits(
 
 
 def find_stay_spans(
-    facts: ExportFacts, procedure: str, opening: Collection[str]
+    facts: ExportFacts, qualified: str, opening: Collection[str]
 ) -> list[tuple[int, int]] | None:
     """
     Find the lines of a routine that may run while a stay is open.
@@ -667,7 +661,7 @@ def find_stay_spans(
     For a routine with ``!$fort enter`` on line 11 and nothing else to do with
     stays, whose last statement stands on line 12: ``[(11, 12)]``.
     """
-    routine = facts.analysis.routines[procedure]
+    routine = facts.analysis.routines[qualified]
     if routine.execution is None:
         return None
 
@@ -706,7 +700,7 @@ def find_stay_spans(
     return spans
 
 
-def find_held_procedures(
+def find_held_routines(
     facts: ExportFacts,
     stays: Stays,
     launching: Collection[str],
@@ -755,7 +749,7 @@ def find_held_procedures(
 class OutsideArray(TypedDict):
     """
     An array that a host routine touches and that is not its own (see
-    ``build_host_procedure_records``).
+    ``build_host_routine_records``).
     """
 
     binding: Binding
@@ -768,7 +762,7 @@ class OutsideArray(TypedDict):
 class HostRecord(TypedDict):
     """
     What a routine outside the selection does with arrays (see
-    ``build_host_procedure_records``).
+    ``build_host_routine_records``).
     """
 
     used: list[str]
@@ -779,7 +773,7 @@ class HostRecord(TypedDict):
     inside: list[str]
 
 
-def build_host_procedure_records(
+def build_host_routine_records(
     facts: ExportFacts, selected: Collection[str]
 ) -> tuple[Callable[[str], HostRecord | None], dict[str, HostRecord]]:
     """

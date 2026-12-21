@@ -71,10 +71,10 @@ int main(int argc,char **argv) {
         fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,f.host_other,f.extent,f.lower,1};
         check(fort_scope_register(f.context,4,1,&layout,0,&f.other));
         check(fort_scope_device_reserve_many_v1(f.context,&f.other,1,reinterpret_cast<void **>(&other)));
-        const std::string procedure(64,'b');
+        const std::string routine(64,'b');
         auto position=[&](char id) {
             const std::string implementation(64,id);
-            fort_scope_trace_set_v1(f.context,FORT_SCOPE_TRACE_ALL,procedure.c_str(),implementation.c_str(),nullptr);
+            fort_scope_trace_set_v1(f.context,FORT_SCOPE_TRACE_ALL,routine.c_str(),implementation.c_str(),nullptr);
         };
         for(int round=0;round<3;++round) {
             position('1'+3*round); enqueue(f,0);

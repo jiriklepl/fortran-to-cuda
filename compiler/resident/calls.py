@@ -19,15 +19,13 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.associations import list_associate_names
 from compiler.resident.names import read_scope_name
-from compiler.resident.procedures import (
-    Procedure,
+from compiler.resident.routines import (
+    Routine,
     find_local_candidate,
-    list_procedures,
+    list_routines,
     may_declare_routine,
     read_routine_name,
 )
-
-Routine = Procedure
 
 
 class ModuleDefinition[Source: Hashable](NamedTuple):
@@ -73,7 +71,7 @@ class ModuleRoutines[Source: Hashable]:
         if text not in self._routines:
             self._routines[text] = {
                 routine.qualified: routine
-                for routine in list_procedures(parse_fortran(text))
+                for routine in list_routines(parse_fortran(text))
             }
         return self._routines[text]
 

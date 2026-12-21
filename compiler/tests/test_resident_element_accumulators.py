@@ -28,8 +28,8 @@ FACES = FACES_SOURCE.read_text()
 def test_element_becomes_scalar_that_nest_accumulates_in():
     text, records = lower_element_accumulators(FACES, ["faces::through"])
     assert records == [
-        {"procedure": "faces::through", "line": 14, "elements": ["flux(We)"]},
-        {"procedure": "faces::through", "line": 21, "elements": ["flux(ea)"]},
+        {"routine": "faces::through", "line": 14, "elements": ["flux(We)"]},
+        {"routine": "faces::through", "line": 21, "elements": ["flux(ea)"]},
     ]
     assert "REAL(KIND = 8) :: fort_elt1\n" in text
     assert (
@@ -193,7 +193,7 @@ def test_small_array_that_nest_sums_into_whole_gets_scalar_for_each_element():
     text, records = lower_element_accumulators(text, ["masked::remove_mean"])
     assert records == [
         {
-            "procedure": "masked::remove_mean",
+            "routine": "masked::remove_mean",
             "line": 19,
             "elements": ["s(1)", "s(2)"],
         }

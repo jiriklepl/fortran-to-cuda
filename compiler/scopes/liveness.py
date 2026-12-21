@@ -365,7 +365,7 @@ def _collect_reads_and_sets(
 
                 binding = helper.scope.bindings.get(dummy)
                 if binding is None:
-                    # Native continuations can take procedure arguments.
+                    # Native continuations can take routine arguments.
                     # This is liveness, not a numerical-callee proof: retain
                     # every possible actual/callback capture and infer no
                     # definition.

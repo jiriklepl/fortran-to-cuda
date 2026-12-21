@@ -56,7 +56,7 @@ def plot_resident(value: Mapping[str, Any], report: Path, output: Path) -> None:
     diagnostics = value["diagnostics"]
     activity: Mapping[str, int]
     activity = (
-        diagnostics[2].get("gpu_activity", {}).get("gpu_kernels_by_procedure", {}) if len(diagnostics) == 3 else {}
+        diagnostics[2].get("gpu_activity", {}).get("gpu_kernels_by_routine", {}) if len(diagnostics) == 3 else {}
     )
     if (
         value.get("status") != "passed"
