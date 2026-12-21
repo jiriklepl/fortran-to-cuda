@@ -741,19 +741,29 @@ def test_bound_function_accepts_only_visible_keywords(tmp_path):
         "$external::increment",
         "counters::record",
     }
-    # dest names the implementation argument of increment and the
+
+    # dest names a dummy argument in the body of increment and the
     # passed object of record.
     # Only reset accepts it as a keyword.
     assert result["callees"]["counters::clear"] == ["counters::reset"]
 
 
-def test_missing_binding_interface_keeps_possible_external_writer(tmp_path):
+@pytest.mark.parametrize(
+    ("imported", "declaration"),
+    [
+        ("put", ""),
+        ("update_interface", "procedure(update_interface) :: put"),
+    ],
+)
+def test_missing_binding_interface_keeps_possible_external_writer(
+    tmp_path, imported, declaration
+):
     source = tmp_path / "work.f90"
     source.write_text(
-        dedent("""\
+        dedent(f"""\
         module work
-          use api, only: update_interface
-          procedure(update_interface) :: put
+          use api, only: {imported}
+          {declaration}
           type box
           contains
             procedure, nopass :: update => put
@@ -777,6 +787,24 @@ def test_missing_binding_interface_keeps_possible_external_writer(tmp_path):
     assert result["callees"]["work::step"] == ["$external::put"]
     (call,) = result["host_statements"]
     assert call["opaque"]
+
+
+def test_binding_keyword_excludes_outside_writer_with_visible_interface(
+    tmp_path,
+):
+    source = RESIDENT / "application/outside_binding.f90"
+    result = export_resident_entries(
+        [source], ["work::step"], tmp_path / "export"
+    )
+    keyword, positional = [
+        item
+        for item in result["host_statements"]
+        if item["procedure"] == "work::step"
+    ]
+    assert keyword["calls"] == ["work::get"]
+    assert keyword["arrays"][0]["access"] == "read"
+    assert set(positional["calls"]) == {"work::get", "$unresolved"}
+    assert positional["arrays"][0]["access"] == "write"
 
 
 def test_selection_and_export_follow_defined_operator(tmp_path):

@@ -125,7 +125,6 @@ from compiler.resident.routines import (
     collapse_blanks,
     collect_escaping_names,
     is_unit,
-    list_dummy_names,
     list_names_in,
     list_routines,
     map_units,
@@ -2052,9 +2051,7 @@ def _add_call(
         for code in callees.outside
         if (
             found := _match_actuals(
-                None
-                if code.interface is None
-                else list_dummy_names(code.interface),
+                code.list_written_dummies(),
                 call.actuals,
             )
         )
@@ -2071,6 +2068,8 @@ def _add_call(
         for code, found in outside:
             if code.interface is None:
                 found["passed object"] = call.receiver
+            elif code.passed is not None:
+                found[code.passed] = call.receiver
     if (callees.routines or callees.outside) and not (matched or outside):
         changes.reasons.add(
             Reason(

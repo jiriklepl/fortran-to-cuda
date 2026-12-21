@@ -1532,8 +1532,8 @@ def test_type_bound_call_takes_host_access_from_reachable_bindings(
 def test_binding_keyword_controls_host_access(tmp_path, writer_dummy):
     source = (RESIDENT / "application/frames.f90").read_text()
     source = source.replace("call self%fill(a)", "call self%fill(a=a)")
-    before, header, writer = source.partition("subroutine record_fill")
-    source = before + header + re.sub(r"\ba\b", writer_dummy, writer)
+    writer = read_routine_text(source, "record_fill")
+    source = source.replace(writer, re.sub(r"\ba\b", writer_dummy, writer))
     prepared, texts = prepare_sources(
         tmp_path,
         {"frames.f90": source},

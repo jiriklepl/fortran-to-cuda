@@ -254,7 +254,14 @@ def _resolve_site_arguments(
                 name = get_bound_name(get_designator(site.node))
                 binding = routines.bindings.get(name)
                 if binding is not None:
-                    found = found._replace(outside=binding.outside)
+                    # Keep only bindings that survived keyword matching.
+                    found = found._replace(
+                        outside=tuple(
+                            code
+                            for code in binding.outside
+                            if code.interface is None or code in found.outside
+                        )
+                    )
     if found.dummies:
         given = _get_given(facts)
         found = join_callees(
