@@ -12,13 +12,20 @@ def test_apptainer_build_context_excludes_large_artifacts(tmp_path):
     source = Path(__file__).resolve().parents[1]
     workspace = tmp_path / "workspace with spaces"
     (workspace / "containers").mkdir(parents=True)
-    shutil.copy2(source / "build-apptainer.sh", workspace / "containers/build-apptainer.sh")
+    shutil.copy2(
+        source / "build-apptainer.sh",
+        workspace / "containers/build-apptainer.sh",
+    )
     (workspace / "containers/Apptainer.def").write_text("definition")
     (workspace / "pyproject.toml").write_text("dependency groups")
     for name in ("compiler", "benchmarks/elmm"):
         (workspace / name).mkdir(parents=True)
         (workspace / name / "source.py").write_text("source")
-    for directory in ("benchmarks/elmm/.cache", "benchmarks/results", "compiler/__pycache__"):
+    for directory in (
+        "benchmarks/elmm/.cache",
+        "benchmarks/results",
+        "compiler/__pycache__",
+    ):
         (workspace / directory).mkdir(parents=True)
         (workspace / directory / "do-not-copy").write_text("cached result")
     (workspace / "compiler/CODE_MAP.md").write_text("private plan")
@@ -35,8 +42,16 @@ def test_apptainer_build_context_excludes_large_artifacts(tmp_path):
     engine.chmod(0o755)
     output = tmp_path / "output image.sif"
     result = subprocess.run(
-        ["bash", str(workspace / "containers/build-apptainer.sh"), "-o", str(output)],
-        env={**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"]},
+        [
+            "bash",
+            str(workspace / "containers/build-apptainer.sh"),
+            "-o",
+            str(output),
+        ],
+        env={
+            **os.environ,
+            "PATH": str(commands) + os.pathsep + os.environ["PATH"],
+        },
         cwd=tmp_path,
         text=True,
         capture_output=True,
@@ -44,7 +59,11 @@ def test_apptainer_build_context_excludes_large_artifacts(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     observed = json.loads(capture.read_text())
-    assert observed["argv"] == ["build", str(output), "containers/Apptainer.def"]
+    assert observed["argv"] == [
+        "build",
+        str(output),
+        "containers/Apptainer.def",
+    ]
     assert set(observed["files"]) == {
         "pyproject.toml",
         "containers/Apptainer.def",
