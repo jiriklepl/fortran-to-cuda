@@ -55,6 +55,7 @@ from compiler.resident.callees import (
     pair_call_arguments,
     resolve_name_at,
 )
+from compiler.resident.calls import find_reason_in_caller
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_syntax import DERIVED_TYPE
@@ -153,6 +154,63 @@ def find_callback_interface(
     return None
 
 
+def _names_safe_callback(
+    facts: ExportFacts, caller: str, node: Base, name: str, target: str
+) -> bool:
+    """Check that the name denotes this specific subroutine at the call."""
+    model = facts.get_call_model()
+    callee = model.scopes.get(target)
+    body = facts.analysis.routines.get(target)
+    if (
+        callee is None
+        or body is None
+        or kind_of(callee.routine.node) != "Subroutine_Subprogram"
+    ):
+        return False
+
+    # In particular, an ALLOCATABLE INTENT(OUT) dummy can deallocate
+    # the caller's array before the callee can ask for Host access.
+    for argument in body.arguments:
+        dummy = body.scope.bindings.get(argument)
+        if dummy is None or dummy.intent not in {"in", "inout"}:
+            return False
+
+    return (
+        find_reason_in_caller(
+            model.scopes[caller].routine,
+            node,
+            name,
+            callee.routine,
+            model.modules.resolver,
+        )
+        is None
+    )
+
+
+def _calls_with_whole_arrays(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> bool:
+    """Check for whole arrays requiring no copy or evaluation."""
+    if (
+        kind_of(site.node) != "Call_Stmt"
+        or find_callback_interface(analysis, routine, site) is None
+    ):
+        return False
+
+    for value in site.call.actuals:
+        if kind_of(value) != "Name":
+            return False
+        binding = analysis._find_binding(routine.scope, value)
+        if (
+            binding is None
+            or not binding.rank
+            or not binding.contiguous
+            or binding.dtype.startswith(("type", "class"))
+        ):
+            return False
+    return True
+
+
 def find_testable_callback(
     facts: ExportFacts, routine: Routine, node: Base
 ) -> str | None:
@@ -168,25 +226,10 @@ def find_testable_callback(
     if len(sites) != 1 or sites[0].node is not node:
         return None
     site = sites[0]
-    if find_callback_interface(facts.analysis, routine, site) is None:
+    if not _calls_with_whole_arrays(facts.analysis, routine, site):
         return None
 
-    # A match cannot excuse evaluation, a copy or finalization at the caller.
-    for value in site.call.actuals:
-        if kind_of(value) != "Name":
-            return None
-        binding = facts.analysis._find_binding(routine.scope, value)
-        if (
-            binding is None
-            or not binding.rank
-            or not binding.contiguous
-            or binding.dtype.startswith(("type", "class"))
-        ):
-            return None
-
     # Only use names that denote the same specific module routine here.
-    model = facts.get_call_model()
-    scopes = model.scopes[routine.qualified]
     reserved = {"resident", "associated", "fort_callback"}
     name = str(get_designator(node)).lower()
     if name in reserved:
@@ -199,9 +242,9 @@ def find_testable_callback(
             short in reserved
             or callee is None
             or callee.source_kind != "module"
-            or kind_of(callee.scope.node) != "Subroutine_Subprogram"
-            or resolve_name_at(short, node, scopes, model.routines)
-            != Callees((Callee(target),))
+            or not _names_safe_callback(
+                facts, routine.qualified, node, short, target
+            )
         ):
             return None
     return name if targets else None
@@ -364,7 +407,13 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                         and model.scopes[key.routine].routine.is_internal()
                         and len(given.routines) == 1
                         and given == Callees(given.routines)
-                        and given.routines[0].routine in facts.analysis.routines
+                        and _names_safe_callback(
+                            facts,
+                            name,
+                            site.node,
+                            str(value).lower(),
+                            given.routines[0].routine,
+                        )
                     ):
                         direct.setdefault(key, set()).add(
                             id(get_designator(site.node))
@@ -455,10 +504,7 @@ def _resolve_site_arguments(
         if (
             key in facts.complete_callbacks
             and found.dummies == (key,)
-            and kind_of(site.node) == "Call_Stmt"
-            and find_callback_interface(facts.analysis, routine, site)
-            is not None
-            and all(kind_of(arg) == "Name" for arg in call.actuals)
+            and _calls_with_whole_arrays(facts.analysis, routine, site)
         ):
             found = given[key]
         else:

@@ -660,8 +660,8 @@ class HostAudit:
                 "gathering": statement["routine"] in self.gatherers,
             }
 
-            # Keep the fallback for an unseen caller. A matching callback
-            # can skip it only if ordinary dispatch needs no Host access.
+            # Keep the fallback for an unseen caller.
+            # Only skip it if ordinary dispatch needs no Host access.
             if callback := statement.get("callback"):
                 calls = [
                     name for name in statement["calls"] if name != UNRESOLVED

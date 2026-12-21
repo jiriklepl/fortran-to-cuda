@@ -284,20 +284,22 @@ def test_internal_dispatch_covers_direct_callers(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("declaration", "dispatch"),
+    ("declaration", "target", "dispatch"),
     [
-        ("stage", "p => stage\n      call p(other, extra)"),
-        ("face", "p => other\n      call stage(p, extra)"),
+        ("stage", "stage", "p(other, extra)"),
+        ("face", "other", "stage(p, extra)"),
     ],
 )
-def test_indirect_caller_or_actual_keeps_guard(tmp_path, declaration, dispatch):
-    source = (
-        FORWARD.read_text()
-        .replace(
-            "    if (k == 1)",
-            f"    procedure({declaration}), pointer :: p\n    if (k == 1)",
-        )
-        .replace("call stage(left, extra)", dispatch)
+def test_indirect_caller_or_actual_keeps_guard(
+    tmp_path, declaration, target, dispatch
+):
+    source = FORWARD.read_text().replace(
+        "    if (k == 1) then\n      call stage(left, extra)",
+        dedent(f"""\
+            procedure({declaration}), pointer :: p
+            if (k == 1) then
+              p => {target}
+              call {dispatch}"""),
     )
     report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
     (call,) = [
@@ -321,6 +323,31 @@ def test_public_dispatch_checks_forwarded_targets(tmp_path):
     assert call.get("unless") == "callback is left or right"
 
 
+def test_generic_name_cannot_test_callback_identity(tmp_path):
+    source = (
+        FORWARD.read_text()
+        .replace(
+            "  abstract interface",
+            dedent("""\
+                interface generic
+                  module procedure left
+                end interface
+                abstract interface"""),
+        )
+        .replace(
+            "use boundaries",
+            "use boundaries, left => generic, specific => left",
+        )
+        .replace("stage(left, extra)", "stage(specific, extra)")
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = [
+        item for item in report["audit"] if item["text"] == "CALL callback(x)"
+    ]
+    assert call["access"] == "leave"
+    assert "unless" not in call
+
+
 @pytest.mark.cuda
 @pytest.mark.parametrize("unknown", [False, True])
 def test_forwarded_callback_launches_only_for_guarded_targets(
@@ -330,8 +357,16 @@ def test_forwarded_callback_launches_only_for_guarded_targets(
     if unknown:
         main = main.replace(
             "  allocate(a(1000))",
-            "  procedure(face), pointer :: chosen\n  chosen => other\n  allocate(a(1000))",
-        ).replace("  call step(2)", "  call left(a)\n  call forward(a, chosen)")
+            dedent("""\
+                procedure(face), pointer :: chosen
+                chosen => other
+                allocate(a(1000))"""),
+        ).replace(
+            "  call step(2)",
+            dedent("""\
+                call left(a)
+                call forward(a, chosen)"""),
+        )
     _, binaries = build_programs(
         tmp_path, resident_builder, (FORWARD,), {"main": main}, SELECTED
     )
@@ -339,3 +374,27 @@ def test_forwarded_callback_launches_only_for_guarded_targets(
         binaries, "main", tmp_path, launches=4 if unknown else 6
     )
     assert output == ("3\n5\n5\n" if unknown else "3\n8\n")
+
+
+@pytest.mark.parametrize(
+    ("extra", "access"), [((), "leave"), (("work::other",), "publish")]
+)
+def test_callback_can_deallocate_before_its_first_statement(
+    tmp_path, extra, access
+):
+    report, _ = prepare_sources(
+        tmp_path,
+        (REENTRY / "reset.f90",),
+        (
+            "work::step",
+            "work::step::stage",
+            "work::forward",
+            "work::reset",
+            *extra,
+        ),
+    )
+    assert {
+        item["text"]
+        for item in report["audit"]
+        if item["access"] == access and "unless" not in item
+    } >= {"CALL f(a)", "CALL callback(a)"}
