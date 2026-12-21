@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   pre-commit:
-    name: pre-commit (ruff, glossary, compiler standards)
+    name: pre-commit (ruff, glossary, coding standards)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -31,6 +31,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/hooks-environment
       - name: Run the pre-commit hook
+        # Nothing is staged here, so the base selects the files to check.
         env:
           STANDARDS_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
         run: scripts/pre-commit
