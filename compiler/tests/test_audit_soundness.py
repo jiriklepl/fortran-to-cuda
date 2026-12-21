@@ -14,8 +14,9 @@ from fparser.two.Fortran2003 import Assignment_Stmt, Call_Stmt
 from fparser.two.utils import walk
 
 from compiler.analysis import ParallelizationError, build_execution_plan
+from compiler.driver.options import CompilerOptions
 from compiler.emission.common.c_family import render_expression
-from compiler.emission.cuda.scoped import generate_scoped
+from compiler.emission.cuda.scoped import ScopedEmission, generate_scoped
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.component_bindings import (
     find_source_scope,
@@ -27,6 +28,8 @@ from compiler.frontend.syntax import is_declared_pure, parse_fortran
 from compiler.ir import (
     Assignment,
     CompilationError,
+    ExecutionPlan,
+    FunctionIR,
     Literal,
     Reference,
     ScalarType,
@@ -56,6 +59,7 @@ from compiler.resident.named_constants import (
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.routines import list_routines, read_declarations
 from compiler.resident.specialize import specialize
+from compiler.scheduling import schedule_plan
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.frontend_support import lower_source
 from compiler.tests.ir_support import narrow
@@ -64,6 +68,13 @@ from compiler.transforms.fusion import optimize_function
 
 def _lower(tmp_path: Path, body: str):
     return lower_source(tmp_path, body, "k", filename="src.f90")
+
+
+def _schedule_and_emit(
+    function: FunctionIR, plan: ExecutionPlan
+) -> ScopedEmission:
+    scheduled = schedule_plan(plan, options=CompilerOptions())
+    return generate_scoped(function, scheduled, OffloadConfig(), "common.cuh")
 
 
 # Section 1: the analysis, the dependence proof and fusion.
@@ -835,7 +846,7 @@ def test_scoped_entry_fixes_cpu_worker_invariants_exact_false_and_wide_assumptio
             """),
     )
     plan_guard = build_execution_plan(fn_guard)
-    entry = generate_scoped(fn_guard, plan_guard, OffloadConfig(), "common.cuh")
+    entry = _schedule_and_emit(fn_guard, plan_guard)
     assert "fallback" in entry.cuda
     assert "std::size_t fort_internal_total, int tid, int team" in entry.cuda
     assert "flat += team" not in entry.cuda
@@ -869,7 +880,7 @@ def test_scoped_entry_fixes_cpu_worker_invariants_exact_false_and_wide_assumptio
             """),
     )
     plan_inv = build_execution_plan(fn_inv)
-    entry_inv = generate_scoped(fn_inv, plan_inv, OffloadConfig(), "common.cuh")
+    entry_inv = _schedule_and_emit(fn_inv, plan_inv)
     assert "FORT_SCOPE_READ_ALL" in entry_inv.cuda
 
     # Third, a loop bound with an intrinsic that is not safe, abs(n), falls back
@@ -1145,9 +1156,7 @@ def test_scoped_footprints_do_not_take_loop_variable_from_before_loop(
             end module
             """),
     )
-    entry = generate_scoped(
-        fn, build_execution_plan(fn), OffloadConfig(), "common.cuh"
-    )
+    entry = _schedule_and_emit(fn, build_execution_plan(fn))
 
     # The region reads and writes elements 1 to n, not the element i = 3 the
     # host left.
@@ -1210,9 +1219,7 @@ def test_subscript_divided_by_literal_is_one_value_entry_checks(
     # The entry checks it in 64-bit arithmetic, with the division Fortran's.
     condition = next(
         line
-        for line in generate_scoped(
-            fn, plan, OffloadConfig(), "common.cuh"
-        ).cuda.splitlines()
+        for line in _schedule_and_emit(fn, plan).cuda.splitlines()
         if "return FORT_SCOPE_DECLINED;" in line and "if (!" in line
     )
     assert re.search(r"static_cast<long long>\(fort_v\d+_m\) / 2LL", condition)

@@ -1,6 +1,4 @@
-"""
-Addressing policy is independent of fusion and safe for legacy stage callers.
-"""
+"""Addressing policy is independent of fusion."""
 
 from textwrap import dedent
 from typing import NamedTuple

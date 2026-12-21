@@ -43,7 +43,8 @@ def generate_sources(
     source includes.
 
     Raises CompilationError where ``common_header`` holds a quote or a
-    newline.
+    newline, or where a region lacks the schedule that ``prepare_function`` or
+    ``schedule_plan`` gives it.
     """
     import json
 
