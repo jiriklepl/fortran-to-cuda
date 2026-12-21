@@ -24,9 +24,11 @@ from compiler.emission.common.names import (
 )
 from compiler.emission.common.schedules import read_region_schedule
 from compiler.emission.common.symbols import list_region_symbols
+from compiler.ir import CompilationError, block_writes
+from compiler.ir.integers import evaluate_integer, fits_integer, write_integer
 
 if TYPE_CHECKING:
-    from compiler.ir import ParallelRegion, Symbol
+    from compiler.ir import Expr, ParallelRegion, Symbol
 
 
 def name_kernel(region: ParallelRegion) -> str:
@@ -44,6 +46,33 @@ def name_group_kernel(regions: Sequence[ParallelRegion]) -> str:
         + "_".join(str(region.id) for region in regions)
         + "_device"
     )
+
+
+def read_kernel_threads(regions: Sequence[ParallelRegion]) -> int:
+    """
+    Read the threads of a block of the kernel that runs the regions.
+
+    It is their scheduled size, which every launch of the kernel takes.
+    Raises ValueError where the regions' sizes differ: a group's kernel has
+    one launch bound.
+    """
+    threads = {read_region_schedule(region).cuda_threads for region in regions}
+    if len(threads) != 1:
+        raise ValueError(
+            "the regions of one kernel need one scheduled block size, not "
+            + ", ".join(map(str, sorted(threads)))
+        )
+    (size,) = threads
+    return size
+
+
+def _declare_kernel(regions: Sequence[ParallelRegion], name: str) -> str:
+    """
+    Declare the kernel ``name`` that runs the regions.
+
+    Its launch bound is their scheduled size.
+    """
+    return f"static __global__ void __launch_bounds__({read_kernel_threads(regions)}) {name}"
 
 
 def _write_point_body(
@@ -113,9 +142,14 @@ def _write_point_loop(region: ParallelRegion) -> list[str]:
     """
     Write the loop in which a thread runs its own points of the region.
 
-    The thread starts at ``fort_internal_point``.
+    The thread starts at ``fort_internal_point``. The lower bounds and strides
+    fixed at compile time are declared first.
     """
     return [
+        *(
+            f"    constexpr int {name} = {write_integer(value)};"
+            for name, value in _list_fixed_values(region)
+        ),
         "    while (fort_internal_point < fort_internal_total) {",
         "        std::size_t fort_internal_index = fort_internal_point;",
         *indent(_write_ordinals(region, "fort_internal_index"), 2),
@@ -150,16 +184,55 @@ def render_grid_blocks(blocks: str) -> str:
     return f"{blocks} > {MAX_GRID_BLOCKS} ? {MAX_GRID_BLOCKS} : {blocks}"
 
 
+def _read_fixed_value(value: Expr | int) -> int | None:
+    """
+    Read the value of a loop's lower bound or step that is fixed at compile
+    time.
+
+    That is a literal or an INTEGER constant expression, such as ``2 + 1``.
+    Returns None for any other, and for one that the default INTEGER cannot
+    hold: the bounds of the loops evaluate it where they run.
+    """
+    if isinstance(value, int):
+        return value if fits_integer(value) else None
+    try:
+        return evaluate_integer(value)
+    except CompilationError:
+        return None
+
+
+def _list_fixed_values(region: ParallelRegion) -> Iterator[tuple[str, int]]:
+    """
+    List the lower bounds and strides of the region's loops that are fixed.
+
+    Each is ``(name, value)``.
+    A kernel declares them itself instead of taking them.
+    That gives the values that the host evaluates: a kernel runs only where
+    each of its loops has an iteration, and so where the host evaluated the
+    bounds of each.
+    """
+    for axis, loop in enumerate(region.loops):
+        for name, value in (
+            (name_lower(axis), loop.lower),
+            (name_stride(axis), loop.step),
+        ):
+            fixed = _read_fixed_value(value)
+            if fixed is not None:
+                yield name, fixed
+
+
 def _list_work_parameters(region: ParallelRegion) -> Iterator[tuple[str, str]]:
     """
     List what follows the arrays and scalars in the parameters of a kernel.
 
-    Each is ``(C++ type, name)``: every loop's lower bound, stride and extent,
-    then the number of points.
+    Each is ``(C++ type, name)``: every loop's lower bound and stride that is
+    not fixed, and its extent, then the number of points.
     """
+    fixed = {name for name, _value in _list_fixed_values(region)}
     for axis in range(len(region.loops)):
-        yield "int", name_lower(axis)
-        yield "int", name_stride(axis)
+        for name in (name_lower(axis), name_stride(axis)):
+            if name not in fixed:
+                yield "int", name
         yield "std::size_t", name_extent(axis)
     yield "std::size_t", "fort_internal_total"
 
@@ -199,12 +272,28 @@ def list_kernel_arguments(region: ParallelRegion) -> list[KernelArgument]:
 
 
 def _list_kernel_parameters(region: ParallelRegion) -> list[str]:
+    """
+    List the parameters of the region's kernel, as declared.
+
+    What the kernel cannot change is ``const``: every extent and loop value,
+    and each scalar and array's data, except those that the region's effects
+    list as written or that its body assigns, under a condition or in a
+    sequential loop too.
+    """
+    written = set(region.write_symbols) | block_writes(region.body)
     return [
         *(
-            render_cpp_declaration(argument)
+            render_cpp_declaration(
+                argument,
+                read_only=argument.dimension is not None
+                or argument.symbol not in written,
+            )
             for argument in list_abi_arguments(list_region_symbols(region))
         ),
-        *(f"{ctype} {name}" for ctype, name in _list_work_parameters(region)),
+        *(
+            f"const {ctype} {name}"
+            for ctype, name in _list_work_parameters(region)
+        ),
     ]
 
 
@@ -224,7 +313,7 @@ def _write_signature(prefix: str, parameters: Sequence[str]) -> list[str]:
 
 def generate_kernel(region: ParallelRegion) -> list[str]:
     lines = _write_signature(
-        f"static __global__ void {name_kernel(region)}",
+        _declare_kernel((region,), name_kernel(region)),
         _list_kernel_parameters(region),
     )
     lines.extend(_write_kernel_body(region))
@@ -270,7 +359,7 @@ def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
         )
     lines.extend(
         _write_signature(
-            f"static __global__ void {name_group_kernel(regions)}", parameters
+            _declare_kernel(regions, name_group_kernel(regions)), parameters
         )
     )
     lines.extend(
@@ -294,7 +383,6 @@ def generate_launch(
     It runs the ``fort_internal_total`` points that the region's bounds count,
     then the statements ``error_check`` and ``launch_record``.
     """
-    schedule = read_region_schedule(region)
     blocks = render_needed_blocks(
         "fort_internal_total", "fort_internal_threads"
     )
@@ -303,7 +391,7 @@ def generate_launch(
         "{",
         f"    // Scheduled parallel region {region.id}.",
         "    if (fort_internal_total > 0) {",
-        f"        constexpr unsigned int fort_internal_threads = {schedule.cuda_threads};",
+        f"        constexpr unsigned int fort_internal_threads = {read_kernel_threads((region,))};",
         f"        const std::size_t fort_internal_needed_blocks = {blocks};",
         "        const unsigned int fort_internal_blocks = static_cast<unsigned int>(",
         f"            {render_grid_blocks('fort_internal_needed_blocks')});",

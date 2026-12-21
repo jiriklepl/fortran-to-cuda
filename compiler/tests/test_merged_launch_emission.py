@@ -69,18 +69,16 @@ def test_independent_regions_of_different_extent_share_one_launch():
     assert len(plan.regions) == 3
     assert list_merged_groups(emitted) == [[0, 1, 2]]
     cuda = emitted.cuda
-    assert cuda.count("static __global__ void kernel_group_0_1_2_device(") == 1
+    assert cuda.count(") kernel_group_0_1_2_device(") == 1
 
     # Each member keeps its own kernel for the one-region-per-launch path.
     for region in range(3):
-        assert f"static __global__ void kernel_region_{region}_device(" in cuda
+        assert f") kernel_region_{region}_device(" in cuda
         assert f"kernel_region_{region}_points(" in cuda
     assert cuda.count("fort_scope_graph_enqueue_members_v1(") == 1
 
     # The group launch passes every member's arguments, in member order.
-    kernel = cuda.split("static __global__ void kernel_group_0_1_2_device(", 1)[
-        1
-    ].split(") {", 1)
+    kernel = cuda.split(") kernel_group_0_1_2_device(", 1)[1].split(") {", 1)
     parameters = [
         line.strip().rstrip(",") for line in kernel[0].strip().splitlines()
     ]

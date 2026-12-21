@@ -115,7 +115,10 @@ def test_schedule_sets_emitted_coordinates_and_keeps_launch_policy(
     )
 
     launch = "\n".join(_write_launch(region))
-    assert "constexpr unsigned int fort_internal_threads = 256;" in launch
+    threads = narrow(region.schedule, RegionSchedule).cuda_threads
+    assert (
+        f"constexpr unsigned int fort_internal_threads = {threads};" in launch
+    )
     assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
 
 

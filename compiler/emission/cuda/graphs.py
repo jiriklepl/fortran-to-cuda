@@ -18,12 +18,12 @@ from typing import NamedTuple, Protocol
 
 from compiler.emission.common.c_family import indent, name_cpp_type
 from compiler.emission.common.names import name_device_pointer, name_handle
-from compiler.emission.common.schedules import read_region_schedule
 from compiler.emission.cuda.kernels import (
     KernelArgument,
     list_kernel_arguments,
     name_group_kernel,
     name_kernel,
+    read_kernel_threads,
     render_grid_blocks,
     render_needed_blocks,
 )
@@ -333,7 +333,7 @@ def generate_queued_task(
                 name_kernel(region),
                 blocks=f"{prefix}_blocks",
                 points="fort_internal_total",
-                threads=read_region_schedule(region).cuda_threads,
+                threads=read_kernel_threads((region,)),
                 parameters=f"{prefix}_parameters",
                 count=len(arguments),
             )
@@ -382,11 +382,9 @@ def generate_merged_launch(
     a point are left out. ``fallback`` runs where the runtime refused, and the
     lines of ``prologue`` open the attempt.
     """
-    threads = {read_region_schedule(region).cuda_threads for region in regions}
-    if len(regions) < 2 or len(threads) != 1:
-        raise ValueError(
-            "A merged launch queues several regions with one block size"
-        )
+    if len(regions) < 2:
+        raise ValueError("A merged launch queues several regions")
+    block = read_kernel_threads(regions)
 
     declarations = [
         *prologue,
@@ -422,7 +420,6 @@ def generate_merged_launch(
             *indent(values.write_assignments(prefix, arguments)),
         ]
         preparations += ["{", *indent(code), "    }", "}"]
-    (block,) = threads
     attempt = [
         *declarations,
         *preparations,
