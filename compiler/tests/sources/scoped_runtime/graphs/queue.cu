@@ -23,7 +23,7 @@ void enqueue(Fixture &f,size_t i) {
     check(fort_scope_graph_enqueue_v1(f.context,100+i,&f.tasks[i],sizes));
 }
 void chain(Fixture &f) { enqueue(f,0); enqueue(f,1); }
-void check_poisoned_queue(Fixture &f) {
+void check_poisoned_queue_and_dispose(Fixture &f) {
     assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
     assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
     (void)cudaGetLastError();
@@ -292,7 +292,7 @@ int main(int argc,char **argv) {
         if(mode=="entry_failure") {
             assert(status==FORT_SCOPE_EXECUTION);
             assert(f.observe_all()==FORT_SCOPE_EXECUTION);
-            check_poisoned_queue(f);
+            check_poisoned_queue_and_dispose(f);
             return 0;
         }
         check(status);
@@ -324,7 +324,7 @@ int main(int argc,char **argv) {
         const int status=fort_scope_observe_v1(f.context,&f.out,1);
         if(mode=="launch_failure") {
             assert(status==FORT_SCOPE_EXECUTION);
-            check_poisoned_queue(f);
+            check_poisoned_queue_and_dispose(f);
             return 0;
         }
         check(status);
