@@ -374,6 +374,44 @@ def test_each_names_commit_failing_standards_in_export(repository: Repository):
     assert (repository.folder / "compiler/code.py").read_text() == "x = 3\n"
 
 
+def test_each_checks_moved_violation_and_changed_glossary(
+    repository: Repository,
+):
+    seed_settings(repository)
+    long_comment = "# " + "x" * 79 + "\n"
+    repository.commit_file(
+        "compiler/example.py", long_comment + "answer = 42\n"
+    )
+    repository.commit_file("compiler/unchanged.py", "read_banner = 1\n")
+
+    repository.run_git("switch", "-q", "-c", "topic")
+    clean = repository.commit_file("compiler/clean.py", "answer = 1\n")
+    moved = repository.commit_file(
+        "compiler/example.py", "answer = 42\n" + long_comment
+    )
+    repository.commit_file("compiler/example.py", "answer = 42\n")
+    glossary = (ROOT / "GLOSSARY.md").read_text()
+    changed = repository.commit_file(
+        "GLOSSARY.md", glossary + "\n**Title line**:\n_Avoid_: banner\n"
+    )
+
+    result = repository.run_check(changed, "--each")
+
+    assert result.returncode == 1
+    assert clean[:7] not in result.stdout
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    assert [
+        line for line in lines if line.startswith(("compiler/", "pre-commit: "))
+    ] == [
+        "compiler/example.py:2: wrap at 80 columns",
+        "pre-commit: coding standards check failed.",
+        'compiler/unchanged.py:1: use Title line instead of "banner"',
+        "pre-commit: coding standards check failed.",
+    ]
+    assert f"{moved[:7]} (Change compiler/example.py):" in lines
+    assert f"{changed[:7]} (Change GLOSSARY.md):" in lines
+
+
 def test_each_names_all_commits_failing_ruff(repository: Repository):
     seed_settings(repository)
     start = repository.run_git("rev-parse", "HEAD")

@@ -1,5 +1,7 @@
 #!/bin/sh
-# Check lint, formatting, compiler coding standards and GLOSSARY.md.
+# Check lint, formatting, coding standards and GLOSSARY.md.
+# STANDARDS_BASE selects the files changed since that revision for the standards
+# check, in place of the staged ones.
 
 root=$(git rev-parse --show-toplevel) || exit 1
 scripts_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
@@ -30,7 +32,7 @@ if ! "$python" "$scripts_dir/check_glossary.py" GLOSSARY.md; then
 fi
 
 if ! "$python" "$scripts_dir/check_standards.py"; then
-    echo "pre-commit: compiler coding standards check failed." >&2
+    echo "pre-commit: coding standards check failed." >&2
     status=1
 fi
 

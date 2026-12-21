@@ -31,8 +31,9 @@ That comparison is report-only: trees can rightly differ where the base changed
 the same lines as the branch.
 
 With `--each`, it exports each rebased commit to a temporary folder and runs
-the pre-commit checks with `STANDARDS_BASE` set to the new base, plus pytest on
-test modules added or changed by that commit.
+the pre-commit checks, plus pytest on test modules added or changed by that
+commit. `STANDARDS_BASE` is the new base, so the standards check covers every
+file that the branch changed up to that commit.
 
 When there are no merge hunks, no tip difference, and no failed commit checks,
 it prints nothing.

@@ -1,7 +1,7 @@
 """
 Report violations of CODING_STANDARDS.md in compiler modules, scripts and tests.
 
-Without flags, report the new findings of staged modules.
+Without flags, check staged modules.
 """
 
 import argparse
@@ -33,6 +33,8 @@ PROSE_DIRS = ("compiler/", "scripts/")
 # Git's `*` also matches `/`, so scripts/*.py covers scripts/tests/.
 MODULES = tuple(path + "*.py" for path in (*PROSE_DIRS, "containers/tests/"))
 
+GLOSSARY_FILE = "GLOSSARY.md"
+
 # Git's mode of a symbolic link.
 # A link is not a module, as Git stores only its target's path.
 LINK = "120000"
@@ -59,15 +61,9 @@ def read_limit() -> int:
 class Finding(NamedTuple):
     line: int
     correction: str
-    # The offending line of prose or the expression without line numbers.
-    evidence: str
 
     # One of RULES.
     rule: str
-
-    def make_key(self) -> tuple[str, str]:
-        """Match a finding wherever it moved in the module."""
-        return self.correction, self.evidence
 
 
 def find_long_lines(source: str, tree: ast.Module) -> set[int]:
@@ -209,12 +205,7 @@ def find_reads(
             name = items.value.id
             getter = known.get(name, {}).get(index.value)
             if getter and getter != owner:
-                yield Finding(
-                    node.lineno,
-                    f"use {getter}({name})",
-                    ast.dump(node),
-                    READS,
-                )
+                yield Finding(node.lineno, f"use {getter}({name})", READS)
     for child in ast.iter_child_nodes(node):
         yield from find_reads(child, known, owner, base_names)
 
@@ -277,7 +268,6 @@ def find_fortran(node: ast.AST) -> Iterator[Finding]:
         yield Finding(
             node.lineno,
             'use a multiline dedent(f"""...""") string',
-            ast.dump(node),
             DEDENT,
         )
 
@@ -290,26 +280,8 @@ class Vocabulary(NamedTuple):
     replacements: dict[str, str]
 
 
-def read_vocabulary(
-    *, whole_folder: bool, commit: str | None
-) -> Vocabulary | None:
-    """Read the glossary from the same snapshot as the compiler modules."""
-    # Older commits checked during a rebase may predate the glossary.
-    path = "GLOSSARY.md"
-    if whole_folder:
-        if not Path(path).exists():
-            return None
-        source = Path(path).read_text()
-    else:
-        listed = (
-            run_git("ls-tree", commit, "--", path)
-            if commit
-            else run_git("ls-files", "--", path)
-        )
-        if not listed:
-            return None
-        source = read_git("show", f"{commit or ''}:{path}").decode()
-
+def parse_vocabulary(source: str) -> Vocabulary:
+    """Collect the avoided words and preferred terms of a glossary's text."""
     text = check_glossary.blank_code(source)
     entries = check_glossary.read_entries(text)
     replacements = {}
@@ -403,7 +375,6 @@ def find_glossary_terms(
         yield Finding(
             locations[match.start()] if locations else line + offset,
             f'use {term} instead of "{wording}"',
-            text.split("\n")[offset],
             GLOSSARY,
         )
 
@@ -474,31 +445,30 @@ def find_articles(tree: ast.Module) -> Iterator[Finding]:
             and node.name.startswith("test_")
             and {"a", "an", "the"}.intersection(node.name.split("_"))
         ):
-            yield Finding(
-                node.lineno, "drop articles from test name", node.name, ARTICLES
-            )
+            yield Finding(node.lineno, "drop articles from test name", ARTICLES)
 
 
 def check_source(
     source: str,
-    filename: str,
+    path: str,
     *,
-    path: str | None = None,
     vocabulary: Vocabulary | None = None,
+    only_vocabulary: bool = False,
 ) -> Iterator[Finding]:
-    tree = ast.parse(source, filename)
-    module = Path(path or filename).as_posix()
-    if module.startswith(TEST_DIRS):
+    tree = ast.parse(source, path)
+    if only_vocabulary:
+        assert vocabulary is not None
+        yield from check_vocabulary(source, tree, vocabulary)
+        return
+
+    if path.startswith(TEST_DIRS):
         yield from find_articles(tree)
 
-    if module.startswith(PROSE_DIRS):
-        lines = source.split("\n")
-        for line in sorted(find_long_lines(source, tree)):
-            yield Finding(
-                line, f"wrap at {read_limit()} columns", lines[line - 1], LENGTH
-            )
+    if path.startswith(PROSE_DIRS):
+        for line in find_long_lines(source, tree):
+            yield Finding(line, f"wrap at {read_limit()} columns", LENGTH)
 
-    if not module.startswith("compiler/"):
+    if not path.startswith("compiler/"):
         return
 
     base_names = {
@@ -519,52 +489,62 @@ def run_git(*args: str) -> str:
     return subprocess.check_output(["git", *args], text=True)
 
 
-def read_git(*args: str) -> bytes:
-    """Read a file's bytes from Git, to decode as the working folder's are."""
-    return subprocess.check_output(["git", *args])
-
-
 class Change(NamedTuple):
-    """A changed module and its blob ids before and after the change."""
+    """A changed file and its blob ids before and after the change."""
 
     path: str
+
+    # All zeros for an added file.
     before: str
+
     after: str
-    previous_path: str
 
 
-def list_changes(base: str | None, commit: str | None) -> Iterator[Change]:
-    """List each changed module with its before and after blobs."""
+def list_changes(
+    base: str | None, commit: str | None, *paths: str
+) -> Iterator[Change]:
+    """List the files under `paths` added or changed since `base`."""
     if commit is not None:
         assert base is not None
         revisions = [base, commit]
     else:
         # Git compares the index to HEAD by default, or the empty tree before
         # the first commit.
-        # CI checks the whole change against its base instead.
+        # CI selects the files of the whole change with its base instead.
         revisions = ["--cached", *([base] if base else [])]
 
+    # Without rename detection, a renamed module counts as added.
     changes = run_git(
         "diff",
         "--raw",
         "--no-abbrev",
         "-z",
-        "--find-renames",
-        "--diff-filter=AMR",
+        "--no-renames",
+        "--diff-filter=AMT",
         *revisions,
         "--",
-        *MODULES,
+        *paths,
     )
 
+    # Each header, such as ":100644 100644 <before> <after> M", precedes its
+    # path.
     fields = iter(changes.split("\0"))
-    for header in fields:
-        if not header:
-            break
-        _, mode, before, after, status = header.split()
-        previous_path = next(fields)
-        path = next(fields) if status.startswith("R") else previous_path
+    for header, path in zip(fields, fields, strict=False):
+        _, mode, before, after, _ = header.split()
         if mode != LINK:
-            yield Change(path, before, after, previous_path)
+            yield Change(path, before, after)
+
+
+def read_blob(blob: str) -> bytes:
+    """Read a file's bytes from Git, to decode as the working folder's are."""
+    return subprocess.check_output(["git", "cat-file", "blob", blob])
+
+
+def read_vocabulary(blob: str) -> Vocabulary | None:
+    """Read a glossary's blob, or None for the zeros of an added file."""
+    if not blob.strip("0"):
+        return None
+    return parse_vocabulary(read_blob(blob).decode())
 
 
 class Module(NamedTuple):
@@ -573,24 +553,46 @@ class Module(NamedTuple):
     path: str
     source: bytes
 
-    # The text whose findings do not count, empty when all findings count.
-    previous: bytes
-    previous_path: str | None = None
+    # True for a module that only a glossary change affects.
+    only_vocabulary: bool = False
 
 
-def read_changes(base: str | None, commit: str | None) -> Iterator[Module]:
-    """Read each changed module and its previous text from Git."""
-    for change in list_changes(base, commit):
-        previous = (
-            read_git("cat-file", "blob", change.before)
-            if change.before.strip("0")
-            else b""
+class Snapshot(NamedTuple):
+    """The modules to check and the vocabulary of the same revision."""
+
+    # Modules that only a glossary change affects come last.
+    modules: list[Module]
+
+    # None without a glossary, as in old commits checked during a rebase.
+    vocabulary: Vocabulary | None
+
+
+def read_snapshot(base: str | None, commit: str | None) -> Snapshot:
+    """Read from Git each module that changes since `base` can affect."""
+    modules = [
+        Module(change.path, read_blob(change.after))
+        for change in list_changes(base, commit, *MODULES)
+    ]
+
+    # Every file of the snapshot is new compared to the empty tree.
+    empty_tree = run_git("hash-object", "-t", "tree", os.devnull).strip()
+    glossary = next(list_changes(empty_tree, commit, GLOSSARY_FILE), None)
+    vocabulary = read_vocabulary(glossary.after) if glossary else None
+
+    # A new avoided word or a removed term can affect unchanged modules.
+    edit = next(list_changes(base, commit, GLOSSARY_FILE), None)
+    if edit and vocabulary != read_vocabulary(edit.before):
+        changed = {module.path for module in modules}
+        modules.extend(
+            Module(module.path, read_blob(module.after), only_vocabulary=True)
+            for module in list_changes(empty_tree, commit, "compiler/*.py")
+            if module.path not in changed
         )
-        source = read_git("cat-file", "blob", change.after)
-        yield Module(change.path, source, previous, change.previous_path)
+
+    return Snapshot(modules, vocabulary)
 
 
-def read_working_folder() -> Iterator[Module]:
+def read_working_folder() -> Snapshot:
     """Read every module in the working folder that Git does not ignore."""
     listed = run_git(
         "ls-files",
@@ -601,50 +603,33 @@ def read_working_folder() -> Iterator[Module]:
         "--",
         *MODULES,
     )
-    for path in sorted(set(listed.split("\0")) - {""}):
+    modules = [
+        Module(path, Path(path).read_bytes())
+        for path in sorted(set(listed.split("\0")) - {""})
         # Git still lists a tracked module deleted from the working folder.
         # It also lists links, see LINK.
-        if os.path.isfile(path) and not os.path.islink(path):
-            yield Module(path, Path(path).read_bytes(), b"")
-
-
-def find_new(
-    module: Module, vocabulary: Vocabulary | None = None
-) -> Iterator[Finding]:
-    """Report each finding that has no counterpart in the previous text."""
-    current = sorted(
-        check_source(module.source.decode(), module.path, vocabulary=vocabulary)
+        if os.path.isfile(path) and not os.path.islink(path)
+    ]
+    glossary = Path(GLOSSARY_FILE)
+    return Snapshot(
+        modules,
+        parse_vocabulary(glossary.read_text()) if glossary.exists() else None,
     )
-    if not current:
-        return
-
-    existing = (
-        Counter(
-            finding.make_key()
-            for finding in check_source(
-                module.previous.decode(),
-                f"{module.path} (before the change)",
-                path=module.previous_path or module.path,
-                vocabulary=vocabulary,
-            )
-        )
-        if module.previous
-        else Counter()
-    )
-    for finding in current:
-        key = finding.make_key()
-        if existing[key]:
-            existing[key] -= 1
-        else:
-            yield finding
 
 
-def try_find_new(
+def try_check_module(
     module: Module, *, vocabulary: Vocabulary | None
 ) -> list[Finding] | str:
-    """Report new findings, or why a text cannot be read."""
+    """Report a module's findings, or why its text cannot be read."""
     try:
-        return list(find_new(module, vocabulary))
+        return sorted(
+            check_source(
+                module.source.decode(),
+                module.path,
+                vocabulary=vocabulary,
+                only_vocabulary=module.only_vocabulary,
+            )
+        )
     except SyntaxError as error:
         return f"{error.filename}:{error.lineno}: cannot parse: {error.msg}"
     except UnicodeDecodeError as error:
@@ -662,17 +647,25 @@ def check(
     # Git and the settings read paths from the top of the repository.
     os.chdir(run_git("rev-parse", "--show-toplevel").strip())
 
-    modules = list(
-        read_working_folder() if whole_folder else read_changes(base, commit)
+    modules, vocabulary = (
+        read_working_folder() if whole_folder else read_snapshot(base, commit)
     )
 
-    vocabulary = read_vocabulary(whole_folder=whole_folder, commit=commit)
+    check_module = partial(try_check_module, vocabulary=vocabulary)
 
-    # Threads overlap the Ruff process each module starts.
+    # Threads overlap the Ruff process each of these modules starts.
     with ThreadPoolExecutor() as pool:
         outcomes = list(
-            pool.map(partial(try_find_new, vocabulary=vocabulary), modules)
+            pool.map(
+                check_module,
+                [module for module in modules if not module.only_vocabulary],
+            )
         )
+
+    # The vocabulary check starts no process, so threads would slow it down.
+    outcomes += [
+        check_module(module) for module in modules if module.only_vocabulary
+    ]
 
     violations = Counter[str]()
     affected = {rule: set[str]() for rule in RULES}
@@ -717,8 +710,8 @@ def main() -> int:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="report every finding in the working folder, not only new ones "
-        "in staged changes",
+        help="check every module in the working folder instead of staged "
+        "modules",
     )
     parser.add_argument(
         "--summary",
@@ -729,7 +722,7 @@ def main() -> int:
     parser.add_argument(
         "--base",
         metavar="REV",
-        help="compare against REV instead of STANDARDS_BASE or HEAD",
+        help="check modules changed since REV instead of STANDARDS_BASE or HEAD",
     )
     parser.add_argument(
         "--commit",
