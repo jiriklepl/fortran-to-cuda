@@ -65,12 +65,6 @@ VARIABLES = [
         taken=["0", "1", "18446744073709551615"],
         refused=["18446744073709551616"],
     ),
-    Variable(
-        "FORT_SCOPE_GRAPH_CACHE",
-        "must be an integer from 1 to 18446744073709551615",
-        taken=["1", "18446744073709551615"],
-        refused=["0", "18446744073709551616"],
-    ),
     *(
         Variable(
             name,
@@ -78,11 +72,7 @@ VARIABLES = [
             taken=["0", "1"],
             refused=["2", "00", "01", "off", "true"],
         )
-        for name in (
-            "FORT_SCOPE_GRAPH_QUEUE",
-            "FORT_SCOPE_CUDA_GRAPHS",
-            "FORT_RUNTIME_TRACE",
-        )
+        for name in ("FORT_SCOPE_GRAPH_QUEUE", "FORT_RUNTIME_TRACE")
     ),
 ]
 

@@ -236,6 +236,9 @@ Runtime ABI 2 requires rebuilding all clients. The `fort_scoped_memory` module d
 and buffer management, Host access, observation, Write versions, budgets, workspace and external calls.
 See [caller-owned domains](../docs/residency.md#caller-owned-domains) for migration and failure handling.
 
+The [launch queue](../docs/residency.md#launch-queue) batches work across Entries and submits
+kernels directly on the context stream. The runtime keeps the version 1 enqueue interfaces.
+
 See [runtime and memory](../docs/residency.md) for directives and resource limits,
 or [caller-owned domains](../docs/residency.md#caller-owned-domains) for external device code.
 

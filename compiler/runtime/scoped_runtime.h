@@ -79,6 +79,7 @@ typedef struct fort_scope_stats_v2 {
     uint64_t created_events, reused_events, independent_host_tasks;
     uint64_t reserve_batches, requested_resources, reuse_hits;
     uint64_t evictions, evicted_bytes, dirty_evictions, dirty_download_bytes, pressure_flushes;
+    /* ABI 2 retains the graph counters through destructions and graph_resource_fallbacks as zeros. */
     uint64_t creations, instantiations, rebuilds, graph_submissions, replays;
     uint64_t parameter_updates, logical_kernels, live_graphs, destructions;
     uint64_t accepted_tasks, queue_submissions, conflict_flushes, explicit_flushes;
@@ -267,12 +268,9 @@ int fort_scope_cancel_access(fort_scope_t context, fort_buffer_t buffer);
 int fort_scope_gpu_enter(fort_scope_t context, int *previous_device, void **stream);
 int fort_scope_gpu_leave(fort_scope_t context, int previous_device);
 int fort_scope_note_launch(fort_scope_t context);
-/* Queued kernels are submitted as one CUDA graph on the context stream, each
- * node depending on its predecessor, which preserves kernel boundaries. The
- * keys of the queued tasks select an executable graph to replay. A change of
- * topology (kernel functions or argument counts) rebuilds it; a replay updates
- * the kernel parameters, dimensions and shared memory that changed. A kernel
- * argument containing a device pointer must refer to reserved context storage.
+/* Each batch launches its kernels directly in order on the context stream.
+ * The version 1 enqueue interfaces require a nonzero code key.
+ * A device pointer argument must refer to reserved context storage.
  * A failed launch poisons the context and must never be replayed as native
  * work. The CPU reference backend returns RESOURCE when it would submit. */
 #define FORT_SCOPE_GRAPH_ABI_VERSION 1
@@ -295,18 +293,11 @@ typedef struct fort_scope_graph_task_v1 {
  * queued tasks and dependency ancestors; independent work remains queued.
  * Explicit flush permits callers to trade submission batching for overlap.
  * Cancel discards only work that has never been submitted and is explicit.
- * The queue also submits itself once the launches it holds start 2^18 device
- * threads or more, so that the device does not wait for work of that size;
- * FORT_SCOPE_GRAPH_QUEUE_WORK sets another count, and 0 none.
- * A context keeps the 1,024 sequences of launches it submitted last, with
- * their graphs, and builds again one that comes back after that;
- * FORT_SCOPE_GRAPH_CACHE sets another positive count.
- * Context policies are captured at create: FORT_SCOPE_GRAPH_QUEUE=0 submits
- * each accepted task immediately; FORT_SCOPE_CUDA_GRAPHS=0 uses ordered direct
- * launches. Create returns ARGUMENT when one of these four variables or
- * FORT_RUNTIME_TRACE has a value that it does not take. Recoverable
- * prelaunch graph resource failures also use direct launches. Numerical
- * launch/execution failure poisons the context. */
+ * The queue submits a batch when its kernels reach 2^18 device threads.
+ * FORT_SCOPE_GRAPH_QUEUE_WORK sets the threshold. Zero removes it.
+ * FORT_SCOPE_GRAPH_QUEUE=0 submits each accepted task immediately.
+ * fort_scope_create captures both settings and returns FORT_SCOPE_ARGUMENT
+ * if either setting or FORT_RUNTIME_TRACE has an invalid value. */
 int fort_scope_graph_enqueue_v1(fort_scope_t context, uint64_t code_key,
                                 const fort_scope_graph_task_v1 *task, const size_t *argument_sizes);
 /* Defer one launch whose kernel runs several members concurrently. Each member
@@ -314,7 +305,7 @@ int fort_scope_graph_enqueue_v1(fort_scope_t context, uint64_t code_key,
  * writes a section that another member writes, judged on the actual sections;
  * otherwise this returns BOUNDARY and queues nothing, and the caller runs the
  * members one after another. An accepted launch carries the union of the
- * members' effects. Other statuses are those of graph_enqueue. */
+ * members' effects. Other statuses match fort_scope_graph_enqueue_v1. */
 typedef struct fort_scope_graph_member_v1 {
     const fort_scope_plan_binding *bindings;
     size_t binding_count;
@@ -340,7 +331,7 @@ int fort_scope_close(fort_scope_t context);
  * Unfinished accesses and outstanding workspace leases go with the context.
  * The device's use of the host memory that the context borrows is waited for
  * where the device allows it.
- * The device copies, graphs, events, pool and stream are freed each apart from
+ * The device copies, events, pool and stream are freed each apart from
  * the others.
  * The handle, and with it the leases, are stale afterwards, whatever the
  * result.

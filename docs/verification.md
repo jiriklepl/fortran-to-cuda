@@ -43,7 +43,7 @@ The default callback tests keep six whole-array regressions and cover every
 pair across four choices in ten cases. These vary the component type spec,
 call syntax, whole array or full section, and direct or associated reference.
 Each case goes through preparation and GNU Fortran. Four also compare native
-and resident output and check launch counts with the graph queue on and off.
+and resident output and check launch counts with the launch queue on and off.
 
 Run all 24 combinations, including CUDA, with the following command.
 Append `-m 'not cuda'` for preparation and native tests only.

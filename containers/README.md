@@ -62,8 +62,7 @@ GPU runs ignore inherited runtime switches. Repeat `--gpu-env FORT_NAME=VALUE` t
 diagnostics, timing and profiling. The report lists them under `gpu_environment`.
 The runner controls tracing, thread count and budget separately.
 
-- `FORT_SCOPE_CUDA_GRAPHS=0` launches queued kernels individually.
-- `FORT_SCOPE_GRAPH_QUEUE=0` launches each kernel immediately.
+- `FORT_SCOPE_GRAPH_QUEUE=0` disables batching and submits each task immediately.
 - `FORT_SCOPE_GRAPH_QUEUE_WORK=N` sets the queue's device-thread threshold.
 
 ### Prepare dependencies
@@ -217,7 +216,7 @@ External load and CPU FFTW plan counts are uncontrolled. Treat capped runs as sm
 - `--nsys-steps N` limits the profile length.
 - `resident/nsys/` contains `resident.nsys-rep` and text and CSV summaries.
 
-Trace graph nodes for individual kernels. Time in `cudaMemcpyAsync` can include waits for queued kernels.
+Time in `cudaMemcpyAsync` can include waits for queued kernels.
 
 ### Source basis
 

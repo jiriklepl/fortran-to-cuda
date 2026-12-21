@@ -165,8 +165,8 @@ def test_node_default_submission_and_full_case(sandbox):
     (("--elmm", "cut-cells", "--precision", "sp"), "-cut-cells-sphere-sp"),
     (("--elmm", "cut-cells", "--case", "channel", "--precision", "sp"), "-cut-cells-sp"),
     # A switch of the runtime makes it another experiment: each is in the name, after the rest.
-    (("--case", "channel", "--precision", "sp", "--fast-fp", "--gpu-env", "FORT_SCOPE_CUDA_GRAPHS=0",
-      "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"), "-sp-fast-scope_cuda_graphs-0-scope_graph_queue_work-65536"),
+    (("--case", "channel", "--precision", "sp", "--fast-fp", "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE=0",
+      "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"), "-sp-fast-scope_graph_queue-0-scope_graph_queue_work-65536"),
 ])
 def test_node_names_result_directory_after_what_run_is(sandbox, options, name):
     _, _, _, _, invoke = sandbox
@@ -549,7 +549,7 @@ def test_node_dry_run_quotes_and_forwards_every_option(sandbox):
     result = invoke("run_node.sh", "bw01", "--dry-run", "--runtime", "native",
                     "--case", "channel", "--config", config, "--steps", "50",
                     "--threads", "6", "--gpu-threads", "2", "--gpu-budget", "16G", "--jobs", "10", "--cpus", "10",
-                    "--gpu-env", "FORT_SCOPE_CUDA_GRAPHS=0", "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536",
+                    "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE=0", "--gpu-env", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536",
                     "--repeats", "5", "--warmups", "0", "--arch", "sm_120",
                     "--", "--target-reduction", "0.20", "--label", literal)
     assert result.returncode == 0, result.stderr
@@ -570,7 +570,7 @@ def test_node_dry_run_quotes_and_forwards_every_option(sandbox):
         "--label": literal,
     }.items():
         assert values(argv, option) == [expected]
-    assert values(argv, "--gpu-env") == ["FORT_SCOPE_CUDA_GRAPHS=0", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"]
+    assert values(argv, "--gpu-env") == ["FORT_SCOPE_GRAPH_QUEUE=0", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"]
     assert not marker.exists()
 
 
@@ -594,7 +594,7 @@ def test_node_job_script_is_immutable(sandbox):
 
 
 @pytest.mark.parametrize("args", [
-    ["--cpus", "3"], ["--threads", "9"], ["--gpu-threads", "9"], ["--gpu-threads", "0"], ["--gpu-budget", "lots"], ["--gpu-budget", "0"], ["--gpu-env", "OMP_NUM_THREADS=2"], ["--gpu-env", "FORT_SCOPE_CUDA_GRAPHS"],
+    ["--cpus", "3"], ["--threads", "9"], ["--gpu-threads", "9"], ["--gpu-threads", "0"], ["--gpu-budget", "lots"], ["--gpu-budget", "0"], ["--gpu-env", "OMP_NUM_THREADS=2"], ["--gpu-env", "FORT_SCOPE_GRAPH_QUEUE"],
     ["--gpu-env", "FORT_X=$(reboot)"], ["--gpu-env", "FORT_RESIDENT_HOST_THREADS=8"], ["--jobs", "9"], ["--warmups", "-1"],
     ["--repeats", "0"], ["--case", "wrong"], ["--case", "second-order"], ["--runtime", "wrong"], ["--steps"], ["--nsys-steps", "0"],
 ])
@@ -609,7 +609,7 @@ def test_node_rejects_invalid_resources_before_dispatch(sandbox, args):
     ["--threads", "99"], ["--jobs=99"], ["--config", "/host/config"],
     ["--output-dir=/host/results"], ["--work-dir", "/host/work"],
     ["--arch", "100"], ["--case", "channel"], ["--steps", "10"], ["--fast-fp"], ["--nsys"], ["--nsys-steps", "25"],
-    ["--gpu-env", "FORT_SCOPE_CUDA_GRAPHS=0"],
+    ["--gpu-env", "FORT_SCOPE_GRAPH_QUEUE=0"],
 ])
 def test_node_extra_arguments_cannot_override_checked_options(sandbox, args):
     _, _, capture, _, invoke = sandbox
