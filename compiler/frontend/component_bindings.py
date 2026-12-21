@@ -436,7 +436,6 @@ def _bind_field(
     typename = _read_typename(parent.dtype)
     if (
         typename is None
-        and analysis.element_fields
         and not parent.rank
         and not hasattr(parent, "component_object")
     ):
@@ -839,11 +838,10 @@ def _read_component_access(
     if analysis._native_metadata and parts and kind_of(parts[0]) == "Part_Ref":
         return _read_native_element(analysis, scope, node)
 
-    # Resident entries bind a field of every element as one array; other
-    # consumers keep the boundary.
+    # An **Element field**, or the **List** of a table element, is bound as one
+    # array.
     if (
-        analysis.element_fields
-        and len(parts) in {2, 3}
+        len(parts) in {2, 3}
         and all(kind_of(part) == "Part_Ref" for part in parts[:-1])
         and kind_of(parts[-1]) in {"Name", "Part_Ref"}
         and all(kind_of(part.items[0]) == "Name" for part in parts[:-1])
@@ -910,8 +908,8 @@ def _read_component_access(
                 + str(node)
             )
 
-        # The last component may be an allocatable array, where entries bind
-        # arrays by where they stand.
+        # The last component may be an allocatable array, bound as an array of
+        # its own.
         current, defining_scope = _bind_field(
             analysis,
             defining_scope,
@@ -919,7 +917,7 @@ def _read_component_access(
             member,
             node,
             consumer_scope=scope,
-            allocated=index == len(parts) - 1 and analysis.element_fields,
+            allocated=index == len(parts) - 1,
         )
         path.append(member)
 

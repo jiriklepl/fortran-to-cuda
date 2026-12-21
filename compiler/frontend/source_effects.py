@@ -1,5 +1,12 @@
 """
-Bounded source effects for native calls, independent of numerical lowering.
+Bounded source effects of each **Routine** of the sources, independent of
+numerical lowering.
+
+The resident export builds this analysis to select and export **Entries**. It
+binds the variables and components of the routines that the export looks at and
+resolves the routines that their calls reach. It also bounds what native calls
+may access, for the **Entries** and for the **Host access** of native
+statements.
 
 This analysis never executes bounds or rewrites original calls. Its sections are
 conservative whole resources; logical array subscripts are retained as evidence,
@@ -219,8 +226,7 @@ _INTERFACE_BODIES = frozenset(
 # How deep lookups through USE and host association, and helper calls, may nest.
 _DEPTH = 8
 
-# How many type inspections one call's actual arguments may take, unless a
-# consumer says.
+# How many type inspections one call's actual arguments may take.
 _OPERATIONS = 4096
 
 
@@ -375,10 +381,6 @@ def _register_procedure_declaration(scope: Scope, node: Base) -> bool:
 
 
 class SourceEffects:
-    # Set by a consumer: whether a field of the elements of a rank-one array of
-    # derived type is one array resource (``find_component_access``).
-    element_fields = False
-
     # Set by a consumer: whether a fixed scalar field of an element of a native
     # array is native metadata (``find_component_access``).
     _native_metadata = False
@@ -387,23 +389,18 @@ class SourceEffects:
         self,
         paths: Iterable[Path],
         *,
-        operations: int = _OPERATIONS,
         program_roots: tuple[str, ...] = (),
     ):
         """
         Analyse the sources at ``paths``.
 
-        ``operations`` bounds the type inspection of one call's actual
-        arguments; ``program_roots`` names the main programs
-        (``$program::name``) whose bodies are analysed as routines.
+        ``program_roots`` names the main programs (``$program::name``) whose
+        bodies are analysed as routines.
         """
-        if operations < 1:
-            raise CompilationError("source effect budgets must be positive")
-
         self.depth_limit, self.routine_limit, self.operation_limit = (
             _DEPTH,
             1,
-            operations,
+            _OPERATIONS,
         )
         self.modules: dict[str, Scope]
         self.routines: dict[str, Routine]
