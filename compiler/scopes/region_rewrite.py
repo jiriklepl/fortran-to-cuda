@@ -1,11 +1,11 @@
 """
-Write the loops of a region, and the helpers they call, as an entry holds them.
+Write the loops of entry nests, and the helpers they call, as an entry holds
+them.
 
-An entry is a procedure of its own. What the loops name comes to it as
-arguments under names of its own, arrays with their lower bounds beside them,
-and the helpers the loops call stand in it as copies. ``Interface`` says what
-an entry is given and how it names it; ``Rewriter`` writes the statements
-accordingly.
+An entry is a routine of its own. What the loops name comes to it as arguments
+under names of its own, arrays with their lower bounds beside them, and the
+helpers the loops call stand in it as copies. ``Interface`` says what an entry
+is given and how it names it; ``Rewriter`` writes the statements accordingly.
 """
 
 from __future__ import annotations
@@ -24,19 +24,24 @@ from compiler.frontend.component_bindings import (
     find_component_access,
     find_source_scope,
 )
+from compiler.frontend.kind_imports import evaluate_integer_literal_kind
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_shape,
+    find_parent_of_kind,
     find_part,
+    get_argument_list,
+    get_designator,
+    get_header_prefix,
+    get_parent,
+    get_reference_name,
     get_routine_name,
     has_result_clause,
     is_declared_pure,
     kind_of,
     list_children,
     parse_alone,
-    read_argument_list,
-    read_designator,
-    read_header_prefix,
-    read_reference_name,
     require_part,
 )
 from compiler.ir import CompilationError
@@ -60,6 +65,7 @@ from compiler.scopes.numerical import (
     UNCERTAIN,
     find_known_access,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.section_operations import expand_full_sections
 
 # How the flags are named that stand for stored LOGICAL words in calls.
@@ -131,7 +137,7 @@ def write_type_spec(binding: Binding) -> str:
     ``integer``.
     """
     # The numerical ABI uses default INTEGER and its C-bool LOGICAL model.
-    # Their original kinds are checked where the region's interface is made.
+    # Their original kinds are checked where the entry's interface is made.
     # Real temporaries must retain their precision as well as the array/scalar
     # captures.
     if has_logical_words(binding):
@@ -149,28 +155,32 @@ def is_element_count(binding: Binding, reference: Base) -> bool:
     its extent or its bounds.
 
     That is as the first argument of SIZE without DIM, or of SIZE, LBOUND or
-    UBOUND along its one dimension: ``size(cells)`` or ``ubound(cells, 1)``.
+    UBOUND along one of its dimensions: ``size(cells)`` or ``ubound(cells, 1)``.
     """
-    parent = getattr(getattr(reference, "parent", None), "parent", None)
+    inquiry = find_parent_of_kind(
+        get_parent(reference), "Intrinsic_Function_Reference"
+    )
     if not (
-        binding.rank == 1
+        binding.rank >= 1
         and str(binding.dtype).lower().startswith("type")
         and (kind_of(reference) == "Name" or "list" in binding.attributes)
-        and kind_of(parent) == "Intrinsic_Function_Reference"
+        and inquiry is not None
     ):
         return False
 
-    intrinsic, arguments = (
-        str(parent.items[0]).lower(),
-        list_children(parent.items[1]),
-    )
+    intrinsic = get_reference_name(inquiry)
+    arguments = list_children(get_argument_list(inquiry))
     if not arguments or arguments[0] is not reference:
         return False
 
-    return (intrinsic == "size" and len(arguments) == 1) or (
+    if intrinsic == "size" and len(arguments) == 1:
+        return True
+
+    dimension = str(arguments[1]).strip() if len(arguments) == 2 else ""
+    return (
         intrinsic in {"size", "lbound", "ubound"}
-        and len(arguments) == 2
-        and str(arguments[1]) == "1"
+        and dimension.isdigit()
+        and 1 <= int(dimension) <= binding.rank
     )
 
 
@@ -297,8 +307,8 @@ class _Flag(NamedTuple):
 
 class Rewriter:
     """
-    Writes the loops of a region and the helpers they call as an entry holds
-    them.
+    Writes the loops of entry nests and the helpers they call as an entry
+    holds them.
 
     Captures go by their names in the entry, arrays are subscripted from one,
     helpers are called by the names of their copies, and constants are the
@@ -310,7 +320,7 @@ class Rewriter:
         self,
         analysis: SourceEffects,
         routine: Routine,
-        bodies: Sequence[tuple[Routine, Base]],
+        bodies: Sequence[tuple[Routine, Base | None]],
         interface: Interface,
     ) -> None:
         self.analysis, self.routine, self.bodies, self.interface = (
@@ -498,7 +508,7 @@ class Rewriter:
             helper.scope.node, "Subroutine_Stmt"
         ) or require_part(helper.scope.node, "Function_Stmt")
         header = copy.copy(statement)
-        prefix = self.rewrite(read_header_prefix(statement), helper)
+        prefix = self.rewrite(get_header_prefix(statement), helper)
         if not is_declared_pure(helper.scope.node):
             # The analysis found it pure; the entry's own copy says so.
             prefix = F.Prefix(
@@ -630,18 +640,7 @@ class Rewriter:
         DIMENSION attribute gives its shape to each entity, which then says it
         itself.
         """
-        shared = (
-            next(
-                (
-                    item
-                    for item in list_children(attributes)
-                    if kind_of(item) == "Dimension_Attr_Spec"
-                ),
-                None,
-            )
-            if attributes is not None
-            else None
-        )
+        shared = find_dimension(attributes)
         rebased: list[Base] = []
         for entity, binding in zip(entities, own, strict=True):
             if id(binding) in self.interface.helper_lowers:
@@ -655,7 +654,7 @@ class Rewriter:
                 entity = copy.copy(entity)
                 entity.items = (
                     entity.items[0],
-                    shared.items[1],
+                    find_entity_shape(entity, shared),
                     *entity.items[2:],
                 )
             elif entity.items[1] is None and binding.rank:
@@ -678,7 +677,7 @@ class Rewriter:
     def _rewrite_assignment(self, value: Base, owner: Routine) -> object | None:
         """
         Rewrite an assignment to a stored LOGICAL word, and one of whole
-        sections in the region's procedure.
+        sections in the entry's routine.
 
         The first becomes the IF construct that stores the word. The second,
         such as ``a(:, i) = b(i)``, becomes loops over the sections.
@@ -697,8 +696,7 @@ class Rewriter:
         base = target.items[0] if kind_of(target) == "Part_Ref" else target
         target_binding = self.analysis._find_binding(owner.scope, base)
         bounded = kind_of(target) == "Part_Ref" and any(
-            kind_of(index) == "Subscript_Triplet"
-            and any(child is not None for child in index.items)
+            kind_of(index) == "Subscript_Triplet" and not is_whole_axis(index)
             for index in list_children(target.items[1])
         )
         if bounded or (
@@ -723,7 +721,9 @@ class Rewriter:
         # An action that takes several statements, such as the loop a whole
         # section becomes, needs the construct.
         action = self.rewrite(value.items[1], owner)
-        if isinstance(action, _Text) or hasattr(action, "content"):
+        if isinstance(action, _Text) or (
+            isinstance(action, Base) and hasattr(action, "content")
+        ):
             return _Text(
                 f"IF ({self.rewrite(value.items[0], owner)}) THEN\n{action.tofortran('  ')}\nEND IF"
             )
@@ -831,8 +831,8 @@ class Rewriter:
 
     def _make_flag_name(self) -> str:
         """
-        Make a name for the next flag that no name of the region or its helpers
-        is, such as ``fort_region_flag_0``.
+        Make a name for the next flag that no name of the entry nests or their
+        helpers is, such as ``fort_region_flag_0``.
         """
         number = len(self.flag_variables)
         while (
@@ -879,13 +879,13 @@ class Rewriter:
         it where the compiler has none.
         Returns None for a reference of anything else.
         """
-        argument = find_sole_actual(read_argument_list(value), "x")
-        if read_reference_name(value) != "ieee_is_nan" or argument is None:
+        argument = find_sole_actual(get_argument_list(value), "x")
+        if get_reference_name(value) != "ieee_is_nan" or argument is None:
             return None
 
         found = self.analysis._list_candidates(
             find_source_scope(self.analysis, value, owner.scope),
-            read_designator(value),
+            get_designator(value),
         )
         if not found or not all(
             item.removeprefix("$intrinsic::").startswith("ieee_arithmetic::")
@@ -911,6 +911,10 @@ class Rewriter:
             find_source_scope(self.analysis, value, owner.scope),
             value,
         )
+
+        # The rewriter calls this for a ``Data_Ref``, which is a component
+        # reference.
+        assert access is not None
         binding = access.binding
         if binding.root not in self.interface.captures:
             raise CompilationError(
@@ -953,9 +957,9 @@ class Rewriter:
         differently.
 
         MIN and MAX of more than two operands take two at a time:
-        ``max(a, b, c)`` becomes ``MAX(MAX(a, b), c)``. LBOUND, UBOUND and
-        SIZE are answered by ``_rewrite_inquiry``. Raises an error where a
-        procedure of the source has the name of the intrinsic function.
+        ``max(a, b, c)`` becomes ``MAX(MAX(a, b), c)``. LBOUND, UBOUND and SIZE
+        are answered by ``_rewrite_inquiry``. Raises an error where a routine of
+        the source has the name of the intrinsic function.
         """
         intrinsic = str(value.items[0]).lower()
         if is_intrinsic_shadowed(self.analysis, owner, intrinsic):
@@ -1010,33 +1014,52 @@ class Rewriter:
         if original_array is not None and is_element_count(
             original_array, arguments[0]
         ):
-            # Every element field has the extent of its array of derived type,
-            # along its last axis: a vector field has its own axis ahead of it.
-            fields = sorted(
-                (name, captures[root].rank)
+            # Every element field has the shape of its array of derived type,
+            # after a vector field's own axis.
+            # Prefer a scalar element field when one is present.
+            fields = {
+                name: captures[root]
                 for root, name in names.items()
-                if getattr(captures[root], "component_object", None) is not None
+                if "element_field" in captures[root].attributes
                 and captures[root].component_object.root == original_array.root
-                and "element_field" in captures[root].attributes
-            )
+            }
             if not fields:
                 raise CompilationError(
-                    "SIZE of an array of derived type needs one of its fields in the region"
+                    "SIZE of an array of derived type needs one of its fields in the entry nests"
                 )
 
-            name, rank = fields[0]
+            name = min(fields, key=lambda name: (fields[name].rank, name))
+            field_rank = fields[name].rank
+            is_vector = "vector_field" in fields[name].attributes
+            offset = 1 if is_vector else 0
+            if intrinsic == "size" and len(arguments) == 1:
+                if not is_vector:
+                    return parse_alone(
+                        F.Intrinsic_Function_Reference, f"SIZE({name})"
+                    )
+                if original_array.rank == 1:
+                    return parse_alone(
+                        F.Intrinsic_Function_Reference, f"SIZE({name},2)"
+                    )
+                return parse_alone(
+                    F.Parenthesis, f"(SIZE({name}) / SIZE({name},1))"
+                )
+
+            axis = offset + int(str(arguments[1]).strip())
             if intrinsic == "size":
                 return parse_alone(
                     F.Intrinsic_Function_Reference,
-                    f"SIZE({name})" if rank == 1 else f"SIZE({name},{rank})",
+                    f"SIZE({name})"
+                    if field_rank == 1
+                    else f"SIZE({name},{axis})",
                 )
 
             # The field is given the bounds of its array along that axis.
-            lower = self.interface.lowers[name, rank]
+            lower = self.interface.lowers[name, axis]
             return (
                 F.Name(lower)
                 if intrinsic == "lbound"
-                else _build_last_index(lower, name, rank)
+                else _build_last_index(lower, name, axis)
             )
 
         if (
@@ -1115,7 +1138,7 @@ class Rewriter:
         binding = self.analysis._find_binding(owner.scope, value.items[0])
 
         # A dummy argument or another variable of a helper's own is the
-        # helper's, whatever array of the region goes by the same name.
+        # helper's, whatever array of the entry nests goes by the same name.
         captured_array = (
             binding is not None
             and binding.root in interface.captures
@@ -1150,6 +1173,8 @@ class Rewriter:
                 )
 
         if captured_array:
+            # A captured array is one of a binding.
+            assert binding is not None
             name = interface.capture_names[binding.root]
             indices = list_children(value.items[1])
             element = _write_reference(
@@ -1196,7 +1221,7 @@ class Rewriter:
         result, becomes the name of its embedded helper, such as
         ``fort_helper_0``.
         """
-        # In the region's own function, its name is the result variable, a
+        # In the entry's own function, its name is the result variable, a
         # scalar like any other.
         statement = (
             find_part(owner.scope.node, "Function_Stmt")
@@ -1214,7 +1239,7 @@ class Rewriter:
         if binding is None and owner.scope.kinds.has_constant(
             str(value).lower()
         ):
-            # A kind of an intrinsic module (``real32``): the region's own
+            # A kind of an intrinsic module (``real32``): the entry's own
             # module has no USE that names it.
             return F.Int_Literal_Constant(
                 str(owner.scope.evaluate_constant(value))
@@ -1249,14 +1274,20 @@ class Rewriter:
         Rewrite the kind of a literal as a number: ``1.0_rp`` becomes
         ``1.0_8`` where ``rp`` is 8.
         """
-        if value.items[1] is None:
+        digits, selector = value.items
+        if selector is None:
             return None
 
-        result = copy.copy(value)
-        result.items = (
-            value.items[0],
-            str(owner.scope.evaluate_constant(value.items[1])),
+        kind = (
+            evaluate_integer_literal_kind(
+                self.analysis.resolver, owner.scope, selector
+            )
+            if kind_of(value) == "Int_Literal_Constant"
+            and not selector.isdigit()
+            else owner.scope.evaluate_constant(selector)
         )
+        result = copy.copy(value)
+        result.items = (digits, str(kind))
         return result
 
     def _rewrite_children(self, value: Base, owner: Routine) -> object:

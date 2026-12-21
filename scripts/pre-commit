@@ -1,9 +1,9 @@
 #!/bin/sh
-# Stops a commit when ruff finds a lint error or an unformatted file,
-# or when scripts/check_glossary.py finds a mistake in GLOSSARY.md.
+# Check lint, formatting, compiler coding standards and GLOSSARY.md.
 
 root=$(git rev-parse --show-toplevel) || exit 1
-python="$root/.venv/bin/python"
+scripts_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+python="${FTC_PRE_COMMIT_PYTHON:-$root/.venv/bin/python}"
 
 if [ ! -x "$python" ]; then
     echo "pre-commit: $python not found; create the virtual environment as README.md describes." >&2
@@ -24,8 +24,13 @@ if ! "$python" -m ruff format --check .; then
     status=1
 fi
 
-if ! "$python" scripts/check_glossary.py GLOSSARY.md; then
+if ! "$python" "$scripts_dir/check_glossary.py" GLOSSARY.md; then
     echo "pre-commit: 'scripts/check_glossary.py GLOSSARY.md' failed." >&2
+    status=1
+fi
+
+if ! "$python" "$scripts_dir/check_standards.py"; then
+    echo "pre-commit: compiler coding standards check failed." >&2
     status=1
 fi
 

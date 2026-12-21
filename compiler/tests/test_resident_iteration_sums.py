@@ -1,44 +1,46 @@
 """What each iteration of a loop sums into a scalar is summed in parts."""
 
-from compiler.resident.project import ResidentProject, Selection, prepare
+from textwrap import dedent
+
 from compiler.resident.reductions import lower_iteration_sums
 from compiler.tests.resident_application_support import (
-    read_compiler_report,
-    require_fortran,
+    prepare_sources,
+    read_execution_plans,
 )
 
 # The profile of a field: its sum over each plane, and with it the number of
 # points that count.
-PROFILE = """module prof
-implicit none
-real(8), allocatable :: profile(:), counted(:)
-integer, allocatable :: kind_of(:,:,:)
-integer :: nx, ny, nz
-contains
-subroutine planes(u)
-real(8), contiguous, intent(in) :: u(:,:,:)
-real(8) :: s
-integer :: i, j, k, m
-do k = 1, nz
-  s = 0
-  m = 0
-  do j = 1, ny
-    do i = 1, nx
-      if (kind_of(i,j,k) <= 0) then
-        s = s + u(i,j,k)
-        m = m + 1
-      end if
+PROFILE = dedent("""\
+    module prof
+    implicit none
+    real(8), allocatable :: profile(:), counted(:)
+    integer, allocatable :: kind_of(:,:,:)
+    integer :: nx, ny, nz
+    contains
+    subroutine planes(u)
+    real(8), contiguous, intent(in) :: u(:,:,:)
+    real(8) :: s
+    integer :: i, j, k, m
+    do k = 1, nz
+      s = 0
+      m = 0
+      do j = 1, ny
+        do i = 1, nx
+          if (kind_of(i,j,k) <= 0) then
+            s = s + u(i,j,k)
+            m = m + 1
+          end if
+        end do
+      end do
+      profile(k) = s / max(m, 1)
+      counted(k) = m
     end do
-  end do
-  profile(k) = s / max(m, 1)
-  counted(k) = m
-end do
-end subroutine
-end module
-"""
+    end subroutine
+    end module
+    """)
 
 
-def test_the_sums_of_all_iterations_go_into_arrays_that_a_nest_adds_to():
+def test_sums_of_all_iterations_go_into_arrays_that_nest_adds_to():
     text, records = lower_iteration_sums(
         PROFILE, ["prof::planes"], unordered=["prof::planes"]
     )
@@ -101,7 +103,7 @@ end do
     ]
 
 
-def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
+def test_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
     def is_left_as_it_is(old, new):
         assert PROFILE.count(old) == 1
         return (
@@ -170,16 +172,12 @@ def test_a_loop_is_left_as_it_is_where_its_iterations_do_more_than_sum():
     )
 
 
-def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
-    source = tmp_path / "prof.f90"
-    source.write_text(PROFILE)
-    result = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("prof::planes",), reorder_sums=("prof::planes",)),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_planes_of_profile_are_summed_by_many_threads_each(tmp_path):
+    result, _ = prepare_sources(
+        tmp_path,
+        {"prof.f90": PROFILE},
+        ("prof::planes",),
+        reorder_sums=("prof::planes",),
     )
     summary = result["selection"]
     assert summary["rejected"] == []
@@ -189,15 +187,40 @@ def test_the_planes_of_a_profile_are_summed_by_many_threads_each(tmp_path):
     assert [record["arrays"] for record in result["element_sums"]] == [
         ["fort_acc1", "fort_acc2"]
     ]
-    plans = [
-        read_compiler_report(entry)["execution_plan"]
-        for entry in result["entries"]
-    ]
+    plans = read_execution_plans(result)
 
     # The terms are added by a thread for each line of each plane, where it was
     # one for each plane.
     assert any(
-        "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1"
+        "2 mapped loops, parallel legality PROVEN\n  sequential loops: 1"
         in plan
         for plan in plans
     )
+
+
+def test_imported_real_sum_hides_integer_of_host():
+    source = dedent("""\
+        module data
+          real :: s
+        end module
+        module prof
+          implicit none
+          integer :: s
+        contains
+          subroutine planes()
+            use data, only: s
+            integer :: i, j, k
+            do k = 1, 2
+              s = 0
+              do j = 1, 2
+                do i = 1, 2
+                  s = s + 0.5
+                end do
+              end do
+            end do
+          end subroutine
+        end module
+        """)
+    text, records = lower_iteration_sums(source, ["prof::planes"])
+    assert text == source
+    assert records == []

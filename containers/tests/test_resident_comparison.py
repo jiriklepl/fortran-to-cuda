@@ -155,7 +155,7 @@ def test_long_run_policy_only_applies_to_default_natural_channel(case, config, s
     assert runner.uses_natural_channel_policy(case, config, steps) is expected
 
 
-def test_long_run_requires_the_approved_natural_endpoint():
+def test_long_run_requires_approved_natural_endpoint():
     with pytest.raises(ValueError, match="time limit"):
         runner.require_natural_channel({"application_timing": {"completed_steps": 0}}, "Time limit reached.")
     with pytest.raises(ValueError, match="time limit"):
@@ -321,7 +321,7 @@ def test_resident_timing_plots_keep_validation_policy(tmp_path):
         plot_experiment.plot_experiment(report, tmp_path / "invalid")
 
 
-def test_a_single_precision_report_is_plotted_under_its_own_policy(tmp_path):
+def test_single_precision_report_is_plotted_under_its_own_policy(tmp_path):
     import plot_experiment
 
     fields = {"fields-U.bin": {"passed": True}}
@@ -692,7 +692,7 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(tmp_path, monkeyp
     assert parsed[1].fast_fp is True
 
     # CMake generation keeps strict FP by default and relaxes only when strict_fp=False.
-    lib = (resident_build_cmake.ObjectLibrary("app", (tmp_path / "a.f90",)),)
+    lib = (resident_build_cmake.Library("app", (tmp_path / "a.f90",)),)
     default_cmake = resident_build_cmake.write_cmake_lists("app", lib, ())
     assert "-ffp-contract=off" in default_cmake
     assert "--fmad=false" in default_cmake
@@ -806,7 +806,7 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(tmp_path, monkeyp
         assert report["elmm"] == elmm
 
 
-def test_the_case_of_a_run_follows_its_elmm_unless_named(tmp_path, monkeypatch):
+def test_case_of_run_follows_its_elmm_unless_named(tmp_path, monkeypatch):
     parsed = []
     monkeypatch.setattr(runner, "run", parsed.append)
     runner.main(["--output-dir", str(tmp_path)])
@@ -993,7 +993,7 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
     assert "error" in failed["nsys"] and failed["nsys"]["steps_cap"] == 20
 
 
-def test_an_application_run_inherits_no_application_or_runtime_switches(monkeypatch):
+def test_application_run_inherits_no_application_or_runtime_switches(monkeypatch):
     for name, value in {
         "ELMM_INPUTDIR": "elsewhere/",
         "FORT_RUNTIME_TRACE": "1",
@@ -1014,13 +1014,13 @@ def test_an_application_run_inherits_no_application_or_runtime_switches(monkeypa
     assert (environment["OMP_PROC_BIND"], environment["OMP_PLACES"]) == ("close", "cores")
 
 
-def test_a_run_has_the_loop_schedule_of_a_plain_run_unless_it_must_repeat_itself(monkeypatch):
+def test_run_has_loop_schedule_of_plain_run_unless_it_must_repeat_itself(monkeypatch):
     monkeypatch.setenv("OMP_SCHEDULE", "guided")
     assert "OMP_SCHEDULE" not in runner.application_environment(3, "0", None, traced=False)
     assert runner.application_environment(3, "0", None, traced=False, repeatable=True)["OMP_SCHEDULE"] == "static"
 
 
-def test_a_traced_run_must_stay_on_the_device_and_solve_its_pressure_there():
+def test_traced_run_must_stay_on_device_and_solve_its_pressure_there():
     def trace(epochs, solves, downloads=()):
         # Three fields and a small array on the device; ``downloads`` are the handles that come back.
         return (
@@ -1059,7 +1059,7 @@ def test_a_traced_run_must_stay_on_the_device_and_solve_its_pressure_there():
         runner.verify_residency(trace(2, 0), 20)
 
 
-def test_runtime_switches_are_those_of_the_runtime_that_no_option_sets():
+def test_runtime_switches_are_those_of_runtime_that_no_option_sets():
     assert runner.runtime_switches(["FORT_SCOPE_CUDA_GRAPHS=0", "FORT_SCOPE_GRAPH_QUEUE_WORK=65536"]) == {
         "FORT_SCOPE_CUDA_GRAPHS": "0", "FORT_SCOPE_GRAPH_QUEUE_WORK": "65536"}
     assert runner.runtime_switches([]) == {}

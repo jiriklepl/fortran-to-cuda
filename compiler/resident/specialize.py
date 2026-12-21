@@ -2,7 +2,7 @@
 The specialization of a routine: a second body for the case that declared
 conditions hold.
 
-Branches on run-time configuration keep loop nests apart that one launch could
+Branches on run-time configuration keep nests apart that one launch could
 run together: each branch is its own entry, and the host decides between them
 at every call. When the application can say which values its configuration has
 while its fields stay on the device, the branches those values decide are
@@ -22,17 +22,37 @@ import operator
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from textwrap import dedent
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
+from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.syntax import (
     find_part,
+    get_argument_list,
+    get_assignment_target,
+    get_item_span,
+    get_left_operand,
     kind_of,
+    list_children,
     parse_alone,
     parse_fortran,
-    read_item_span,
+    parse_fortran_once,
+)
+from compiler.resident.associations import (
+    Scopes,
+    calls_function,
+    list_given_names,
+)
+from compiler.resident.change_summaries import (
+    ChangeStep,
+    ChangeSummaries,
+    FollowedChanges,
+    list_own_statements,
+    uncomment_openmp_line,
+    write_openmp_source,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -41,9 +61,18 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
 )
+from compiler.resident.element_versions import OPENMP_ONLY_LINE
 from compiler.resident.named_constants import IntegerConstants
+from compiler.resident.names import (
+    Names,
+    Variable,
+    list_path_parts,
+    read_path,
+)
+from compiler.resident.openmp_directives import read_directive
 from compiler.resident.procedures import (
     LOOP,
+    Procedure,
     collapse_blanks,
     list_procedures,
     normalize,
@@ -80,6 +109,34 @@ _SYMBOLS = {
 
 # Each relation as it reads once its sides are swapped: `a < b` is `b > a`.
 _MIRRORED = {"==": "==", "/=": "/=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+
+# An OpenMP directive that only declares, as read by
+# ``openmp_directives.read_directive``: `` threadprivate(t)``.
+_DECLARATIVE_DIRECTIVE = re.compile(
+    r"(?i)\s*(?:(?:begin|end)[\s_]*)?"
+    r"(?:declare[\s_]*(?:simd|reduction|target|mapper|variant|induction)"
+    r"|assumes)\b"
+    r"|\s*(?:threadprivate|groupprivate|requires)\b"
+)
+
+# An OpenMP directive that has a declarative and an executable form, or that
+# stands for one that the compiler chooses.
+_AMBIGUOUS_DIRECTIVE = re.compile(
+    r"(?i)\s*(?:allocate|(?:begin[\s_]*)?metadirective|error)\b"
+)
+
+# An OpenMP directive that creates a task, as read by
+# ``openmp_directives.read_directive``: `` task``, `` parallel master
+# taskloop``, but not `` taskwait``.
+_OPENING_TASK = re.compile(
+    r"(?i)\s*(?:(?:parallel|master|masked)\s+)*task(?:loop)?\b"
+)
+
+# The statements that may stand in the specification part as well as among
+# the executable ones.
+_STATEMENTS_OF_EITHER_PART = frozenset(
+    {"Entry_Stmt", "Format_Stmt", "Include_Stmt"}
+)
 
 
 class Decider(ABC):
@@ -159,6 +216,10 @@ class Conditions(Decider):
         # The names in what the conditions test, in lower case.
         self.names: set[str] = set()
 
+        # The variable paths in what the conditions test, each in lower case:
+        # ``["cfg", "mode"]`` for ``cfg%mode``.
+        self.paths: list[list[str]] = []
+
         # The value of each LOGICAL variable that a condition states or negates.
         self.truths: dict[str, bool] = {}
 
@@ -177,6 +238,7 @@ class Conditions(Decider):
                     str(name).lower()
                     for name in walk(variable, Fortran2003.Name)
                 }
+                self.paths += _collect_tested_paths(variable)
                 continue
 
             relation = (
@@ -197,7 +259,8 @@ class Conditions(Decider):
                     + text
                 )
 
-            key = normalize(node.items[0])
+            left = get_left_operand(node)
+            key = normalize(left)
             if relation == "==":
                 if self.known.setdefault(key, value) != value:
                     raise ValueError(
@@ -207,9 +270,9 @@ class Conditions(Decider):
                 self.bounds.setdefault(key, []).append((relation, value))
 
             self.names |= {
-                str(name).lower()
-                for name in walk(node.items[0], Fortran2003.Name)
+                str(name).lower() for name in walk(left, Fortran2003.Name)
             }
+            self.paths += _collect_tested_paths(left)
 
     def _decide_from_bounds(
         self, key: str, relation: str, value: int
@@ -349,7 +412,7 @@ def _collect_leading_lines(
         if getattr(item, "item", None) is None:
             continue
 
-        text = lines[read_item_span(item)[0] - 1 : read_item_span(item)[1]]
+        text = lines[get_item_span(item)[0] - 1 : get_item_span(item)[1]]
         if all(
             not line.strip() or line.lstrip().startswith("!") for line in text
         ):
@@ -468,7 +531,7 @@ class Folder:
         )
         opening, ending = node.content[position], node.content[-1]
         output = _collect_leading_lines(node.content[:position], self.lines)
-        output += self._write_unwritten_lines(*read_item_span(opening))
+        output += self._write_unwritten_lines(*get_item_span(opening))
         for item in node.content[position + 1 : -1]:
             if kind_of(item) == "Comment":
                 continue
@@ -479,7 +542,7 @@ class Folder:
             output += self.fold([item])
 
         return output + self._write_unwritten_lines(
-            self.covered + 1, read_item_span(ending)[1]
+            self.covered + 1, get_item_span(ending)[1]
         )
 
     def _fold_if_construct(
@@ -542,11 +605,11 @@ class Folder:
                 break
 
         if kept and kept[0].value:
-            self.covered = max(self.covered, read_item_span(kept[0].header)[1])
+            self.covered = max(self.covered, get_item_span(kept[0].header)[1])
             output += self.fold(kept[0].body)
         elif kept:
             for position, branch in enumerate(kept):
-                start, stop = read_item_span(branch.header)
+                start, stop = get_item_span(branch.header)
                 text = list(self.lines[start - 1 : stop])
                 if branch.value:
                     text = [read_indent(text[0]) + "else\n"]
@@ -562,7 +625,7 @@ class Folder:
                 self.covered = max(self.covered, stop)
                 output += self.fold(branch.body)
 
-            end = read_item_span(node.content[-1])
+            end = get_item_span(node.content[-1])
             output += self.lines[end[0] - 1 : end[1]]
 
         # The construct's lines are written or folded away, the comment after
@@ -576,6 +639,7 @@ def specialize(
     procedures: Iterable[str],
     conditions: Sequence[str],
     constants: IntegerConstants,
+    summaries: ChangeSummaries,
 ) -> str:
     """
     Give each of ``procedures`` a specialization, a second body for the case
@@ -587,50 +651,441 @@ def specialize(
     their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
     ``named_constants.collect_integer_constants``), of which a routine reads
-    those that it sees. An IF branch is folded when the conditions decide it. A
-    routine tests the conditions once at entry and runs the original body when
-    they do not hold, so nothing it calls may change what they test: that is not
-    checked where a callee reaches a tested variable as a module variable.
+    those that it sees. ``summaries`` are the change summaries of all
+    sources, ``text`` among them (see ``change_summaries.summarize_changes``).
+    An IF branch is folded when the conditions decide it.
+
+    A routine tests the conditions once at entry and runs the original body
+    when they do not hold, so nothing that it runs may change what they
+    test: neither its own statements nor any routine they call, as the
+    summaries tell.
+    The check assumes what the standard lets a compiler assume: that the
+    program keeps the rules for **Actual arguments** that share storage,
+    and that no other thread changes a tested variable during the call.
+    It assumes too that the bodies of the sources are the ones linked, and
+    that **Outside code** reaches only what the program hands it, COMMON
+    blocks and BIND(C) variables by their names.
+    What a module that no source holds brings is in
+    ``change_summaries.summarize_changes``.
 
     Raises ValueError when the conditions decide no branch of a routine, when
-    a routine itself assigns to a variable they name or passes one to a call,
-    or when its body cannot be written twice.
-    """
-    scopes = {
-        scope.qualified: scope for scope in list_procedures(parse_fortran(text))
-    }
-    lines = text.splitlines(keepends=True)
-    edits: list[Edit] = []
-    for name in procedures:
-        scope = scopes.get(name.lower())
-        if scope is None:
-            raise ValueError(f"Expected the procedure {name} to specialize")
+    a condition calls a function other than an intrinsic one, or when a
+    tested variable is one that the routine's statements cannot speak for:
+    the sources do not show its declaration, or it is VOLATILE,
+    ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in COMMON or
+    EQUIVALENCE, or the scope that declares it includes a file (see
+    ``_find_tested_variables``), or **Outside code** may keep it (see
+    ``change_summaries.Handed``).
+    Raises it too when a statement of a routine, or a routine that it may
+    run, may change a tested variable, or where the summaries cannot name
+    all that it may change (see ``ChangeSummaries.list_statement_changes``):
+    the message names the statements on the way, from the routine's own.
+    Raises it as well when a statement gives a tested name to an index or to
+    an associate name of another variable, when the routine opens an OpenMP
+    task, which may run after it returns, when the body cannot be written
+    twice, or when an OpenMP line before it may belong to it or not (see
+    ``read_body_span``).
 
-        known = Conditions(conditions, constants.find_values(scope))
-        edits.append(
-            _specialize_procedure(scope.node, name, lines, conditions, known)
+    Where a source has lines that only OpenMP compiles, the routine is
+    checked as well as a compiler with OpenMP reads them (see
+    ``ChangeSummaries.with_openmp``): it is refused where it is refused so,
+    and where the conditions fold its body otherwise so, such as where a
+    ``!$ use`` gives a named constant another value or a line ``!$ else``
+    opens a branch.
+    Raises it too where a source does not parse with such lines as
+    statements.
+    """
+    reading = _Reading.read(text, summaries, constants)
+    with_openmp = None
+    if summaries.with_openmp is not summaries:
+        openmp = summaries.with_openmp
+        source = write_openmp_source(text)
+        if openmp.unreadable_lines:
+            raise ValueError(
+                "A source does not parse with its lines that only OpenMP "
+                "compiles as statements, the first of which is: "
+                + openmp.unreadable_lines[0]
+            )
+        if source is None:
+            raise ValueError(
+                "The source to specialize does not parse with its lines that"
+                " only OpenMP compiles as statements"
+            )
+        with_openmp = _Reading.read(
+            source, openmp, IntegerConstants(openmp.modules.resolver)
         )
 
-    return "".join(apply_edits(lines, edits, ties_by_text=True))
+    edits = [
+        _specialize_procedure(reading, with_openmp, name, conditions)
+        for name in procedures
+    ]
+    return "".join(apply_edits(reading.lines, edits, ties_by_text=True))
+
+
+def _refuse_calling_conditions(
+    conditions: Iterable[str], scopes: Scopes, name: str
+) -> None:
+    """
+    Refuse conditions of the routine ``name`` that call a function that is
+    not intrinsic, as ``get_mode() == 1`` does: it may read what no tested
+    variable shows.
+
+    ``abs(mode) == 1`` is kept.
+    """
+    for text in conditions:
+        condition = parse_alone(Fortran2003.Expr, text)
+        if any(calls_function(node, node, scopes) for node in walk(condition)):
+            raise ValueError(
+                f"An assumed condition of {name} calls a function: {text}"
+            )
+
+
+def _find_tested_variables(
+    known: Conditions, names: Names, summaries: ChangeSummaries, name: str
+) -> frozenset[Variable]:
+    """
+    Find the variables that the conditions ``known`` test in the routine
+    ``name``, whose names are ``names``, without named constants.
+
+    Raises ValueError where a tested variable is one that the routine's
+    statements cannot speak for: the sources do not show what its name means
+    or where it is declared, code may reach it without naming it, as it
+    may a VOLATILE variable (see ``Names.find_exposure``), the scope that
+    declares it includes a file, which may give it such an attribute, or
+    **Outside code** may keep it, as ``summaries.handed`` tells.
+    """
+    tested: set[Variable] = set()
+    for base in sorted(
+        {path[0] for path in known.paths} - known.constants.keys()
+    ):
+        variable = names.find_variable(base)
+        if variable is UNKNOWN:
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, whose meaning the sources do not show"
+            )
+        if variable is None:
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, whose declaration no source shows"
+            )
+
+        exposure = names.find_exposure(base)
+        if exposure is not None:
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, which is {exposure}"
+            )
+        include = names.find_include(base)
+        if include is not None:
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, whose declaring scope includes a file: {include}"
+            )
+
+        aliased = _is_aliased(
+            names, [path for path in known.paths if path[0] == base]
+        )
+        if summaries.handed.may_keep(variable, aliased):
+            if variable in summaries.handed.variables:
+                reason = "which outside code may keep"
+                steps = summaries.trace_handed(variable)
+            else:
+                reason = (
+                    "which a pointer may reach. Outside code may keep a pointer"
+                )
+                steps = summaries.trace_handed(None)
+
+            detail = (
+                f": {steps[0].routine}: {_write_steps(steps)}" if steps else ""
+            )
+            raise ValueError(
+                f"An assumed condition of {name} tests {base}, {reason}{detail}"
+            )
+
+        tested.add(variable)
+    return frozenset(tested)
+
+
+def _is_aliased(names: Names, paths: Sequence[Sequence[str]]) -> bool:
+    """
+    Tell whether a pointer may reach what the tested variable paths
+    ``paths`` select: whether a variable or part of them has TARGET or
+    POINTER (see ``Names.read_aliasing``).
+
+    ``[["cfg", "mode"]]`` is aliased where ``cfg`` has TARGET.
+    """
+    aliasing = names.read_aliasing(paths)
+    return aliasing.target or aliasing.pointer
+
+
+def _collect_tested_paths(node: Base) -> list[list[str]]:
+    """
+    Collect the variable paths that a tested expression reads:
+    ``[["cfg", "mode"]]`` for ``cfg%mode``, ``[["bc"], ["west"]]`` for
+    ``bc(west)``.
+    """
+    kind = kind_of(node)
+    if kind in {"Data_Ref", "Part_Ref"}:
+        path = read_path(node)
+        nested = [
+            sub
+            for part in list_path_parts(node)
+            if kind_of(part) == "Part_Ref"
+            and (subscripts := get_argument_list(part)) is not None
+            for sub in _collect_tested_paths(subscripts)
+        ]
+        return ([path] if path is not None else []) + nested
+    if kind == "Name":
+        return [[str(node).lower()]]
+    return [
+        path
+        for child in list_children(node)
+        for path in _collect_tested_paths(child)
+    ]
+
+
+def _refuse_changing_statement(
+    statement: Base,
+    scopes: Scopes,
+    summaries: ChangeSummaries,
+    tested: frozenset[Variable],
+    aliased: bool,
+    name: str,
+) -> None:
+    """
+    Refuse a statement of the routine ``name`` that may change a variable of
+    ``tested``, following its calls (see
+    ``ChangeSummaries.list_statement_changes``), or that may change what the
+    summaries cannot name.
+
+    ``aliased`` tells whether a pointer may reach a tested variable.
+    The message names the statements on the way to the change.
+    """
+    changes = summaries.list_statement_changes(statement, scopes)
+    if changes.reasons:
+        reason = min(
+            changes.reasons,
+            key=lambda each: (each.routine, each.kind.value, each.text),
+        )
+        steps = summaries.trace_statement_changes(
+            statement, scopes, lambda found: reason in found.reasons
+        )
+        raise _make_refusal(
+            name,
+            _write_steps(steps) + f", where {reason.routine} {reason.text}",
+        )
+
+    def changes_tested(found: FollowedChanges) -> bool:
+        return bool(found.variables & tested) or (
+            aliased and found.stores_aliased
+        )
+
+    if changes_tested(changes):
+        steps = summaries.trace_statement_changes(
+            statement, scopes, changes_tested
+        )
+        raise _make_refusal(name, _write_steps(steps))
+
+
+def _refuse_opening_task(routine: Procedure, name: str) -> None:
+    """
+    Refuse the routine ``name`` where its own lines open an OpenMP directive
+    that creates a task, ``!$omp task`` or ``!$omp taskloop`` among others.
+
+    A task may run after the routine returns, when what the conditions test
+    may have changed, whatever ``taskwait`` follows.
+    The parser may put the first directive of the body among the
+    specification statements, so every comment of the routine counts.
+    """
+    for statement in list_own_statements(routine):
+        if kind_of(statement) != "Comment":
+            continue
+
+        directive = read_directive(statement)
+        if directive and _OPENING_TASK.match(directive):
+            raise ValueError(
+                f"Procedure {name} opens a task, which may run after it"
+                f" returns: {collapse_blanks(statement)}"
+            )
+
+
+def _make_refusal(name: str, detail: str) -> ValueError:
+    """
+    Make the error that refuses the routine ``name`` for what ``detail``
+    names: ``Procedure config::step may change what an assumed condition
+    tests: mode = 2``.
+    """
+    return ValueError(
+        f"Procedure {name} may change what an assumed condition tests: {detail}"
+    )
+
+
+def _write_steps(steps: Sequence[ChangeStep]) -> str:
+    """
+    Write the statements on the way to a change, each after the first with
+    its routine: ``CALL reset -> settings::reset: CALL set ->
+    settings::set: mode = 2``.
+    """
+    return " -> ".join(
+        step.statement if position == 0 else f"{step.routine}: {step.statement}"
+        for position, step in enumerate(steps)
+    )
+
+
+class _Folded(NamedTuple):
+    """A routine whose execution part a ``Folder`` folded."""
+
+    routine: Procedure
+    folder: Folder
+
+    # The lines that the folder wrote.
+    lines: list[str]
+
+
+class _Reading(NamedTuple):
+    """
+    A source as one compiler reads it, with the summaries and constants of
+    all sources read so.
+    """
+
+    lines: list[str]
+
+    # Its routines, by qualified name.
+    routines: Mapping[str, Procedure]
+
+    summaries: ChangeSummaries
+    constants: IntegerConstants
+
+    @classmethod
+    def read(
+        cls,
+        text: str,
+        summaries: ChangeSummaries,
+        constants: IntegerConstants,
+    ) -> _Reading:
+        """Read the routines of ``text``."""
+        return cls(
+            text.splitlines(keepends=True),
+            {
+                routine.qualified: routine
+                for routine in list_procedures(parse_fortran(text))
+            },
+            summaries,
+            constants,
+        )
+
+    def fold_routine(self, name: str, conditions: Sequence[str]) -> _Folded:
+        """
+        Fold the execution part of the routine ``name`` for ``conditions``,
+        once ``_check_routine`` lets it be specialized.
+        """
+        routine = self.routines.get(name.lower())
+        if routine is None:
+            raise ValueError(f"Expected the procedure {name} to specialize")
+
+        known = Conditions(conditions, self.constants.find_values(routine))
+        execution = _check_routine(
+            Scopes(routine, Names(routine, self.summaries.modules)),
+            self.summaries,
+            name,
+            conditions,
+            known,
+        )
+        folder = Folder(self.lines, known)
+        return _Folded(routine, folder, folder.fold(execution.content))
 
 
 def _specialize_procedure(
-    procedure: Base,
+    reading: _Reading,
+    with_openmp: _Reading | None,
     name: str,
-    lines: Sequence[str],
-    conditions: Iterable[str],
-    known: Conditions,
+    conditions: Sequence[str],
 ) -> Edit:
     """
-    Give one routine its specialization for the case that ``known`` holds.
+    Give one routine its specialization for the case that ``conditions``
+    hold.
 
-    Returns the edit that writes the body twice, as the module shows:
-    ``conditions`` are the texts that the IF tests, and ``known`` is what
-    they decide. Raises ValueError as ``specialize`` says.
+    Returns the edit that writes the body twice, as the module shows, from
+    ``reading``, the source as a compiler without OpenMP reads it.
+    ``with_openmp`` reads it as a compiler with OpenMP does, where a line
+    that only OpenMP compiles holds a statement: the routine must be
+    specialized the same way so.
+    Raises ValueError as ``specialize`` says.
     """
-    execution = find_part(procedure, "Execution_Part")
+    routine, folder, folded = reading.fold_routine(name, conditions)
+    if not folder.decided:
+        raise ValueError(f"The assumed conditions decide no branch of {name}")
+
+    lines = reading.lines
+    body = read_body_span(routine)
+
+    # The OpenMP lines that open the body come before its first statement.
+    folded[:0] = lines[body.first - 1 : body.statements - 1]
+
+    if with_openmp is not None:
+        try:
+            written = with_openmp.fold_routine(name, conditions).lines
+        except ValueError as refusal:
+            raise ValueError(f"{refusal}, with OpenMP") from refusal
+        if _list_code_lines(map(uncomment_openmp_line, folded)) != (
+            _list_code_lines(written)
+        ):
+            raise ValueError(
+                f"The assumed conditions fold {name} otherwise with OpenMP"
+            )
+
+    original = list(lines[body.first - 1 : body.last])
+    indent = read_indent(lines[body.statements - 1])
+    test = (" .and. &\n" + indent + "    ").join(
+        "(" + condition.strip() + ")" for condition in conditions
+    )
+    return Edit(
+        body.first,
+        body.last,
+        [
+            f"{indent}if ({test}) then\n",
+            *folded,
+            f"{indent}else\n",
+            *original,
+            f"{indent}end if\n",
+        ],
+    )
+
+
+def _list_code_lines(lines: Iterable[str]) -> list[str]:
+    """
+    List the lines that hold code, without their blanks at either end: not
+    those that are blank or a comment alone.
+    """
+    return [
+        line.strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("!")
+    ]
+
+
+def _check_routine(
+    scopes: Scopes,
+    summaries: ChangeSummaries,
+    name: str,
+    conditions: Iterable[str],
+    known: Conditions,
+) -> Base:
+    """
+    Refuse the routine ``name`` of ``scopes`` where it may not be
+    specialized for the case that ``known`` holds; returns its execution
+    part.
+
+    ``summaries`` tell what its statements may change, ``conditions`` are
+    the texts that the IF tests.
+    Raises ValueError as ``specialize`` says.
+    """
+    routine = scopes.routine
+    names = scopes.names
+    execution = find_part(routine.node, "Execution_Part")
     if execution is None:
         raise ValueError(f"Procedure {name} has no executable statements")
+
+    _refuse_calling_conditions(conditions, scopes, name)
+    tested = _find_tested_variables(known, names, summaries, name)
+    aliased = _is_aliased(names, known.paths)
 
     for node in walk(execution):
         item = getattr(node, "item", None)
@@ -642,48 +1097,177 @@ def _specialize_procedure(
                 f"Procedure {name} has a labelled or named statement; its body cannot be written twice"
             )
 
-        # The conditions are tested once, at entry: the body must not be able to
-        # change them.
-        changed: Sequence[Fortran2003.Name] = ()
-        if kind_of(node) == "Assignment_Stmt":
-            changed = [name for name in walk(node.items[0], Fortran2003.Name)][
-                :1
-            ]
-        elif kind_of(node) == "Call_Stmt" and node.items[1] is not None:
-            changed = walk(node.items[1], Fortran2003.Name)
-        elif (
-            kind_of(node) == "Nonlabel_Do_Stmt"
-            and node.items[1] is not None
-            and node.items[1].items[1] is not None
+        # Where the body gives a tested name to another variable, an IF on
+        # that name could be decided as if it tested the variable.
+        if kind_of(node).endswith("_Stmt") and any(
+            item.name in known.names
+            for item in list_given_names(node)
+            if not item.whole
         ):
-            # A loop counts with its variable.
-            changed = [node.items[1].items[1][0]]
+            raise _make_refusal(name, collapse_blanks(node))
 
-        if any(str(item).lower() in known.names for item in changed):
-            raise ValueError(
-                f"Procedure {name} may change what an assumed condition tests: "
-                + collapse_blanks(node)
-            )
+    _refuse_opening_task(routine, name)
 
-    first, last = read_statement_span(execution)
-    folder = Folder(lines, known)
-    folded = folder.fold(execution.content)
-    if not folder.decided:
-        raise ValueError(f"The assumed conditions decide no branch of {name}")
+    # The conditions are tested once, at entry: nothing that the body runs
+    # may change them.
+    for statement in list_own_statements(routine):
+        _refuse_changing_statement(
+            statement, scopes, summaries, tested, aliased, name
+        )
+    return execution
 
-    original = list(lines[first - 1 : last])
-    indent = read_indent(original[0])
-    test = (" .and. &\n" + indent + "    ").join(
-        "(" + condition.strip() + ")" for condition in conditions
+
+class BodySpan(NamedTuple):
+    """The lines of the body of a routine that ``specialize`` writes twice."""
+
+    # The first line: that of the first statement, or of an OpenMP line before
+    # it that the routine's executable code starts with.
+    first: int
+
+    # The first line of the first executable statement.
+    statements: int
+
+    last: int
+
+
+def read_body_span(routine: Procedure) -> BodySpan:
+    """
+    Read the lines of the body of ``routine`` that ``specialize`` writes
+    twice: its execution part, from the OpenMP line before it that its
+    executable code starts with.
+
+    The parser puts the comments before the first executable statement in
+    the specification part, OpenMP lines among them. In
+
+        integer :: i
+        !$omp threadprivate(t)
+        !$omp parallel do
+        do i = 1, 4
+
+    the body starts at ``!$omp parallel do``. A directive that only
+    declares, or any other comment, stays before the IF that tests the
+    conditions.
+    Raises ValueError, naming the line, at a directive that may be either
+    or that does not end, and at a line that only OpenMP compiles whose text
+    is not one statement of either kind (see ``_is_executable``). Raises it
+    too where the routine has no executable statements.
+    """
+    execution = find_part(routine.node, "Execution_Part")
+    if execution is None:
+        raise ValueError(
+            f"Procedure {routine.qualified} has no executable statements"
+        )
+
+    statements, last = read_statement_span(execution)
+    items = [
+        node
+        for node in walk(find_part(routine.node, "Specification_Part"))
+        if getattr(node, "item", None) is not None
+    ]
+
+    # The comments after the last specification statement.
+    last_declared = max(
+        (
+            get_item_span(node)[1]
+            for node in items
+            if kind_of(node) != "Comment"
+        ),
+        default=0,
     )
-    return Edit(
-        first,
-        last,
-        [
-            f"{indent}if ({test}) then\n",
-            *folded,
-            f"{indent}else\n",
-            *original,
-            f"{indent}end if\n",
-        ],
+    comments = [
+        node
+        for node in items
+        if kind_of(node) == "Comment" and get_item_span(node)[0] > last_declared
+    ]
+
+    for comment in comments:
+        if _opens_body(comment, routine.qualified):
+            return BodySpan(get_item_span(comment)[0], statements, last)
+
+    return BodySpan(statements, statements, last)
+
+
+def _opens_body(comment: Base, name: str) -> bool:
+    """
+    Tell whether a comment after the specification statements of the routine
+    ``name`` starts its executable code: an OpenMP directive that does not
+    only declare, or a line that only OpenMP compiles whose statement is
+    executable, as ``!$ tid = 0`` is.
+
+    Raises ValueError where it cannot tell (see ``read_body_span``).
+    """
+    text = str(comment)
+    sentinel = OPENMP_ONLY_LINE.match(text)
+    opens = (
+        _is_executable(text[sentinel.end() :])
+        if sentinel
+        else _is_executable_directive(comment)
     )
+    if opens is None:
+        raise ValueError(
+            f"Procedure {name} has an OpenMP line that may come before or "
+            f"after the IF that tests the conditions: "
+            f"{collapse_blanks(comment)}"
+        )
+
+    return opens
+
+
+def _is_executable_directive(comment: Base) -> bool | None:
+    """
+    Tell whether a comment opens an OpenMP directive that does not only
+    declare: ``!$omp parallel do`` does, ``!$omp threadprivate(t)`` and a
+    line that continues a directive do not.
+
+    None for a directive that has both forms or that does not end.
+    """
+    directive = read_directive(comment)
+    if directive is None or _AMBIGUOUS_DIRECTIVE.match(directive):
+        return None
+
+    return bool(directive) and not _DECLARATIVE_DIRECTIVE.match(directive)
+
+
+def _is_executable(statement: str) -> bool | None:
+    """
+    Tell whether a statement is executable, as the parser reads it in a
+    routine of its own: ``tid = 0`` is, ``integer :: tid`` is not.
+
+    None for text that is not one statement, or for one that may stand on
+    either side of the specification statements: ``f(x) = x + 1`` is a
+    statement function where ``f`` is no array, which the parser reads as
+    an assignment.
+    """
+    try:
+        unit = parse_fortran_once(
+            dedent(f"""\
+                subroutine s
+                {statement}
+                end subroutine
+                """)
+        )
+    except FortranSyntaxError:
+        return None
+
+    parts = [
+        kind_of(node)
+        for node in walk(unit)
+        if kind_of(node) in {"Specification_Part", "Execution_Part"}
+    ]
+    statements = [
+        node
+        for node in walk(unit)
+        if getattr(node, "item", None) is not None
+        and kind_of(node).endswith("_Stmt")
+        and kind_of(node) not in {"Subroutine_Stmt", "End_Subroutine_Stmt"}
+    ]
+    if len(statements) != 1:
+        return None
+    (found,) = statements
+    if kind_of(found) in _STATEMENTS_OF_EITHER_PART or (
+        kind_of(found) == "Assignment_Stmt"
+        and kind_of(get_assignment_target(found)) == "Part_Ref"
+    ):
+        return None
+
+    return parts == ["Execution_Part"]

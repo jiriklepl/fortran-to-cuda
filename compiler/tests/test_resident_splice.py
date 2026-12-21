@@ -9,14 +9,18 @@ import pytest
 
 from compiler.resident.storage import make_arrays_addressable
 from compiler.scopes.resident_splice import splice_resident_entries
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
 
-SOURCE = """subroutine update(u, mask, n)
-  u=1
-  mask=0
-  n=n+1
-end subroutine
-"""
+SOURCE = dedent("""\
+    subroutine update(u, mask, n)
+      u=1
+      mask=0
+      n=n+1
+    end subroutine
+    """)
 
 
 def make_package(tmp_path, *, rejected=()):
@@ -28,7 +32,7 @@ def make_package(tmp_path, *, rejected=()):
     """
     source = tmp_path / "example.f90"
     source.write_text(SOURCE)
-    region = {
+    entry_nests = {
         "source": str(source),
         "first_line": 2,
         "last_line": 2,
@@ -82,12 +86,12 @@ def make_package(tmp_path, *, rejected=()):
     }
     return source, {
         "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
-        "entries": [{"region": region, "entry": entry}],
+        "entries": [{"entry_nests": entry_nests, "entry": entry}],
         "rejected": list(rejected),
     }
 
 
-def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallback(
+def test_compiled_span_becomes_guarded_entry_call_with_original_as_fallback(
     tmp_path,
 ):
     source, compiled = make_package(tmp_path)
@@ -150,12 +154,12 @@ def test_a_compiled_span_becomes_a_guarded_entry_call_with_the_original_as_fallb
     ]
 
 
-def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_need_as_host_code(
+def test_where_device_does_not_run_entry_its_statements_get_what_they_need_as_host_code(
     tmp_path,
 ):
     source, compiled = make_package(tmp_path)
-    region = compiled["entries"][0]["region"]
-    region["fallback"] = {
+    entry_nests = compiled["entries"][0]["entry_nests"]
+    entry_nests["fallback"] = {
         "kind": "Block_Nonlabel_Do_Construct",
         "leaves": False,
         "calls": [],
@@ -201,10 +205,10 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
     # Where entries run in what the statements call, the stay ends; where what
     # they reach is not known, every value comes back.
     for judged, action in (
-        ({**region["fallback"], "leave": True}, "end_epoch"),
-        ({**region["fallback"], "publish": True}, "publish"),
+        ({**entry_nests["fallback"], "leave": True}, "end_epoch"),
+        ({**entry_nests["fallback"], "publish": True}, "publish"),
     ):
-        region["fallback"] = judged
+        entry_nests["fallback"] = judged
         splice_resident_entries([compiled], tmp_path / action)
         text = (tmp_path / action / "example.f90").read_text()
         assert (
@@ -217,7 +221,7 @@ def test_where_the_device_does_not_run_an_entry_its_statements_get_what_they_nee
         )
 
 
-def test_a_rejected_span_publishes_first_unless_the_caller_supplies_its_text(
+def test_rejected_span_publishes_first_unless_caller_supplies_its_text(
     tmp_path,
 ):
     source = str(tmp_path / "example.f90")
@@ -285,10 +289,10 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
     with pytest.raises(ValueError, match="Overlapping"):
         splice_resident_entries([overlapping], tmp_path / "overlap")
 
-    compiled["entries"][0]["region"]["resources"][0]["kind"] = 16
+    compiled["entries"][0]["entry_nests"]["resources"][0]["kind"] = 16
     with pytest.raises(ValueError, match="Unsupported resident array ABI"):
         splice_resident_entries([compiled], tmp_path / "abi")
-    compiled["entries"][0]["region"]["resources"][0]["kind"] = 8
+    compiled["entries"][0]["entry_nests"]["resources"][0]["kind"] = 8
 
     # Two sources of one name, from two directories: neither is written in the
     # other's place.
@@ -303,24 +307,25 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
 
 
 def test_bindable_arrays_get_target_and_everything_else_is_left_alone():
-    text = """module fields
-  real(8), allocatable :: u(:,:,:)
-  real(8), dimension(4) :: weights
-  integer :: count
-  real(8), parameter :: table(2) = [1.0d0, 2.0d0]
-  real(8), pointer :: view(:)
-  type box
-    real(8) :: corners(8)
-  end type
-contains
-  subroutine step(a, n)
-    real(8), intent(inout) :: a(:)
-    integer, intent(in) :: n
-    real(8) :: local(3)
-    real(8), allocatable :: work(:)
-  end subroutine
-end module
-"""
+    text = dedent("""\
+        module fields
+          real(8), allocatable :: u(:,:,:)
+          real(8), dimension(4) :: weights
+          integer :: count
+          real(8), parameter :: table(2) = [1.0d0, 2.0d0]
+          real(8), pointer :: view(:)
+          type box
+            real(8) :: corners(8)
+          end type
+        contains
+          subroutine step(a, n)
+            real(8), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            real(8) :: local(3)
+            real(8), allocatable :: work(:)
+          end subroutine
+        end module
+        """)
     changed = make_arrays_addressable(text)
     for declared in (
         "REAL(KIND = 8), ALLOCATABLE, TARGET :: u(:, :, :)",
@@ -341,61 +346,63 @@ end module
     assert make_arrays_addressable(changed) == changed
 
 
-INTERFACES = """module solver
-  real(8), allocatable :: residual(:)
-  abstract interface
-    subroutine boundary(a)
-      real(8), intent(inout) :: a(:)
-    end subroutine
-  end interface
-  interface
-    subroutine library(a, n) bind(C)
-      integer, intent(in) :: n
-      real(8), intent(inout) :: a(n)
-    end subroutine
-  end interface
-contains
-  subroutine relax(a, bound, finish)
-    real(8), intent(inout) :: a(:)
-    procedure(boundary) :: bound
-    interface
-      subroutine finish(a)
+INTERFACES = dedent("""\
+    module solver
+      real(8), allocatable :: residual(:)
+      abstract interface
+        subroutine boundary(a)
+          real(8), intent(inout) :: a(:)
+        end subroutine
+      end interface
+      interface
+        subroutine library(a, n) bind(C)
+          integer, intent(in) :: n
+          real(8), intent(inout) :: a(n)
+        end subroutine
+      end interface
+    contains
+      subroutine relax(a, bound, finish)
         real(8), intent(inout) :: a(:)
+        procedure(boundary) :: bound
+        interface
+          subroutine finish(a)
+            real(8), intent(inout) :: a(:)
+          end subroutine
+        end interface
+        call bound(a)
+        call finish(a)
+        call library(a, size(a))
       end subroutine
-    end interface
-    call bound(a)
-    call finish(a)
-    call library(a, size(a))
-  end subroutine
-end module
-"""
+    end module
+    """)
 
-CONFORMING = """module walls
-  use solver, only: relax
-  real(8), allocatable :: heights(:)
-contains
-  subroutine no_slip(a)
-    real(8), intent(inout) :: a(:)
-    a(1) = 0
-  end subroutine
-  subroutine step(a)
-    real(8), intent(inout) :: a(:)
-    call relax(a, no_slip, mirrored)
-  contains
-    subroutine mirrored(a)
-      real(8), intent(inout) :: a(:)
-      a(size(a)) = a(1)
-    end subroutine
-  end subroutine
-end module
-"""
+CONFORMING = dedent("""\
+    module walls
+      use solver, only: relax
+      real(8), allocatable :: heights(:)
+    contains
+      subroutine no_slip(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = 0
+      end subroutine
+      subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        call relax(a, no_slip, mirrored)
+      contains
+        subroutine mirrored(a)
+          real(8), intent(inout) :: a(:)
+          a(size(a)) = a(1)
+        end subroutine
+      end subroutine
+    end module
+    """)
 
 
-def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
+def test_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     tmp_path,
 ):
     # The source whose arrays are bound declares the interfaces; another holds
-    # the procedures that conform.
+    # the routines that conform.
     solver, walls = (
         make_arrays_addressable(INTERFACES),
         make_arrays_addressable(CONFORMING, own=False),
@@ -403,7 +410,7 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
     assert solver.count("REAL(KIND = 8), INTENT(INOUT), TARGET :: a(:)") == 3
     assert "REAL(KIND = 8), ALLOCATABLE, TARGET :: residual(:)" in solver
 
-    # A body that describes an external procedure is that procedure's, which is
+    # A body that describes an external routine is that routine's, which is
     # defined without the attribute.
     assert "      real(8), intent(inout) :: a(n)\n" in solver
 
@@ -426,35 +433,30 @@ def test_a_dummy_array_gets_target_from_its_declaration_in_whichever_source(
 @pytest.mark.parametrize(
     "line", ["if (n > 0) a(1) = 1; n = n + 1", "10 if (n > 0) a(1) = 1"]
 )
-def test_the_access_of_a_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
+def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     tmp_path, line
 ):
     # Inside the condition the access writes the IF anew, which would lose its
     # label.
     # A statement that shared its line stands on a line of its own once the
     # source is prepared, and is no part of the IF.
-    from compiler.resident.project import ResidentProject, Selection, prepare
 
-    source = tmp_path / "m.f90"
-    source.write_text(f"""module m
-implicit none
-contains
-subroutine s(a, n)
-integer :: n, i
-real :: a(10)
-do i = 1, 10
-  a(i) = a(i) + 1
-end do
-{line}
-end subroutine
-end module
-""")
-    prepare(
-        ResidentProject((source,), Selection(("m::s",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
-    text = (tmp_path / "prepared/sources/m.f90").read_text()
+    text = dedent("""\
+            module m
+            implicit none
+            contains
+            subroutine s(a, n)
+            integer :: n, i
+            real :: a(10)
+            do i = 1, 10
+              a(i) = a(i) + 1
+            end do
+            {line}
+            end subroutine
+            end module
+            """).format(line=line)
+    _, prepared_texts = prepare_sources(tmp_path, {"m.f90": text}, ("m::s",))
+    text = prepared_texts["m.f90"]
 
     # The array is taken before the statement, and nothing is handed back after
     # it.
@@ -477,7 +479,7 @@ end module
         )
 
 
-def test_statements_that_share_lines_bring_the_fields_of_both_their_tables_up_to_date():
+def test_statements_that_share_lines_bring_fields_of_both_their_tables_up_to_date():
     from compiler.scopes.resident_splice import _merge_on_shared_lines
 
     def make_statement(table, line):

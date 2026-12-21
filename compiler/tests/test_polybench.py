@@ -18,10 +18,9 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.application import build, load, prepare
+from compiler.resident.application import load, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_cuda_toolchain,
+    count_launches,
     require_fortran,
 )
 
@@ -29,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
     "polybench_describe", ROOT / "benchmarks/polybench/describe.py"
 )
+assert _SPEC is not None
+assert _SPEC.loader is not None
 describe = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(describe)
 
@@ -38,7 +39,7 @@ class Coverage(NamedTuple):
 
     entries: int
 
-    # The loop nests of the source that the entries cover.
+    # The nests of the source that the entries cover.
     nests: int
 
     # The loops that the compiler leaves to the host.
@@ -137,17 +138,13 @@ def descriptions(archive, tmp_path_factory):
     return describe.describe(archive, tmp_path_factory.mktemp("descriptions"))
 
 
-def test_the_suite_has_the_benchmarks_the_tests_expect(descriptions):
+def test_suite_has_benchmarks_tests_expect(descriptions):
     assert set(descriptions) == set(COVERAGE)
     assert set(COVERAGE) >= ON_DEVICE
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
 @pytest.mark.parametrize("name", sorted(COVERAGE))
-def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
+def test_every_benchmark_prepares_what_compiler_takes_of_its_kernel(
     name, archive, descriptions, tmp_path
 ):
     prepare(
@@ -169,25 +166,23 @@ def test_every_benchmark_prepares_what_the_compiler_takes_of_its_kernel(
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("name", sorted(COVERAGE))
-def test_every_benchmark_prints_its_native_checksums_from_the_device(
-    name, archive, descriptions, tmp_path
+def test_every_benchmark_prints_its_native_checksums_from_device(
+    name, archive, descriptions, tmp_path, resident_builder
 ):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
     application = load(descriptions[name])
     given = {"polybench": archive}
     prepared = prepare(
-        application, given, tmp_path / "build", variant=SIZE, fortran=fortran
+        application,
+        given,
+        tmp_path / "build",
+        variant=SIZE,
+        fortran=resident_builder.get_fortran(),
     )
-    built = build(
+    built = resident_builder.build_application(
         application,
         prepared,
         given,
         tmp_path / "build",
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=2,
     )
 
     def run(executable, **variables):
@@ -217,8 +212,5 @@ def test_every_benchmark_prints_its_native_checksums_from_the_device(
     native, _ = run(name + "-native")
     resident, trace = run(name, FORT_RUNTIME_TRACE="1")
     assert resident == native
-    launches = sum(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in trace.splitlines()
-    )
+    launches = count_launches(trace.splitlines())
     assert (launches > 0) == (name in ON_DEVICE)

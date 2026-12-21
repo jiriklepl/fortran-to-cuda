@@ -14,8 +14,14 @@ import pytest
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
-from compiler.frontend import lower_file
 from compiler.ir import CompilationError, format_ir
+from compiler.tests.frontend_support import lower_source
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
+    run_twins,
+)
+from compiler.tests.source_paths import LANGUAGE
 from compiler.transforms import optimize_function
 from compiler.transforms.dead import drop_dead_assignments
 
@@ -59,42 +65,37 @@ def write_fill_source(
 """
         for element, condition in NEIGHBOURS
     )
-    return f"""module fill
-contains
-subroutine entry(a, mask, nx, ny, nz)
-  real(8), intent(inout) :: a(:,:,:)
-  integer, intent(inout) :: mask(:,:,:)
-  integer, intent(in) :: nx, ny, nz
-  integer :: i, j, k, n
-  real(8) :: t
-  do k = 2, nz
-    do j = 2, ny
-      do i = 2, nx
-        if (mask(i,j,k)>0) then
-{extra}          t = 0
-          n = 0
-{free}          if (n>0) then
-            a(i,j,k) = t / n
-          else
-            t = 0
-            n = 0
-{every}          end if
-        end if
-      end do
-    end do
-  end do
-end subroutine
-end module
-"""
+    return dedent("""\
+        module fill
+        contains
+        subroutine entry(a, mask, nx, ny, nz)
+          real(8), intent(inout) :: a(:,:,:)
+          integer, intent(inout) :: mask(:,:,:)
+          integer, intent(in) :: nx, ny, nz
+          integer :: i, j, k, n
+          real(8) :: t
+          do k = 2, nz
+            do j = 2, ny
+              do i = 2, nx
+                if (mask(i,j,k)>0) then
+        {extra}          t = 0
+                  n = 0
+        {free}          if (n>0) then
+                    a(i,j,k) = t / n
+                  else
+                    t = 0
+                    n = 0
+        {every}          end if
+                end if
+              end do
+            end do
+          end do
+        end subroutine
+        end module
+        """).format(extra=extra, free=free, every=every)
 
 
-def lower_source(tmp_path: Path, source: str):
-    path = tmp_path / "source.f90"
-    path.write_text(source)
-    return lower_file(path, "entry")
-
-
-def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
+def test_sums_that_nothing_reads_go(tmp_path: Path) -> None:
     function = lower_source(tmp_path, write_fill_source())
     text = format_ir(drop_dead_assignments(function))
 
@@ -112,7 +113,7 @@ def test_the_sums_that_nothing_reads_go(tmp_path: Path) -> None:
     ) == drop_dead_assignments(unchanged)
 
 
-def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
+def test_nest_that_writes_where_mask_reads_elsewhere_is_one_region(
     tmp_path: Path,
 ) -> None:
     _function, plan = optimize_function(
@@ -134,7 +135,7 @@ def test_a_nest_that_writes_where_the_mask_reads_elsewhere_is_one_region(
         write_fill_source(extra="          mask(i,j,k) = 1\n"),
     ],
 )
-def test_what_does_not_tell_the_elements_apart_leaves_the_nest_dependent(
+def test_what_does_not_tell_elements_apart_leaves_nest_dependent(
     tmp_path: Path, source: str
 ) -> None:
     with pytest.raises(ParallelizationError, match="Cannot parallelize"):
@@ -165,7 +166,7 @@ def write_dead_assignment_source(value: str) -> str:
 
 
 @pytest.mark.parametrize("opt_level", [0, 1])
-def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
+def test_dead_assignment_that_reads_undefined_scalar_is_error(
     tmp_path: Path, opt_level: int
 ) -> None:
     function = lower_source(tmp_path, write_dead_assignment_source("k"))
@@ -181,7 +182,7 @@ def test_a_dead_assignment_that_reads_an_undefined_scalar_is_an_error(
     assert str(preparing.value) == str(planning.value)
 
 
-def test_a_valid_dead_assignment_is_dropped_before_the_nest_is_proved(
+def test_valid_dead_assignment_is_dropped_before_nest_is_proved(
     tmp_path: Path,
 ) -> None:
     # Each iteration reads the element that the next one writes: as written, the
@@ -194,143 +195,29 @@ def test_a_valid_dead_assignment_is_dropped_before_the_nest_is_proved(
     assert len(plan.regions) == 1
 
 
-MODULE = """module cells
-implicit none
-real(8), allocatable :: a(:,:,:)
-integer, allocatable :: mask(:,:,:)
-contains
-subroutine smooth()
-integer :: i, j, k, n
-real(8) :: t
-do k = 2, size(a, 3) - 1
-  do j = 2, size(a, 2) - 1
-    do i = 1, size(a, 1) - 2
-      if (mask(i,j,k) > 0) then
-        t = 0
-        n = 0
-        if (mask(i-1,j,k) <= 0) then
-          t = t + a(i-1,j,k)
-          n = n + 1
-        end if
-        if (mask(i+1,j,k) <= 0) then
-          t = t + a(i+1,j,k)
-          n = n + 1
-        end if
-        if (mask(i,j-1,k) <= 0) then
-          t = t + a(i,j-1,k)
-          n = n + 1
-        end if
-        if (mask(i,j+1,k) <= 0) then
-          t = t + a(i,j+1,k)
-          n = n + 1
-        end if
-        if (mask(i,j,k-1) <= 0) then
-          t = t + a(i,j,k-1)
-          n = n + 1
-        end if
-        if (mask(i,j,k+1) <= 0) then
-          t = t + a(i,j,k+1)
-          n = n + 1
-        end if
-        if (n > 0) then
-          a(i,j,k) = t / n
-        else
-          t = a(i-1,j,k) + a(i+1,j,k)
-        end if
-      end if
-    end do
-  end do
-end do
-end subroutine
-end module
-"""
+MODULE = LANGUAGE / "known_values/cells.f90"
 
-MAIN = """program main
-use cells
-implicit none
-integer :: i, j, k
-allocate(a(0:11, 9, 8), mask(0:11, 9, 8))  ! the first axis starts at 0
-do k = 1, 8
-  do j = 1, 9
-    do i = 0, 11
-      a(i, j, k) = sin(0.3d0 * i + 0.7d0 * j + 1.1d0 * k)
-      mask(i, j, k) = mod(i * i + 3 * j + 5 * k, 4) - 1
-    end do
-  end do
-end do
-!$fort enter
-call smooth()
-!$fort leave
-print '(es25.17)', sum(a), sum(a * a)
-!$fort close
-end program
-"""
+MAIN = LANGUAGE / "known_values/main.f90"
 
 
 @pytest.mark.cuda
-def test_the_device_fills_the_masked_cells_as_the_source_does(
+def test_device_fills_masked_cells_as_source_does(
     tmp_path: Path,
+    resident_builder,
 ) -> None:
-    import os
-    import subprocess
 
-    from compiler.resident.build import build
-    from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import (
-        require_cuda_toolchain,
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (MODULE,),
+        {"main": MAIN},
+        ("cells::smooth",),
+        minimum_nests=1,
     )
-
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, source = tmp_path / "cells.f90", tmp_path / "main.f90"
-    module.write_text(MODULE)
-    source.write_text(MAIN)
-    project = ResidentProject(
-        (module, source), Selection(("cells::smooth",), minimum_nests=1)
-    )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
     ) == (1, [])
-    binaries = build(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
-    assert outputs[0].stdout == outputs[1].stdout
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in outputs[0].stderr.splitlines()
-        )
-        == 1
-    )
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1

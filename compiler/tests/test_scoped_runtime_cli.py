@@ -4,19 +4,15 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
-import sys
-from pathlib import Path
 
 from compiler.emission.common.resources import read_scoped_runtime
-
-COMPILER = Path(__file__).resolve().parents[1]
+from compiler.tests.cli_support import ROOT, run_compiler
 
 
 def test_runtime_manifest_hashes_and_interfaces():
     sources, manifest = read_scoped_runtime()
-    assert manifest["abi_version"] == 1
-    assert "#define FORT_SCOPE_ABI_VERSION 1" in sources["scoped_runtime.h"]
+    assert manifest["abi_version"] == 2
+    assert "#define FORT_SCOPE_ABI_VERSION 2" in sources["scoped_runtime.h"]
     assert manifest["link_once"] is True
     for name, text in sources.items():
         assert (
@@ -29,7 +25,7 @@ def test_runtime_manifest_hashes_and_interfaces():
 def test_public_runtime_cli_from_independent_checkout(tmp_path):
     checkout = tmp_path / "independent-compiler"
     shutil.copytree(
-        COMPILER,
+        ROOT / "compiler",
         checkout / "compiler",
         ignore=shutil.ignore_patterns("__pycache__", ".*cache"),
     )
@@ -37,20 +33,13 @@ def test_public_runtime_cli_from_independent_checkout(tmp_path):
     caller.mkdir()
     destination = caller / "generated"
     environment = {**os.environ, "PYTHONPATH": str(checkout)}
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--emit-scoped-runtime",
-            "--json",
-            "--output-dir",
-            str(destination),
-        ],
+    result = run_compiler(
+        "--emit-scoped-runtime",
+        "--json",
+        "--output-dir",
+        destination,
         cwd=caller,
         env=environment,
-        capture_output=True,
-        text=True,
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr

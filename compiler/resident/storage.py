@@ -20,11 +20,14 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
+    get_item_span,
+    get_parent,
+    get_routine_name,
     kind_of,
-    list_children,
+    list_prefix_specs,
+    list_written_in,
     parse_fortran,
-    read_header_prefix,
-    read_item_span,
+    require_header,
     walk_ancestors,
 )
 from compiler.resident.editing import Edit, apply_edits, read_indent
@@ -33,6 +36,7 @@ from compiler.resident.procedures import (
     LOOP,
     Place,
     Rewrite,
+    RoutinePatterns,
     TypeDeclaration,
     collect_escaping_names,
     find_entity_bounds,
@@ -43,7 +47,7 @@ from compiler.resident.procedures import (
     list_type_declarations,
     read_declarations,
     read_entity_name,
-    read_heading,
+    read_header,
     read_line_span,
 )
 from compiler.scopes.segments import read_private_names
@@ -51,7 +55,7 @@ from compiler.scopes.segments import read_private_names
 
 class KeptArray(Place):
     """
-    An automatic array of a selected procedure that now lives from call to call,
+    An automatic array of a selected routine that now lives from call to call,
     at the line of its declaration.
     """
 
@@ -90,7 +94,7 @@ def write_allocation_lines(name: str, stale: str, shape: str) -> list[str]:
 _ASSUMED_SIZE = re.compile(r"\s*(?:[^:]*:)?\s*\*\s*")
 
 # The attributes of a declaration whose arrays are no automatic arrays of their
-# own procedure.
+# own routine.
 _NOT_AUTOMATIC = re.compile(
     r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b"
 )
@@ -98,7 +102,7 @@ _NOT_AUTOMATIC = re.compile(
 
 def keep_automatic_arrays(
     text: str,
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """
@@ -148,11 +152,12 @@ def keep_automatic_arrays(
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_procedures():
-        heading = read_heading(scope.node)
-        if kind_of(heading) == "Program_Stmt" or re.search(
-            r"(?i)\b(recursive|pure|elemental)\b",
-            str(read_header_prefix(heading) or ""),
-        ):
+        header = read_header(scope.node)
+        if kind_of(header) == "Program_Stmt" or list_prefix_specs(header) & {
+            "recursive",
+            "pure",
+            "elemental",
+        }:
             continue
 
         # The dummy arguments and the result of a function are the caller's:
@@ -162,13 +167,13 @@ def keep_automatic_arrays(
         # The named constants that the routine sees.
         known = constants.find_values(scope)
 
-        # The names that an OpenMP directive of the procedure makes private.
+        # The names that an OpenMP directive of the routine makes private.
         first, last = read_line_span(scope.node)
         private = set().union(
             *(read_private_names(line) for line in lines[first - 1 : last])
         )
 
-        # The names that the loops of the procedure hold.
+        # The names that the loops of the routine hold.
         in_loops = {
             str(name).lower()
             for loop in walk(execution)
@@ -177,16 +182,9 @@ def keep_automatic_arrays(
             if kind_of(name) == "Name"
         }
 
-        # A loop of an internal procedure names the arrays of its host that it
+        # A loop of an internal routine names the arrays of its host that it
         # does not declare itself.
-        internal = find_part(scope.node, "Internal_Subprogram_Part")
-        for inner in list_children(internal) if internal is not None else ():
-            if kind_of(inner) not in {
-                "Subroutine_Subprogram",
-                "Function_Subprogram",
-            }:
-                continue
-
+        for inner in list_written_in(scope.node):
             own = {*read_declarations(inner), *list_dummy_names(inner)}
             in_loops |= {
                 str(name).lower()
@@ -223,7 +221,7 @@ def keep_automatic_arrays(
                 )
 
                 # Bounds that name nothing but constants are known before the
-                # procedure is called.
+                # routine is called.
                 fixed = all(
                     name_ in known
                     for item in bounds
@@ -301,17 +299,17 @@ def keep_automatic_arrays(
 
 def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
     """
-    Let the domain lend the storage of a procedure's temporary arrays.
+    Let the domain lend the storage of a routine's temporary arrays.
 
-    ``temporaries`` maps a procedure (``module::name``, as the export names it)
-    to the names of arrays it allocates and deallocates once per call (see
+    ``temporaries`` maps a routine (``module::name``, as the export names it) to
+    the names of arrays it allocates and deallocates once per call (see
     ``resident_temporaries._list_temporaries``). Allocated anew in each call,
     such an array costs a device allocation and, when it is deallocated, a wait
     for everything queued that still uses it. Lent by the domain it keeps its
     host and device storage from one call to the next while values are kept on
     the device, and is an ordinary allocation otherwise. The array becomes a
     contiguous pointer, its ALLOCATE and DEALLOCATE become calls to the domain.
-    In a procedure ``m::step``,
+    In a routine ``m::step``,
 
         real, allocatable :: work(:, :)
         allocate(work(n, 0:2))
@@ -333,9 +331,9 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
           call resident%work_done(work)
         end block
 
-    Returns the new text. Raises ``ValueError`` where a procedure, or the
-    declaration, the ALLOCATE or the DEALLOCATE of one of its arrays, is not
-    in the text.
+    Returns the new text. Raises ``ValueError`` where a routine, or the
+    declaration, the ALLOCATE or the DEALLOCATE of one of its arrays, is not in
+    the text.
     """
     wanted = {
         procedure.lower(): {name.lower() for name in names}
@@ -354,8 +352,8 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
         handled: dict[str, set[str]] = {kind: set() for kind in _LENDERS}
         local: list[Edit] = []
 
-        # The procedure's own declarations and statements: an internal
-        # procedure's names are its own.
+        # The routine's own declarations and statements: an internal routine's
+        # names are its own.
         own = [
             part
             for part in scope.node.content
@@ -370,7 +368,7 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
             if lent is None:
                 continue
 
-            local.append(Edit(*read_item_span(node), [lent.text]))
+            local.append(Edit(*get_item_span(node), [lent.text]))
             handled[kind].update(lent.names)
 
         if not all(found == names for found in handled.values()):
@@ -382,7 +380,7 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
 
         # Host code that takes such an array from the device first asks whether
         # it is there.
-        # The procedure's own statements do not ask (see
+        # The routine's own statements do not ask (see
         # ``resident_temporaries._list_temporaries``), so every question is a
         # generated one.
         asked = re.compile(
@@ -448,7 +446,7 @@ def _write_domain_block(indent: str, calls: Iterable[str]) -> str:
 
 def _read_statement_indent(node: Base, lines: Sequence[str]) -> str:
     """Read what the first line of a statement is indented by."""
-    return read_indent(lines[read_item_span(node)[0] - 1])
+    return read_indent(lines[get_item_span(node)[0] - 1])
 
 
 def _lend_declaration(
@@ -487,8 +485,8 @@ def _lend_allocation(
     Write the calls that ask the domain for what an ALLOCATE statement
     allocates.
 
-    ``procedure`` is the qualified name of the procedure that holds the
-    statement. Returns None where the statement names no lent array.
+    ``procedure`` is the qualified name of the routine that holds the statement.
+    Returns None where the statement names no lent array.
     """
     objects = [item for item in walk(node) if kind_of(item) == "Allocation"]
     if not any(str(item.items[0]).lower() in names for item in objects):
@@ -564,7 +562,7 @@ _LENDERS: dict[
 
 _PROCEDURES = {"Subroutine_Subprogram", "Function_Subprogram"}
 
-# The description of a procedure in an interface block.
+# The description of a routine in an interface block.
 _BODIES = {"Subroutine_Body", "Function_Body"}
 
 # What a declaration's entities belong to.
@@ -573,22 +571,18 @@ _OWNERS = {"Module", "Derived_Type_Def", "Main_Program", *_PROCEDURES, *_BODIES}
 
 def _describes_external(body: Base) -> bool:
     """
-    Tell whether an interface body describes an external procedure, which is
+    Tell whether an interface body describes an external routine, which is
     defined without its attributes in sight.
 
     The body of an abstract interface describes dummy procedures, procedure
-    pointers and deferred bindings; so does one named like a dummy argument
-    of the procedure that the interface block stands in.
+    pointers and deferred bindings; so does one named like a dummy argument of
+    the routine that the interface block stands in.
     """
-    block = body.parent
+    block = get_parent(body)
     if str(block.content[0]).lower().startswith("abstract"):
         return False
 
-    heading = next(
-        item
-        for item in body.content
-        if kind_of(item) in {"Subroutine_Stmt", "Function_Stmt"}
-    )
+    header = require_header(body)
     host = next(
         (
             node
@@ -597,9 +591,9 @@ def _describes_external(body: Base) -> bool:
         ),
         None,
     )
-    return host is None or str(
-        heading.items[1]
-    ).lower() not in list_dummy_names(host)
+    return host is None or get_routine_name(header) not in list_dummy_names(
+        host
+    )
 
 
 def make_arrays_addressable(text: str, *, own: bool = True) -> str:
@@ -610,13 +604,12 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
     Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type: dummy
     arrays with INTENT or ALLOCATABLE and, where the source's ``own`` arrays
     are bound, those declared at module or main-program level and the
-    allocatable arrays of procedures. A dummy argument's attribute follows
-    from its declaration alone, whichever source it stands in: an interface
-    and the procedures that conform to it must agree, and they share the
-    INTENT. Components of derived types, named constants (PARAMETER) and
-    pointers are left alone, and so are the dummy arguments of an external
-    procedure, which its callers know without an interface or from a body
-    that describes it.
+    allocatable arrays of routines. A dummy argument's attribute follows from
+    its declaration alone, whichever source it stands in: an interface and the
+    routines that conform to it must agree, and they share the INTENT.
+    Components of derived types, named constants (PARAMETER) and pointers are
+    left alone, and so are the dummy arguments of an external routine, which its
+    callers know without an interface or from a body that describes it.
 
     A changed declaration is written anew, without its indentation:
     ``real, intent(inout) :: u(n)`` becomes
@@ -663,13 +656,13 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
                 "allocatable" not in attrs
                 and kind_of(getattr(parent, "parent", None)) == "Program"
             ):
-                # A dummy argument of an external procedure: with TARGET, every
+                # A dummy argument of an external routine: with TARGET, every
                 # call would need an explicit interface.
                 continue
         elif "allocatable" not in attrs or not own:
             continue
 
-        first, last = read_item_span(node)
+        first, last = get_item_span(node)
         before, after = str(node).split("::", 1)
         changes.append(
             Edit(first, last, [before.rstrip() + ", TARGET ::" + after + "\n"])

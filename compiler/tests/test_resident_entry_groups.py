@@ -12,7 +12,7 @@ from compiler.frontend.lowering import lower_file
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
-from compiler.scopes.regions import extract_region
+from compiler.scopes.regions import extract_entry_nests
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.transforms.fusion import optimize_function
 
@@ -34,14 +34,14 @@ logical,intent(in)::flag
 integer::i
 """
         + body
-        + """
-end subroutine
-subroutine observe(n)
-integer,intent(in)::n
-if(n<0) print *,n
-end subroutine
-end module
-"""
+        + dedent("""
+            end subroutine
+            subroutine observe(n)
+            integer,intent(in)::n
+            if(n<0) print *,n
+            end subroutine
+            end module
+            """)
     )
     result = export_resident_entries(
         [source], ["grouped::step"], tmp_path / "entries"
@@ -148,29 +148,32 @@ def test_direct_extraction_cannot_skip_effect_or_branch_boundaries(
     with pytest.raises(
         CompilationError, match="consecutive original sibling loops"
     ):
-        extract_region(analysis, routine, loops)
+        extract_entry_nests(analysis, routine, loops)
 
 
-def test_an_assumed_size_array_stays_on_the_host(tmp_path):
+def test_assumed_size_array_stays_on_host(tmp_path):
     # The device copy of an array is as large as the array; a(*) does not say
     # how large it is.
     source = tmp_path / "input.f90"
-    source.write_text("""module sized
-contains
-subroutine step(a, b, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(*)
-real(8), intent(in) :: b(n)
-integer :: i
-do i = 1, n
-a(i) = 2*b(i)
-enddo
-do i = 1, n
-if (b(i) > 0) print *, i
-enddo
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module sized
+            contains
+            subroutine step(a, b, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(*)
+            real(8), intent(in) :: b(n)
+            integer :: i
+            do i = 1, n
+            a(i) = 2*b(i)
+            enddo
+            do i = 1, n
+            if (b(i) > 0) print *, i
+            enddo
+            end subroutine
+            end module
+            """)
+    )
     result = export_resident_entries(
         [source], ["sized::step"], tmp_path / "entries"
     )
@@ -181,40 +184,69 @@ end module
     )
 
 
-def test_comments_and_directives_ahead_of_a_loop_stand_beside_it(tmp_path):
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [
+        ("!$omp parallel do", "!$omp end parallel do"),
+        (
+            dedent("""\
+                !$omp parallel do &
+                ! note
+                !$omp& private(i)"""),
+            dedent("""\
+                !$omp end parallel &
+                !$omp& do"""),
+        ),
+        (
+            dedent("""\
+                !$omp par&
+                !$omp&allel do"""),
+            "!$omp endparallel do",
+        ),
+    ],
+)
+def test_parallel_group_includes_complete_directives_and_associated_loop(
+    tmp_path, opening, closing
+):
     # fparser puts what stands ahead of a construct into it; the entry of the
     # loop starts at its DO statement, and an OpenMP group, with its directives,
     # is the work of a team.
     source = tmp_path / "input.f90"
-    source.write_text("""module grouped
-contains
-subroutine step(a,b,n,flag)
-real(8),intent(inout)::a(:),b(:)
-integer,intent(in)::n
-logical,intent(in)::flag
-integer::i
-if(flag) then
-! the first sweep
-!$omp parallel do
-do i=1,n
-a(i)=a(i)+1
-enddo
-!$omp end parallel do
-! the second sweep
-do i=1,n
-b(i)=b(i)*2
-enddo
-endif
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module grouped
+            contains
+            subroutine step(a,b,n,flag)
+            real(8),intent(inout)::a(:),b(:)
+            integer,intent(in)::n
+            logical,intent(in)::flag
+            integer::i
+            if(flag) then
+            ! the first sweep
+            OPENING
+            do i=1,n
+            a(i)=a(i)+1
+            enddo
+            CLOSING
+            ! the second sweep
+            do i=1,n
+            b(i)=b(i)*2
+            enddo
+            endif
+            end subroutine
+            end module
+            """)
+        .replace("OPENING", opening)
+        .replace("CLOSING", closing)
+    )
     result = export_resident_entries(
         [source], ["grouped::step"], tmp_path / "entries"
     )
     (entry,) = result["entries"]
-    assert entry["source_loop_spans"] == [[16, 18]]
+    extra = opening.count("\n") + closing.count("\n")
+    assert entry["source_loop_spans"] == [[16 + extra, 18 + extra]]
     (rejected,) = result["rejected"]
-    assert (rejected["first_line"], rejected["last_line"]) == (10, 14)
+    assert (rejected["first_line"], rejected["last_line"]) == (10, 14 + extra)
     assert (
         rejected["reason"]
         == "inline OpenMP association requires its complete original source region"

@@ -19,6 +19,7 @@ from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import kind_of, list_children, parse_alone
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
+from compiler.scopes.resident_syntax import is_whole_axis
 
 # The most index variables the whole-array sections of one entry may need.
 _SECTION_VARIABLES = 32
@@ -102,7 +103,7 @@ def expand_full_sections(
     if len(indices) != output.rank or any(
         index is not None
         and kind_of(index) == "Subscript_Triplet"
-        and any(value is not None for value in index.items)
+        and not is_whole_axis(index)
         for index in indices
     ):
         raise CompilationError(
@@ -127,13 +128,7 @@ def expand_full_sections(
     def make_signature(items: Iterable[Base | None]) -> tuple[str, ...]:
         """Write each subscript in lower case, and a whole axis as ``:``."""
         return tuple(
-            ":"
-            if item is None
-            or (
-                kind_of(item) == "Subscript_Triplet"
-                and all(value is None for value in item.items)
-            )
-            else str(item).lower()
+            ":" if item is None or is_whole_axis(item) else str(item).lower()
             for item in items
         )
 
@@ -166,7 +161,7 @@ def expand_full_sections(
         if any(
             index is not None
             and kind_of(index) == "Subscript_Triplet"
-            and any(value is not None for value in index.items)
+            and not is_whole_axis(index)
             for index in own
         ):
             raise CompilationError(

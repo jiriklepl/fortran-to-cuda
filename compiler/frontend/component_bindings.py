@@ -30,10 +30,15 @@ from compiler.frontend.source_scopes import (
 )
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    NodeOrSequence,
+    find_part,
+    get_extended_type,
+    get_intrinsic_type_spec,
     kind_of,
     list_children,
+    list_declared_names,
+    list_type_parameters,
     parse_alone,
-    read_intrinsic_type_spec,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import fits_integer
@@ -156,33 +161,16 @@ def register_types(scope: Scope, spec: Base | None) -> None:
         if kind_of(node) != "Derived_Type_Def":
             continue
 
-        header = next(
-            (
-                item
-                for item in list_children(node)
-                if kind_of(item) == "Derived_Type_Stmt"
-            ),
-            None,
-        )
+        header = find_part(node, "Derived_Type_Stmt")
         if header is None:
             continue
 
-        attributes, name, parameters = header.items
-        name = str(name).lower()
-        flags = tuple(str(item).lower() for item in list_children(attributes))
+        (name,) = list_declared_names(header)
 
         reason = (
             "parameterized derived types require a complete field-layout proof"
-            if parameters is not None
+            if list_type_parameters(header)
             else None
-        )
-        extended = next(
-            (
-                re.fullmatch(r"extends\s*\(\s*(\w+)\s*\)", flag)
-                for flag in flags
-                if flag.startswith("extends")
-            ),
-            None,
         )
 
         members: dict[str, Component]
@@ -216,7 +204,7 @@ def register_types(scope: Scope, spec: Base | None) -> None:
             members,
             private,
             reason,
-            extended.group(1) if extended else None,
+            get_extended_type(header),
         )
     scope.component_types = schemas
 
@@ -545,7 +533,7 @@ def _read_field_type(
             )
 
         try:
-            base, width = read_intrinsic_type_spec(
+            base, width = get_intrinsic_type_spec(
                 dtype,
                 defining.kinds,
                 SourceLocation(FileLine(str(scope.path)), ()),
@@ -707,14 +695,14 @@ def _read_element_field(
 ) -> ComponentAccess:
     """
     Read what ``objects(i)%field`` accesses: one numeric field of the elements
-    of a rank-one array of derived type.
+    of an array of derived type.
 
     The field of all elements is one array resource, ``objects%field``, with the
     shape and bounds of ``objects``. Its storage is strided through the array of
     structures, which the ``element_field`` attribute tells consumers. A field
     that is itself a vector of fixed size, ``objects(i)%vector`` or one element
-    of it, ``objects(i)%vector(k)``, is an array of two axes: the vector's
-    first, then that of ``objects``. The array of derived type may be the list
+    of it, ``objects(i)%vector(k)``, has the vector's axis first,
+    then those of ``objects``. The array of derived type may be the list
     of one element of a table, ``table(i, j)%objects`` (see ``_bind_list``).
     """
     *selector, reference, member = node.items
@@ -742,12 +730,12 @@ def _read_element_field(
 
     indices = tuple(list_children(reference.items[1]))
     if (
-        root.rank != 1
-        or len(indices) != 1
-        or kind_of(indices[0]) == "Subscript_Triplet"
+        root.rank < 1
+        or len(indices) != root.rank
+        or any(kind_of(item) == "Subscript_Triplet" for item in indices)
     ):
         raise CompilationError(
-            "source component needs one element of a rank-one array of derived type: "
+            "source component needs one element of an array of derived type: "
             + str(node)
         )
 
@@ -798,13 +786,16 @@ def _read_element_field(
         if vector
         else ((), (), ())
     )
+    attributes = (field_binding.attributes | {"element_field"}) - {
+        "allocatable"
+    }
+    if vector:
+        attributes = attributes | {"vector_field"}
     binding = replace(
         field_binding,
         name=root.name + "%" + str(member).lower(),
         rank=root.rank + len(own[0]),
-        attributes=frozenset(
-            (field_binding.attributes | {"element_field"}) - {"allocatable"}
-        ),
+        attributes=frozenset(attributes),
         lower_bounds=(*own[0], *root.lower_bounds),
         lower_bound_nodes=(*own[1], *root.lower_bound_nodes),
         shape_nodes=(*own[2], *root.shape_nodes),
@@ -1036,17 +1027,20 @@ def resolve_binding(
 
 @overload
 def find_source_scope(
-    analysis: SourceEffects, node: Base, default: Scope
+    analysis: SourceEffects, node: NodeOrSequence, default: Scope
 ) -> Scope: ...
 @overload
 def find_source_scope(
-    analysis: SourceEffects, node: Base, default: None = None
+    analysis: SourceEffects, node: NodeOrSequence, default: None = None
 ) -> Scope | None: ...
 def find_source_scope(
-    analysis: SourceEffects, node: Base, default: Scope | None = None
+    analysis: SourceEffects,
+    node: NodeOrSequence,
+    default: Scope | None = None,
 ) -> Scope | None:
     """
-    Find the scope that a node of a routine's execution part stands in.
+    Find the scope that a node of a routine's execution part, or a tuple or
+    list of such nodes, stands in.
 
     It is the scope of the innermost BLOCK or ASSOCIATE construct around the
     node, or that of the routine. Returns ``default`` for a node that
@@ -1065,14 +1059,16 @@ class _ConstructScopes:
     def __init__(self, analysis: SourceEffects, routine: Routine):
         self.analysis, self.routine = analysis, routine
 
-    def visit(self, node: Base, scope: Scope, path: tuple[int, ...]) -> None:
+    def visit(
+        self, node: NodeOrSequence, scope: Scope, path: tuple[int, ...]
+    ) -> None:
         """
-        Index a tree that stands in a scope.
+        Index a tree, or a tuple or list of one, that stands in a scope.
 
         ``path`` is where the tree is in the routine's execution part.
         """
         self.analysis._source_scopes[id(node)] = scope
-        if kind_of(node) == "Block_Construct":
+        if isinstance(node, Base) and kind_of(node) == "Block_Construct":
             child = self.build_block_scope(node, scope, path)
             entered = False
             for index, item in enumerate(list_children(node)):
@@ -1083,7 +1079,7 @@ class _ConstructScopes:
                     self.visit(
                         item, child if entered else scope, (*path, index)
                     )
-        elif kind_of(node) == "Associate_Construct":
+        elif isinstance(node, Base) and kind_of(node) == "Associate_Construct":
             header = next(
                 (
                     item
@@ -1212,11 +1208,11 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
 
 
 def find_references(
-    analysis: SourceEffects, scope: Scope, node: Base | None
+    analysis: SourceEffects, scope: Scope, node: NodeOrSequence | None
 ) -> Iterator[tuple[Binding, Base]]:
     """
-    Yield each variable that a tree references, with the node that references
-    it.
+    Yield each variable that a tree, or a tuple or list of one, references,
+    with the node that references it.
 
     A reference is yielded whole: ``a%b(i)`` yields the binding of the
     component ``a%b`` and then that of ``i``, since field names are never
@@ -1228,27 +1224,28 @@ def find_references(
         return
 
     scope = find_source_scope(analysis, node, scope)
-    kind = kind_of(node)
-    if kind == "Data_Ref":
-        access = _read_component_access(analysis, scope, node)
-        yield access.binding, node
-        for index in access.indices:
-            yield from find_references(analysis, scope, index)
-        return
-
-    if kind in {"Name", "Part_Ref"}:
-        base = node.items[0] if kind == "Part_Ref" else node
-        binding = analysis._find_binding(scope, base)
-        if binding is not None:
-            yield binding, node
-        if kind == "Part_Ref":
-            for index in list_children(node.items[1]):
+    if isinstance(node, Base):
+        kind = kind_of(node)
+        if kind == "Data_Ref":
+            access = _read_component_access(analysis, scope, node)
+            yield access.binding, node
+            for index in access.indices:
                 yield from find_references(analysis, scope, index)
-        return
+            return
 
-    if kind in KEYWORD_ARGUMENTS:
-        yield from find_references(analysis, scope, node.items[1])
-        return
+        if kind in {"Name", "Part_Ref"}:
+            base = node.items[0] if kind == "Part_Ref" else node
+            binding = analysis._find_binding(scope, base)
+            if binding is not None:
+                yield binding, node
+            if kind == "Part_Ref":
+                for index in list_children(node.items[1]):
+                    yield from find_references(analysis, scope, index)
+            return
+
+        if kind in KEYWORD_ARGUMENTS:
+            yield from find_references(analysis, scope, node.items[1])
+            return
 
     for child in list_children(node):
         if isinstance(child, (Base, tuple, list)) or hasattr(child, "content"):

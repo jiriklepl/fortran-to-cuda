@@ -6,8 +6,6 @@ compiles them.
 import json
 import os
 import re
-import subprocess
-import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -20,33 +18,34 @@ from compiler.scopes.resident_entries import (
     export_resident_entries,
     make_compiling_pool,
 )
+from compiler.tests.cli_support import ROOT, run_compiler
 from compiler.tests.resident_application_support import read_compiler_report
+from compiler.tests.source_paths import RESIDENT
 
-ROOT = Path(__file__).resolve().parents[2]
-
-SOURCE = """module grid
-integer :: nx
-real(8) :: dx
-end module
-module fields
-use grid
-contains
-subroutine step(a,b)
-real(8),intent(inout)::a(-1:),b(-1:)
-integer::i
-do i=1,nx
-a(i)=a(i)+dx
-enddo
-end subroutine
-subroutine carried(b)
-real(8),intent(inout)::b(-1:)
-integer::i
-do i=2,nx
-b(i)=b(i-1)+1
-enddo
-end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module grid
+    integer :: nx
+    real(8) :: dx
+    end module
+    module fields
+    use grid
+    contains
+    subroutine step(a,b)
+    real(8),intent(inout)::a(-1:),b(-1:)
+    integer::i
+    do i=1,nx
+    a(i)=a(i)+dx
+    enddo
+    end subroutine
+    subroutine carried(b)
+    real(8),intent(inout)::b(-1:)
+    integer::i
+    do i=2,nx
+    b(i)=b(i-1)+1
+    enddo
+    end subroutine
+    end module
+    """)
 
 
 def export(tmp_path, procedures=("fields::step", "fields::carried")):
@@ -64,7 +63,7 @@ def export(tmp_path, procedures=("fields::step", "fields::carried")):
     return result
 
 
-def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller(
+def test_supported_entries_are_written_and_rejected_span_stays_with_caller(
     tmp_path,
 ):
     exported = export(tmp_path)
@@ -73,9 +72,9 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
         (tmp_path / "entries/device-entries.json").read_text()
     ) == json.loads(json.dumps(record))
     (item,) = record["entries"]
-    assert item["region"]["procedure"] == "fields::step"
+    assert item["entry_nests"]["procedure"] == "fields::step"
     directory = Path(item["directory"])
-    assert directory.name == item["region"]["source_identity"][:16]
+    assert directory.name == item["entry_nests"]["source_identity"][:16]
 
     # The entry's own files: the scoped runtime they include is the one the
     # application builds once.
@@ -117,11 +116,12 @@ def test_supported_entries_are_written_and_a_rejected_span_stays_with_the_caller
     ).exists()
 
 
-def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(
+def test_entries_compiled_at_same_time_are_those_compiled_one_by_one(
     tmp_path,
 ):
     exported = export(tmp_path)
     pool = make_compiling_pool(2)
+    assert pool is not None
     try:
         records = [
             compile_resident_entries(exported, tmp_path / name, pool=using)
@@ -145,17 +145,14 @@ def test_entries_compiled_at_the_same_time_are_those_compiled_one_by_one(
     assert files[0] == files[1]
 
 
-def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(
+def test_in_process_compilation_writes_entry_as_command_line_writes_it(
     tmp_path,
 ):
     (entry,) = export(tmp_path, ("fields::step",))["entries"]
     report = compile_resident_entry(
         entry["input_path"], entry["entry"], tmp_path / "direct"
     )
-    command = [
-        sys.executable,
-        "-m",
-        "compiler",
+    result = run_compiler(
         "--input",
         entry["input_path"],
         "--kernel",
@@ -169,15 +166,10 @@ def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(
         "runtime.hpp",
         "--host-threads",
         "4",
-    ]
-    result = subprocess.run(
-        command,
-        cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},
-        capture_output=True,
-        text=True,
-        check=True,
+        timeout=None,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
 
     # The command line writes the scoped runtime beside the entry as well, for a
     # consumer that does not have it.
@@ -191,7 +183,7 @@ def test_in_process_compilation_writes_the_entry_as_the_command_line_writes_it(
             ), path.name
 
 
-def test_an_entry_needs_a_positive_thread_budget(tmp_path):
+def test_entry_needs_positive_thread_budget(tmp_path):
     (entry,) = export(tmp_path, ("fields::step",))["entries"]
     with pytest.raises(CompilationError, match="thread budget"):
         compile_resident_entry(
@@ -227,45 +219,10 @@ def test_lower_bounds_and_scalars_that_are_always_there_are_value_arguments(
     }
 
 
-LOWERED = """module stencil
-integer :: n
-contains
-pure real(8) function centred(i, a, h)
-integer, intent(in) :: i
-real(8), contiguous, intent(in) :: a(-2:)
-real(8), intent(in) :: h
-centred = (a(i+1) - a(i-1)) / (2*h)
-end function
-pure real(8) function total(a)
-real(8), contiguous, intent(in) :: a(-2:)
-total = sum(a)
-end function
-subroutine slope(u, du, h)
-real(8), contiguous, intent(in) :: u(0:)
-real(8), contiguous, intent(inout) :: du(0:)
-real(8), intent(in) :: h
-integer :: i
-do i = 1, n
-du(i) = centred(i - 2, u, h)
-enddo
-end subroutine
-subroutine scaled(u, du)
-real(8), contiguous, intent(in) :: u(0:)
-real(8), contiguous, intent(inout) :: du(0:)
-integer :: i
-do i = 1, n
-du(i) = total(u)
-enddo
-end subroutine
-end module
-"""
-
-
-def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position_one(
+def test_helper_whose_array_argument_has_lower_bound_is_copied_from_position_one(
     tmp_path,
 ):
-    source = tmp_path / "stencil.f90"
-    source.write_text(LOWERED)
+    source = RESIDENT / "entry_compilation/stencil.f90"
     exported = export_resident_entries(
         [source], ["stencil::slope"], tmp_path / "exported"
     )
@@ -274,8 +231,8 @@ def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position
     text = Path(entry["input_path"]).read_text()
     helper = text[text.index("contains", text.index("contains") + 1) :]
 
-    # The copied helper declares the array from one and shifts every element by
-    # the original lower bound.
+    # The embedded helper starts the array at one and shifts each index
+    # by the original lower bound.
     assert "a(:)" in helper.replace(" ", "").lower()
     assert "-2:" not in helper.replace(" ", "")
     compact = helper.replace(" ", "")
@@ -295,25 +252,26 @@ def test_a_helper_whose_array_argument_has_a_lower_bound_is_copied_from_position
     assert "require element references" in rejection["reason"]
 
 
-BOUNDED = """module m
-contains
-subroutine s(a, n)
-real(8), intent(inout) :: a(:,:,:)
-integer, intent(in) :: n(3)
-integer :: i, j, k
-do k = 1, n(3)
-  do j = 1, n(2)
-    do i = 1, n(1)
-      a(i,j,k) = a(i,j,k) + 1
+BOUNDED = dedent("""\
+    module m
+    contains
+    subroutine s(a, n)
+    real(8), intent(inout) :: a(:,:,:)
+    integer, intent(in) :: n(3)
+    integer :: i, j, k
+    do k = 1, n(3)
+      do j = 1, n(2)
+        do i = 1, n(1)
+          a(i,j,k) = a(i,j,k) + 1
+        end do
+      end do
     end do
-  end do
-end do
-end subroutine
-end module
-"""
+    end subroutine
+    end module
+    """)
 
 
-def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
+def test_element_that_bounds_loop_is_passed_as_scalar(tmp_path):
     source = tmp_path / "bounded.f90"
     source.write_text(BOUNDED)
     exported = export_resident_entries(
@@ -336,7 +294,7 @@ def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
         entry["input_path"], entry["entry"], tmp_path / "entry"
     )["supported"]
 
-    # The procedure's tree is as it was: a second export finds the same
+    # The routine's tree is as it was: a second export finds the same
     # elements.
     (again,) = export_resident_entries([source], ["m::s"], tmp_path / "again")[
         "entries"
@@ -344,31 +302,32 @@ def test_an_element_that_bounds_a_loop_is_passed_as_a_scalar(tmp_path):
     assert again["spelled"] == entry["spelled"]
 
 
-CONSTANTS = """module sgs
-implicit none
-integer, parameter :: knd = 8
-contains
-subroutine model(a, b)
-real(knd), intent(in) :: a(:)
-real(knd), intent(out) :: b(:)
-integer :: i
-do i = 1, size(a)
-  call third(b(i), a(i))
-end do
-end subroutine
-pure subroutine third(s, x)
-real(knd), intent(out) :: s
-real(knd), intent(in) :: x
-integer, parameter :: wide = 8
-real(wide), parameter :: pi_s = acos(-1._wide)
-real(wide), parameter :: third_pi = pi_s / 3
-s = real(cos(third_pi + x) + pi_s, knd)
-end subroutine
-end module
-"""
+CONSTANTS = dedent("""\
+    module sgs
+    implicit none
+    integer, parameter :: knd = 8
+    contains
+    subroutine model(a, b)
+    real(knd), intent(in) :: a(:)
+    real(knd), intent(out) :: b(:)
+    integer :: i
+    do i = 1, size(a)
+      call third(b(i), a(i))
+    end do
+    end subroutine
+    pure subroutine third(s, x)
+    real(knd), intent(out) :: s
+    real(knd), intent(in) :: x
+    integer, parameter :: wide = 8
+    real(wide), parameter :: pi_s = acos(-1._wide)
+    real(wide), parameter :: third_pi = pi_s / 3
+    s = real(cos(third_pi + x) + pi_s, knd)
+    end subroutine
+    end module
+    """)
 
 
-def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called(
+def test_named_constant_of_called_routine_is_evaluated_at_entry_call(
     tmp_path,
 ):
     source = tmp_path / "sgs.f90"
@@ -414,33 +373,34 @@ def test_a_constant_of_a_called_procedure_is_evaluated_where_the_entry_is_called
     assert "not surely intrinsic" in rejection["reason"]
 
 
-BRANCHES = """module sgs
-implicit none
-integer, parameter :: knd = 8
-contains
-subroutine model(visc, strain, n, m)
-integer, intent(in) :: n, m
-real(knd), intent(inout) :: visc(n, m)
-real(knd), intent(in) :: strain(n, m)
-real(knd) :: d
-integer :: i, j
-do j = 1, m  !$fort private(i, j, d)
-  do i = 1, n
-    if (strain(i, j) > 0) then
-      d = strain(i, j) ** 2
-      d = max(1._knd, d)
-    else
-      d = 0
-    end if
-    visc(i, j) = visc(i, j) + d
-  end do
-end do
-end subroutine
-end module
-"""
+BRANCHES = dedent("""\
+    module sgs
+    implicit none
+    integer, parameter :: knd = 8
+    contains
+    subroutine model(visc, strain, n, m)
+    integer, intent(in) :: n, m
+    real(knd), intent(inout) :: visc(n, m)
+    real(knd), intent(in) :: strain(n, m)
+    real(knd) :: d
+    integer :: i, j
+    do j = 1, m  !$fort private(i, j, d)
+      do i = 1, n
+        if (strain(i, j) > 0) then
+          d = strain(i, j) ** 2
+          d = max(1._knd, d)
+        else
+          d = 0
+        end if
+        visc(i, j) = visc(i, j) + d
+      end do
+    end do
+    end subroutine
+    end module
+    """)
 
 
-def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
+def test_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     source = tmp_path / "sgs.f90"
     source.write_text(BRANCHES)
     exported = export_resident_entries(
@@ -496,7 +456,7 @@ def test_a_private_scalar_that_every_branch_sets_needs_no_first_value(tmp_path):
     assert "schedule fastest-first [j]" in report["execution_plan"]
 
 
-def test_a_scalar_that_one_loop_makes_private_keeps_the_value_another_loop_leaves(
+def test_scalar_that_one_loop_makes_private_keeps_value_another_loop_leaves(
     tmp_path,
 ):
     # The second loop shares d, and the statement after it reads what its last
@@ -525,10 +485,10 @@ end subroutine""",
     ] == [(11, 21)]
     assert [
         (item["first_line"], item["reason"]) for item in exported["rejected"]
-    ] == [(22, "inline loop-written scalar is live after the region")]
+    ] == [(22, "inline loop-written scalar is live after the entry nests")]
 
 
-def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
+def test_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
     source = tmp_path / "named.f90"
     source.write_text(
         dedent("""\
@@ -559,7 +519,7 @@ def test_a_named_loop_gives_its_private_scalars_their_first_values(tmp_path):
 
 
 @pytest.mark.parametrize("result", ["", " result(r)"])
-def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
+def test_nest_that_sets_result_of_its_function_stays_with_function(
     tmp_path, result
 ):
     # The caller reads the result where the function returns: a nest that leaves
@@ -586,7 +546,7 @@ def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
     )
     assert exported["entries"] == []
     assert [item["reason"] for item in exported["rejected"]] == [
-        "inline loop-written scalar is live after the region"
+        "inline loop-written scalar is live after the entry nests"
     ]
 
     # One that only reads the result is an entry like any other.
@@ -611,32 +571,33 @@ def test_a_nest_that_sets_the_result_of_its_function_stays_with_the_function(
     ] == [(7, 9)]
 
 
-LIMITS = """module limits
-implicit none
-contains
-subroutine sweep(a, dir, closed)
-real(8), intent(inout) :: a(:,:,:)
-integer, intent(in) :: dir
-logical, intent(in) :: closed
-integer :: i, j, k, n(3)
-n(1) = ubound(a, 1) - 1
-n(2) = ubound(a, 2)
-n(3) = ubound(a, 3)
-do k = 1, n(3)
-  do j = 1, n(2)
-    if (closed) then
-      do i = n(dir) + 1, ubound(a, 1)
-        a(i, j, k) = 0
+LIMITS = dedent("""\
+    module limits
+    implicit none
+    contains
+    subroutine sweep(a, dir, closed)
+    real(8), intent(inout) :: a(:,:,:)
+    integer, intent(in) :: dir
+    logical, intent(in) :: closed
+    integer :: i, j, k, n(3)
+    n(1) = ubound(a, 1) - 1
+    n(2) = ubound(a, 2)
+    n(3) = ubound(a, 3)
+    do k = 1, n(3)
+      do j = 1, n(2)
+        if (closed) then
+          do i = n(dir) + 1, ubound(a, 1)
+            a(i, j, k) = 0
+          end do
+        end if
       end do
-    end if
-  end do
-end do
-{then}end subroutine
-end module
-"""
+    end do
+    {then}end subroutine
+    end module
+    """)
 
 
-def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_reads_it_next(
+def test_short_array_of_limits_that_nests_only_read_reaches_them_whatever_reads_it_next(
     tmp_path,
 ):
     def compile_limits(name, then):
@@ -700,7 +661,7 @@ def test_a_short_array_of_limits_that_nests_only_read_reaches_them_whatever_read
     assert schedules == ["j,k", "i,j,k"]
 
 
-def test_the_trace_ids_of_an_entry_are_the_same_wherever_it_stands(tmp_path):
+def test_trace_ids_of_entry_are_same_wherever_it_stands(tmp_path):
     (entry,) = export(tmp_path, ("fields::step",))["entries"]
     ids = []
     for place in ("one", "two"):

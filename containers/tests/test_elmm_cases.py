@@ -10,7 +10,7 @@ sys.path[:0] = [str(CONTAINERS)]
 import elmm_cases as cases
 
 
-def test_the_channel_case_preserves_duration_and_original_inputs(tmp_path):
+def test_channel_case_preserves_duration_and_original_inputs(tmp_path):
     from configuration import prepare_config
 
     upstream = tmp_path / "elmm/examples/channel"
@@ -34,7 +34,7 @@ def test_the_channel_case_preserves_duration_and_original_inputs(tmp_path):
 
 
 @pytest.mark.parametrize("case", cases.CASE_NAMES)
-def test_a_custom_configuration_is_used_as_given(tmp_path, case):
+def test_custom_configuration_is_used_as_given(tmp_path, case):
     source = tmp_path / "my custom & configuration"
     source.mkdir()
     (source / "main.conf").write_text("6\n")
@@ -42,12 +42,12 @@ def test_a_custom_configuration_is_used_as_given(tmp_path, case):
     assert cases.select_configuration({}, case, source / "main.conf") == source
 
 
-def test_the_channel_simple_and_sphere_cases_are_those_kept_with_the_containers():
+def test_channel_simple_and_sphere_cases_are_those_kept_with_containers():
     assert cases.select_configuration({}, "channel-simple") == CONTAINERS / "cases/channel-simple"
     assert cases.select_configuration({}, "sphere") == CONTAINERS / "cases/sphere"
 
 
-def test_the_sphere_is_the_case_of_the_cut_cells_elmm_and_of_no_other():
+def test_sphere_is_case_of_cut_cells_elmm_and_of_no_other():
     assert cases.default_case("cut-cells") == "sphere"
     assert cases.default_case("master") == cases.default_case("dev") == "channel-simple"
     cases.check_case("sphere", "cut-cells")
@@ -59,7 +59,7 @@ def test_the_sphere_is_the_case_of_the_cut_cells_elmm_and_of_no_other():
             cases.check_case("sphere", elmm)
 
 
-def test_the_sphere_case_gives_the_body_that_its_description_builds_in():
+def test_sphere_case_gives_body_that_its_description_builds_in():
     sphere = CONTAINERS / "cases/sphere"
     # The source the description adds reads this file; ELMM itself reads the cut-cell options.
     assert "&sphere" in (sphere / "sphere.conf").read_text()

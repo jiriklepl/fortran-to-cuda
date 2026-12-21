@@ -1,20 +1,19 @@
 """
-Calls that would hand a procedure a copy of an array where the procedure sees to
-the array itself.
+Calls that would hand a routine a copy of an array where the routine sees to the
+array itself.
 
-A dummy array that is CONTIGUOUS, of explicit shape or of assumed size takes
-an actual argument that is not known to be contiguous through a copy: the
-caller packs the array into a temporary before the call and unpacks it after.
+A dummy array that is CONTIGUOUS, of explicit shape or of assumed size takes an
+actual argument that is not known to be contiguous through a copy: the caller
+packs the array into a temporary before the call and unpacks it after.
 gfortran 11 does so for a CONTIGUOUS dummy even where the array is contiguous
-when the program runs. A procedure that sees to its own arrays (a selected or
-a followed one, or a host procedure that only hands its arrays on to them) is
-then handed the temporary, of which the domain knows nothing: its statements
-take their values from the host, where they may be stale, its entries bind the
-temporary, and what they leave of it on the device is lost when the temporary
-is unpacked from the host's values, while the domain keeps a registration at
-storage that is freed. The audit counts an array handed whole to such a
-procedure as the procedure's business, which holds only where no copy is
-made.
+when the program runs. A routine that sees to its own arrays (a selected or a
+followed one, or a host routine that only hands its arrays on to them) is then
+handed the temporary, of which the domain knows nothing: its statements take
+their values from the host, where they may be stale, its entries bind the
+temporary, and what they leave of it on the device is lost when the temporary is
+unpacked from the host's values, while the domain keeps a registration at
+storage that is freed. The audit counts an array handed whole to such a routine
+as the routine's business, which holds only where no copy is made.
 
 ``find_copied_calls`` finds such calls, which ``compiler.resident.copies``
 writes anew in the resident sources (see there): where the arrays turn out
@@ -37,10 +36,15 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from typing import NamedTuple, NotRequired, TypedDict
 
-from fparser.two.Fortran2003 import Data_Ref
-from fparser.two.utils import Base
+from fparser.two.Fortran2003 import (
+    Data_Ref,
+    Pointer_Assignment_Stmt,
+)
+from fparser.two.utils import Base, walk
 
-from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.arguments import map_actual_arguments
+from compiler.frontend.component_bindings import find_member, find_source_scope
+from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -48,25 +52,54 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
+    find_part,
     find_statement_of,
+    get_actual_value,
+    get_array_specs,
+    get_assignment_target,
+    get_bound_name,
+    get_call_receiver,
+    get_designator,
+    get_item_span,
+    get_keyword,
+    get_parent,
+    get_pointer_target,
+    get_result_name,
+    get_routine_interface,
+    is_declared_pure,
     kind_of,
+    list_actual_arguments,
+    list_attributes,
     list_children,
-    read_item_span,
+    list_declared_names,
+    list_operands,
+    list_reference_parts,
+    parse_alone,
+    require_header,
+    unwrap_parentheses,
+    walk_ancestors,
 )
-from compiler.scopes.associate_names import find_associated_array
+from compiler.resident.callees import OPERATIONS, list_possible_implicit_calls
+from compiler.scopes.associate_names import (
+    find_associated_array,
+    find_leading_name,
+    follow_selectors,
+)
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_bound_targets,
     find_object_type,
-    find_procedure,
-    list_call_sites,
+    find_routine,
+    list_scope_nodes,
 )
 from compiler.scopes.resident_export import make_host_statement_id
-from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_followed import HostRecord
+from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_followed import HostRecord, list_possible_calls
 from compiler.scopes.resident_parts import is_one_index
 from compiler.scopes.resident_syntax import (
+    OPAQUE,
+    is_whole_axis,
     list_subscripts_of,
     normalize_text_of,
     write_text_of,
@@ -76,6 +109,39 @@ from compiler.scopes.resident_uses import _takes_sections
 # The types of the arrays a call copies into a temporary of its own, or points
 # at, declared as ``type(kind(array))``.
 _COPIED_TYPES = frozenset({"real", "integer", "logical", "complex"})
+
+
+# The statements that stand inside a construct after its first: what goes before
+# them goes before the construct.
+_INSIDE = frozenset(
+    {
+        "Else_If_Stmt",
+        "Else_Stmt",
+        "End_If_Stmt",
+        "Case_Stmt",
+        "End_Select_Stmt",
+        "End_Do_Stmt",
+        "Masked_Elsewhere_Stmt",
+        "Elsewhere_Stmt",
+        "End_Where_Stmt",
+        "Type_Guard_Stmt",
+    }
+)
+
+
+def find_exit_statement(node: Base) -> Base:
+    """Find the statement before which the call ends the stay."""
+    statement = find_statement_of(node)
+    if kind_of(statement) in _INSIDE:
+        statement = get_parent(statement)
+
+    for above in walk_ancestors(statement):
+        if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
+            statement = above
+
+    if getattr(statement, "item", None) is None:
+        return list_children(statement)[0]
+    return statement
 
 
 class CopiedArgument(TypedDict):
@@ -117,7 +183,7 @@ class CopiedArgument(TypedDict):
 
 class CopiedCall(TypedDict):
     """
-    A statement whose call hands procedures that see to their arrays copies, and
+    A statement whose call hands routines that see to their arrays copies, and
     what stands in for them.
     """
 
@@ -125,6 +191,8 @@ class CopiedCall(TypedDict):
     source: str
     first_line: int
     last_line: int
+
+    # Empty for an Opaque call.
     callees: list[str]
 
     # The statement, its id as the audit gives it (see
@@ -136,6 +204,18 @@ class CopiedCall(TypedDict):
     call: str
 
     arguments: list[CopiedArgument]
+
+    # INTEGER components Host access cannot track under an array Dummy
+    # argument.
+    # If an Entry runs in the call, the stay must end before it.
+    untracked: NotRequired[list[str]]
+
+    # Routines reachable from the call, including OPAQUE if a forwarder
+    # could pass the component to any Entry.
+    untracked_reaches: NotRequired[list[str]]
+
+    # Where the stay ends for each occurrence of this call.
+    lines: NotRequired[list[int]]
 
     # Where no temporary can stand in for a copy: why.
     # The stay on the device ends before the statement where the copy is made.
@@ -160,7 +240,7 @@ class _Actual(NamedTuple):
 
 class _Handed(NamedTuple):
     """
-    An actual argument that a procedure the call may reach takes through a copy.
+    An actual argument that a routine the call may reach takes through a copy.
     """
 
     actual: _Actual
@@ -171,18 +251,6 @@ class _Handed(NamedTuple):
     copy_in: bool
     copy_back: bool
     optional: bool
-
-
-class _Association(NamedTuple):
-    """An actual argument and the dummy argument of the callee it is for."""
-
-    # The place of the actual argument among those of the call, from zero.
-    position: int
-
-    value: Base
-
-    # None where the callee has no binding for the dummy.
-    dummy: Binding | None
 
 
 def _takes_copies(dummy: Binding) -> bool:
@@ -216,7 +284,7 @@ def _find_array(
     analysis: SourceEffects, routine: Routine, scope: Scope, name: Base
 ) -> Binding | None:
     """
-    Find the array that a name of a procedure stands for.
+    Find the array that a name of a routine stands for.
 
     An associate name stands for the array it is associated with. None for a
     name that stands for no array.
@@ -307,7 +375,7 @@ def _find_handed_part(
         return None
 
     rank = sum(not is_one_index(analysis, scope, item) for item in subscripts)
-    section = not all(_is_colon(item) for item in subscripts)
+    section = not all(is_whole_axis(item) for item in subscripts)
     if (
         not rank
         or section
@@ -316,13 +384,6 @@ def _find_handed_part(
     ):
         return None
     return _Actual(section, binding, name, rank)
-
-
-def _is_colon(subscript: Base) -> bool:
-    """Tell whether a subscript is a colon alone: all of its dimension."""
-    return kind_of(subscript) == "Subscript_Triplet" and all(
-        part is None for part in subscript.items
-    )
 
 
 def _is_simply_contiguous(
@@ -346,7 +407,7 @@ def _is_simply_contiguous(
 
     last = triplets[-1]
     return (
-        all(_is_colon(item) for item in subscripts[:last])
+        all(is_whole_axis(item) for item in subscripts[:last])
         and subscripts[last].items[2] is None
         and all(
             is_one_index(analysis, scope, item)
@@ -355,78 +416,25 @@ def _is_simply_contiguous(
     )
 
 
-def _list_arguments(node: Base) -> list[tuple[str | None, Base]]:
-    """
-    List the actual arguments of a call or a reference.
-
-    Each comes with its keyword in lower case, or with None if it has none.
-    """
-    listed = node.items[1]
-    found: list[tuple[str | None, Base]] = []
-    for item in (
-        ()
-        if listed is None
-        else list_children(listed)
-        if kind_of(listed).endswith("_List")
-        else (listed,)
-    ):
-        if (
-            kind_of(item) in {"Actual_Arg_Spec", "Component_Spec"}
-            and item.items[0] is not None
-        ):
-            found.append((str(item.items[0]).lower(), item.items[1]))
-        else:
-            found.append((None, item))
-    return found
-
-
-def _associate_arguments(
-    callee: Routine, node: Base, first: int = 0
-) -> list[_Association] | None:
-    """
-    Pair each actual argument of a call with the callee's dummy it is for.
-
-    None where they do not fit: the call has more arguments than the callee has
-    dummies, or a keyword that names none of them.
-
-    ``first`` is the place of the first actual argument among the dummies: one
-    where the object of a type-bound call is passed ahead of them.
-    """
-    dummies = callee.arguments[first:]
-    found: list[_Association] = []
-    for position, (keyword, value) in enumerate(_list_arguments(node)):
-        if keyword is None:
-            if position >= len(dummies):
-                return None
-
-            keyword = dummies[position]
-        elif keyword not in dummies:
-            return None
-
-        found.append(
-            _Association(position, value, callee.scope.bindings.get(keyword))
-        )
-    return found
-
-
 def _find_reached_procedures(
     facts: ExportFacts, routine: Routine, node: Base, names: Iterable[str]
-) -> Iterator[tuple[str, list[_Association]]]:
+) -> Iterator[tuple[Routine, dict[str, Base]]]:
     """
-    Find each procedure that a call or a reference may reach.
+    Find each routine that a call or a reference may reach.
 
-    Yields its name, with the actual arguments and the dummies they are for. One
-    that the arguments do not fit is left out. ``names`` are the procedures that
-    a call may reach other than through a type-bound procedure.
+    Yield each routine whose arguments fit, with actual arguments by dummy
+    name. ``names`` covers calls other than through a type binding.
     """
     analysis = facts.analysis
-    designator = node.items[0]
+    designator = get_designator(node)
     if kind_of(designator) == "Procedure_Designator":
+        receiver = get_call_receiver(designator)
+        assert receiver is not None
         targets = (
             find_bound_targets(
                 facts,
-                find_object_type(analysis, routine, designator.items[0]),
-                str(designator.items[2]).lower(),
+                find_object_type(analysis, routine, receiver),
+                get_bound_name(designator),
             )
             or set()
         )
@@ -434,15 +442,242 @@ def _find_reached_procedures(
     else:
         reached = [(name, 0) for name in sorted(set(names))]
 
+    actuals = list_actual_arguments(node)
     for name, first in reached:
-        callee = find_procedure(analysis, name)
-        associated = (
-            _associate_arguments(callee, node, first)
-            if callee is not None
-            else None
-        )
+        callee = find_routine(analysis, name)
+        if callee is None:
+            continue
+
+        associated = map_actual_arguments(callee.arguments[first:], actuals)
         if associated is not None:
-            yield name, associated
+            yield callee, associated
+
+
+def _find_pointer_root(
+    analysis: SourceEffects, scope: Scope, value: Base
+) -> str:
+    """Identify a pointer by its declaration, ignoring array subscripts."""
+    parts = (
+        list_reference_parts(value)
+        if kind_of(value) in {"Data_Ref", "Data_Pointer_Object"}
+        else [value]
+    )
+    first, *members = [find_leading_name(part) for part in parts]
+    binding = analysis._find_binding(scope, first)
+    root = binding.root if binding is not None else str(first).lower()
+    return "%".join([root, *(str(item).lower() for item in members)])
+
+
+def _collect_pointer_targets(
+    analysis: SourceEffects, routine: Routine
+) -> dict[str, list[Base]]:
+    """Keep every association in the Routine, across branches and loops."""
+    targets: dict[str, list[Base]] = {}
+    for statement in walk(routine.execution, Pointer_Assignment_Stmt):
+        scope = find_source_scope(analysis, statement, routine.scope)
+        key = _find_pointer_root(
+            analysis, scope, get_assignment_target(statement)
+        )
+        targets.setdefault(key, []).append(get_pointer_target(statement))
+    return targets
+
+
+def _cannot_track_component(
+    analysis: SourceEffects,
+    routine: Routine,
+    targets: Mapping[str, list[Base]],
+    actual: Base,
+    *,
+    integer_dummy: bool,
+) -> bool:
+    """Tell whether Host access can miss an INTEGER component or alias."""
+    # A parenthesized array can reach an Entry through a temporary whose
+    # address is reused on the next call.
+    temporary = kind_of(actual) == "Parenthesis"
+    pending = [unwrap_parentheses(actual)]
+    seen: set[str] = set()
+    while pending:
+        value = pending.pop()
+        scope = find_source_scope(analysis, value, routine.scope)
+
+        # With a keyword in f(d%x, n=1) or f(a=d%x), fparser can read
+        # d%x as a function pointer.
+        # Try the data reference in its original scope, keeping enclosing
+        # ASSOCIATE constructs visible.
+        if kind_of(value) == "Proc_Component_Ref":
+            reference = parse_alone(Data_Ref, str(value))
+            reference.parent = get_parent(value)
+            value = reference
+        elif kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
+            continue
+
+        alias = follow_selectors(analysis, routine, value, include_values=True)
+        if alias is not None:
+            scope, value = alias.scope, alias.reference
+            temporary = temporary or alias.temporary
+
+        if kind_of(value) == "Data_Ref" and _is_untracked_component(
+            analysis,
+            scope,
+            value,
+            integer_dummy=integer_dummy,
+            temporary=temporary,
+        ):
+            return True
+
+        if targets:
+            key = _find_pointer_root(analysis, scope, value)
+            if key not in seen:
+                seen.add(key)
+                pending.extend(targets.get(key, ()))
+    return False
+
+
+def _is_untracked_component(
+    analysis: SourceEffects,
+    scope: Scope,
+    value: Base,
+    *,
+    integer_dummy: bool,
+    temporary: bool,
+) -> bool:
+    """Tell whether Host access cannot name an INTEGER array component."""
+    if not temporary and find_known_access(analysis, scope, value) is not None:
+        return False
+
+    # An array Dummy argument can receive an Element field such as points%i.
+    # Only an array component itself, such as point%indices, is at issue.
+    # A missing declaration (e.g. an implicit parent component) cannot
+    # exclude an INTEGER array, even at an Opaque call.
+    first, *parts = list_reference_parts(value)
+    owner = analysis._find_binding(scope, find_leading_name(first))
+    if owner is None:
+        return True
+
+    dtype, scope = owner.dtype, owner.declaring_scope or scope
+    member = None
+    for part in parts:
+        name = str(find_leading_name(part)).lower()
+        member = find_member(analysis, scope, dtype, name)
+        if member is None:
+            return True
+
+        dtype, scope = member.dtype, member.scope
+
+    return (
+        member is not None
+        and bool(member.rank)
+        and (integer_dummy or dtype.startswith("integer"))
+    )
+
+
+def _calls_pure_scalar_function(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> bool:
+    """Tell whether a Dummy argument can only call a PURE scalar function."""
+    # A PURE function cannot call the resident runtime.
+    # Require its explicit interface and leave hidden declarations unresolved.
+    scope = find_source_scope(analysis, call, routine.scope)
+    name = str(get_designator(call)).lower()
+    if (
+        scope is not routine.scope
+        or name not in routine.arguments
+        or kind_of(call) == "Call_Stmt"
+    ):
+        return False
+
+    for statement in list_children(find_part(scope.node, "Specification_Part")):
+        if (
+            kind_of(statement) != "Procedure_Declaration_Stmt"
+            or list_attributes(statement)
+            or name not in list_declared_names(statement)
+            or (interface := get_routine_interface(statement)) is None
+        ):
+            continue
+
+        candidates = analysis._list_candidates(scope, interface)
+        if len(candidates) != 1:
+            return False
+
+        target = find_routine(analysis, candidates[0])
+        if (
+            target is None
+            or target.source_kind != "function"
+            or not is_declared_pure(target.scope.node)
+        ):
+            return False
+
+        result = get_result_name(require_header(target.scope.node))
+        return all(
+            (binding := target.scope.bindings.get(item)) is not None
+            and not binding.rank
+            for item in (*target.arguments, result)
+        )
+    return False
+
+
+def _list_handing_sites(
+    facts: ExportFacts, routine: Routine
+) -> Iterator[CallSite]:
+    """List calls that may hand arrays to the resident runtime."""
+    # A PURE Routine can only call other PURE Routines.
+    if is_declared_pure(routine.scope.node):
+        return
+
+    for site in list_possible_calls(facts, routine):
+        if OPAQUE not in site.names or not _calls_pure_scalar_function(
+            facts.analysis, routine, site.node
+        ):
+            yield site
+
+    # A defined operation can hand any operand to an Entry, even an
+    # INTENT(IN) array whose next host write would go unnoticed.
+    for operation in list_possible_implicit_calls(
+        facts.modules,
+        routine.qualified,
+        list_scope_nodes(routine.scope),
+        defines_io=facts.analysis.defines_io,
+        operations_only=True,
+    ):
+        yield CallSite(operation, [OPAQUE])
+
+
+def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
+    """Follow untracked components through known routines to Opaque calls."""
+
+    def visit(name: str) -> Iterable[str]:
+        routine = find_routine(facts.analysis, name)
+        if routine is None or routine.execution is None:
+            return ()
+
+        targets: set[str] = set()
+        for site in _list_handing_sites(facts, routine):
+            if OPAQUE in site.names:
+                return (OPAQUE,)
+            targets.update(site.names)
+        return targets
+
+    return sorted(compute_closure(callees or [OPAQUE], visit))
+
+
+def _may_take_integer_array(
+    routine: Routine, name: str, dummy: Binding | None
+) -> bool:
+    """Tell whether a Dummy argument can receive an INTEGER array."""
+    if dummy is not None:
+        if dummy.dtype not in {"integer", "class(*)"}:
+            return False
+        if dummy.rank:
+            return True
+
+    # DIMENSION can give the shape separately, even for an implicitly
+    # typed Dummy argument with no binding.
+    spec = find_part(routine.scope.node, "Specification_Part")
+    return any(
+        kind_of(statement) in SHAPING
+        and get_array_specs(statement).get(name) is not None
+        for statement in list_children(spec)
+    )
 
 
 def _find_handing_calls(
@@ -452,33 +687,103 @@ def _find_handing_calls(
     launching: Collection[str],
 ) -> Iterator[CopiedCall]:
     """
-    Find the calls of the callers that hand a wanted procedure a copy.
+    Find untracked components and copies handed to wanted routines.
 
-    Yields the record of each call and reference that hands a procedure of
+    Check untracked components even outside the known call graph because
+    an Opaque call can pass them to any Entry.
+
+    Yields the record of each call and reference that hands a routine of
     ``wanted`` a copy that matters. That is any array a dummy takes through a
     copy, where it is not contiguous by its declaration, and a section of one
-    that a procedure in whose call entries may run (``launching``) only reads:
-    one it may change makes the stay on the device end before the call (see
+    that a routine in whose call entries may run (``launching``) only reads: one
+    it may change makes the stay on the device end before the call (see
     ``HostAudit``).
     """
     analysis = facts.analysis
     for name in callers:
-        routine = find_procedure(analysis, name)
+        routine = find_routine(analysis, name)
         if routine is None or routine.execution is None:
             continue
 
-        for site in list_call_sites(facts, routine):
-            scope = find_source_scope(analysis, site.node, routine.scope)
-            reached: list[str] = []
-            handed: dict[int, _Handed] = {}
-            for callee, associated in _find_reached_procedures(
-                facts, routine, site.node, site.names
-            ):
-                if callee not in wanted:
-                    continue
+        targets = _collect_pointer_targets(analysis, routine)
+        for site in _list_handing_sites(facts, routine):
+            if kind_of(site.node) in OPERATIONS:
+                values = list_operands(site.node)
+                if (
+                    kind_of(site.node) == "Assignment_Stmt"
+                    and not facts.may_assign_integer
+                ):
+                    values = [get_assignment_target(site.node)]
+                operands = [
+                    write_text_of(value)
+                    for value in values
+                    if _cannot_track_component(
+                        analysis,
+                        routine,
+                        targets,
+                        value,
+                        integer_dummy=False,
+                    )
+                ]
+                if operands:
+                    record = _build_call_record(routine, site.node, [], {})
+                    record["untracked"] = operands
+                    record["untracked_reaches"] = [OPAQUE]
+                    yield record
+                continue
 
-                for position, value, dummy in associated:
-                    if dummy is None or not _takes_copies(dummy):
+            scope = find_source_scope(analysis, site.node, routine.scope)
+            reached: dict[str, None] = {}
+            handed: dict[int, _Handed] = {}
+            untracked: list[str] = []
+
+            # A callback's keywords refer to its interface.
+            # Matching them by name to the implementation can pair the
+            # array with a scalar, as in q(x, a) for writer(a, x).
+            opaque = OPAQUE in site.names
+            designator = str(get_designator(site.node)).lower()
+            keyword_callback = designator in routine.arguments and any(
+                get_keyword(item) for item in list_actual_arguments(site.node)
+            )
+            if opaque or keyword_callback:
+                for argument in list_actual_arguments(site.node):
+                    value = get_actual_value(argument)
+                    if _cannot_track_component(
+                        analysis, routine, targets, value, integer_dummy=False
+                    ):
+                        untracked.append(write_text_of(value))
+                if untracked and not opaque:
+                    reached.update(dict.fromkeys(site.names))
+
+            for target, associated in _find_reached_procedures(
+                facts, routine, site.node, () if opaque else site.names
+            ):
+                callee = target.qualified
+                for position, (key, value) in enumerate(associated.items()):
+                    dummy = target.scope.bindings.get(key)
+
+                    # Even a contiguous component can be bound under a Dummy
+                    # argument when Host access cannot track the same storage.
+                    if _may_take_integer_array(
+                        target, key, dummy
+                    ) and _cannot_track_component(
+                        analysis,
+                        routine,
+                        targets,
+                        value,
+                        integer_dummy=dummy is not None
+                        and dummy.dtype == "integer",
+                    ):
+                        untracked.append(write_text_of(value))
+                        reached[callee] = None
+                        continue
+
+                    if (
+                        dummy is None
+                        or not dummy.rank
+                        or callee not in wanted
+                        or not _takes_copies(dummy)
+                    ):
                         continue
 
                     actual = _find_actual(analysis, routine, scope, value)
@@ -500,11 +805,18 @@ def _find_handing_calls(
                         "optional" in dummy.attributes
                         or bool(known and known.optional),
                     )
-                    if callee not in reached:
-                        reached.append(callee)
+                    reached[callee] = None
 
-            if handed:
-                yield _build_call_record(routine, site.node, reached, handed)
+            if untracked or handed:
+                record = _build_call_record(
+                    routine, site.node, list(reached), handed
+                )
+                if untracked:
+                    record["untracked"] = sorted(set(untracked))
+                    record["untracked_reaches"] = _list_untracked_reach(
+                        facts, record["callees"]
+                    )
+                yield record
 
 
 def find_copied_calls(
@@ -514,13 +826,17 @@ def find_copied_calls(
     forwarders: Mapping[str, HostRecord],
 ) -> list[CopiedCall]:
     """
-    Find the calls that would hand copies to procedures seeing to their arrays.
+    Find calls handing copies or untracked components to routines.
 
-    Returns one record per call's text. ``seeing`` are the procedures that see
-    to their own arrays: the selected and the followed ones. A host procedure
-    behind their calls (``forwarders``) that hands arrays on to them, in turn,
-    is handed copies the same way. Looked at are the calls in all these
-    procedures, which may run while values are kept on the device.
+    An Entry can bind a contiguous INTEGER array under a Dummy argument
+    even when its caller cannot resolve the kind of the component. Host
+    access in the caller then misses reads and writes to the same storage.
+
+    Returns one record per call's text. ``seeing`` are the routines that see to
+    their own arrays: the selected and the followed ones. A host routine behind
+    their calls (``forwarders``) that hands arrays on to them, in turn, is
+    handed copies the same way. Looked at are the calls in all these routines,
+    which may run while values are kept on the device.
 
     For ``call smooth(a, n)``, where the caller declares
     ``real(8), intent(inout) :: a(:)`` and ``smooth`` takes it as
@@ -543,8 +859,8 @@ def find_copied_calls(
     """
     chosen = set(seeing)
 
-    # What each host procedure behind the calls reaches through the host
-    # procedures it calls, itself among them.
+    # What each host routine behind the calls reaches through the host routines
+    # it calls, itself among them.
     reach = {
         name: set(
             compute_closure(
@@ -564,13 +880,54 @@ def find_copied_calls(
         name for name, reached in reach.items() if reached & set(launching)
     }
 
-    # Calls of one text in one procedure are written alike: where the first is
-    # found, so are the others.
+    # Identically written calls in one routine get the same rewrite.
+    # An untracked component at any occurrence can require a leave.
     calls: dict[tuple[str, str], CopiedCall] = {}
     for record in _find_handing_calls(
         facts, sorted(chosen | set(forwarders)), chosen | carriers, launched
     ):
-        calls.setdefault((record["procedure"], record["call"]), record)
+        key = record["procedure"], record["call"]
+        previous = calls.get(key)
+        if previous is None:
+            calls[key] = record
+            continue
+
+        # Preserve a copy if no Entry can run through the untracked
+        # component. Identical calls can name different routines in a BLOCK.
+        if record["arguments"] and not previous["arguments"]:
+            calls[key] = record
+        if "untracked" in previous or "untracked" in record:
+            calls[key]["untracked"] = sorted(
+                set(previous.get("untracked", ())).union(
+                    record.get("untracked", ())
+                )
+            )
+            calls[key]["untracked_reaches"] = sorted(
+                set(previous.get("untracked_reaches", ())).union(
+                    record.get("untracked_reaches", ())
+                )
+            )
+
+    # A leave is inserted at every matching call.
+    # Any can fall between allocation and deallocation of Lent storage.
+    for (caller, call), record in calls.items():
+        if "leave" in record or "untracked" in record:
+            if record["kind"] in OPERATIONS:
+                routine = find_routine(facts.analysis, caller)
+                assert routine is not None
+                nodes = (
+                    node
+                    for node in walk(routine.execution)
+                    if kind_of(node) == record["kind"]
+                )
+            else:
+                nodes = (site.node for site in facts.call_sites[caller])
+            statements = [
+                find_exit_statement(node)
+                for node in nodes
+                if normalize_text_of(node) == call
+            ]
+            record["lines"] = [get_item_span(node)[0] for node in statements]
     return list(calls.values())
 
 
@@ -587,15 +944,17 @@ def _build_call_record(
     has the temporaries the call manages, or why the stay ends before it.
     """
     statement = find_statement_of(node)
-    first, last = read_item_span(statement)
+    first, last = get_item_span(statement)
     arguments: list[CopiedArgument] = []
     leave: list[str] = []
 
-    if kind_of(node) != "Call_Stmt":
+    if kind_of(node) == "Assignment_Stmt":
+        leave.append("a defined assignment hands them")
+    elif kind_of(node) != "Call_Stmt":
         leave.append("a function reference hands them")
-    if any(
-        kind_of(value) == "Alt_Return_Spec"
-        for _keyword, value in _list_arguments(node)
+    elif any(
+        kind_of(get_actual_value(item)) == "Alt_Return_Spec"
+        for item in list_actual_arguments(node)
     ):
         leave.append("the call has alternate returns")
 

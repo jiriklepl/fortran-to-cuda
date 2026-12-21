@@ -8,7 +8,8 @@ from typing import NamedTuple
 import pytest
 
 from compiler.analysis import build_execution_plan
-from compiler.frontend import discover_file, lower_file
+from compiler.frontend import lower_file
+from compiler.frontend.lowering import _Lowerer, _parse_file
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -24,66 +25,29 @@ from compiler.ir import (
     Size,
     Unary,
 )
+from compiler.tests.frontend_support import (
+    lower_entry,
+    write_entry,
+    write_example,
+)
+from compiler.tests.ir_support import narrow
+from compiler.tests.source_paths import STENCILS
 
 
-def write_source_file(
-    tmp_path: Path, routines: str, *, annotated: bool = True
-) -> Path:
-    """
-    Write a file whose module `example` holds `routines`, and return its path.
-
-    The file is:
-
-    ! kernels
-    module example
-    implicit none
-    integer, parameter :: knd = kind(1.0d0)
-    contains
-    <routines>
-    end module example
-
-    `knd` is the kind of a double precision REAL, so `real(knd)` means
-    `real(8)`.
-    The first line is `! other` when `annotated` is false.
-    """
-    path = tmp_path / "kernels.f90"
-    path.write_text(
-        ("! kernels\n" if annotated else "! other\n")
-        + dedent("""\
-            module example
-            implicit none
-            integer, parameter :: knd = kind(1.0d0)
-            contains
-            """)
-        + routines
-        + "\nend module example\n"
-    )
-    return path
+def declare_array_and_size(intent: str, local: str = "") -> str:
+    return dedent(f"""\
+        real(knd), intent({intent}) :: a(:)
+        integer, intent(in) :: n
+        {local}""").rstrip()
 
 
-def write_one_routine(
-    specification: str, execution: str, arguments: str = "a,n"
-) -> str:
-    """
-    Write the subroutine `entry` from its declarations and its statements.
-
-    `specification` holds the declarations and `execution` the statements,
-    each as lines of Fortran; `arguments` are the names in the header.
-    The line `! kernel` above the subroutine is the marker that discovery
-    reports as `annotated`.
-    """
-    return f"""\
-! kernel
-subroutine entry({arguments})
-{specification}
-{execution}
-end subroutine entry"""
+OUTPUT_AND_SIZE = declare_array_and_size("out")
 
 
 def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        write_one_routine(
+        write_entry(
             dedent("""\
                 integer, intent(in) :: N
                 real(knd), intent(out) :: A(:)
@@ -107,7 +71,7 @@ def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
     assert isinstance(assignment, Assignment)
     assert assignment.target.symbol is function.parameters[0]
     assert assignment.location.file_line.path == str(path)
-    assert assignment.location.file_line.line == 12
+    assert assignment.location.file_line.line == 10
     with pytest.raises(FrozenInstanceError):
         function.name = "changed"  # type: ignore[misc]
 
@@ -115,28 +79,29 @@ def test_signature_order_and_case_insensitive_names(tmp_path: Path) -> None:
 def test_repeated_inline_calls_have_distinct_locals_and_shared_actuals(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        """! kernel
-subroutine helper(out, inp, n)
-real(knd), intent(inout) :: out(:)
-real(knd), intent(in) :: inp(:)
-integer, intent(in) :: n
-integer :: i
-real(knd) :: t
-do i = 1, n
- t = inp(i) + 1.0_knd
- out(i) = t
-end do
-end subroutine helper
-! kernel
-subroutine entry(a,n)
-real(knd), intent(inout) :: a(:)
-integer, intent(in) :: n
-integer :: i
-call helper(a,a,n)
-call HELPER(a,a,N)
-end subroutine entry""",
+        dedent("""\
+            ! kernel
+            subroutine helper(out, inp, n)
+            real(knd), intent(inout) :: out(:)
+            real(knd), intent(in) :: inp(:)
+            integer, intent(in) :: n
+            integer :: i
+            real(knd) :: t
+            do i = 1, n
+             t = inp(i) + 1.0_knd
+             out(i) = t
+            end do
+            end subroutine helper
+            ! kernel
+            subroutine entry(a,n)
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: i
+            call helper(a,a,n)
+            call HELPER(a,a,N)
+            end subroutine entry"""),
     )
     function = lower_file(path, "entry")
     first, second = function.body.statements
@@ -153,7 +118,9 @@ end subroutine entry""",
     assert first_t.target.symbol != second_t.target.symbol
     assert isinstance(first_t.value, Binary)
     assert isinstance(first_t.value.left, ArrayAccess)
-    assert first_t.value.left.symbol is first_out.target.symbol
+    assert (
+        first_t.value.left.symbol is narrow(first_out, Assignment).target.symbol
+    )
     (first_call,) = first_t.location.inlined_through_chain
     assert first_call.caller == "entry"
     assert first_call.callee == "helper"
@@ -168,24 +135,25 @@ def test_inlined_array_aliases_participate_in_dependence_analysis(
     tmp_path: Path, offset: int
 ) -> None:
     subscript = "i" if offset == 0 else f"i{offset:+}"
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        f"""! kernel
-subroutine helper(out,inp,n)
-real(knd), intent(inout) :: out(:)
-real(knd), intent(in) :: inp(:)
-integer, intent(in) :: n
-integer :: i
-do i=2,n-1
- out(i)=inp({subscript})+1.0_knd
-enddo
-end subroutine helper
-! kernel
-subroutine entry(a,n)
-real(knd), intent(inout) :: a(:)
-integer, intent(in) :: n
-call helper(a,a,n)
-end subroutine entry""",
+        dedent(f"""\
+            ! kernel
+            subroutine helper(out,inp,n)
+            real(knd), intent(inout) :: out(:)
+            real(knd), intent(in) :: inp(:)
+            integer, intent(in) :: n
+            integer :: i
+            do i=2,n-1
+             out(i)=inp({subscript})+1.0_knd
+            enddo
+            end subroutine helper
+            ! kernel
+            subroutine entry(a,n)
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            call helper(a,a,n)
+            end subroutine entry"""),
     )
     function = lower_file(path, "entry")
     if offset == 0:
@@ -201,6 +169,7 @@ end subroutine entry""",
         return
     with pytest.raises(CompilationError, match="RAW|WAR") as failure:
         build_execution_plan(function)
+    assert failure.value.location is not None
     assert failure.value.location.inlined_through_chain
     assert "helper" in str(failure.value)
     assert "inlined through entry at" in str(failure.value)
@@ -208,26 +177,23 @@ end subroutine entry""",
 
 
 def test_ordered_host_assignments_and_loops(tmp_path: Path) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent("""\
-                real(knd), intent(inout) :: a(:)
-                integer, intent(in) :: n
-                integer :: i
-                real(knd) :: t"""),
-            dedent("""\
-                do i=1,n
-                 a(i)=1.0_knd
-                enddo
-                t=2.0_knd
-                do i=1,n
-                 a(i)=a(i)*t
-                enddo
-                t=3.0_knd"""),
-        ),
+        dedent("""\
+            real(knd), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            integer :: i
+            real(knd) :: t"""),
+        dedent("""\
+            do i=1,n
+             a(i)=1.0_knd
+            enddo
+            t=2.0_knd
+            do i=1,n
+             a(i)=a(i)*t
+            enddo
+            t=3.0_knd"""),
     )
-    function = lower_file(path, "entry")
     assert [type(node) for node in function.body.statements] == [
         Loop,
         Assignment,
@@ -239,27 +205,25 @@ def test_ordered_host_assignments_and_loops(tmp_path: Path) -> None:
 def test_size_dimensions_parentheses_and_literal_normalization(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent("""\
-                real(knd), intent(out), dimension(:,:) :: a
-                integer, intent(in) :: n
-                integer :: i,j"""),
-            dedent("""\
-                j = size(a,2)
-                do i=1,size(a,1),+1
-                 a(i,j)= (-(1.0d0 + 2.0_knd)) / (+3.0_knd)
-                enddo"""),
-        ),
+        dedent("""\
+            real(knd), intent(out), dimension(:,:) :: a
+            integer, intent(in) :: n
+            integer :: i,j"""),
+        dedent("""\
+            j = size(a,2)
+            do i=1,size(a,1),+1
+             a(i,j)= (-(1.0d0 + 2.0_knd)) / (+3.0_knd)
+            enddo"""),
     )
-    function = lower_file(path, "entry")
     assignment, loop = function.body.statements
+    assert isinstance(assignment, Assignment)
     assert isinstance(assignment.value, Size)
     assert assignment.value.dimension == 2
     assert isinstance(loop, Loop)
     assert isinstance(loop.upper, Size)
-    value = loop.body.statements[0].value
+    value = narrow(loop.body.statements[0], Assignment).value
     assert isinstance(value, Binary)
     assert value.operator == "/"
     assert isinstance(value.left, Unary)
@@ -268,55 +232,73 @@ def test_size_dimensions_parentheses_and_literal_normalization(
 
 
 def test_unit_stride_and_comments_inside_loop(tmp_path: Path) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent("""\
-                real(knd), intent(out) :: a(:)
-                integer, intent(in) :: n
-                integer :: i"""),
-            dedent("""\
-                ! before loop
-                do i=1,n,1
-                ! inside loop
-                 a(i)=1.0_knd
-                ! after assignment
-                enddo"""),
-        ),
+        declare_array_and_size("out", "integer :: i"),
+        dedent("""\
+            ! before loop
+            do i=1,n,1
+            ! inside loop
+             a(i)=1.0_knd
+            ! after assignment
+            enddo"""),
     )
-    function = lower_file(path, "entry")
     assert isinstance(function.body.statements[0], Loop)
     assert len(function.body.statements[0].body.statements) == 1
 
 
+def test_comment_before_if_keeps_original_branch_header(tmp_path: Path) -> None:
+    source = dedent("""\
+        module comment_case
+        contains
+        subroutine step(a,n)
+        real(8),intent(inout)::a(:)
+        integer,intent(in)::n
+        integer::i
+        do i=1,n
+        ! Original branch explanation.
+        if (a(i)>0) then
+          a(i)=a(i)*2
+        else
+          a(i)=0
+        endif
+        enddo
+        end subroutine
+        end module
+        """)
+    (tmp_path / "comment_case.f90").write_text(source)
+    function = lower_file(tmp_path / "comment_case.f90", "comment_case::step")
+    loop = narrow(function.body.statements[0], Loop)
+    assert isinstance(loop.body.statements[0], If)
+
+
 def test_real_literal_precision_is_preserved(tmp_path: Path) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            dedent("""\
-                a(1)=0.1
-                a(2)=0.1e0
-                a(3)=0.1d0
-                a(4)=0.1_knd
-                a(5)=(0.1+0.2)*0.3_knd"""),
-        ),
+        OUTPUT_AND_SIZE,
+        dedent("""\
+            a(1)=0.1
+            a(2)=0.1e0
+            a(3)=0.1d0
+            a(4)=0.1_knd
+            a(5)=(0.1+0.2)*0.3_knd"""),
     )
-    function = lower_file(path, "entry")
-    literals = [statement.value for statement in function.body.statements[:4]]
-    assert all(isinstance(value, Literal) for value in literals)
+    literals = [
+        narrow(narrow(statement, Assignment).value, Literal)
+        for statement in function.body.statements[:4]
+    ]
     assert [value.dtype for value in literals] == [
         ScalarType.REAL32,
         ScalarType.REAL32,
         ScalarType.REAL,
         ScalarType.REAL,
     ]
-    expression = function.body.statements[4].value
+    expression = narrow(function.body.statements[4], Assignment).value
     assert isinstance(expression, Binary)
     assert isinstance(expression.left, Binary)
-    assert expression.left.left.dtype == ScalarType.REAL32
-    assert expression.left.right.dtype == ScalarType.REAL32
-    assert expression.right.dtype == ScalarType.REAL
+    assert narrow(expression.left.left, Literal).dtype == ScalarType.REAL32
+    assert narrow(expression.left.right, Literal).dtype == ScalarType.REAL32
+    assert narrow(expression.right, Literal).dtype == ScalarType.REAL
 
 
 class Unsupported(NamedTuple):
@@ -334,100 +316,78 @@ class Unsupported(NamedTuple):
 
 UNSUPPORTED = [
     Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(inout) :: n",
+        dedent("""\
+            real(knd), intent(out) :: a(:)
+            integer, intent(inout) :: n"""),
         "",
         "writable scalar",
     ),
     Unsupported(
-        "real(knd), pointer, intent(out) :: a(:)\ninteger, intent(in) :: n",
+        dedent("""\
+            real(knd), pointer, intent(out) :: a(:)
+            integer, intent(in) :: n"""),
         "",
         "POINTER",
     ),
     Unsupported(
-        dedent("""\
-            real(knd), intent(out) :: a(:)
-            integer, intent(in) :: n
-            real(knd) :: b(:)"""),
+        declare_array_and_size("out", "real(knd) :: b(:)"),
         "",
         "local arrays",
     ),
     Unsupported(
-        "real(knd), intent(out) :: a(0:)\ninteger, intent(in) :: n",
+        dedent("""\
+            real(knd), intent(out) :: a(0:)
+            integer, intent(in) :: n"""),
         "",
         "assumed shape",
     ),
     Unsupported(
-        dedent("""\
-            real(knd), intent(out) :: a(:)
-            integer, intent(in) :: n
-            real(knd), save :: b"""),
+        declare_array_and_size("out", "real(knd), save :: b"),
         "",
         "SAVE",
     ),
     Unsupported(
-        dedent("""\
-            real(knd), intent(out) :: a(:)
-            integer, intent(in) :: n
-            real(knd) :: b=1.0_knd"""),
+        declare_array_and_size("out", "real(knd) :: b=1.0_knd"),
         "",
         "initialized",
     ),
     Unsupported(
-        dedent("""\
-            real(knd), intent(out) :: a(:)
-            integer, intent(in) :: n
-            integer :: i"""),
-        dedent("""\
-            do i=1,n,0
-             a(i)=1.0_knd
-            enddo"""),
-        "stride must not be zero",
-    ),
-    Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-        "a(1)=erf(1.0_knd)",
-        "unsupported intrinsic",
-    ),
-    Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        OUTPUT_AND_SIZE,
         "a(1)=2.0_knd**n",
         "INTEGER constant exponent",
     ),
     Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        OUTPUT_AND_SIZE,
         "a(1)=2_knd",
         "integer literal kinds",
     ),
     Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        OUTPUT_AND_SIZE,
         "a(1)=a(1:2)",
         "scalar assignment requires a scalar expression",
     ),
     Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        OUTPUT_AND_SIZE,
         "a(1)=size(a,1.0)",
         "dimension must be INTEGER",
     ),
     Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        OUTPUT_AND_SIZE,
         "a(1)=size(a,2)",
         "outside rank",
     ),
     Unsupported(
-        "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        OUTPUT_AND_SIZE,
         "a(1)=missing",
         "undeclared",
     ),
     Unsupported(
-        "real(knd), intent(in) :: a(:)\ninteger, intent(in) :: n",
+        declare_array_and_size("in"),
         "a(1)=1.0_knd",
         "cannot write INTENT",
     ),
     Unsupported(
-        dedent("""\
-            real(knd), intent(out) :: a(:)
-            integer, intent(in) :: n
-            integer :: i"""),
+        declare_array_and_size("out", "integer :: i"),
         dedent("""\
             do i=1,n
              i=2
@@ -441,9 +401,7 @@ UNSUPPORTED = [
 def test_unsupported_constructs_have_source_locations(
     tmp_path: Path, specification: str, execution: str, message: str
 ) -> None:
-    path = write_source_file(
-        tmp_path, write_one_routine(specification, execution)
-    )
+    path = write_example(tmp_path, write_entry(specification, execution))
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
     assert failure.value.location is not None
@@ -452,19 +410,32 @@ def test_unsupported_constructs_have_source_locations(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "message"),
+    ("arguments", "message", "intent"),
     [
-        ("a(:),n", "whole variables"),
-        ("a,n+1", "whole variables"),
-        ("a,b=n", "names argument b wrongly"),
-        ("n,n", "type or rank mismatch"),
-        ("a", "wrong number"),
+        *[
+            pytest.param(arguments, message, "out", id=f"{arguments}-{message}")
+            for arguments, message in [
+                ("a(:),n", "whole variables"),
+                ("a,n+1", "whole variables"),
+                ("a,b=n", "duplicate argument b in call to helper"),
+                ("X=a,n", "unknown keyword X in call to helper"),
+                ("a,n,n,b=a", "too many arguments in call to helper"),
+                ("n,n", "type or rank mismatch"),
+                ("a", "wrong number"),
+            ]
+        ],
+        pytest.param(
+            "a,n",
+            "read-only variable",
+            "in",
+            id="readonly_actual_cannot_be_passed_to_writable_dummy_argument",
+        ),
     ],
 )
 def test_call_argument_contract(
-    tmp_path: Path, arguments: str, message: str
+    tmp_path: Path, arguments: str, message: str, intent: str
 ) -> None:
-    path = write_source_file(
+    path = write_example(
         tmp_path,
         dedent("""\
             ! kernel
@@ -473,8 +444,8 @@ def test_call_argument_contract(
             integer, intent(in) :: n
             end subroutine
             """)
-        + write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
+        + write_entry(
+            declare_array_and_size(intent),
             f"call helper({arguments})",
         ),
     )
@@ -482,154 +453,195 @@ def test_call_argument_contract(
         lower_file(path, "entry")
 
 
-def test_readonly_dummy_argument_cannot_be_written_through_actual(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        """! kernel
-subroutine helper(b,n)
-real(knd), intent(in) :: b(:)
-integer, intent(in) :: n
-b(1)=1.0_knd
-end subroutine
-"""
-        + write_one_routine(
-            "real(knd), intent(inout) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
+class HelperErrorLines(NamedTuple):
+    helper: int
+    entry: int
+
+
+@pytest.mark.parametrize(
+    ("intent", "routines", "message", "lines"),
+    [
+        pytest.param(
+            "inout",
+            dedent("""\
+                ! kernel
+                subroutine helper(b,n)
+                real(knd), intent(in) :: b(:)
+                integer, intent(in) :: n
+                b(1)=1.0_knd
+                end subroutine
+                {entry}"""),
+            "cannot write INTENT",
+            HelperErrorLines(helper=9, entry=14),
+            id="readonly_dummy_argument_cannot_be_written_through_actual",
         ),
-    )
-    with pytest.raises(
-        CompilationError, match="cannot write INTENT"
-    ) as failure:
-        lower_file(path, "entry")
-    assert "helper" in str(failure.value)
-    assert failure.value.location.inlined_through_chain
-
-
-def test_readonly_actual_cannot_be_passed_to_writable_dummy_argument(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        dedent("""\
-            ! kernel
-            subroutine helper(b,n)
-            real(knd), intent(out) :: b(:)
-            integer, intent(in) :: n
-            end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(in) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
+        pytest.param(
+            "out",
+            dedent("""\
+                {entry}
+                ! kernel
+                subroutine helper(b,n)
+                real(knd), intent(out) :: b(:)
+                integer, intent(in) :: n
+                call entry(b,n)
+                end subroutine helper"""),
+            "recursive kernel call",
+            HelperErrorLines(helper=14, entry=8),
+            id="recursive_inline_cycle",
         ),
+        pytest.param(
+            "out",
+            dedent("""\
+                ! kernel
+                subroutine helper(a,n)
+                real(knd), intent(out) :: a(:)
+                integer, intent(inout) :: n
+                end subroutine
+                {entry}"""),
+            "writable scalar",
+            HelperErrorLines(helper=8, entry=13),
+            id="unsupported_called_declaration_has_inlined_through_chain",
+        ),
+        pytest.param(
+            "in",
+            dedent("""\
+                ! kernel
+                subroutine helper(b,n)
+                real(knd) :: b(:)
+                integer :: n
+                b(1)=1.0_knd
+                end subroutine
+                {entry}"""),
+            "cannot write INTENT",
+            HelperErrorLines(helper=9, entry=14),
+            id="helper_without_intent_cannot_write_through_readonly_actual",
+        ),
+    ],
+)
+def test_helper_error_has_inlined_through_chain(
+    tmp_path: Path,
+    intent: str,
+    routines: str,
+    message: str,
+    lines: HelperErrorLines,
+) -> None:
+    entry = write_entry(
+        declare_array_and_size(intent),
+        "call helper(a,n)",
     )
-    with pytest.raises(CompilationError, match="read-only variable"):
+    path = write_example(tmp_path, routines.format(entry=entry))
+    with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-
-
-def test_recursive_inline_cycle(tmp_path: Path) -> None:
-    path = write_source_file(
-        tmp_path,
-        write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        )
-        + dedent("""
-            ! kernel
-            subroutine helper(b,n)
-            real(knd), intent(out) :: b(:)
-            integer, intent(in) :: n
-            call entry(b,n)
-            end subroutine helper"""),
+    assert (
+        f"{path}:{lines.helper} (inlined through entry at "
+        f"{path}:{lines.entry} -> helper)" in str(failure.value)
     )
-    with pytest.raises(
-        CompilationError, match="recursive kernel call"
-    ) as failure:
-        lower_file(path, "entry")
-    assert failure.value.location.inlined_through_chain
+    location = failure.value.location
+    assert location is not None
+    assert location.file_line == FileLine(str(path), lines.helper)
+    assert location.inlined_through_chain == (
+        InlinedThroughCall("entry", FileLine(str(path), lines.entry), "helper"),
+    )
 
 
 def test_unused_unsupported_routine_does_not_change_entry(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        dedent("""\
+        OUTPUT_AND_SIZE,
+        "a(1)=1.0_knd",
+        helpers=dedent("""\
             ! kernel
             subroutine unused(a)
             logical, intent(out) :: a
             a=.true.
             end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            "a(1)=1.0_knd",
-        ),
+            """),
     )
-    function = lower_file(path, "entry")
     assert len(function.body.statements) == 1
 
 
-def test_unsupported_called_declaration_has_inlined_through_chain(
+def test_helper_initializer_error_names_declaration_and_call(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    path = write_example(
         tmp_path,
         dedent("""\
-            ! kernel
-            subroutine helper(a,n)
-            real(knd), intent(out) :: a(:)
-            integer, intent(inout) :: n
+            subroutine entry()
+              call helper()
             end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        ),
+            subroutine helper()
+              real(8), parameter :: h = missing
+            end subroutine"""),
     )
-    with pytest.raises(CompilationError, match="writable scalar") as failure:
+
+    with pytest.raises(CompilationError) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.inlined_through_chain
-    assert "entry at" in str(failure.value)
 
-
-def test_marked_entry_accepts_unannotated_helper(tmp_path: Path) -> None:
-    path = write_source_file(
-        tmp_path,
-        "subroutine helper\nend subroutine\n"
-        + write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            "call helper",
-        ),
+    assert str(failure.value) == (
+        f"{path}:9 (inlined through entry at {path}:6 -> helper): "
+        "unknown or undeclared variable missing"
     )
-    assert lower_file(path, "entry").name == "entry"
 
 
-def test_marker_comments_remain_discovery_metadata_without_a_file_header(
+def test_internal_helper_without_host_names_header_and_call(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n", ""
-        ),
-        annotated=False,
+        dedent("""\
+            subroutine entry()
+              call helper()
+            contains
+              subroutine helper()
+              end subroutine
+            end subroutine"""),
     )
-    assert lower_file(path, "entry").name == "entry"
-    (candidate,) = discover_file(path)
-    assert candidate.annotated
+
+    lowerer = _Lowerer(path)
+    lowerer.discover(_parse_file(path))
+    helper = lowerer.get_routine(("example", "entry::helper"))
+    call_line = path.read_text().splitlines().index("  call helper()") + 1
+    call = InlinedThroughCall("entry", FileLine(str(path), call_line), "helper")
+
+    # Lower the helper directly because lowering entry keeps its host active.
+    with pytest.raises(CompilationError) as failure:
+        lowerer.lower_routine_body(
+            helper,
+            dummy_argument_bindings={},
+            ancestors=("example::entry",),
+            inlined_through_chain=(call,),
+            active_iterators=frozenset(),
+        )
+
+    assert str(failure.value) == (
+        f"{path}:8 (inlined through entry at {path}:{call_line} -> helper): "
+        "internal helper requires its lexical host activation"
+    )
+
+
+def test_entry_calls_helper_without_arguments(tmp_path: Path) -> None:
+    assert (
+        lower_entry(
+            tmp_path,
+            OUTPUT_AND_SIZE,
+            "call helper",
+            helpers=dedent("""\
+            subroutine helper
+            end subroutine
+            """),
+        ).name
+        == "entry"
+    )
 
 
 @pytest.mark.parametrize("component", ["u", "v", "w"])
 def test_repository_stencils_lower_to_four_ordered_loop_regions(
     component: str,
 ) -> None:
-    name = {"u": "cdu", "v": "cvd", "w": "cdw"}[component]
-    function = lower_file(
-        Path(__file__).parent / "fixtures" / "stencils" / f"{name}.f90",
-        f"CD{component.upper()}",
-    )
+    entry = f"CD{component.upper()}"
+    function = lower_file(STENCILS[entry], entry)
     assert (
         sum(
             isinstance(statement, Loop)
@@ -641,7 +653,7 @@ def test_repository_stencils_lower_to_four_ordered_loop_regions(
         if isinstance(statement, Loop):
             assert statement.location.inlined_through_chain
         else:
-            assert isinstance(statement.target, Reference)
+            assert isinstance(narrow(statement, Assignment).target, Reference)
 
 
 @pytest.mark.parametrize("rank", [1, 3, 4, 8])
@@ -660,24 +672,22 @@ def test_assumed_shape_arrays_support_declared_ranks(
     indices = ",".join(
         "i" if dimension == 0 else "1" for dimension in range(rank)
     )
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent(f"""\
-                {declaration}, intent(out) :: a({shape})
-                integer, intent(in) :: n
-                integer :: i"""),
-            dedent(f"""\
-                do i=1,n
-                 a({indices})=i
-                enddo"""),
-        ),
+        dedent(f"""\
+            {declaration}, intent(out) :: a({shape})
+            integer, intent(in) :: n
+            integer :: i"""),
+        dedent(f"""\
+            do i=1,n
+             a({indices})=i
+            enddo"""),
     )
-    function = lower_file(path, "entry")
     array = function.parameters[0]
     assert array.rank == rank
     assert array.dtype == dtype
-    target = function.body.statements[0].body.statements[0].target
+    loop = narrow(function.body.statements[0], Loop)
+    target = narrow(loop.body.statements[0], Assignment).target
     assert isinstance(target, ArrayAccess)
     assert len(target.indices) == rank
     assert target.symbol is array
@@ -695,17 +705,12 @@ def test_assumed_shape_arrays_support_declared_ranks(
         (">=", ">="),
     ],
 )
-def test_comparisons_have_one_spelling_in_the_ir(
+def test_comparisons_have_one_spelling_in_ir(
     tmp_path: Path, written: str, operator: str
 ) -> None:
-    path = write_source_file(
-        tmp_path,
-        write_one_routine(
-            "real(knd), intent(out) :: a(:)\ninteger, intent(in) :: n",
-            f"if (n {written} 2) a(1)=1.0_knd",
-        ),
-    )
-    branch = lower_file(path, "entry").body.statements[0]
+    branch = lower_entry(
+        tmp_path, OUTPUT_AND_SIZE, f"if (n {written} 2) a(1)=1.0_knd"
+    ).body.statements[0]
     assert isinstance(branch, If)
     assert isinstance(branch.condition, Binary)
     assert branch.condition.operator == operator
@@ -717,20 +722,14 @@ def test_comparisons_have_one_spelling_in_the_ir(
 def test_integer_strides_are_preserved_as_typed_expressions(
     tmp_path: Path, stride: str
 ) -> None:
-    path = write_source_file(
+    loop = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent("""\
-                real(knd), intent(out) :: a(:)
-                integer, intent(in) :: n
-                integer :: i"""),
-            dedent(f"""\
-                do i=1,n,{stride}
-                 a(i)=1.0_knd
-                enddo"""),
-        ),
-    )
-    loop = lower_file(path, "entry").body.statements[0]
+        declare_array_and_size("out", "integer :: i"),
+        dedent(f"""\
+            do i=1,n,{stride}
+             a(i)=1.0_knd
+            enddo"""),
+    ).body.statements[0]
     assert isinstance(loop, Loop)
     assert isinstance(loop.step, (Literal, Unary, Reference, Binary, Size))
     if stride == "-2":
@@ -743,7 +742,7 @@ def test_integer_strides_are_preserved_as_typed_expressions(
 @pytest.mark.parametrize(
     ("stride", "message"),
     [
-        ("0", "must not be zero"),
+        pytest.param("0", "stride must not be zero", id="0-must not be zero"),
         ("-0", "must not be zero"),
         ("+0", "must not be zero"),
         ("2-2", "must not be zero"),
@@ -754,9 +753,9 @@ def test_integer_strides_are_preserved_as_typed_expressions(
 def test_invalid_loop_strides_have_source_locations(
     tmp_path: Path, stride: str, message: str
 ) -> None:
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        write_one_routine(
+        write_entry(
             dedent("""\
                 real(knd), intent(out) :: a(:)
                 integer, intent(in) :: n
@@ -770,31 +769,33 @@ def test_invalid_loop_strides_have_source_locations(
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
-    assert failure.value.location.file_line.path == str(path)
-    assert failure.value.location.file_line.line > 1
+    assert failure.value.location is not None
+    lines = path.read_text().splitlines()
+    assert failure.value.location.file_line == FileLine(
+        str(path), lines.index(f"do i=1,n,{stride}") + 1
+    )
 
 
 def test_target_attribute_does_not_change_storage_identity(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent("""\
-                integer, target, intent(in) :: n
-                real(knd), target, contiguous, intent(inout) :: a(:)
-                integer :: i"""),
-            dedent("""\
-                do i=1,n
-                 a(i)=a(i)+1.0_knd
-                enddo"""),
-        ),
+        dedent("""\
+            integer, target, intent(in) :: n
+            real(knd), target, contiguous, intent(inout) :: a(:)
+            integer :: i"""),
+        dedent("""\
+            do i=1,n
+             a(i)=a(i)+1.0_knd
+            enddo"""),
     )
-    function = lower_file(path, "entry")
-    assignment = function.body.statements[0].body.statements[0]
+    loop = narrow(function.body.statements[0], Loop)
+    assignment = narrow(loop.body.statements[0], Assignment)
     assert assignment.target.symbol is function.parameters[0]
-    assert isinstance(assignment.value.left, ArrayAccess)
-    assert assignment.value.left.symbol is assignment.target.symbol
+    value = narrow(assignment.value, Binary)
+    assert isinstance(value.left, ArrayAccess)
+    assert value.left.symbol is assignment.target.symbol
 
 
 @pytest.mark.parametrize(
@@ -805,29 +806,29 @@ def test_target_attribute_does_not_change_storage_identity(
         ("real(knd)", ScalarType.REAL),
     ],
 )
-def test_omitted_scalar_intent_is_a_readonly_value_input(
+def test_omitted_scalar_intent_is_readonly_value_input(
     tmp_path: Path, declaration: str, dtype: ScalarType
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent(f"""\
-                real(knd), intent(out) :: a(:)
-                {declaration} :: n
-                integer :: i"""),
-            dedent("""\
-                do i=1,size(a,1)
-                 a(i)=n
-                enddo"""),
-        ),
+        dedent(f"""\
+            real(knd), intent(out) :: a(:)
+            {declaration} :: n
+            integer :: i"""),
+        dedent("""\
+            do i=1,size(a,1)
+             a(i)=n
+            enddo"""),
     )
-    function = lower_file(path, "entry")
     assert function.parameters[1].dtype == dtype
     assert function.parameters[1].intent == "in"
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        write_one_routine(
-            f"real(knd), intent(out) :: a(:)\n{declaration} :: n", "n=1"
+        write_entry(
+            dedent(f"""\
+                real(knd), intent(out) :: a(:)
+                {declaration} :: n"""),
+            "n=1",
         ),
     )
     with pytest.raises(CompilationError, match="cannot write INTENT"):
@@ -837,20 +838,17 @@ def test_omitted_scalar_intent_is_a_readonly_value_input(
 def test_omitted_array_intent_conservatively_preserves_input_and_output(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            dedent("""\
-                integer :: n
-                real :: a(:)
-                integer :: i"""),
-            dedent("""\
-                do i=1,n
-                 a(i)=a(i)+0.5
-                enddo"""),
-        ),
+        dedent("""\
+            integer :: n
+            real :: a(:)
+            integer :: i"""),
+        dedent("""\
+            do i=1,n
+             a(i)=a(i)+0.5
+            enddo"""),
     )
-    function = lower_file(path, "entry")
     assert function.parameters[0].intent == "inout"
     assert function.parameters[0].dtype == ScalarType.REAL32
     assert function.parameters[1].intent == "in"
@@ -859,9 +857,13 @@ def test_omitted_array_intent_conservatively_preserves_input_and_output(
 def test_default_real_local_and_dummy_types_survive_inlining(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
         dedent("""\
+            real :: a(:)
+            integer :: n"""),
+        "call helper(a,n)",
+        helpers=dedent("""\
             ! kernel
             subroutine helper(b,n)
             real :: b(:), t
@@ -871,16 +873,16 @@ def test_default_real_local_and_dummy_types_survive_inlining(
              b(i)=t*2.0
             enddo
             end subroutine
-            """)
-        + write_one_routine("real :: a(:)\ninteger :: n", "call helper(a,n)"),
+            """),
     )
-    function = lower_file(path, "entry")
-    loop = function.body.statements[0]
-    temporary = loop.body.statements[0].target.symbol
+    loop = narrow(function.body.statements[0], Loop)
+    assignment = narrow(loop.body.statements[0], Assignment)
+    temporary = assignment.target.symbol
     assert temporary.dtype == ScalarType.REAL32
     assert not temporary.parameter
-    assert isinstance(loop.body.statements[0].value.left, ArrayAccess)
-    assert loop.body.statements[0].value.left.symbol is function.parameters[0]
+    value = narrow(assignment.value, Binary)
+    assert isinstance(value.left, ArrayAccess)
+    assert value.left.symbol is function.parameters[0]
 
 
 @pytest.mark.parametrize("rank", [1, 2, 4, 8])
@@ -888,14 +890,14 @@ def test_size_without_dimension_lowers_to_total_extent_product(
     tmp_path: Path, rank: int
 ) -> None:
     shape = ",".join(":" for _ in range(rank))
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
-        write_one_routine(
-            f"integer :: a({shape}), n\ninteger :: count", "count=size(a)"
-        ),
+        dedent(f"""\
+            integer :: a({shape}), n
+            integer :: count"""),
+        "count=size(a)",
     )
-    function = lower_file(path, "entry")
-    value = function.body.statements[0].value
+    value = narrow(function.body.statements[0], Assignment).value
     dimensions = []
     while isinstance(value, Binary):
         assert value.operator == "*"
@@ -908,30 +910,18 @@ def test_size_without_dimension_lowers_to_total_extent_product(
     assert dimensions[::-1] == list(range(1, rank + 1))
 
 
-def test_size_without_dimension_requires_an_array(tmp_path: Path) -> None:
-    path = write_source_file(
-        tmp_path,
-        write_one_routine(
-            dedent("""\
-                real(knd), intent(out) :: a(:)
-                integer :: n
-                integer :: count"""),
-            "count=size(n)",
-        ),
-    )
-    with pytest.raises(
-        CompilationError, match="SIZE requires an array"
-    ) as failure:
-        lower_file(path, "entry")
-    assert failure.value.location.file_line.line > 1
-
-
 def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(
     tmp_path: Path,
 ) -> None:
-    path = write_source_file(
+    function = lower_entry(
         tmp_path,
         dedent("""\
+            real(knd), intent(out) :: a(:)
+            real(knd), intent(in) :: b(:)
+            integer, intent(in) :: n"""),
+        "call helper(a,b,n)",
+        arguments="a,b,n",
+        helpers=dedent("""\
             ! kernel
             subroutine helper(dst,src,n)
             real(knd), intent(out) :: dst(:)
@@ -941,54 +931,20 @@ def test_readonly_actual_can_be_passed_to_readonly_helper_without_intent(
              dst(i)=src(i)+1.0_knd
             enddo
             end subroutine
-            """)
-        + write_one_routine(
-            dedent("""\
-                real(knd), intent(out) :: a(:)
-                real(knd), intent(in) :: b(:)
-                integer, intent(in) :: n"""),
-            "call helper(a,b,n)",
-            "a,b,n",
-        ),
+            """),
     )
-    function = lower_file(path, "entry")
-    assignment = function.body.statements[0].body.statements[0]
-    assert isinstance(assignment.value.left, ArrayAccess)
-    assert assignment.value.left.symbol is function.parameters[1]
-    assert assignment.value.left.symbol.intent == "in"
+    loop = narrow(function.body.statements[0], Loop)
+    value = narrow(narrow(loop.body.statements[0], Assignment).value, Binary)
+    assert isinstance(value.left, ArrayAccess)
+    assert value.left.symbol is function.parameters[1]
+    assert value.left.symbol.intent == "in"
 
 
-def test_helper_without_intent_cannot_write_through_readonly_actual(
-    tmp_path: Path,
-) -> None:
-    path = write_source_file(
-        tmp_path,
-        dedent("""\
-            ! kernel
-            subroutine helper(b,n)
-            real(knd) :: b(:)
-            integer :: n
-            b(1)=1.0_knd
-            end subroutine
-            """)
-        + write_one_routine(
-            "real(knd), intent(in) :: a(:)\ninteger, intent(in) :: n",
-            "call helper(a,n)",
-        ),
-    )
-    with pytest.raises(
-        CompilationError, match="cannot write INTENT"
-    ) as failure:
-        lower_file(path, "entry")
-    assert "helper" in str(failure.value)
-    assert failure.value.location.inlined_through_chain
-
-
-def test_assignment_to_a_function_reference_is_rejected(
+def test_assignment_to_function_reference_is_rejected(
     tmp_path: Path,
 ) -> None:
     statement = "f(a(1)) = 1.0_knd"
-    path = write_source_file(
+    path = write_example(
         tmp_path,
         dedent(f"""\
             ! kernel
@@ -1008,6 +964,7 @@ def test_assignment_to_a_function_reference_is_rejected(
         lower_file(path, "entry")
 
     lines = [line.strip() for line in path.read_text().splitlines()]
+    assert failure.value.location is not None
     assert failure.value.location.file_line.line == lines.index(statement) + 1
 
 
@@ -1019,7 +976,7 @@ def lower_reference_loop(tmp_path: Path, reference: str) -> Loop:
     The Helpers are `twice(y)`, which returns `2 * y`, and `subtract(x, y)`,
     which returns `x - y`.
     """
-    path = write_source_file(
+    path = write_example(
         tmp_path,
         dedent(f"""\
             ! kernel
@@ -1099,15 +1056,16 @@ def test_single_line_action_errors_retain_enclosing_source_line(
     tmp_path: Path, action: str, message: str
 ) -> None:
     statement = f"if(n>0) {action}"
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        write_one_routine(
-            "real(knd), intent(inout) :: a(:)\ninteger, intent(in) :: n",
+        write_entry(
+            declare_array_and_size("inout"),
             statement,
         ),
     )
     with pytest.raises(CompilationError, match=message) as failure:
         lower_file(path, "entry")
+    assert failure.value.location is not None
     assert failure.value.location.file_line.path == str(path)
     assert (
         failure.value.location.file_line.line
@@ -1124,19 +1082,17 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
 ) -> None:
     statement = "if(n>0) a(1)=" + ("missing" if invalid else "1")
     call = "if(n>0) call helper(a,n)"
-    path = write_source_file(
+    path = write_example(
         tmp_path,
-        dedent("""\
+        dedent(f"""\
             ! kernel
             subroutine helper(a,n)
             real(knd), intent(inout) :: a(:)
             integer, intent(in) :: n
+            {statement}
+            end subroutine helper
             """)
-        + statement
-        + "\nend subroutine helper\n"
-        + write_one_routine(
-            "real(knd), intent(inout) :: a(:)\ninteger, intent(in) :: n", call
-        ),
+        + write_entry(declare_array_and_size("inout"), call),
     )
     if invalid:
         with pytest.raises(
@@ -1146,9 +1102,10 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
         location = failure.value.location
     else:
         function = lower_file(path, "entry")
-        entry_if = function.body.statements[0]
-        helper_if = entry_if.then_body.statements[0]
+        entry_if = narrow(function.body.statements[0], If)
+        helper_if = narrow(entry_if.then_body.statements[0], If)
         location = helper_if.then_body.statements[0].location
+    assert location is not None
     source = path.read_text().splitlines()
     assert location.file_line.path == str(path)
     assert location.file_line.line == source.index(statement) + 1
@@ -1162,14 +1119,14 @@ def test_inlined_single_line_actions_preserve_source_and_call_lines(
 @pytest.mark.parametrize(
     "call", ["call sub(i, t)", "t = fun(i)"], ids=["subroutine", "function"]
 )
-def test_helper_called_in_a_loop_sees_its_counter(
+def test_helper_called_in_loop_sees_its_counter(
     tmp_path: Path, call: str
 ) -> None:
     # The `k` loop indexes the private array `w`, so it is written out once per
     # iteration.
     # Its bounds are `i - 1` and `i + 1`, which is allowed only if `i` is the
     # counter of a loop around the call.
-    path = write_source_file(
+    path = write_example(
         tmp_path,
         dedent(f"""\
             ! kernel

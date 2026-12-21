@@ -14,11 +14,15 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import reduce
 from types import MappingProxyType
-from typing import NamedTuple, overload
+from typing import NamedTuple
 
 import islpy as isl
 
-from compiler.driver.options import IndependentLoop
+from compiler.driver.options import (
+    NO_CHECKED_TUPLES,
+    CheckedTuples,
+    IndependentLoop,
+)
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -42,6 +46,7 @@ from compiler.ir import (
     block_writes,
     list_referenced_symbols,
     statement_reads,
+    substitute_reads,
     walk_expr,
 )
 from compiler.ir.integers import (
@@ -51,10 +56,12 @@ from compiler.ir.integers import (
     fits_integer,
     make_integer,
 )
+from compiler.ir.intrinsics import make_conversion
 from compiler.ir.nodes import walk_statements
 
 from . import effects
 from .proof import ParallelizationError
+from .semantics import check_expression_type
 
 # The first letters of the names in the relations of a region: of the axis of a
 # loop and of the term that orders its iterations, of an event, of an array, and
@@ -73,7 +80,7 @@ _SIZE = "d"
 def name_value(symbol: Symbol) -> str:
     """
     Name the parameter that stands for the value an integer scalar has when the
-    procedure starts.
+    routine starts.
 
     For the symbol with the id 3: ``p3``.
     """
@@ -150,7 +157,7 @@ def convert_to_affine(
     The extent ``size(a, 1)`` becomes the parameter that ``name_size`` names.
     """
 
-    def convert_leaf(node: Expr) -> LinearTerms | None:
+    def convert_leaf(node: Expr) -> LinearTerms[str] | None:
         if isinstance(node, Literal):
             return (
                 LinearTerms({}, int(node.value))
@@ -227,9 +234,9 @@ def find_ordered_conflicts(
     Each relation maps earlier statement instances to later conflicting
     instances.
 
-    Only statements that touch the same array can conflict, so only their
-    order is worked out: a body with many statements (inlined procedures, say)
-    would otherwise order every pair of them.
+    Only statements that touch the same array can conflict, so only their order
+    is worked out: a body with many statements (inlined routines, say) would
+    otherwise order every pair of them.
     """
     schedule = schedule.intersect_domain(reads.domain().union(writes.domain()))
     meeting = {
@@ -402,9 +409,9 @@ class _AffineRegionModel:
         different parallel iterations.
 
         Only the statements that the relation names are paired by their
-        iteration: a body of many scalar statements (inlined procedures,
-        say) would otherwise pair every two of its statements, which takes
-        memory by the square of their number and says nothing.
+        iteration: a body of many scalar statements (inlined routines, say)
+        would otherwise pair every two of its statements, which takes memory by
+        the square of their number and says nothing.
         """
         involved = self.parallel.intersect_domain(
             relation.domain().union(relation.range())
@@ -500,20 +507,17 @@ class _AffineRegionModel:
                 ):
                     return None
 
-                coefficients = [
-                    (
-                        name,
-                        constraint.get_coefficient_val(
-                            isl.dim_type.param, index
-                        ).to_python(),
-                    )
-                    for index, name in enumerate(names)
-                ]
-                coefficients = [
-                    (name, value) for name, value in coefficients if value
-                ]
-                if any(name not in known for name, _value in coefficients):
-                    return None
+                coefficients: list[tuple[str, int]] = []
+                for index, name in enumerate(names):
+                    value = constraint.get_coefficient_val(
+                        isl.dim_type.param, index
+                    ).to_python()
+                    if not value:
+                        continue
+                    if name is None or name not in known:
+                        return None
+
+                    coefficients.append((name, value))
 
                 constant = constraint.get_constant_val().to_python()
                 if not fits_integer(constant) or any(
@@ -674,50 +678,6 @@ class _AffineRegionModel:
         return self.region
 
 
-@overload
-def resolve_definitions(
-    expression: ArrayAccess, definitions: Mapping[Symbol, Expr]
-) -> ArrayAccess: ...
-@overload
-def resolve_definitions(
-    expression: Expr, definitions: Mapping[Symbol, Expr]
-) -> Expr: ...
-def resolve_definitions(
-    expression: Expr, definitions: Mapping[Symbol, Expr]
-) -> Expr:
-    """
-    Replace every scalar of the expression that has a definition by it.
-
-    With ``k`` defined as ``i + 1``, ``a(k)`` becomes ``a(i + 1)``.
-    """
-    if isinstance(expression, Reference):
-        return definitions.get(expression.symbol, expression)
-
-    if isinstance(expression, Unary):
-        return replace(
-            expression,
-            operand=resolve_definitions(expression.operand, definitions),
-        )
-
-    if isinstance(expression, Binary):
-        return replace(
-            expression,
-            left=resolve_definitions(expression.left, definitions),
-            right=resolve_definitions(expression.right, definitions),
-        )
-
-    if isinstance(expression, (IntrinsicCall, ArrayAccess)):
-        name = (
-            "arguments" if isinstance(expression, IntrinsicCall) else "indices"
-        )
-        values = tuple(
-            resolve_definitions(value, definitions)
-            for value in getattr(expression, name)
-        )
-        return replace(expression, **{name: values})
-    return expression
-
-
 @dataclass(frozen=True)
 class _Scope:
     """
@@ -747,7 +707,7 @@ def _build_scope(loop: Loop, live: AbstractSet[Symbol], depth: int) -> _Scope:
     ``live`` are the symbols that the statements after the nest read before
     they assign them: no scalar of the region may be one of them.
     Raises ParallelizationError where one is, and CompilationError where the
-    body assigns the variable of a parallel loop.
+    body assigns the variable of a mapped loop.
     """
     loops, body = effects.split_mapped_prefix(loop)
     if depth < len(loops):
@@ -900,6 +860,9 @@ class _Scalars:
 
     # The expressions that scalars stand for, with the definitions before them
     # substituted.
+    # Each has the scalar type of its scalar: where an assignment converts the
+    # value, the expression converts it too.
+    # Where ``k = x`` sets an INTEGER from a REAL, ``k`` stands for ``int(x)``.
     definitions: dict[Symbol, Expr]
 
     # The scalars that have a value on every path to the statement.
@@ -937,9 +900,9 @@ class _Scalars:
 
         Returns it as a new record: this one stays as it is.
 
-        Scalar recurrences are serial within one parallel iteration, but their
-        values cannot be modeled as one affine substitution reused for every
-        iteration of the loop.
+        Scalar recurrences run sequentially within one mapped iteration, but
+        their values cannot be modeled as one affine substitution reused for
+        every iteration of the loop.
         """
         carried = block_writes(loop.body) & effects.collect_upward_reads(
             loop.body
@@ -1206,7 +1169,7 @@ class _EventModel:
         """
         Name the next axis and state the loop's bounds on it.
 
-        A bound of a parallel loop that is not affine is a parameter: it is
+        A bound of a mapped loop that is not affine is a parameter: it is
         evaluated once, before the region. So is one of a loop inside an
         iteration that reads nothing the iteration computes.
 
@@ -1353,9 +1316,13 @@ class _EventModel:
 
         symbol = target.symbol
         scalars.available.add(symbol)
-        resolved = resolve_definitions(statement.value, scalars.definitions)
+        resolved = substitute_reads(statement.value, scalars.definitions)
         scalars.drop_readers({symbol})
-        scalars.definitions[symbol] = resolved
+        scalars.definitions[symbol] = make_conversion(
+            resolved,
+            check_expression_type(statement.value, statement.location),
+            symbol.dtype,
+        )
 
         if symbol.dtype is ScalarType.INTEGER:
             value = self.convert_and_note_parameters(
@@ -1506,16 +1473,20 @@ class _EventModel:
             )
 
         axis = self.make_axis(statement, scalars.values, frame.active, False)
-        self.visit(
+        body_available = self.visit(
             statement.body,
             scalars.enter_loop(statement),
             frame.descend_to("1").enter_loop(statement.iterator, axis),
         )
 
+        # A loop with an iteration defines what its body defines on every path.
         # A zero-trip body cannot define a scalar.
-        # Its iterator is still assigned the initial value, but its final affine
-        # value is unknown.
+        # Either way its iterator is assigned the initial value.
+        if effects.has_iteration(statement):
+            scalars.available.update(body_available)
         scalars.available.add(statement.iterator)
+
+        # The final affine values of what the loop assigns are unknown.
         scalars.forget(block_writes(statement.body) | {statement.iterator})
 
     def list_accesses(self, start_values: AbstractSet[Symbol]) -> list[_Access]:
@@ -1536,7 +1507,7 @@ class _EventModel:
             ):
                 for access in accesses:
                     resolved = tuple(
-                        resolve_definitions(expr, event.expressions)
+                        substitute_reads(expr, event.expressions)
                         for expr in access.indices
                     )
                     values = tuple(
@@ -1768,13 +1739,15 @@ class _CertifiedTuples(NamedTuple):
     # Those of ``tuples`` that the region only reads through.
     read_only: frozenset[tuple[Expr, ...]]
 
+    # How many coordinates of a frame identify one writing iteration.
+    depth: int
+
 
 def _collect_certified_tuples(
     accesses: Sequence[_Access],
     events: Sequence[_Event],
     *,
-    injective: AbstractSet[str],
-    checked_reads: AbstractSet[str],
+    checked_tuples: CheckedTuples,
 ) -> dict[Symbol, _CertifiedTuples]:
     """
     Collect the subscript tuples of the arrays whose accesses the caller's
@@ -1784,60 +1757,67 @@ def _collect_certified_tuples(
     array is written through address a different element in every iteration, and
     different elements from one another, and that those it is only read through
     address no element that another iteration writes.
-    When every access to that array in the region goes through such a tuple at
-    the same loop depth, two writes touch the same element exactly when they use
-    the same tuple in the same iteration, and a read meets a write of its own
-    iteration only, whatever the index values are.
+    When every write to that array in the region goes through such a tuple at
+    one loop depth and every read through such a tuple inside those same loops,
+    two writes touch the same element exactly when they use the same tuple in
+    the same iteration, and a read meets a write of its own outer iteration
+    only, whatever the index values are.
 
-    The check covers the region's own statements, as the source writes them: an
-    array that the statements of an inlined helper access is not certified.
-    Nor is one that the region also only reads through a tuple, unless the
+    The check covers the region's own statements and reads inside inlined
+    helpers: a write inside an inlined helper is not certified.
+    Nor is an array that the region also only reads through a tuple, unless the
     caller checks its reads too: a region may join a nest that writes the array
     to one that only reads it.
 
-    ``injective`` and ``checked_reads`` are as ``prove_region`` says, in lower
-    case.
+    ``checked_tuples`` is as ``prove_region`` says.
     """
+    checked = checked_tuples.normalize()
     by_symbol: dict[Symbol, list[_Access]] = {}
     for access in accesses:
         by_symbol.setdefault(access.symbol, []).append(access)
 
     certified: dict[Symbol, _CertifiedTuples] = {}
     for symbol, symbol_accesses in by_symbol.items():
-        # The tuples are certified where each access stands in the region's own
-        # statements, has a subscript that the model cannot decide and one
-        # that reads index values, and stands at the first one's loop depth.
-        coordinates = events[symbol_accesses[0].event].frame.coordinates
-        if (
-            symbol.name.lower() in injective
-            and coordinates
-            and all(
-                not events[access.event].origin.location.inlined_through_chain
-                and any(value is None for value in access.values)
-                and any(
-                    isinstance(node, ArrayAccess)
-                    for expression in access.subscripts
-                    for node in walk_expr(expression)
-                )
-                and events[access.event].frame.coordinates == coordinates
-                for access in symbol_accesses
+        writes = [
+            access for access in symbol_accesses if access.kind == "write"
+        ]
+        if not writes or symbol.name.lower() not in checked.arrays:
+            continue
+
+        # Writes must share one frame coordinate tuple; reads may stand inside
+        # deeper loops around those same coordinates.
+        write_coordinates = events[writes[0].event].frame.coordinates
+        depth = len(write_coordinates)
+        if write_coordinates and all(
+            (
+                access.kind == "read"
+                or not events[
+                    access.event
+                ].origin.location.inlined_through_chain
             )
+            and any(value is None for value in access.values)
+            and any(
+                isinstance(node, ArrayAccess)
+                for expression in access.subscripts
+                for node in walk_expr(expression)
+            )
+            and (
+                events[access.event].frame.coordinates == write_coordinates
+                if access.kind == "write"
+                else events[access.event].frame.coordinates[:depth]
+                == write_coordinates
+            )
+            for access in symbol_accesses
         ):
             tuples: list[tuple[Expr, ...]] = []
             for access in symbol_accesses:
                 if access.subscripts not in tuples:
                     tuples.append(access.subscripts)
 
-            written = {
-                access.subscripts
-                for access in symbol_accesses
-                if access.kind == "write"
-            }
+            written = {access.subscripts for access in writes}
             read_only = frozenset(tuples) - written
-            if written and (
-                not read_only or symbol.name.lower() in checked_reads
-            ):
-                certified[symbol] = _CertifiedTuples(tuples, read_only)
+            if not read_only or symbol.name.lower() in checked.reads:
+                certified[symbol] = _CertifiedTuples(tuples, read_only, depth)
     return certified
 
 
@@ -1973,14 +1953,15 @@ def _build_access_relation(
         event, symbol = space.events[access.event], access.symbol
         unknown = False
         if symbol in certified:
-            # The coordinates and the tuple stand for the element; they are not
-            # its physical position.
+            # The write-loop coordinates and the tuple stand for the element;
+            # they are not its physical position.
             # A tuple that is only read may name the element of any write of its
-            # iteration.
+            # outer iteration.
             conservative = True
+            depth = certified[symbol].depth
             outputs = [
-                *event.frame.coordinates,
-                f"{_ANY}{len(event.frame.coordinates)}"
+                *event.frame.coordinates[:depth],
+                f"{_ANY}{depth}"
                 if access.subscripts in certified[symbol].read_only
                 else str(certified[symbol].tuples.index(access.subscripts)),
             ]
@@ -2056,8 +2037,8 @@ def _build_schedule(space: _Space) -> isl.UnionMap:
 
 def _collect_start_values(environment: Mapping[Symbol, Affine]) -> set[Symbol]:
     """
-    Collect the integer dummy arguments that still have the values the
-    procedure was called with.
+    Collect the integer dummy arguments that still have the values the routine
+    was called with.
     """
     return {
         symbol
@@ -2075,8 +2056,7 @@ def _region_model(
     defined: AbstractSet[Symbol],
     live: AbstractSet[Symbol],
     *,
-    injective: AbstractSet[str] = frozenset(),
-    checked_reads: AbstractSet[str] = frozenset(),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
     depth: int,
 ) -> _AffineRegionModel:
     """
@@ -2086,7 +2066,7 @@ def _region_model(
     ``environment`` gives the affine values of the integers before the nest,
     and ``defined`` are the scalars that have a value there. ``live`` are the
     symbols that the statements after the nest read before they assign them.
-    ``injective`` and ``checked_reads`` are as ``prove_region`` says.
+    ``checked_tuples`` is as ``prove_region`` says.
     """
     scope = _build_scope(loop, live, depth)
     model = _EventModel(scope, defined)
@@ -2102,8 +2082,7 @@ def _region_model(
     certified = _collect_certified_tuples(
         accesses,
         model.events,
-        injective=injective,
-        checked_reads=checked_reads,
+        checked_tuples=checked_tuples,
     )
     known = _collect_known_values(accesses, model.events, set(certified))
 
@@ -2237,12 +2216,11 @@ def prove_region(
     defined: AbstractSet[Symbol],
     later: Block,
     *,
-    injective: AbstractSet[str] = frozenset(),
-    checked_reads: AbstractSet[str] = frozenset(),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
     promises: Mapping[int, IndependentLoop] = NO_PROMISES,
 ) -> ParallelRegion:
     """
-    Prove that the iterations of a loop nest are independent.
+    Prove that the iterations of a nest are independent.
 
     Returns the region of the nest, if need be under a condition on its
     starting values. Raises ParallelizationError with the evidence where the
@@ -2270,11 +2248,9 @@ def prove_region(
     out. What fails is reported for the whole prefix.
 
     ``later`` holds the statements that follow the nest.
-    ``injective`` names arrays whose subscript tuple the caller guarantees to
-    address a different element in every iteration of a nest that uses it.
-    ``checked_reads`` names those of them that the caller also guarantees to be
-    read through their other tuples only at elements that no other iteration
-    writes.
+    ``checked_tuples`` names arrays whose **Checked tuples** the caller's
+    **Index check** covers: ``arrays`` for written tuples, and ``reads`` for
+    those of them whose read-only tuples are checked too.
     ``promises`` are the loops whose OpenMP directive promised their
     iterations independent, by the line of their DO statement: where the
     nest's loop is one, the promise answers for the conflicts the model
@@ -2295,8 +2271,7 @@ def prove_region(
             environment,
             defined,
             live,
-            injective=injective,
-            checked_reads=checked_reads,
+            checked_tuples=checked_tuples,
             depth=depth,
         )
 
@@ -2331,11 +2306,10 @@ def _find_promise(
     Returns None where there is none, or where it does not cover what the
     model holds.
 
-    It covers the statements of the loop, and those of the pure procedures
-    that they call, which the frontend inlines and which hold no OpenMP
-    construct to order the iterations: not those of a nest joined to it. An
-    array that the directive made private is each thread's own, which the
-    region's is not.
+    It covers the statements of the loop, and those of the pure routines that
+    they call, which the frontend inlines and which hold no OpenMP construct to
+    order the iterations: not those of a nest joined to it. An array that the
+    directive made private is each thread's own, which the region's is not.
     """
     promise = promises.get(loop.location.file_line.line)
     if promise is None or loop.location.inlined_through_chain:
@@ -2535,8 +2509,7 @@ def distribute_loop(
     defined: AbstractSet[Symbol],
     later: Block,
     *,
-    injective: AbstractSet[str] = frozenset(),
-    checked_reads: AbstractSet[str] = frozenset(),
+    checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
 ) -> tuple[Loop, ...] | None:
     """
     Distribute a loop into loops that do in order what it does, each the loop
@@ -2573,7 +2546,7 @@ def distribute_loop(
     would read the header anew. No sum is reordered: what touches an element
     keeps its order, whatever part does it.
 
-    ``injective`` and ``checked_reads`` are as ``prove_region`` says.
+    ``checked_tuples`` is as ``prove_region`` says.
     """
     models: dict[int, _Places | None] = {}
 
@@ -2587,8 +2560,7 @@ def distribute_loop(
                 nest,
                 environment,
                 defined,
-                injective=injective,
-                checked_reads=checked_reads,
+                checked_tuples=checked_tuples,
             )
         return models[id(nest)]
 
@@ -2623,8 +2595,7 @@ def _build_model_and_places(
     environment: Mapping[Symbol, Affine],
     defined: AbstractSet[Symbol],
     *,
-    injective: AbstractSet[str],
-    checked_reads: AbstractSet[str],
+    checked_tuples: CheckedTuples,
 ) -> _Places | None:
     """
     Build the model of the loop and the places of the statements of its body.
@@ -2644,8 +2615,7 @@ def _build_model_and_places(
             environment,
             defined,
             frozenset(),
-            injective=injective,
-            checked_reads=checked_reads,
+            checked_tuples=checked_tuples,
             depth=1,
         )
     except (ParallelizationError, CompilationError):

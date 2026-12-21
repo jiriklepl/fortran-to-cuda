@@ -11,16 +11,10 @@ import islpy as isl
 import pytest
 
 from compiler.analysis.dependence import _Space
-from compiler.tests.resident_application_support import find_fortran_compiler
-from compiler.tests.test_resident_distribution_models import (
+from compiler.tests.resident_distribution_support import (
     OPENINGS,
     list_entry_routines,
     prepare_walls,
-)
-
-pytestmark = pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
 )
 
 
@@ -41,31 +35,38 @@ def patch_unreadable_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_Space, "build_union_map", build_broken_union_map)
 
 
-def test_isl_error_rejects_nest_and_prepares_other_routine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("routines", "entry_routines", "entries"),
+    [
+        pytest.param(
+            ("walls::fill", "walls::other"),
+            ["walls::other"],
+            1,
+            id="isl_error_rejects_nest_and_prepares_other_routine",
+        ),
+        pytest.param(
+            ("walls::fill",),
+            [],
+            0,
+            id="isl_error_rejects_sole_selected_routine_with_no_entry",
+        ),
+    ],
+)
+def test_isl_error_rejects_failed_nest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    routines: tuple[str, ...],
+    entry_routines: list[str],
+    entries: int,
 ) -> None:
     patch_unreadable_model(monkeypatch)
-    prepared = prepare_walls(
-        tmp_path, OPENINGS["real_bound"], ("walls::fill", "walls::other")
-    )
+    prepared = prepare_walls(tmp_path, OPENINGS["real_bound"], routines)
     (rejected,) = prepared["selection"]["rejected"]
     assert rejected["procedure"] == "walls::fill"
     assert "isl_union_map_read_from_str" in rejected["reason"]
     assert "syntax error" in rejected["reason"]
-    assert list_entry_routines(tmp_path) == ["walls::other"]
-
-
-def test_isl_error_rejects_sole_selected_routine_with_no_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    patch_unreadable_model(monkeypatch)
-    prepared = prepare_walls(tmp_path, OPENINGS["real_bound"], ("walls::fill",))
-    (rejected,) = prepared["selection"]["rejected"]
-    assert rejected["procedure"] == "walls::fill"
-    assert "isl_union_map_read_from_str" in rejected["reason"]
-    assert "syntax error" in rejected["reason"]
-    assert prepared["selection"]["entries"] == 0
-    assert list_entry_routines(tmp_path) == []
+    assert prepared["selection"]["entries"] == entries
+    assert list_entry_routines(tmp_path) == entry_routines
 
 
 def test_non_isl_error_still_ends_preparation(

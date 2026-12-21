@@ -1,14 +1,17 @@
 """
-Array assignments outside loops are written as the loop nests they stand for.
+Array assignments outside loops are written as the nests they stand for.
 """
 
 import subprocess
+from textwrap import dedent
 
 import pytest
 
 from compiler.resident.array_statements import lower_array_statements
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    prepare_sources,
+)
 
 HEAD = """module work
   implicit none
@@ -38,7 +41,7 @@ def lower_statement(statement):
     return body, records
 
 
-def test_a_whole_array_statement_becomes_a_nest_over_the_assigned_array():
+def test_whole_array_statement_becomes_nest_over_assigned_array():
     body, records = lower_statement("a = a + b * w")
     assert records == [
         {
@@ -63,6 +66,43 @@ def test_a_whole_array_statement_becomes_a_nest_over_the_assigned_array():
       end do
     end do
 """
+    )
+
+
+def prepare_assignment(tmp_path, bounds):
+    source = dedent(f"""\
+        module work
+          implicit none
+        contains
+          subroutine run(a, n, m)
+            integer, intent(in) :: n, m
+            real(8), intent(inout) :: a({bounds})
+            a = 2 * a + 1
+          end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::run",)
+    )
+    return prepared
+
+
+@pytest.mark.parametrize("bounds", ["2*n", "0:2*n", "max(2*n,m)", "m"])
+def test_assignment_with_explicit_bounds_becomes_entry(tmp_path, bounds):
+    prepared = prepare_assignment(tmp_path, bounds)
+    row = prepared["selection"]
+    assert (row["entries"], row["nests"]) == (1, 1)
+    text = (tmp_path / "prepared" / "sources" / "work.f90").read_text()
+    assert "do fort_arr1_1 = lbound(a,1), ubound(a,1)" in text
+    assert "a(fort_arr1_1) = 2 * a(fort_arr1_1) + 1" in text
+
+
+@pytest.mark.parametrize("bounds", ["n,*", "n,0:*"])
+def test_assignment_to_assumed_size_array_stays_on_host(tmp_path, bounds):
+    prepared = prepare_assignment(tmp_path, bounds)
+    assert prepared["selection"]["nests"] == 0
+    assert (
+        prepared["array_statements"][0]["reason"] == "a has no declared extent"
     )
 
 
@@ -94,7 +134,7 @@ def test_sections_run_over_their_own_bounds_and_scalar_subscripts_stay():
     assert "total(fort_arr1_1, fort_arr1_2) = 0\n" in body
 
 
-def test_a_one_line_if_keeps_its_condition_around_the_nest():
+def test_one_line_if_keeps_its_condition_around_nest():
     body, _records = lower_statement("if (w > 0) a(:, 1) = b(:, 1)")
     assert body == (
         """\
@@ -108,10 +148,11 @@ def test_a_one_line_if_keeps_its_condition_around_the_nest():
     )
 
 
-def test_a_where_statement_asks_its_mask_of_each_element():
+def test_where_statement_asks_its_mask_of_each_element():
     body, records = lower_statement(
         "where (b(1:2, :) > w) a(3:4, :) = 2 * a(3:4, :)"
     )
+    assert "arrays" in records[0]
     assert records[0]["arrays"] == ["a", "b"]
     assert body == (
         """\
@@ -172,9 +213,7 @@ def test_a_where_statement_asks_its_mask_of_each_element():
         ),
     ],
 )
-def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(
-    statement, reason
-):
+def test_statement_that_nest_would_not_repeat_exactly_stays(statement, reason):
     body, records = lower_statement(statement)
     assert body == "    " + statement + "\n"
     assert records == [
@@ -182,7 +221,7 @@ def test_a_statement_that_a_nest_would_not_repeat_exactly_stays(
     ]
 
 
-def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_element():
+def test_copy_between_sections_of_one_array_is_nest_where_they_share_no_element():
     # The layers at one side of a field, copied to the ghost layers at the
     # other: the statement reads all of them first, and a nest reads what it has
     # not assigned as long as the two sections are apart.
@@ -227,23 +266,25 @@ def test_a_copy_between_sections_of_one_array_is_a_nest_where_they_share_no_elem
     )
 
 
-def test_such_a_copy_gives_what_the_statement_gives_where_the_sections_overlap_too(
+def test_such_copy_gives_what_statement_gives_where_sections_overlap_too(
     tmp_path,
 ):
     fortran = find_fortran_compiler()
-    main = """program main
-  use work
-  implicit none
-  real(8) :: a(6,3), b(0:5,0:2)
-  integer :: list(1), k, j
-  do k = 2, 5
-    n = k
-    a = reshape([(real(j, 8), j = 1, 18)], [6, 3])
-    call step(a, b, 2d0, list)
-    print '(18f6.1)', a
-  end do
-end program
-"""
+    assert fortran is not None, "the test needs GNU Fortran"
+    main = dedent("""\
+        program main
+          use work
+          implicit none
+          real(8) :: a(6,3), b(0:5,0:2)
+          integer :: list(1), k, j
+          do k = 2, 5
+            n = k
+            a = reshape([(real(j, 8), j = 1, 18)], [6, 3])
+            call step(a, b, 2d0, list)
+            print '(18f6.1)', a
+          end do
+        end program
+        """)
     printed = []
     source = (
         HEAD
@@ -277,7 +318,7 @@ end program
     assert len(set(printed[0].splitlines())) == 4
 
 
-def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its_shape():
+def test_allocatable_array_that_source_declares_with_its_bounds_keeps_its_shape():
     # Such an array was an automatic one: what a statement assigns to it as a
     # whole has its shape.
     source = HEAD + "    total = other * w\n" + TAIL
@@ -291,6 +332,7 @@ def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its
     text, records = lower_array_statements(
         source, ["work::step"], shaped={("work::step", "total")}
     )
+    assert "arrays" in records[0]
     assert records[0]["arrays"] == ["other", "total"]
     assert "fort_arr1_fit" not in text
     assert (
@@ -299,7 +341,7 @@ def test_an_allocatable_array_that_the_source_declares_with_its_bounds_keeps_its
     ) in text
 
 
-def test_an_allocatable_array_assigned_as_a_whole_is_a_nest_where_it_has_the_shape_it_gets():
+def test_allocatable_array_assigned_as_whole_is_nest_where_it_has_shape_it_gets():
     # Assigned as a whole, an allocatable array gets the shape of the right-hand
     # side, allocated anew where it has another or none.
     # The nest runs where it is allocated with that shape; the statement as it
@@ -379,13 +421,13 @@ if (w > 0) then
     ):
         body, records = lower_statement(statement)
         assert body == "    " + statement + "\n"
-        assert [record["reason"] for record in records] == [
+        assert [record.get("reason") for record in records] == [
             "it may give total a new shape"
         ]
 
 
-def test_working_storage_of_the_procedure_is_not_looked_at():
-    # A small array that the procedure declares for itself belongs to the host
+def test_routine_working_storage_is_ignored():
+    # A small array that the routine declares for itself belongs to the host
     # statements around it.
     source = (
         HEAD.replace(
@@ -408,30 +450,32 @@ def test_working_storage_of_the_procedure_is_not_looked_at():
     assert records[0]["lowered"]
 
 
-def test_a_name_from_another_module_is_looked_up_where_it_is_declared():
-    data = """module store
-  use sizes, only: count => n
-  real(8), allocatable :: mean(:,:)
-  real(8) :: weight
-end module
-"""
-    sizes = """\
-module sizes
-  integer :: n
-  real(8) :: other(4)
-end module
-"""
-    source = """module work
-  use store
-contains
-  subroutine add(a)
-    real(8), intent(in) :: a(:,:)
-    mean = mean + a * weight
-    mean(1:count, 1) = 0
-    mean(:, 1) = other
-  end subroutine
-end module
-"""
+def test_name_from_another_module_is_looked_up_where_it_is_declared():
+    data = dedent("""\
+        module store
+          use sizes, only: count => n
+          real(8), allocatable :: mean(:,:)
+          real(8) :: weight
+        end module
+        """)
+    sizes = dedent("""\
+        module sizes
+          integer :: n
+          real(8) :: other(4)
+        end module
+        """)
+    source = dedent("""\
+        module work
+          use store
+        contains
+          subroutine add(a)
+            real(8), intent(in) :: a(:,:)
+            mean = mean + a * weight
+            mean(1:count, 1) = 0
+            mean(:, 1) = other
+          end subroutine
+        end module
+        """)
     text, records = lower_array_statements(
         data + source, ["work::add"], [sizes]
     )
@@ -460,33 +504,35 @@ end module
     )
 
 
-def test_a_module_with_a_type_bound_procedure_is_looked_up_whole():
-    fields = """module fields
-  integer, parameter :: m = 4
-  real(8) :: grid(m, m)
-  type frame
-    integer :: count = 0
-  contains
-    procedure :: next
-  end type
-  real(8) :: late(m, m)
-contains
-  subroutine next(self)
-    class(frame), intent(inout) :: self
-    self%count = self%count + 1
-  end subroutine
-end module
-"""
-    source = """module work
-  use fields, only: grid, late
-contains
-  subroutine step(a)
-    real(8), intent(inout) :: a(:,:)
-    a = grid
-    a = late
-  end subroutine
-end module
-"""
+def test_module_declarations_after_type_bindings_are_found():
+    fields = dedent("""\
+        module fields
+          integer, parameter :: m = 4
+          real(8) :: grid(m, m)
+          type frame
+            integer :: count = 0
+          contains
+            procedure :: next
+          end type
+          real(8) :: late(m, m)
+        contains
+          subroutine next(self)
+            class(frame), intent(inout) :: self
+            self%count = self%count + 1
+          end subroutine
+        end module
+        """)
+    source = dedent("""\
+        module work
+          use fields, only: grid, late
+        contains
+          subroutine step(a)
+            real(8), intent(inout) :: a(:,:)
+            a = grid
+            a = late
+          end subroutine
+        end module
+        """)
 
     # The CONTAINS of the type does not end the module's declarations: late is
     # declared after it.
@@ -494,7 +540,7 @@ end module
     assert [record.get("lowered") for record in records] == [True, True]
 
 
-def test_other_statements_and_other_procedures_are_left_alone():
+def test_other_statements_and_routines_stay_unchanged():
     # A scalar assignment, an element, an assignment inside a loop (the front
     # end's), a field of a type.
     source = (
@@ -516,45 +562,39 @@ def test_other_statements_and_other_procedures_are_left_alone():
     )
 
 
-MASKED = """module masked
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-  real(knd), allocatable :: p(:,:,:), z(:,:,:), phi(:,:,:), stages(:,:,:,:)
-  logical :: saved(3) = .false.
-contains
-  subroutine solve(stage)
-    integer, intent(in) :: stage
-    integer :: i, j, k
-    p = z
-    if (saved(stage)) phi = stages(:,:,:,stage)
-    do k = 1, size(p, 3)
-      do j = 1, size(p, 2)
-        do i = 1, size(p, 1)
-          p(i,j,k) = 2 * p(i,j,k)
+MASKED = dedent("""\
+    module masked
+      implicit none
+      integer, parameter :: knd = kind(1.0d0)
+      real(knd), allocatable :: p(:,:,:), z(:,:,:), phi(:,:,:), stages(:,:,:,:)
+      logical :: saved(3) = .false.
+    contains
+      subroutine solve(stage)
+        integer, intent(in) :: stage
+        integer :: i, j, k
+        p = z
+        if (saved(stage)) phi = stages(:,:,:,stage)
+        do k = 1, size(p, 3)
+          do j = 1, size(p, 2)
+            do i = 1, size(p, 1)
+              p(i,j,k) = 2 * p(i,j,k)
+            end do
+          end do
         end do
-      end do
-    end do
-  end subroutine
-end module
-"""
+      end subroutine
+    end module
+    """)
 
 
-def test_an_assignment_that_may_allocate_its_array_anew_is_an_entry_where_the_shape_holds(
+def test_assignment_that_may_allocate_its_array_anew_is_entry_where_shape_holds(
     tmp_path,
 ):
-    fortran = find_fortran_compiler()
-    if fortran is None:
-        pytest.skip("gfortran is required")
-
-    source = tmp_path / "masked.f90"
-    source.write_text(MASKED)
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("masked::solve",))
+    prepared, _ = prepare_sources(
+        tmp_path, {"masked.f90": MASKED}, ("masked::solve",)
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     row = prepared["selection"]
 
-    # Both statements are nests that compile, beside the procedure's own.
+    # Both statements are nests that compile, beside the routine's own.
     assert (row["entries"], row["nests"], row["rejected"]) == (3, 3, [])
     assert [
         record.get("lowered") for record in prepared["array_statements"]

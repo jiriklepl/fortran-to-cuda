@@ -15,32 +15,40 @@ from math import prod
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple, TypeGuard
 
-from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Program
 from fparser.two.utils import Base, FortranSyntaxError
 
 from compiler.frontend.arguments import (
-    Misplaced,
     MisplacedArgument,
     find_sole_actual,
     match_actuals_to_dummies,
 )
 from compiler.frontend.kinds import (
     INTRINSIC_KINDS,
+    DirectKinds,
     KindScope,
     convert_intrinsic_type_spec,
     is_double_literal,
+    make_kind_resolver,
 )
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
+    find_entity_shape,
     find_part,
     get_first_line,
-    get_header_suffix,
+    get_header_binding,
+    get_header_prefix,
+    get_literal_kind,
+    get_module_name,
+    get_reference_name,
     get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
-    read_keyword,
-    read_reference_name,
-    require_part,
+    list_dummy_argument_names,
+    list_written_in,
+    open_file_reader,
+    require_header,
     run_parser,
     walk_ancestors,
 )
@@ -85,14 +93,9 @@ from compiler.ir.intrinsics import (
     evaluate_intrinsic_kind,
     evaluate_model_inquiry,
     infer_intrinsic_type,
+    make_conversion,
 )
-from compiler.ir.kinds import (
-    DEFAULT_KIND,
-    KIND_OF,
-    REAL_TYPES,
-    TYPE_SPEC_OF,
-    promote,
-)
+from compiler.ir.kinds import DEFAULT_KIND, REAL_TYPES, TYPE_SPEC_OF, promote
 from compiler.ir.nodes import (
     ARITHMETIC_OPERATORS,
     BINARY_OPERATORS,
@@ -140,18 +143,6 @@ _COMPARISONS = {
 
 # The intrinsics that take any number of arguments.
 _EXTREMA = frozenset({"min", "max"})
-
-# The subprograms a module or a procedure contains.
-_SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
-
-# What is wrong with a reference to an intrinsic whose argument is not in its
-# place.
-_MISPLACED = {
-    Misplaced.UNKNOWN_KEYWORD: "unknown keyword {name} for intrinsic {intrinsic}",
-    Misplaced.POSITIONAL_AFTER_KEYWORD: "positional argument after keyword for intrinsic {intrinsic}",
-    Misplaced.TOO_MANY: "wrong number of arguments for intrinsic {intrinsic}",
-    Misplaced.DUPLICATE: "duplicate argument {name} for intrinsic {intrinsic}",
-}
 
 
 @dataclass(frozen=True)
@@ -268,15 +259,6 @@ class _Routine:
     pure: bool = False
 
 
-def _read_heading(node: Base) -> Base:
-    """Read the SUBROUTINE or FUNCTION statement of a subprogram."""
-    return next(
-        child
-        for child in node.content
-        if kind_of(child) in {"Subroutine_Stmt", "Function_Stmt"}
-    )
-
-
 def _walk_nodes(nodes: object) -> Iterator[object]:
     """
     Walk the nodes of a tree, or of several, in the order that fparser's `walk`
@@ -333,6 +315,9 @@ def _subscripts_bounded_array(
         return any(
             _subscripts_bounded_array(item, iterator, bindings) for item in node
         )
+    if not isinstance(node, Base):
+        return False
+
     kind = kind_of(node)
     if kind == "Block_Nonlabel_Do_Construct":
         header = find_part(node, "Nonlabel_Do_Stmt")
@@ -346,12 +331,8 @@ def _subscripts_bounded_array(
         and _selects(node.items[1], iterator, bindings)
     ):
         return True
-    return (
-        _subscripts_bounded_array(
-            getattr(node, "children", ()), iterator, bindings
-        )
-        if isinstance(node, Base)
-        else False
+    return _subscripts_bounded_array(
+        getattr(node, "children", ()), iterator, bindings
     )
 
 
@@ -367,6 +348,9 @@ def _selects(
     """
     if isinstance(node, (list, tuple)):
         return any(_selects(item, iterator, bindings) for item in node)
+    if not isinstance(node, Base):
+        return False
+
     kind = kind_of(node)
     if kind == "Name":
         return str(node).lower() == iterator
@@ -378,11 +362,7 @@ def _selects(
             and getattr(storage, "rank", 0)
         ):
             return False
-    return (
-        _selects(getattr(node, "children", ()), iterator, bindings)
-        if isinstance(node, Base)
-        else False
-    )
+    return _selects(getattr(node, "children", ()), iterator, bindings)
 
 
 @dataclass(frozen=True)
@@ -520,7 +500,7 @@ class _Frame:
     routine: _Routine
 
     # What its names stand for and their declarations.
-    # For an internal procedure, these include its host's.
+    # For an internal routine, these include its host's.
     bindings: dict[str, _Storage]
     declarations: dict[str, _Declaration]
 
@@ -566,9 +546,7 @@ class _DeclarationAttributes:
     # None when the statement has no INTENT.
     intent: str | None
 
-    # The shape of the DIMENSION attribute, such as `(:)` or `(3)`.
-    # None when the statement has no DIMENSION.
-    dimensions: Base | None
+    dimension: Base | None
 
     # True when the statement has CONTIGUOUS, which only an array may have.
     contiguous: bool
@@ -758,31 +736,6 @@ def _read_target_name(target_node: Base) -> str:
     ).lower()
 
 
-@dataclass(frozen=True)
-class ProcedureCandidate:
-    """A module procedure and its frontend result, before dependence checks."""
-
-    # The names of the module and of the procedure, as the source writes them.
-    module: str
-    name: str
-
-    header_file_line: FileLine
-
-    # True when the procedure has a `! kernel` comment.
-    annotated: bool
-
-    # True when the frontend lowered the procedure as an entry.
-    lowerable: bool
-
-    # The error message of the frontend.
-    # None when `lowerable`.
-    reason: str | None = None
-
-    @property
-    def qualified_name(self) -> str:
-        return f"{self.module}::{self.name}"
-
-
 class _Lowerer:
     """
     Lowers one entry of a source file, with the helpers that it calls.
@@ -806,9 +759,6 @@ class _Lowerer:
 
         # The INTEGER constants of each module, by its name in lower case.
         self.module_kinds: dict[str, KindScope] = {}
-
-        # The routine keys of the routines that have a `! kernel` comment.
-        self.annotated: set[tuple[str, str]] = set()
 
         # The INTEGER constants of the routine being lowered.
         self.active_kinds = KindScope()
@@ -899,47 +849,38 @@ class _Lowerer:
         Register every routine of the modules of a parsed file, and the INTEGER
         constants of each module.
         """
-        for module in (
+        modules = [
             node for node in list_children(tree) if kind_of(node) == "Module"
-        ):
-            module_name = str(require_part(module, "Module_Stmt").items[1])
+        ]
+        resolver = make_kind_resolver(
+            Resolver({get_module_name(node): node for node in modules}.get)
+        )
+        for module in modules:
+            module_name = get_module_name(module, lower=False)
             self.module_kinds[module_name.lower()] = KindScope(
-                find_part(module, "Specification_Part")
+                find_part(module, "Specification_Part"),
+                direct=DirectKinds(module, resolver, self.module_kinds),
             )
-            for subprogram in list_children(
-                find_part(module, "Module_Subprogram_Part")
-            ):
-                if kind_of(subprogram) not in _SUBPROGRAMS:
-                    continue
-
-                annotated = any(
-                    kind_of(child) == "Comment"
-                    and str(child).strip().lower() == "! kernel"
-                    for child in subprogram.content
-                )
-                self.register_routine(subprogram, module_name, None, annotated)
+            for subprogram in list_written_in(module):
+                self.register_routine(subprogram, module_name, None)
 
     def register_routine(
         self,
         node: Base,
         module: str,
         parent: tuple[str, str] | None,
-        annotated: bool = False,
     ) -> None:
-        statement = _read_heading(node)
-        name = str(statement.items[1]).lower()
+        statement = require_header(node)
+        name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
             raise self.make_error(f"duplicate procedure {name}", statement)
 
         self.routine_nodes[key] = (module, node)
         self.parents[key] = parent
-        if annotated:
-            self.annotated.add(key)
 
-        for child in list_children(find_part(node, "Internal_Subprogram_Part")):
-            if kind_of(child) in _SUBPROGRAMS:
-                self.register_routine(child, module, key)
+        for child in list_written_in(node):
+            self.register_routine(child, module, key)
 
     def get_routine(
         self,
@@ -982,31 +923,26 @@ class _Lowerer:
         a pure Routine with the dummy argument `x`, the result `twice`, the
         declarations of `x` and `twice`, and one statement.
         """
-        statement = _read_heading(node)
-        _, name, argument_list, _ = statement.items
+        statement = require_header(node)
+        name = get_routine_name(statement, lower=False)
 
         result_name = self.find_result_name(statement)
         prefix = self.read_prefix(statement)
 
-        arguments = (
-            tuple(str(value).lower() for value in argument_list.items)
-            if argument_list is not None
-            else ()
-        )
+        arguments = tuple(list_dummy_argument_names(statement))
         if len(set(arguments)) != len(arguments):
             raise self.make_error("duplicate dummy argument names", statement)
 
         # The kind constants that the declarations can use, such as `knd` in
         # `real(knd)`: the routine's own, then those of its parent routine or
         # of its module.
-        specification = find_part(node, "Specification_Part")
         parent = self.parents[key]
         parent_kinds = (
             self.get_routine(parent).kinds
             if parent
             else self.module_kinds[module.lower()]
         )
-        kinds = KindScope(specification, parent_kinds)
+        kinds = parent_kinds.read_routine_kinds(node)
 
         declarations: list[_Declaration] = []
         execution: tuple[Base, ...] = ()
@@ -1049,7 +985,7 @@ class _Lowerer:
             )
 
         return _Routine(
-            str(name),
+            name,
             module,
             arguments,
             tuple(declarations),
@@ -1072,38 +1008,22 @@ class _Lowerer:
 
         A header with an unsupported suffix is rejected.
         """
-        if kind_of(statement) != "Function_Stmt":
-            self.check_subroutine_suffix(statement)
-            return None
+        self.check_header_suffix(statement)
+        return (
+            get_result_name(statement)
+            if kind_of(statement) == "Function_Stmt"
+            else None
+        )
 
-        self.check_function_suffix(statement)
-        return get_result_name(statement)
-
-    def check_subroutine_suffix(self, statement: Base) -> None:
-        """
-        Reject a subroutine's suffix, such as `bind(c)` in
-        `subroutine scale(x) bind(c)`.
-        """
-        if get_header_suffix(statement) is not None:
-            raise self.make_error(
-                "BIND and other subroutine suffixes are unsupported", statement
+    def check_header_suffix(self, statement: Base) -> None:
+        """Reject BIND in a routine header, including `result(y) bind(c)`."""
+        if get_header_binding(statement) is not None:
+            message = (
+                "BIND function suffixes are unsupported"
+                if kind_of(statement) == "Function_Stmt"
+                else "BIND and other subroutine suffixes are unsupported"
             )
-
-    def check_function_suffix(self, statement: Base) -> None:
-        """
-        Reject a function's BIND clause, such as `bind(c)` in
-        `function twice(x) bind(c)`.
-
-        `result(y)` is accepted, but not `result(y) bind(c)`.
-        """
-        # `bind(c)` is the whole suffix, or a part of it beside RESULT.
-        if any(
-            kind_of(node) == "Language_Binding_Spec"
-            for node in _walk_nodes(get_header_suffix(statement))
-        ):
-            raise self.make_error(
-                "BIND function suffixes are unsupported", statement
-            )
+            raise self.make_error(message, statement)
 
     def read_prefix(self, statement: Base) -> _RoutinePrefix:
         """
@@ -1113,7 +1033,7 @@ class _Lowerer:
         spec of a function's result.
         Anything else is rejected.
         """
-        prefix = statement.items[0]
+        prefix = get_header_prefix(statement)
         result_type = next(
             (
                 value
@@ -1133,8 +1053,8 @@ class _Lowerer:
                 f"unsupported subroutine prefix {prefix}", statement
             )
 
-        # An ELEMENTAL procedure is PURE.
-        # A loop nest calls it with scalars, element by element.
+        # An ELEMENTAL routine is PURE.
+        # A nest calls it with scalars, element by element.
         return _RoutinePrefix(
             pure=bool(words & {"PURE", "ELEMENTAL"}),
             result_type=result_type,
@@ -1304,7 +1224,7 @@ class _Lowerer:
         `intent(in), dimension(:)` in `real(8), intent(in), dimension(:) :: a`.
         """
         intent: str | None = None
-        dimensions = None
+        dimension = None
         contiguous = False
         constant = False
         by_value = False
@@ -1318,7 +1238,7 @@ class _Lowerer:
 
                     intent = str(attribute.items[1]).lower()
                 case "Dimension_Attr_Spec", _:
-                    dimensions = attribute.items[1]
+                    dimension = attribute
                 case "Attr_Spec", "CONTIGUOUS":
                     contiguous = True
                 case "Attr_Spec", "TARGET":
@@ -1338,7 +1258,7 @@ class _Lowerer:
         return _DeclarationAttributes(
             dtype=dtype,
             intent=intent,
-            dimensions=dimensions,
+            dimension=dimension,
             contiguous=contiguous,
             constant=constant,
             by_value=by_value,
@@ -1371,16 +1291,12 @@ class _Lowerer:
                 node,
             )
 
-        if attributes.dimensions is not None and entity_dimensions is not None:
+        if attributes.dimension is not None and entity_dimensions is not None:
             raise self.make_error(
                 f"duplicate array dimensions for {name}", node
             )
 
-        shape = (
-            entity_dimensions
-            if entity_dimensions is not None
-            else attributes.dimensions
-        )
+        shape = find_entity_shape(entity, attributes.dimension)
         rank = 0
         bounds: tuple[tuple[int, int], ...] = ()
         if shape is not None:
@@ -1787,7 +1703,7 @@ class _Lowerer:
 
     def lower_initializers(self, frame: _Frame) -> list[Statement]:
         """
-        Lower the initial values in a routine's declarations, top to bottom.
+        Lower the initializers in a routine's declarations, top to bottom.
 
         For a scalar, returns an assignment, after the statements that compute
         its value. They come before the routine's statements.
@@ -1826,14 +1742,12 @@ class _Lowerer:
                     location,
                 )
 
+            # Only a PARAMETER has an initializer, and a scalar one is a
+            # symbol (see `create_local_storage`).
+            symbol = frame.bindings[declaration.name]
+            assert isinstance(symbol, Symbol)
             initializers.extend(prelude)
-            initializers.append(
-                Assignment(
-                    Reference(frame.bindings[declaration.name]),
-                    value,
-                    location,
-                )
-            )
+            initializers.append(Assignment(Reference(symbol), value, location))
         return initializers
 
     def evaluate_constant_array(
@@ -1845,17 +1759,18 @@ class _Lowerer:
         location: SourceLocation,
     ) -> _ConstantArray:
         """
-        Fill one constant array with the elements of its initial value.
+        Fill one constant array with the elements of its initializer.
 
         For `real(8), parameter :: c(2) = (/ 0.5d0, 2.0d0 /)`, they are `0.5d0`
         and `2.0d0`.
         For `real(8), parameter :: c(2) = 0.5d0`, both are `0.5d0`.
 
-        The initial value can use a constant array that is declared above this
+        The initializer can use a constant array that is declared above this
         one, because `frame.bindings` already holds its elements.
         """
         bindings = frame.bindings
         constant = bindings[declaration.name]
+        assert isinstance(constant, _ConstantArray)
         count = _compute_extents(declaration.bounds)[0]
         values = (
             value.elements
@@ -2797,44 +2712,15 @@ class _Lowerer:
         Keyword arguments must come after the positional ones, and every dummy
         argument must get exactly one actual argument.
         """
-        actual_nodes = getattr(argument_list, "items", ())
-        keywords = [
-            keyword
-            for node in actual_nodes
-            if (keyword := read_keyword(node)) is not None
-        ]
-
-        # Keyword arguments, after the positional ones, name the dummies they
-        # are for.
-        if keywords and any(
-            read_keyword(node) is None
-            for node in actual_nodes[len(actual_nodes) - len(keywords) :]
-        ):
-            raise CompilationError(
-                f"positional argument cannot follow keyword argument in call to {callee.name}",
-                location,
-            )
+        actual_nodes = list_children(argument_list)
 
         try:
             ordered = match_actuals_to_dummies(callee.arguments, actual_nodes)
         except MisplacedArgument as error:
-            if not keywords:
-                raise CompilationError(
-                    f"call to {callee.name} has the wrong number of arguments",
-                    location,
-                ) from error
-
-            # More positional arguments than dummies leave the first keyword no
-            # dummy to name.
-            wrong = (
-                keywords[0]
-                if error.reason is Misplaced.TOO_MANY
-                else error.name
-            )
             raise CompilationError(
-                f"call to {callee.name} names argument {wrong.lower()} wrongly",
-                location,
+                error.describe(callee.name), location
             ) from error
+
         if len(ordered) != len(callee.arguments):
             raise CompilationError(
                 f"call to {callee.name} has the wrong number of arguments",
@@ -3174,6 +3060,8 @@ class _Lowerer:
                 location,
             )
 
+        # Only a function helper has a result.
+        assert callee.result is not None
         declaration = call.dummy_declarations[callee.result]
         if declaration.rank and not declaration.bounds:
             raise CompilationError(
@@ -3419,11 +3307,7 @@ class _Lowerer:
         if ScalarType.LOGICAL in {source, dtype}:
             raise CompilationError(logical_conversion_error_message, location)
 
-        if dtype is ScalarType.INTEGER:
-            return IntrinsicCall("int", (expression,), dtype)
-        return IntrinsicCall(
-            "real", (expression, make_integer(KIND_OF[dtype])), dtype
-        )
+        return make_conversion(expression, source, dtype)
 
     def apply_elementwise(
         self,
@@ -3528,7 +3412,7 @@ class _Lowerer:
     @staticmethod
     def collect_integer_terms(
         expression: Expr, location: SourceLocation
-    ) -> LinearTerms:
+    ) -> LinearTerms[Expr]:
         """
         Collect the terms of an INTEGER expression and its constant, so that
         equal terms of two expressions cancel.
@@ -3542,7 +3426,7 @@ class _Lowerer:
         # has it.
         evaluate_integer(expression, location)
 
-        def convert_leaf(node: Expr) -> LinearTerms:
+        def convert_leaf(node: Expr) -> LinearTerms[Expr]:
             value = evaluate_integer(node, location)
             return (
                 LinearTerms({node: 1}, 0)
@@ -3889,7 +3773,7 @@ class _Lowerer:
         if signature is None:
             raise CompilationError(f"unsupported intrinsic {name}", location)
 
-        source: tuple[Any, ...] = getattr(argument_list, "items", ())
+        source = list_children(argument_list)
         dummies = signature.keywords
         if name in _EXTREMA:
             dummies = tuple(f"a{index + 1}" for index in range(len(source)))
@@ -3898,10 +3782,7 @@ class _Lowerer:
             given = match_actuals_to_dummies(dummies, source)
         except MisplacedArgument as error:
             raise CompilationError(
-                _MISPLACED[error.reason].format(
-                    name=error.name.lower(), intrinsic=name.upper()
-                ),
-                location,
+                error.describe(name, intrinsic=True), location
             ) from error
 
         arguments: list[Any] = [given.get(dummy) for dummy in dummies]
@@ -4072,31 +3953,21 @@ class _Lowerer:
             """Tell whether a node is an integer literal with a kind."""
             return (
                 kind_of(node) == "Int_Literal_Constant"
-                and node.items[1] is not None
+                and get_literal_kind(node) is not None
             )
 
-        if has_kind(left_node) != has_kind(right_node):
+        left_literal = has_kind(left_node)
+        if left_literal != has_kind(right_node):
             other = self.lower_expression(
-                right_node if has_kind(left_node) else left_node,
-                bindings,
-                location,
+                right_node if left_literal else left_node, bindings, location
             )
             dtype = self.infer_dtype(other)
             if dtype in REAL_TYPES:
-                value = Literal(
-                    str(
-                        int(
-                            str(
-                                left_node.items[0]
-                                if has_kind(left_node)
-                                else right_node.items[0]
-                            )
-                        )
-                    )
-                    + ".0",
-                    dtype,
-                )
-                return (value, other) if has_kind(left_node) else (other, value)
+                literal = left_node if left_literal else right_node
+                digits, selector = literal.items
+                self.active_kinds.check_integer_literal_kind(selector, location)
+                value = Literal(f"{int(digits)}.0", dtype)
+                return (value, other) if left_literal else (other, value)
 
         return (
             self.lower_expression(left_node, bindings, location),
@@ -4418,7 +4289,7 @@ class _Lowerer:
         # A structure constructor, such as `twice(y=a(i))`, that names a Helper
         # is a function reference (see `KEYWORD_ARGUMENTS`).
         if kind == "Structure_Constructor" and self.is_helper_name(
-            read_reference_name(node)
+            get_reference_name(node)
         ):
             return self.lower_function_reference(node, location)
 
@@ -4574,7 +4445,7 @@ class _Lowerer:
     def lower_bounded_array_element(
         self,
         node: Base,
-        symbol: _BoundedArray,
+        symbol: _PrivateArray | _ConstantArray,
         indices: tuple[Expr, ...],
         location: SourceLocation,
     ) -> Expr:
@@ -4767,7 +4638,7 @@ class _Lowerer:
                 "invalid operand types for operator " + operator, location
             )
 
-        dtype = self.infer_dtype(Binary(operator, left, right))
+        dtype = self.infer_operation_dtype(operator, left, right)
         return self.apply_elementwise(
             (left, right), lambda a, b: Binary(operator, a, b), dtype, location
         )
@@ -4798,6 +4669,9 @@ class _Lowerer:
                 tuple(Reference(element) for element in result.elements),
                 location,
             )
+
+        # Any other result is a symbol (see `create_function_result`).
+        assert isinstance(result, Symbol)
         return Reference(result)
 
     def require_scalar(
@@ -4828,19 +4702,25 @@ class _Lowerer:
             return ScalarType.INTEGER
         if isinstance(expression, Unary):
             return self.infer_dtype(expression.operand)
-        if expression.operator not in ARITHMETIC_OPERATORS:
-            return ScalarType.LOGICAL
-        return promote(
-            self.infer_dtype(expression.left),
-            self.infer_dtype(expression.right),
+        return self.infer_operation_dtype(
+            expression.operator, expression.left, expression.right
         )
+
+    def infer_operation_dtype(
+        self, operator: str, left: _Value, right: _Value
+    ) -> ScalarType:
+        """
+        Infer the type of `left` `operator` `right`, LOGICAL where `operator`
+        compares or is logical.
+        """
+        if operator not in ARITHMETIC_OPERATORS:
+            return ScalarType.LOGICAL
+        return promote(self.infer_dtype(left), self.infer_dtype(right))
 
 
 def _parse_file(path: Path) -> Program:
     try:
-        return run_parser(
-            lambda: FortranFileReader(str(path), ignore_comments=False)
-        )
+        return run_parser(lambda: open_file_reader(str(path)))
     except OSError as error:
         raise CompilationError(
             f"cannot read source: {error}",
@@ -4857,10 +4737,8 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
     """
     Lower an entry and its reachable same-module helpers into typed IR.
 
-    Select `module::procedure` to disambiguate a multi-module file.
-    Marker comments never restrict entry or helper selection.
-    Unreachable procedures are parsed but their unsupported semantics are
-    ignored.
+    Select `module::routine` to disambiguate a multi-module file.
+    Unreachable routines are parsed but their unsupported semantics are ignored.
     """
     path = Path(path)
     lowerer = _Lowerer(path)
@@ -4883,48 +4761,3 @@ def lower_file(path: str | Path, entry_name: str) -> FunctionIR:
             SourceLocation(FileLine(str(path)), ()),
         )
     return lowerer.lower_entry(lowerer.get_routine(matches[0]))
-
-
-def discover_file(path: str | Path) -> tuple[ProcedureCandidate, ...]:
-    """
-    Inspect every module subroutine, reporting frontend rejections separately.
-
-    `lowerable` only covers parsing, types, and supported constructs.
-    It does not promise dependence legality or successful generation; callers
-    must run the normal compiler pipeline before selecting a candidate for
-    replacement.
-    """
-    path = Path(path)
-    tree = _parse_file(path)
-    index = _Lowerer(path)
-    index.discover(tree)
-    candidates: list[ProcedureCandidate] = []
-    for key, (module, node) in index.routine_nodes.items():
-        if (
-            index.parents[key] is not None
-            or kind_of(node) != "Subroutine_Subprogram"
-        ):
-            continue
-
-        statement = _read_heading(node)
-
-        # Each subroutine is lowered as an entry, by a lowerer of its own.
-        reason = None
-        try:
-            lowerer = _Lowerer(path)
-            lowerer.discover(tree)
-            lowerer.lower_entry(lowerer.get_routine(key))
-        except CompilationError as error:
-            reason = str(error)
-
-        candidates.append(
-            ProcedureCandidate(
-                module,
-                str(statement.items[1]),
-                index.read_file_line(statement),
-                key in index.annotated,
-                reason is None,
-                reason,
-            )
-        )
-    return tuple(candidates)

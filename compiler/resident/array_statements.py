@@ -1,13 +1,13 @@
 """
-Write array assignments that stand outside every loop as loop nests.
+Write array assignments that stand outside every loop as nests.
 
 A statement such as
 
     a = a + b(1:n) * w
 
-is a loop nest that the source does not spell out. Entries are made from loop
-nests, so in a selected procedure such a statement is replaced by its nest,
-which has one loop per dimension, the last dimension outermost:
+is a nest that the source does not spell out. Entries are made from nests, so
+in a selected routine such a statement is replaced by its nest, which
+has one loop per dimension, the last dimension outermost:
 
     do fort_arr1_1 = lbound(a,1), ubound(a,1)
       a(fort_arr1_1) = a(fort_arr1_1) + b(fort_arr1_1 - (lbound(a,1)) + (1)) * w
@@ -22,7 +22,7 @@ The nest assigns element by element, in order, where the statement evaluates
 its whole right-hand side first. The two agree unless the statement reads
 elements it also assigns, so a statement is rewritten only when
 
-* every name in it is declared in the project's sources, in the procedure, its
+* every name in it is declared in the project's sources, in the routine, its
   hosts or a module that reaches it through USE statements, as a scalar or as
   an array of known rank, and no array is a pointer;
 * the assigned array appears on the right only as exactly the same elements,
@@ -55,18 +55,21 @@ from typing import NamedTuple, NotRequired
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.syntax import (
+    get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     parse_alone,
     walk_ancestors,
+    walk_parent_pairs,
 )
 from compiler.resident.editing import (
     INDENT,
     Edit,
     Numbered,
     Prefix,
-    find_top_level_parts,
     read_indent,
     shares_lines,
     wrap_statement,
@@ -77,30 +80,23 @@ from compiler.resident.procedures import (
     Loop,
     Place,
     Rewrite,
+    RoutinePatterns,
     collapse_blanks,
     normalize,
     read_line_span,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 
 from .forms import Form, parse_strict_form
-from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
-from .specialize import Decider
-
-# The fparser classes of the operations that combine their operands element by
-# element.
-_OPERATIONS = frozenset(
-    {
-        "Level_2_Expr",
-        "Level_2_Unary_Expr",
-        "Add_Operand",
-        "Mult_Operand",
-        "Parenthesis",
-        "Level_4_Expr",
-        "And_Operand",
-        "Or_Operand",
-        "Equiv_Operand",
-    }
+from .names import (
+    ELEMENTAL,
+    ELEMENTWISE_OPERATIONS,
+    Modules,
+    Names,
+    Unchanged,
+    list_subscripts,
 )
+from .specialize import Decider
 
 
 class _Section(NamedTuple):
@@ -142,14 +138,13 @@ class _Section(NamedTuple):
 
 
 class LoopNest(NamedTuple):
-    """The loop nest of an array assignment."""
+    """The nest of an array assignment."""
 
     # The lines of the nest, each with its indentation and its end of line.
     lines: list[str]
 
-    # The INTEGER variables that the lines use and the procedure has to
-    # declare: the loop variables, and the flag of a nest that runs under a
-    # condition.
+    # The INTEGER variables that the lines use and the routine has to declare:
+    # the loop variables, and the flag of a nest that runs under a condition.
     variables: list[str]
 
     # The arrays that the statement names, in lower case and sorted.
@@ -157,7 +152,7 @@ class LoopNest(NamedTuple):
 
 
 class LoweredArrayStatement(Place):
-    """An array assignment written as a loop nest."""
+    """An array assignment written as a nest."""
 
     lowered: bool
 
@@ -248,7 +243,7 @@ def _collect_operands(
                 )
 
             _collect_operands(item, names, found, scalar_arrays, spread)
-    elif kind in _OPERATIONS:
+    elif kind in ELEMENTWISE_OPERATIONS:
         for item in node.items:
             if item is not None:
                 _collect_operands(item, names, found, scalar_arrays, spread)
@@ -309,9 +304,7 @@ def _list_sections(reference: Base, names: Names) -> list[_Section]:
                     f"lbound({name},{axis})" if first is None else str(first),
                     f"ubound({name},{axis})" if last is None else str(last),
                     None if step is None else str(step),
-                    f"size({name},{axis})"
-                    if all(part is None for part in item.items)
-                    else None,
+                    f"size({name},{axis})" if is_whole_axis(item) else None,
                 )
             )
     return result
@@ -362,7 +355,7 @@ def _write_position(variable: str, target: _Section, source: _Section) -> str:
     return f"({source.first}) + {steps} * ({source.step or 1})"
 
 
-def write_loop_nest(
+def write_nest(
     statement: Base,
     names: Names,
     number: int,
@@ -372,7 +365,7 @@ def write_loop_nest(
     otherwise: Sequence[str] | None = None,
 ) -> LoopNest | None:
     """
-    Write the loop nest of one array assignment or WHERE statement.
+    Write the nest of one array assignment or WHERE statement.
 
     For ``c(1:n, 1:m) = d(1:n, 1:m) * w``, with the number 1:
 
@@ -403,8 +396,7 @@ def write_loop_nest(
     ``_write_apart_condition``).
 
     Returns None when the statement assigns no array that the sources declare,
-    or one that is working storage of the procedure (see
-    ``Names.is_private``).
+    or one that is working storage of the routine (see ``Names.is_private``).
     Raises ``Unchanged``, with the reason, for an array assignment that a nest
     would not repeat exactly.
     Without ``otherwise`` that includes the two cases above.
@@ -567,6 +559,10 @@ def write_loop_nest(
     return LoopNest(lines, variables, arrays)
 
 
+# Keep the original import working for callers outside the compiler.
+write_loop_nest = write_nest
+
+
 def _write_apart_condition(
     target: Base, source: Base, names: Names
 ) -> str | None:
@@ -658,9 +654,7 @@ def _allocates(node: Base, name: str, top: Base) -> bool:
     if kind_of(node) == "If_Stmt" and decider.decide(node.items[0]) is False:
         return True
 
-    for child, construct in zip(
-        (node, *walk_ancestors(node)), walk_ancestors(node), strict=False
-    ):
+    for child, construct in walk_parent_pairs(node):
         if construct is top:
             break
 
@@ -877,33 +871,17 @@ def _read_arguments(call: Base, keywords: Sequence[str]) -> dict[str, Base]:
     keyword that is not among ``keywords``, an argument given twice, or a
     positional argument that has no place.
     """
-    given = (
-        getattr(call.items[1], "items", ()) if call.items[1] is not None else ()
-    )
-    found: dict[str, Base] = {}
-    for index, item in enumerate(given):
-        if kind_of(item) == "Actual_Arg_Spec":
-            keyword, value = str(item.items[0]).lower(), item.items[1]
-        elif index < len(keywords) and not found.keys() - set(keywords[:index]):
-            keyword, value = keywords[index], item
-        else:
-            raise Unchanged(
-                "an intrinsic has arguments it does not take: "
-                + collapse_blanks(call)
-            )
-
-        if keyword not in keywords or keyword in found:
-            raise Unchanged(
-                "an intrinsic has arguments it does not take: "
-                + collapse_blanks(call)
-            )
-
-        found[keyword] = value
+    found = map_actual_arguments(keywords, list_actual_arguments(call))
+    if found is None:
+        raise Unchanged(
+            "an intrinsic has arguments it does not take: "
+            + collapse_blanks(call)
+        )
     return found
 
 
 class _Assignment(NamedTuple):
-    """An assignment that stands in no loop nest, see ``_list_assignments``."""
+    """An assignment that stands in no nest, see ``_list_assignments``."""
 
     # The statement as it stands in the source: the assignment, the WHERE
     # statement, or the one-line IF that holds the assignment.
@@ -918,10 +896,10 @@ class _Assignment(NamedTuple):
 
 def _list_assignments(nodes: Iterable[Base]) -> Iterator[_Assignment]:
     """
-    List the assignments that stand in no loop nest.
+    List the assignments that stand in no nest.
 
     Those are the ones outside every loop, in IF branches too, and those in the
-    body of a loop that holds a loop nest beside other statements: such a loop
+    body of a loop that holds a nest beside other statements: such a loop
     runs around nests, and an array assignment in its body is one more of them.
     """
     for node in nodes:
@@ -939,18 +917,18 @@ def _list_assignments(nodes: Iterable[Base]) -> Iterator[_Assignment]:
 
 def lower_array_statements(
     text: str,
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     sources: Sequence[str] = (),
     shaped: Collection[tuple[str, str]] = (),
 ) -> tuple[str, list[ArrayStatementRecord]]:
     """
-    Write the array assignments outside loops of one source as loop nests.
+    Write the array assignments outside loops of one source as nests.
 
-    Only the selected procedures are rewritten: ``procedures`` are
+    Only the selected routines are rewritten: ``procedures`` are
     ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources: a name that
-    reaches the procedure through USE statements is looked up in the module
-    that declares it.
+    reaches the routine through USE statements is looked up in the module that
+    declares it.
     ``shaped`` are the ``(procedure, array)`` pairs of the allocatable arrays
     that the source declares with their bounds: a statement that assigns one
     as a whole assigns values of its shape.
@@ -959,8 +937,8 @@ def lower_array_statements(
     ``procedure`` and ``line``, and the ``reason`` it stays, or ``lowered``
     with ``tag``, the prefix of the nest's loop variables, the ``arrays`` it
     names and its ``text`` as the audit of host statements writes it.
-    An array that is working storage of the procedure itself (one that it
-    declares for itself without ALLOCATABLE, SAVE or TARGET) is not looked at.
+    An array that is working storage of the routine itself (one that it declares
+    for itself without ALLOCATABLE, SAVE or TARGET) is not looked at.
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
@@ -969,7 +947,7 @@ def lower_array_statements(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ArrayStatementRecord] = []
     numbers = Numbered(Prefix.ARRAY_NEST)
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         names = Names(scope, modules)
         own = {
@@ -1008,7 +986,7 @@ def lower_array_statements(
                     node.item, "label", None
                 ) is not None or shares_lines(lines[first - 1 : last]):
                     if (
-                        write_loop_nest(statement, names, 0, indent, shaped=own)
+                        write_nest(statement, names, 0, indent, shaped=own)
                         is None
                     ):
                         continue
@@ -1017,7 +995,7 @@ def lower_array_statements(
                         "it is labelled or shares its line with another statement"
                     )
 
-                made = write_loop_nest(
+                made = write_nest(
                     statement,
                     names,
                     numbers.next,
@@ -1084,9 +1062,6 @@ _ORDER_FREE = {
     "minval": "min",
 }
 
-# The words of a type's text that name no constant.
-_TYPE_WORDS = frozenset({"real", "integer", "double", "precision", "kind"})
-
 # The intrinsic functions whose result has the type of their arguments, element
 # by element.
 _TYPE_KEEPING = frozenset(
@@ -1127,8 +1102,7 @@ class _Written(NamedTuple):
 
     lines: list[str]
 
-    # The INTEGER variables that the lines use and the procedure has to
-    # declare.
+    # The INTEGER variables that the lines use and the routine has to declare.
     variables: list[str]
 
     # The declarations of the scalars that take the reductions, such as
@@ -1199,17 +1173,7 @@ def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
         reference if kind_of(reference) == "Name" else reference.items[0]
     )
     found = names.find(name)
-    bounds = (
-        [
-            found.bounds[start:end]
-            for start, end in find_top_level_parts(found.bounds, ",")
-        ]
-        if found is not None and found.bounds
-        else []
-    )
-    declared = [
-        (part.split(":", 1) if ":" in part else ["1", part]) for part in bounds
-    ]
+    declared = found.axes if found is not None else None
     sections = _list_sections(reference, names)
 
     # The number of the array's dimension, from zero, for each section.
@@ -1224,7 +1188,9 @@ def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
     )
     shaped: list[_Section] = []
     for axis, section in zip(axes, sections, strict=True):
-        low, high = declared[axis] if axis < len(declared) else ("", "")
+        low, high = (
+            declared[axis] if declared and axis < len(declared) else ("", "")
+        )
         shaped.append(
             _Section(
                 low if section.first.startswith("lbound(") else section.first,
@@ -1269,12 +1235,11 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
     Raises ``Unchanged`` where the type cannot be told: for variables of other
     types or of different kinds, for an intrinsic function whose result has
-    not the type of its arguments, and for a kind whose name the procedure does
-    not see.
+    not the type of its arguments, and for a kind whose name may mean
+    something else in the routine.
     """
-    reals: list[tuple[str, str]] = []
-    integers: list[tuple[str, str]] = []
-    written: dict[str, str] = {}
+    reals: list[str] = []
+    integers: list[str] = []
     literal = False
 
     def visit(node: Base) -> None:
@@ -1284,21 +1249,30 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
             literal = True
         elif kind in {"Name", "Part_Ref"}:
             name = str(node if kind == "Name" else node.items[0]).lower()
-            found = names.find(name)
-            if found is None:
+            located = names.locate(name)
+            if located is None:
                 raise Unchanged(
                     f"{name} is not declared in the project's sources with all its attributes"
                 )
 
-            dtype = normalize(found.dtype)
-            written[dtype] = found.dtype
-            if dtype.startswith(("real", "doubleprecision")):
-                reals.append((name, dtype))
-            elif dtype.startswith("integer"):
-                integers.append((name, dtype))
+            dtype = located.declaration.dtype
+            if normalize(dtype).startswith(("real", "doubleprecision")):
+                reals.append(dtype)
+            elif normalize(dtype).startswith("integer"):
+                integers.append(dtype)
             else:
                 raise Unchanged(
-                    f"{name} is of a type a sum of its elements is not written for: {found.dtype}"
+                    f"{name} is of a type a sum of its elements is not written for: {dtype}"
+                )
+
+            changed = names.find_changed_kind(
+                Fortran2003.Intrinsic_Type_Spec(dtype),
+                located.module,
+                variable=name,
+            )
+            if changed is not None:
+                raise Unchanged(
+                    f"the kind {changed} of {name} may mean something else in {names.qualified}"
                 )
         elif kind == "Intrinsic_Function_Reference":
             function = str(node.items[0]).lower()
@@ -1319,7 +1293,7 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
                     if kind_of(item) == "Actual_Arg_Spec"
                     else item
                 )
-        elif kind in _OPERATIONS or kind == "Actual_Arg_Spec":
+        elif kind in ELEMENTWISE_OPERATIONS or kind == "Actual_Arg_Spec":
             for item in node.items:
                 if isinstance(item, Base):
                     visit(item)
@@ -1329,25 +1303,12 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
     for found in (reals, integers):
         if found:
-            if len({dtype for _name, dtype in found}) != 1:
+            if len({normalize(dtype) for dtype in found}) != 1:
                 raise Unchanged(
                     "the elements combine numbers of different kinds"
                 )
 
-            # The type as the declaration writes it, which names its kind where
-            # the procedure sees that name.
-            dtype = written[found[0][1]]
-            unseen = [
-                name
-                for name in re.findall(r"[a-z_]\w*", dtype.lower())
-                if name not in _TYPE_WORDS and names.find(name) is None
-            ]
-            if unseen:
-                raise Unchanged(
-                    f"the kind of the elements, {dtype}, has no name in the procedure"
-                )
-
-            return dtype
+            return found[0]
 
     raise Unchanged(
         "the elements have no type of a declared variable"
@@ -1388,9 +1349,9 @@ def _write_reduction(
 
     In a nest, where that cannot be, it stays as it is.
     """
-    function = str(call.items[0]).lower()
+    function = get_reference_name(call)
     keywords = _REDUCTIONS[function]
-    given = list_children(call.items[1])
+    given = list_actual_arguments(call)
     if (
         keywords[1] == "dim"
         and len(given) > 1
@@ -1466,9 +1427,13 @@ def _write_reduction(
     # element into it, and its declaration.
     again: list[str] = []
     if function in {"sum", "maxval", "minval"}:
-        dtype = _read_element_type(parts[:1], names)
+        # The array is given: the check above raised where it is not.
+        array, element = parts[0], elements[0]
+        assert array is not None
+        assert element is not None
+        dtype = _read_element_type([array], names)
         integer = normalize(dtype).startswith("integer")
-        first, adds = _write_accumulation(function, value, elements[0], integer)
+        first, adds = _write_accumulation(function, value, element, integer)
         taken = elements[1]
         if function != "sum" and not integer:
             if not alone:
@@ -1494,7 +1459,13 @@ def _write_reduction(
             "0",
             f"{value} = {value} + ({elements[0]}) * ({elements[1]})",
         )
-        declaration = f"{_read_element_type(parts, names)} :: {value}"
+        # Both vectors are given: the check above raised where one is not.
+        vector_a, vector_b = parts
+        assert vector_a is not None
+        assert vector_b is not None
+        declaration = (
+            f"{_read_element_type([vector_a, vector_b], names)} :: {value}"
+        )
     elif function == "count":
         first, adds, declaration = (
             "0",
@@ -1699,12 +1670,12 @@ def _write_section_statement(
         item
         for item in sections
         if any(
-            kind_of(sub) == "Subscript_Triplet" and any(sub.items)
+            kind_of(sub) == "Subscript_Triplet" and not is_whole_axis(sub)
             for sub in list_subscripts(item)
         )
     ]
     if partial and _runs_long(partial, names):
-        made = write_loop_nest(
+        made = write_nest(
             assignment,
             names,
             numbers.take(),
@@ -1749,7 +1720,7 @@ def _is_in_nest(node: Base, top: Base) -> bool:
 
 
 def lower_section_operations(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[SectionOperationRecord]]:
     """
     Write the array operations of run-time extent in nests as their loops.
@@ -1778,7 +1749,7 @@ def lower_section_operations(
     of reals is written so outside nests only, where the intrinsic answers
     the few cases its loops cannot (see ``_write_reduction``). An array
     assignment of run-time extent becomes the loops it stands for (see
-    ``write_loop_nest``).
+    ``write_nest``).
 
     Outside every nest (outside loops, and in loops that run around nests)
     the loops of a reduction are a nest of their own, which accumulates a
@@ -1787,9 +1758,9 @@ def lower_section_operations(
     ALL, and a SUM or DOT_PRODUCT of integers), a ``!$fort reduction`` line
     before the nest says so; the order of a sum of reals is the source's to
     leave free. An array assignment there is ``lower_array_statements``'s,
-    and a loop that calls a procedure is host code.
+    and a loop that calls a routine is host code.
 
-    Only the selected procedures of the source ``text`` are rewritten:
+    Only the selected routines of the source ``text`` are rewritten:
     ``procedures`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources.
     Returns the new text and a record per statement that holds such an
@@ -1802,11 +1773,11 @@ def lower_section_operations(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[SectionOperationRecord] = []
     numbers = Numbered(Prefix.SECTION_LOOP)
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     for scope, execution in rewrite.list_procedures():
         names = Names(scope, modules)
 
-        # The statements that stand in no loop nest, by their ids.
+        # The statements that stand in no nest, by their ids.
         outside = {
             id(item)
             for found in _list_assignments(execution.content)
@@ -1859,7 +1830,8 @@ def lower_section_operations(
                     _list_outermost_reductions(statement.items[2])
                     or nested
                     and any(
-                        kind_of(item) == "Subscript_Triplet" and any(item.items)
+                        kind_of(item) == "Subscript_Triplet"
+                        and not is_whole_axis(item)
                         for item in walk(statement)
                     )
                 ):

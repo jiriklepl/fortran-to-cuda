@@ -3,7 +3,7 @@ Residency directives: comment lines that place the domain's epoch and its host
 access.
 
 Compiled entries keep the values of arrays on the device. The directives say
-what the compiler cannot decide from the loop nests alone: where the
+what the compiler cannot decide from the nests alone: where the
 application starts and stops keeping values there, and where code that stays
 on the host needs them. They are comments, so the same source builds natively
 unchanged.
@@ -52,7 +52,14 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, TypedDict
 
-from compiler.frontend.syntax import parse_fortran
+from fparser.two.utils import Base
+
+from compiler.frontend.syntax import (
+    find_part,
+    get_item_span,
+    get_source_line,
+    parse_fortran,
+)
 from compiler.resident.procedures import list_procedures, read_line_span
 from compiler.scopes.resident_followed import Stays
 from compiler.scopes.resident_splice import write_observe_field
@@ -82,9 +89,6 @@ _CLAUSES: dict[str, set[str]] = {
 
 # The directives that take names in parentheses.
 _ARGUMENTS = {"observe", "release", "active"}
-
-# Every directive by its name.
-DIRECTIVES = frozenset({*_CLAUSES, "host", "reduction"})
 
 
 class DirectiveRecord(TypedDict):
@@ -192,6 +196,22 @@ def _parse_directive(text: str, line: int) -> _Directive:
             )
 
     return _Directive(name, names, clauses)
+
+
+def read_active_variable(comment: Base) -> str | None:
+    """
+    Read the lower-case variable set by ``!$fort active``.
+
+    Return None for any other comment and raise ValueError for a malformed
+    ``active`` directive.
+    """
+    match = FORT_LINE.match(get_source_line(comment))
+    if match is None or not re.match(r"(?i)active\b", match.group("body")):
+        return None
+
+    directive = _parse_directive(match.group("body"), get_item_span(comment)[0])
+    (variable,) = directive.arguments
+    return variable.lower()
 
 
 def _write_block(
@@ -392,21 +412,46 @@ def expand_directives(
     return "".join(output), records
 
 
-# The directives that open a stay: ``enter`` leaves it open when its procedure
+# The directives that open a stay: ``enter`` leaves it open when its routine
 # returns.
 _OPENING = re.compile(
     r"^[ \t]*!\$fort[ \t]+(enter|stay)\b", re.IGNORECASE | re.MULTILINE
 )
 
 
+class RoutineBody(NamedTuple):
+    """The routine and its lines, up to but excluding CONTAINS or END."""
+
+    qualified: str
+    first: int
+    end: int
+
+
+def locate_directives(
+    text: str, lines: Iterable[int]
+) -> dict[int, RoutineBody]:
+    """Map each directive line to its routine, including internal routines."""
+    wanted = set(lines)
+    holders = {}
+    for scope in list_procedures(parse_fortran(text)):
+        first, end = read_line_span(scope.node)
+        internal = find_part(scope.node, "Internal_Subprogram_Part")
+        if internal is not None:
+            end = read_line_span(internal)[0]
+        for line in wanted:
+            if first < line < end:
+                holders[line] = RoutineBody(scope.qualified, first, end)
+    return holders
+
+
 def find_stay_holders(texts: Iterable[str]) -> Stays:
     """
-    Find the procedures of ``texts`` that hold a directive opening a stay, by
+    Find the routines of ``texts`` that hold a directive opening a stay, by
     qualified name.
 
     The result keeps those that hold an ``enter`` apart from those that hold a
-    ``stay``. A directive belongs to the innermost procedure (or main program)
-    around it; one outside every procedure belongs to none.
+    ``stay``. A directive belongs to the innermost routine (or main program)
+    around it; one outside every routine belongs to none.
     """
     entering: set[str] = set()
     staying: set[str] = set()
@@ -418,17 +463,11 @@ def find_stay_holders(texts: Iterable[str]) -> Stays:
         if not openings:
             continue
 
-        scopes = [
-            (read_line_span(scope.node), scope.qualified)
-            for scope in list_procedures(parse_fortran(text))
-        ]
+        holders = locate_directives(text, (line for line, _ in openings))
         for line, name in openings:
-            around = [
-                (last - first, qualified)
-                for (first, last), qualified in scopes
-                if first <= line <= last
-            ]
-            if around:
-                (entering if name == "enter" else staying).add(min(around)[1])
+            if line in holders:
+                (entering if name == "enter" else staying).add(
+                    holders[line].qualified
+                )
 
     return Stays(frozenset(entering), frozenset(staying))

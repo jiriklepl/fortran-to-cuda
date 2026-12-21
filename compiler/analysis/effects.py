@@ -19,6 +19,7 @@ from compiler.ir import (
     statement_reads,
     walk_expr,
 )
+from compiler.ir.integers import evaluate_integer
 from compiler.ir.nodes import walk_read_expressions, walk_statements
 
 
@@ -51,6 +52,22 @@ def collect_header_values(loop: Loop) -> frozenset[Symbol]:
     )
 
 
+def has_iteration(loop: Loop) -> bool:
+    """
+    Tell whether the constant bounds and step of the loop give it an iteration.
+
+    True for `do j = 1, 2` and `do j = 2, 1, -1`. False for `do j = 2, 1`, and
+    for `do j = 1, n`, which may have none.
+    """
+    lower, upper, step = (
+        evaluate_integer(expression)
+        for expression in (loop.lower, loop.upper, loop.make_step_expression())
+    )
+    if lower is None or upper is None or step is None:
+        return False
+    return (step > 0 and lower <= upper) or (step < 0 and lower >= upper)
+
+
 def walk_loops(block: Block) -> Iterator[Loop]:
     """Walk all loops of the block, those inside other statements included."""
     return (
@@ -73,7 +90,7 @@ def walk_assignments(block: Block) -> Iterator[Assignment]:
 
 def split_mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
     """
-    Split a loop nest into the loops to map and the body that they run.
+    Split a nest into the loops to map and the body that they run.
 
     The loops to map are the longest perfect, rectangular prefix of the nest:
     each holds nothing but the next one, and no header reads the iterator of a

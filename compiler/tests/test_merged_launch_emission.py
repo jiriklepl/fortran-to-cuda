@@ -22,16 +22,17 @@ def emit(
     *,
     declarations="real(8),intent(inout)::u(:),v(:),w(:)\nreal(8),intent(in)::x(:)",
 ):
-    source = f"""module faces
-contains
-subroutine update(u,v,w,x,n)
-{declarations}
-integer,intent(in)::n
-integer::i
-{body}
-end subroutine
-end module
-"""
+    source = dedent("""\
+        module faces
+        contains
+        subroutine update(u,v,w,x,n)
+        {declarations}
+        integer,intent(in)::n
+        integer::i
+        {body}
+        end subroutine
+        end module
+        """).format(declarations=declarations, body=body)
     with TemporaryDirectory() as directory:
         path = Path(directory, "faces.f90")
         path.write_text(source)
@@ -86,10 +87,9 @@ def test_independent_regions_of_different_extent_share_one_launch():
     assert [
         name.rsplit(" ", 1)[1].split("_")[1] for name in parameters
     ] == sorted(name.rsplit(" ", 1)[1].split("_")[1] for name in parameters)
-    count = int(
-        re.search(r"fort_graph_kernel\.argument_count = (\d+);", cuda).group(1)
-    )
-    assert count == len(parameters)
+    count_line = re.search(r"fort_graph_kernel\.argument_count = (\d+);", cuda)
+    assert count_line is not None
+    assert int(count_line.group(1)) == len(parameters)
 
     # Every thread walks each member from the same starting point.
     calls = re.findall(
@@ -187,7 +187,7 @@ def test_regions_that_may_depend_on_each_other_keep_their_own_launches(body):
             enddo"""),
     ],
 )
-def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_launch(
+def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_launch(
     body,
 ):
     plan, emitted = emit(body)
@@ -218,7 +218,7 @@ def test_regions_that_write_sections_of_one_array_not_known_to_meet_share_a_laun
             enddo"""),
     ],
 )
-def test_a_region_whose_bounds_read_an_array_runs_where_it_stands(body):
+def test_region_whose_bounds_read_array_runs_where_it_stands(body):
     plan, emitted = emit(
         body,
         declarations=dedent("""\
@@ -231,7 +231,7 @@ def test_a_region_whose_bounds_read_an_array_runs_where_it_stands(body):
     assert "fort_scope_graph_enqueue_v1(" not in emitted.cuda
 
 
-def test_a_dependent_region_splits_the_run_and_later_regions_regroup():
+def test_dependent_region_splits_run_and_later_regions_regroup():
     body = dedent("""\
         do i=1,n
         u(i)=x(i)
@@ -252,7 +252,7 @@ def test_a_dependent_region_splits_the_run_and_later_regions_regroup():
     assert emitted.cuda.count("fort_scope_graph_enqueue_members_v1(") == 1
 
 
-def test_members_keep_their_own_code_as_the_fallback():
+def test_members_keep_their_own_code_as_fallback():
     _plan, emitted = emit(
         dedent("""\
             do i=1,n

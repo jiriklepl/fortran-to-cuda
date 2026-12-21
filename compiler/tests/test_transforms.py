@@ -7,19 +7,21 @@ import pytest
 
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
+from compiler.tests.source_paths import LANGUAGE, STENCILS
 from compiler.transforms import optimize_function
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
-    ("case", "filename"),
-    [("CDU", "cdu.f90"), ("CDV", "cvd.f90"), ("CDW", "cdw.f90")],
+    ("case", "source"),
+    [
+        pytest.param(name, path, id=f"{name}-{path.name}")
+        for name, path in STENCILS.items()
+    ],
 )
-def test_stencil_scalar_motion_and_fusion(case: str, filename: str) -> None:
-    function = lower_file(
-        Path(__file__).parent / "fixtures" / "stencils" / filename, case
-    )
+def test_stencil_scalar_motion_and_fusion(case: str, source: Path) -> None:
+    function = lower_file(source, case)
     original, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)
     )
@@ -47,27 +49,36 @@ def _lower_two_loops(
     `setup` comes before the loops and `middle` between them.
     """
     source = tmp_path / "fusion.f90"
-    source.write_text(f"""! kernels
-module fusion_cases
-  integer, parameter :: knd=kind(1.0d0)
-contains
-  ! kernel
-  subroutine entry(a,b,n,stride)
-    real(knd), intent(inout) :: a(:),b(:)
-    integer, intent(in) :: n,stride
-    integer :: i
-    real(knd) :: factor
-    {setup}
-    do i={header}
-      {first}
-    end do
-    {middle}
-    do i={header}
-      {second}
-    end do
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module fusion_cases
+              integer, parameter :: knd=kind(1.0d0)
+            contains
+              ! kernel
+              subroutine entry(a,b,n,stride)
+                real(knd), intent(inout) :: a(:),b(:)
+                integer, intent(in) :: n,stride
+                integer :: i
+                real(knd) :: factor
+                {setup}
+                do i={header}
+                  {first}
+                end do
+                {middle}
+                do i={header}
+                  {second}
+                end do
+              end subroutine
+            end module
+            """).format(
+            setup=setup,
+            header=header,
+            first=first,
+            middle=middle,
+            second=second,
+        )
+    )
     return lower_file(source, "entry")
 
 
@@ -82,6 +93,34 @@ def test_same_point_dependencies_preserve_order(
     )
     _, plan = optimize_function(function)
     assert len(plan.regions) == 1
+
+
+def test_fusion_swaps_iterators_once_in_conditions_and_subscripts() -> None:
+    from compiler.ir import Assignment, If
+    from compiler.ir.nodes import format_expr
+
+    function = lower_file(LANGUAGE / "fusion_swap.f90", "entry")
+    fused, plan = optimize_function(function)
+    (region,) = plan.regions
+    outer, inner = region.loops
+    symbols = {symbol.name: symbol for symbol in function.symbols}
+    assert outer.iterator is symbols["i"]
+    assert inner.iterator is symbols["j"]
+    for original, current in zip(function.symbols, fused.symbols, strict=True):
+        assert original is current
+
+    _, branch = region.body.statements
+    assert isinstance(branch, If)
+    (write,) = branch.then_body.statements
+    assert isinstance(write, Assignment)
+    assert (
+        format_expr(branch.condition, lambda symbol: symbol.name) == "(j <= i)"
+    )
+    assert format_expr(write.target, lambda symbol: symbol.name) == "b(i, j)"
+    assert (
+        format_expr(write.value, lambda symbol: symbol.name)
+        == "(abs((-a(i, j))) + size(a, 1))"
+    )
 
 
 def test_explicit_scoped_pipeline_honors_requested_optimization(tmp_path):
@@ -151,27 +190,34 @@ def test_unequal_domains_retain_original_regions(tmp_path: Path) -> None:
     assert any("different domains" in report for report in plan.reports)
 
 
+def _lower_shifted(tmp_path: Path, second: str):
+    source = tmp_path / "shifted.f90"
+    source.write_text(
+        dedent("""\
+            module shifted
+            contains
+            subroutine entry(a,b,n)
+            integer,intent(inout)::a(:),b(:)
+            integer,intent(in)::n
+            integer::i,j
+            do i=n+1,n+3
+              a(i-n)=i
+            enddo
+            do j=-2,0
+              {second}
+            enddo
+            end subroutine
+            end module
+            """).format(second=second)
+    )
+    return lower_file(source, "entry")
+
+
 @pytest.mark.parametrize("second", ["b(j+3)=j", "b(j+3)=a(j+3)"])
 def test_constant_width_shifted_domains_preserve_source_coordinates(
     tmp_path, second
 ):
-    source = tmp_path / "shifted.f90"
-    source.write_text(f"""module shifted
-contains
-subroutine entry(a,b,n)
-integer,intent(inout)::a(:),b(:)
-integer,intent(in)::n
-integer::i,j
-do i=n+1,n+3
-  a(i-n)=i
-enddo
-do j=-2,0
-  {second}
-enddo
-end subroutine
-end module
-""")
-    function = lower_file(source, "entry")
+    function = _lower_shifted(tmp_path, second)
     _, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)
     )
@@ -189,23 +235,7 @@ end module
 def test_shifted_domain_cross_point_dependencies_still_prevent_fusion(
     tmp_path, second
 ):
-    source = tmp_path / "shifted_conflict.f90"
-    source.write_text(f"""module shifted_conflict
-contains
-subroutine entry(a,b,n)
-integer,intent(inout)::a(:),b(:)
-integer,intent(in)::n
-integer::i,j
-do i=n+1,n+3
-  a(i-n)=i
-enddo
-do j=-2,0
-  {second}
-enddo
-end subroutine
-end module
-""")
-    function = lower_file(source, "entry")
+    function = _lower_shifted(tmp_path, second)
     unchanged, plan = optimize_function(function)
     assert unchanged is function
     assert len(plan.regions) == 2
@@ -234,54 +264,13 @@ def test_hoisted_definitions_retain_their_order(tmp_path: Path) -> None:
     assert any("moved 2 scalar" in report for report in plan.reports)
 
 
-def test_host_branch_fusion_stays_inside_each_branch_and_preserves_surrounding_loops(
-    tmp_path: Path,
-) -> None:
+def test_host_branch_fusion_stays_inside_each_branch_and_preserves_surrounding_loops() -> (
+    None
+):
     from compiler.ir import Assignment, ConditionalRegion, If
 
-    source = tmp_path / "branch_fusion.f90"
-    source.write_text("""! kernels
-module branch_fusion
-contains
-  ! kernel
-  subroutine entry(a,b,n,flag)
-    integer, intent(inout) :: a(:),b(:)
-    integer, intent(in) :: n
-    logical, intent(in) :: flag
-    integer :: i,factor
-    do i=1,n
-      a(i)=a(i)+1
-    end do
-    if (flag) then
-      do i=1,n
-        a(i)=i
-      end do
-      factor=3
-      do i=1,n
-        b(i)=a(i)*factor
-      end do
-    else if (n>2) then
-      do i=1,n
-        a(i)=2*i
-      end do
-      factor=5
-      do i=1,n
-        b(i)=a(i)*factor
-      end do
-    else
-      do i=1,n
-        a(i)=3*i
-      end do
-      do i=1,n
-        b(i)=a(i)
-      end do
-    end if
-    do i=1,n
-      b(i)=b(i)+1
-    end do
-  end subroutine
-end module
-""")
+    source = LANGUAGE / "branch_fusion.f90"
+
     function = lower_file(source, "entry")
     _, baseline = optimize_function(
         function, options=CompilerOptions(opt_level=0)
@@ -328,28 +317,31 @@ def test_branch_fusion_keeps_outer_liveness_checks(tmp_path: Path) -> None:
     from compiler.analysis import ParallelizationError
 
     source = tmp_path / "branch_liveout.f90"
-    source.write_text("""! kernels
-module branch_liveout
-contains
-  ! kernel
-  subroutine entry(a,b,n,flag)
-    integer, intent(inout) :: a(:),b(:)
-    integer, intent(in) :: n
-    logical, intent(in) :: flag
-    integer :: i
-    i=0
-    if (flag) then
-      do i=1,n
-        a(i)=i
-      end do
-      do i=1,n
-        b(i)=a(i)
-      end do
-    end if
-    b(1)=i
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module branch_liveout
+            contains
+              ! kernel
+              subroutine entry(a,b,n,flag)
+                integer, intent(inout) :: a(:),b(:)
+                integer, intent(in) :: n
+                logical, intent(in) :: flag
+                integer :: i
+                i=0
+                if (flag) then
+                  do i=1,n
+                    a(i)=i
+                  end do
+                  do i=1,n
+                    b(i)=a(i)
+                  end do
+                end if
+                b(1)=i
+              end subroutine
+            end module
+            """)
+    )
     function = lower_file(source, "entry")
     with pytest.raises(ParallelizationError, match="live after"):
         optimize_function(function, options=CompilerOptions())
@@ -359,26 +351,29 @@ def test_fusion_does_not_capture_retained_serial_iterator(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "iterator_capture.f90"
-    source.write_text("""! kernels
-module iterator_capture
-contains
-  ! kernel
-  subroutine entry(a,b,n)
-    integer, intent(inout) :: a(:,:),b(:,:)
-    integer, intent(in) :: n
-    integer :: i,j
-    do i=1,n
-      a(i,1)=i
-    end do
-    do j=1,n
-      b(j,1)=1
-      do i=1,2
-        b(j,i)=2
-      end do
-    end do
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module iterator_capture
+            contains
+              ! kernel
+              subroutine entry(a,b,n)
+                integer, intent(inout) :: a(:,:),b(:,:)
+                integer, intent(in) :: n
+                integer :: i,j
+                do i=1,n
+                  a(i,1)=i
+                end do
+                do j=1,n
+                  b(j,1)=1
+                  do i=1,2
+                    b(j,i)=2
+                  end do
+                end do
+              end subroutine
+            end module
+            """)
+    )
     function = lower_file(source, "entry")
     unchanged, plan = optimize_function(function)
     assert unchanged is function
@@ -391,25 +386,28 @@ def test_header_induction_inputs_are_not_unified(
     tmp_path: Path, first: str, second: str
 ) -> None:
     source = tmp_path / "header_inputs.f90"
-    source.write_text(f"""! kernels
-module header_inputs
-contains
-  ! kernel
-  subroutine entry(a,b,n)
-    integer, intent(inout) :: a(:),b(:)
-    integer, intent(in) :: n
-    integer :: i,j
-    i=1
-    j=3
-    do i={first}
-      a(i)=i
-    end do
-    do j={second}
-      b(j)=j
-    end do
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            ! kernels
+            module header_inputs
+            contains
+              ! kernel
+              subroutine entry(a,b,n)
+                integer, intent(inout) :: a(:),b(:)
+                integer, intent(in) :: n
+                integer :: i,j
+                i=1
+                j=3
+                do i={first}
+                  a(i)=i
+                end do
+                do j={second}
+                  b(j)=j
+                end do
+              end subroutine
+            end module
+            """).format(first=first, second=second)
+    )
     function = lower_file(source, "entry")
     unchanged, plan = optimize_function(function)
     assert unchanged is function
@@ -428,24 +426,27 @@ def _lower_private_scalar_loops(tmp_path, first, second, *, tail=""):
     `tail` comes after the loops.
     """
     path = tmp_path / "reuse.f90"
-    path.write_text(f"""module reuse
-contains
-subroutine entry(a,b,n)
-integer,intent(in)::n
-real(8),intent(inout)::a(:),b(:)
-real(8)::t
-integer::i
-t=0
-do i=1,n
- {first}
-enddo
-do i=1,n
- {second}
-enddo
-{tail}
-end subroutine
-end module
-""")
+    path.write_text(
+        dedent("""\
+            module reuse
+            contains
+            subroutine entry(a,b,n)
+            integer,intent(in)::n
+            real(8),intent(inout)::a(:),b(:)
+            real(8)::t
+            integer::i
+            t=0
+            do i=1,n
+             {first}
+            enddo
+            do i=1,n
+             {second}
+            enddo
+            {tail}
+            end subroutine
+            end module
+            """).format(first=first, second=second, tail=tail)
+    )
     return lower_file(path, "entry")
 
 
@@ -507,26 +508,29 @@ def test_escaping_or_carried_scalar_does_not_become_private(
     [(0, ("fusion: disabled (optimization level 0)",)), (1, ())],
     ids=["opt0", "opt1"],
 )
-def test_both_levels_report_a_nest_whose_inner_loop_runs_outside(
+def test_both_levels_report_nest_whose_inner_loop_runs_outside(
     tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
 ) -> None:
     # The loop over j carries the values of the nest, and the one over i does
     # not: the region runs i in parallel, and j inside each of its iterations.
     source = tmp_path / "swap.f90"
-    source.write_text("""module swap
-contains
-subroutine entry(a, n, m)
-real(8), intent(inout) :: a(:,:)
-integer, intent(in) :: n, m
-integer :: i, j
-do j = 2, m
-  do i = 1, n
-    a(i,j) = a(i,j-1) + 1
-  end do
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module swap
+            contains
+            subroutine entry(a, n, m)
+            real(8), intent(inout) :: a(:,:)
+            integer, intent(in) :: n, m
+            integer :: i, j
+            do j = 2, m
+              do i = 1, n
+                a(i,j) = a(i,j-1) + 1
+              end do
+            end do
+            end subroutine
+            end module
+            """)
+    )
     _, plan = optimize_function(
         lower_file(source, "entry"),
         options=CompilerOptions(opt_level=opt_level),
@@ -539,33 +543,36 @@ end module
     )
 
 
-def test_a_nest_whose_parallel_loop_moved_outward_fuses_like_any_other(
+def test_nest_fuses_after_mapped_loop_moves_outward(
     tmp_path: Path,
 ) -> None:
     # The first nest runs its loop over i in parallel outside the one over j
     # that carries its values: its region's loops are built anew, and still
     # stand for the statement they were made of.
     source = tmp_path / "swap.f90"
-    source.write_text("""module swap
-contains
-subroutine entry(a, b, c, n, m)
-real(8), intent(inout) :: a(:,:), b(:), c(:)
-integer, intent(in) :: n, m
-integer :: i, j
-do j = 2, m
-  do i = 1, n
-    a(i,j) = a(i,j-1) + 1
-  end do
-end do
-do i = 1, n
-  b(i) = 2 * b(i)
-end do
-do i = 1, n
-  c(i) = b(i) + 1
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module swap
+            contains
+            subroutine entry(a, b, c, n, m)
+            real(8), intent(inout) :: a(:,:), b(:), c(:)
+            integer, intent(in) :: n, m
+            integer :: i, j
+            do j = 2, m
+              do i = 1, n
+                a(i,j) = a(i,j-1) + 1
+              end do
+            end do
+            do i = 1, n
+              b(i) = 2 * b(i)
+            end do
+            do i = 1, n
+              c(i) = b(i) + 1
+            end do
+            end subroutine
+            end module
+            """)
+    )
     _, plan = optimize_function(lower_file(source, "entry"))
     assert len(plan.regions) == 1
 
@@ -580,7 +587,7 @@ end module
     )
 
 
-def test_nests_whose_bounds_the_source_reaches_only_inside_a_loop_stay_apart(
+def test_nests_whose_bounds_source_reaches_only_inside_loop_stay_apart(
     tmp_path: Path,
 ) -> None:
     # Each nest runs its loop over j in parallel outside the one over i that
@@ -588,25 +595,28 @@ def test_nests_whose_bounds_the_source_reaches_only_inside_a_loop_stay_apart(
     # The source evaluates 4/n only where the loop over i has an iteration: the
     # fused nest would evaluate it wherever the first nest stands.
     source = tmp_path / "reach.f90"
-    source.write_text("""module reach
-contains
-subroutine entry(a, b, n)
-integer, intent(inout) :: a(:), b(:)
-integer, intent(in) :: n
-integer :: i, j
-do i = 1, n
-  do j = 1, 4/n
-    a(j) = a(j) + i
-  end do
-end do
-do i = 1, n
-  do j = 1, 4/n
-    b(j) = b(j) + i
-  end do
-end do
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module reach
+            contains
+            subroutine entry(a, b, n)
+            integer, intent(inout) :: a(:), b(:)
+            integer, intent(in) :: n
+            integer :: i, j
+            do i = 1, n
+              do j = 1, 4/n
+                a(j) = a(j) + i
+              end do
+            end do
+            do i = 1, n
+              do j = 1, 4/n
+                b(j) = b(j) + i
+              end do
+            end do
+            end subroutine
+            end module
+            """)
+    )
     _, plan = optimize_function(lower_file(source, "entry"))
     assert [
         [loop.iterator.name for loop in region.source_loops]

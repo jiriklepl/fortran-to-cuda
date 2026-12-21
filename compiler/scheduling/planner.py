@@ -16,11 +16,14 @@ from compiler.ir import (
     ParallelRegion,
     Reference,
     RegionSchedule,
-    Unary,
     list_referenced_symbols,
     walk_expr,
 )
-from compiler.ir.integers import evaluate_integer
+from compiler.ir.integers import (
+    LinearTerms,
+    collect_linear_terms,
+    evaluate_integer,
+)
 from compiler.ir.nodes import list_read_expressions, walk_statements
 
 if TYPE_CHECKING:
@@ -39,42 +42,42 @@ def _find_coefficient(expression: Expr, iterator: Symbol) -> int | None:
     Returns None where the coefficient is not known, which withholds credit for
     the access.
     """
-    if iterator not in list_referenced_symbols(expression):
-        return 0
-    if isinstance(expression, Reference):
-        return 1
-    if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        operand = _find_coefficient(expression.operand, iterator)
+
+    def collect_leaf(node: Expr) -> LinearTerms[Symbol] | None:
+        if isinstance(node, Reference):
+            return LinearTerms({node.symbol: 1}, 0)
+        if iterator not in list_referenced_symbols(node):
+            return LinearTerms({}, 0)
+
+        if isinstance(node, Binary):
+            if node.operator == "*":
+                for scalar, value in (
+                    (node.left, node.right),
+                    (node.right, node.left),
+                ):
+                    factor = evaluate_integer(scalar)
+                    if factor is not None:
+                        return scale(value, factor)
+            if node.operator == "/":
+                divisor = evaluate_integer(node.right)
+                if divisor in {-1, 1}:
+                    return scale(node.left, divisor)
+        return None
+
+    def scale(node: Expr, factor: int) -> LinearTerms[Symbol] | None:
+        coefficient = _find_coefficient(node, iterator)
         return (
             None
-            if operand is None
-            else operand * (1 if expression.operator == "+" else -1)
+            if coefficient is None
+            else LinearTerms({iterator: coefficient * factor}, 0)
         )
-    if isinstance(expression, Binary):
-        if expression.operator in {"+", "-"}:
-            left, right = (
-                _find_coefficient(expression.left, iterator),
-                _find_coefficient(expression.right, iterator),
-            )
-            if left is not None and right is not None:
-                return (
-                    left + right if expression.operator == "+" else left - right
-                )
-        if expression.operator == "*":
-            for constant, value in (
-                (expression.left, expression.right),
-                (expression.right, expression.left),
-            ):
-                factor = evaluate_integer(constant)
-                coefficient = _find_coefficient(value, iterator)
-                if factor is not None and coefficient is not None:
-                    return factor * coefficient
-        if expression.operator == "/":
-            denominator = evaluate_integer(expression.right)
-            numerator = _find_coefficient(expression.left, iterator)
-            if denominator in {-1, 1} and numerator is not None:
-                return numerator * denominator
-    return None
+
+    # Factors and divisors must be constant before cancellation.
+    # In i * (j - j), the coefficient of i stays unknown.
+    value = collect_linear_terms(
+        expression, collect_leaf, frozenset({"+", "-"})
+    )
+    return None if value is None else value.terms.get(iterator, 0)
 
 
 def _walk_weighted_accesses(block: Block) -> Iterator[tuple[ArrayAccess, int]]:
@@ -227,9 +230,10 @@ def _compute_reaches(region: ParallelRegion) -> tuple[int, ...]:
 
     def note_reaches(expression: Expr, inner: Mapping[Symbol, _Span]) -> None:
         for node in walk_expr(expression):
-            for dimension, index in enumerate(
-                node.indices if isinstance(node, ArrayAccess) else ()
-            ):
+            if not isinstance(node, ArrayAccess):
+                continue
+
+            for dimension, index in enumerate(node.indices):
                 value = find_span(index, inner)
                 for name, coefficient in (
                     value.terms if value is not None else ()

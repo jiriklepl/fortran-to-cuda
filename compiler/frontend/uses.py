@@ -10,7 +10,7 @@ from fparser.two.utils import Base
 
 from compiler.frontend.syntax import kind_of
 
-# The intrinsic modules of the IEEE procedures.
+# The intrinsic modules of the IEEE routines.
 IEEE_MODULES = frozenset({"ieee_arithmetic", "ieee_exceptions"})
 
 # The intrinsic modules that the standard defines, whose names it fixes.
@@ -114,9 +114,8 @@ ISO_FORTRAN_ENV_NAMES = frozenset(
 
 # The public names of the intrinsic IEEE modules (Fortran 2018, 17.10 and
 # 17.11), which a USE of a module brings.
-IEEE_NAMES = frozenset(
+IEEE_EXCEPTIONS_NAMES = frozenset(
     {
-        # ieee_exceptions
         "ieee_flag_type",
         "ieee_status_type",
         "ieee_modes_type",
@@ -137,7 +136,11 @@ IEEE_NAMES = frozenset(
         "ieee_set_status",
         "ieee_support_flag",
         "ieee_support_halting",
-        # ieee_arithmetic
+    }
+)
+IEEE_ARITHMETIC_NAMES = frozenset(
+    {
+        *IEEE_EXCEPTIONS_NAMES,
         "ieee_class_type",
         "ieee_round_type",
         "ieee_signaling_nan",
@@ -214,7 +217,10 @@ IEEE_NAMES = frozenset(
         "ieee_support_underflow_control",
         "ieee_unordered",
         "ieee_value",
-        # ieee_features
+    }
+)
+IEEE_FEATURES_NAMES = frozenset(
+    {
         "ieee_features_type",
         "ieee_datatype",
         "ieee_denormal",
@@ -230,6 +236,7 @@ IEEE_NAMES = frozenset(
         "ieee_underflow_flag",
     }
 )
+IEEE_NAMES = IEEE_ARITHMETIC_NAMES | IEEE_FEATURES_NAMES
 
 
 @dataclass(frozen=True)

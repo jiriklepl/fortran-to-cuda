@@ -10,12 +10,20 @@ from fparser.two.utils import walk
 
 from compiler.frontend.syntax import (
     find_index_of,
+    find_parent_begun_by,
+    find_parent_of_kind,
+    find_parent_past,
     find_statement_of,
+    get_parent,
     is_inside,
     kind_of,
     parse_fortran_once,
     walk_ancestors,
+    walk_parent_pairs,
+    widen_to_one_line_if,
 )
+from compiler.resident.array_statements import _allocates
+from compiler.resident.cache_forms import _has_value
 from compiler.resident.editing import (
     Code,
     Edit,
@@ -25,6 +33,7 @@ from compiler.resident.editing import (
     compile_name_pattern,
     find_called_before,
     find_closing_parenthesis,
+    find_free_name,
     find_top_level_parts,
     make_margin,
     read_code,
@@ -37,30 +46,31 @@ from compiler.resident.procedures import (
     LOOP,
     Loop,
     declare,
-    find_called,
+    find_local_candidate,
     list_procedures,
     read_declarations,
 )
 
-SOURCE = """module m
-contains
-  subroutine s(a, n)
-    integer :: n, i, j
-    real :: a(n, n)
-    do j = 1, n
-      do i = n, 1, -1
-        if (a(i, j) > 0) a(i, j) = 0
-      end do
-    end do
-    do while (n > 0)
-      n = n - 1
-    end do
-  end subroutine
-end module
-"""
+SOURCE = dedent("""\
+    module m
+    contains
+      subroutine s(a, n)
+        integer :: n, i, j
+        real :: a(n, n)
+        do j = 1, n
+          do i = n, 1, -1
+            if (a(i, j) > 0) a(i, j) = 0
+          end do
+        end do
+        do while (n > 0)
+          n = n - 1
+        end do
+      end subroutine
+    end module
+    """)
 
 
-def test_edits_of_one_place_are_applied_in_the_order_they_were_made():
+def test_edits_of_one_place_are_applied_in_order_they_were_made():
     lines = ["a\n", "b\n", "c\n"]
     edits = [
         Edit.insert_before(2, ["first\n"]),
@@ -113,7 +123,7 @@ def test_edits_that_would_lose_one_another_are_refused():
     ]
 
 
-def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
+def test_statements_that_share_line_are_put_on_lines_of_their_own():
     text = dedent("""\
           a = 1; b = 'x;y'   ! c; d
           s = 'ab&
@@ -150,7 +160,7 @@ def test_statements_that_share_a_line_are_put_on_lines_of_their_own():
     ) == separate_statements(text)
 
 
-def test_a_line_is_code_and_comment_and_names_are_whole():
+def test_line_is_code_and_comment_and_names_are_whole():
     line = "    x = 'a ! b' // y%x  ! x here\n"
     assert (read_indent(line), make_margin(line)) == ("    ", "      ")
     assert read_code(line) == "    x = 'a ! b' // y%x  "
@@ -168,7 +178,7 @@ def test_a_line_is_code_and_comment_and_names_are_whole():
     )
 
 
-def test_parentheses_and_the_parts_between_separators():
+def test_parentheses_and_parts_between_separators():
     text = "f(a(1, 2), [3, 4]), g(5)"
     assert find_closing_parenthesis(text, 1) == 17
     assert find_closing_parenthesis("(a", 0) is None
@@ -189,6 +199,26 @@ def test_code_changes_at_one_place_come_in_their_order():
     assert code.write_lines() == ["x = (z(1)  ! one\n"]
 
 
+def test_first_free_name_skips_whole_names_and_reserved_candidates():
+    texts = [
+        "Flat_fort_1 flat_fort_5",
+        "FLAT_FORT_2 flat_fort_4_old x%flat_fort_4",
+    ]
+    candidates = (f"flat_fort_{i}" for i in range(1, 6))
+    assert find_free_name(candidates, texts, {"flat_fort_3"}) == "flat_fort_4"
+
+
+def test_loop_flags_and_counters_share_highest_suffix():
+    names = Numbered.start_after(
+        "fort_go_",
+        "FORT_ON_1 fort_trip_3 fort_go_2 old_fort_go_8 fort_go_9_old",
+        "fort_on_",
+        "fort_trip_",
+    )
+    assert names.take_name() == "fort_go_4"
+    assert names.take_name() == "fort_go_5"
+
+
 def test_numbered_names_count_from_one():
     numbers = Numbered("fort_x")
     assert (
@@ -204,7 +234,7 @@ def test_numbered_names_count_from_one():
     )
 
 
-def test_a_loop_knows_its_statements_and_how_it_counts():
+def test_loop_knows_its_statements_and_how_it_counts():
     tree = parse_fortran_once(SOURCE)
     outer, inner, endless = (
         Loop(node) for node in walk(tree) if kind_of(node) == LOOP
@@ -229,7 +259,7 @@ def test_a_loop_knows_its_statements_and_how_it_counts():
     assert kind_of(inner.end) == "End_Do_Stmt"
 
 
-def test_a_node_knows_its_statement_and_what_it_stands_in():
+def test_node_knows_its_statement_and_what_it_stands_in():
     tree = parse_fortran_once(SOURCE)
     assignment = next(
         node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
@@ -244,7 +274,93 @@ def test_a_node_knows_its_statement_and_what_it_stands_in():
     assert find_index_of(loops, loops[1]) == 1
 
 
-def test_declarations_and_calls_of_a_procedure():
+def test_name_finds_reference_it_begins():
+    tree = parse_fortran_once(SOURCE)
+    target = next(
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    ).items[0]
+    array, subscripts = target.items
+    assert find_parent_begun_by(array, "Part_Ref") is target
+    assert find_parent_begun_by(array, "Data_Ref") is None
+    assert find_parent_begun_by(subscripts.items[0], "Part_Ref") is None
+
+
+def test_parent_pairs_reach_top_in_order():
+    tree = parse_fortran_once(SOURCE)
+    outer, inner, _ = (node for node in walk(tree) if kind_of(node) == LOOP)
+    guard = next(node for node in walk(tree) if kind_of(node) == "If_Stmt")
+    assignment = next(
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+
+    assert list(walk_parent_pairs(assignment, inner)) == [
+        (assignment, guard),
+        (guard, inner),
+    ]
+    assert list(walk_parent_pairs(inner, inner)) == []
+    assert list(walk_parent_pairs(tree)) == []
+
+    other = parse_fortran_once(SOURCE)
+    equal = next(node for node in walk(other) if kind_of(node) == LOOP)
+    assert equal == outer
+    assert equal is not outer
+    pairs = list(walk_parent_pairs(inner))
+    assert pairs[0] == (inner, outer)
+    assert pairs[-1].parent is tree
+    assert list(walk_parent_pairs(inner, equal)) == pairs
+
+
+def test_loop_at_top_supplies_iterator_but_if_at_top_does_not_guard():
+    source = dedent("""\
+        subroutine fill(a)
+          integer, allocatable :: a(:)
+          integer :: i
+          do i = 1, 4
+            if (.not. allocated(a)) then
+              a = [i]
+            end if
+          end do
+        end subroutine
+        """)
+    tree = parse_fortran_once(source)
+    loop, guard, assignment = (
+        node
+        for node in walk(tree)
+        if kind_of(node) in {LOOP, "If_Construct", "Assignment_Stmt"}
+    )
+    iterator = next(node for node in walk(assignment) if str(node) == "i")
+
+    assert _has_value(iterator, loop)
+    assert not _has_value(iterator, guard)
+    assert _allocates(assignment, "a", loop)
+    assert not _allocates(assignment, "a", guard)
+    assert not is_inside(assignment, {"If_Construct"}, guard)
+    assert is_inside(assignment, {"If_Construct"}, loop)
+    assert is_inside(assignment, {"If_Construct"}, assignment)
+
+
+def test_parent_found_by_kind():
+    tree = parse_fortran_once(SOURCE)
+    guarded, counting = (
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+    assert kind_of(find_parent_of_kind(guarded, "If_Stmt")) == "If_Stmt"
+    assert find_parent_of_kind(counting, "If_Stmt") is None
+    assert find_parent_of_kind(tree, "If_Stmt") is None
+
+
+def test_parent_found_past_kinds():
+    tree = parse_fortran_once(SOURCE)
+    target = next(
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    ).items[0]
+    row = target.items[1].items[0]
+    assert find_parent_past(row, {"Section_Subscript_List"}) is target
+    assert find_parent_past(row, ()) is target.items[1]
+    assert find_parent_past(tree, ()) is None
+
+
+def test_routine_declarations_and_calls_are_resolved():
     lines = SOURCE.splitlines(keepends=True)
     scope = next(list_procedures(parse_fortran_once(SOURCE)))
     found = read_declarations(scope.node)
@@ -256,11 +372,24 @@ def test_declarations_and_calls_of_a_procedure():
         5,
         ["    logical :: flag\n"],
     )
-    assert find_called(scope, "s", {"m::s": 1}) == 1
-    assert find_called(scope, "t", {"m::s": 1}) is None
+    assert find_local_candidate(scope, "s", {"m::s": 1}) == 1
+    assert find_local_candidate(scope, "t", {"m::s": 1}) is None
 
 
-def test_a_tree_is_shared_until_one_takes_it_for_itself():
+def test_node_knows_parent_and_one_line_if():
+    tree = parse_fortran_once(SOURCE)
+    guarded, counting = (
+        node for node in walk(tree) if kind_of(node) == "Assignment_Stmt"
+    )
+    assert kind_of(get_parent(counting)) == LOOP
+    with pytest.raises(ValueError, match="stands in nothing"):
+        get_parent(tree)
+
+    assert kind_of(widen_to_one_line_if(guarded)) == "If_Stmt"
+    assert widen_to_one_line_if(counting) is counting
+
+
+def test_tree_is_shared_until_one_takes_it_for_itself():
     from compiler.frontend.syntax import parse_fortran, take_fortran_tree
 
     text = dedent("""\
@@ -282,10 +411,21 @@ def test_a_tree_is_shared_until_one_takes_it_for_itself():
     assert str(take_fortran_tree(text)) == str(shared)
 
 
-def test_lines_end_in_a_line_feed_alone():
+def test_lines_end_in_line_feed_alone():
     from compiler.resident.editing import normalize_line_ends
 
     assert (
         normalize_line_ends("a = 1\r\nb = 2\rc = 3\x0c\n")
         == "a = 1\nb = 2 c = 3 \n"
     )
+
+
+def test_inner_reference_can_change_when_outer_reference_stays():
+    code = Code(["x = f(f(i)) + p % f(i) ! f(i)"])
+    pattern = compile_name_pattern("f", r"\s*\(")
+    for match, opening, closing in code.list_references(
+        pattern, skip_components=True
+    ):
+        if closing is not None and code.text[opening + 1 : closing] == "i":
+            code.change(match.start(), closing + 1, "x")
+    assert code.write_lines() == ["x = f(x) + p % f(i) ! f(i)\n"]

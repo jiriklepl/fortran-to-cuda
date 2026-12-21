@@ -24,7 +24,6 @@ from compiler.analysis.dependence import (
     convert_to_affine,
     name_size,
     name_value,
-    resolve_definitions,
 )
 from compiler.ir import (
     ArrayAccess,
@@ -46,6 +45,7 @@ from compiler.ir import (
     Unary,
     block_writes,
     list_referenced_symbols,
+    substitute_reads,
     walk_expr,
 )
 from compiler.ir.integers import evaluate_integer, make_integer
@@ -409,7 +409,7 @@ def _build_unit(region: ParallelRegion, invariants: frozenset[Symbol]) -> Unit:
         `conditional` marks an access inside an IF, and `unknown` one inside a
         loop of the region's body or in its header, which gets no box.
         """
-        access = resolve_definitions(access, definitions)
+        access = substitute_reads(access, definitions)
         box = (
             None
             if unknown
@@ -489,7 +489,7 @@ def _build_unit(region: ParallelRegion, invariants: frozenset[Symbol]) -> Unit:
                         if symbol not in list_referenced_symbols(point)
                     ]
 
-                    value = resolve_definitions(statement.value, definitions)
+                    value = substitute_reads(statement.value, definitions)
 
                     # Only scalar integer expressions can affect physical maps.
                     if (
@@ -541,10 +541,10 @@ def find_protected_scalar_inputs(
 
     The inputs are scalars among `dummy_arguments`, those of the entry.
     Positive queries imply an active mapped domain, so its headers and straight
-    body statements must already require their inputs. IF branches and retained
-    loop bodies may never execute; their exclusive inputs must remain behind the
-    original native guards. This intentionally avoids reasoning about predicates
-    or proving that a retained loop executes at least once.
+    body statements must already require their inputs. IF branches and
+    sequential loop bodies may never execute; their exclusive inputs must remain
+    behind the original native guards. This intentionally avoids reasoning about
+    predicates or proving that a sequential loop executes at least once.
     """
 
     def collect_inputs(statements: Iterable[Statement]) -> set[Symbol]:

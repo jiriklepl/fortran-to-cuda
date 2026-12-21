@@ -1,20 +1,26 @@
 """
-The procedures that the loops of a region call, and what such a call hands them.
+The routines that the loops of entry nests call, and what such a call hands
+them.
 
-A helper is a procedure of the sources that a region can hold a copy of: one
-that changes nothing but its own variables and the arguments it says it
-changes. The questions here are asked of the original procedures; nothing is
-rewritten.
+A helper is a routine of the sources that entry nests can hold a copy of: one
+that
+changes nothing but its own variables and the arguments it says it changes. The
+questions here are asked of the original routines; nothing is rewritten.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, TypeGuard
 
 from fparser.two import Fortran2003 as F
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.arguments import (
+    Misplaced,
+    MisplacedArgument,
+    match_actuals_to_dummies,
+)
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -23,21 +29,22 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    find_parent_past,
     find_part,
+    get_designator,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
-    read_designator,
-    read_keyword_argument,
+    list_reference_parts,
 )
 from compiler.ir import CompilationError
-from compiler.scopes.numerical import LASTING
+from compiler.scopes.numerical import DEFAULT_INTEGER, LASTING
 from compiler.scopes.resident_syntax import FUNCTION_NAMES
 
 # The nodes that may call a Routine of the sources.
 # A structure constructor may be a reference with keyword arguments (see
 # `KEYWORD_ARGUMENTS`).
-_CALLS = frozenset(
+HELPER_CALLS = frozenset(
     {"Call_Stmt", "Part_Ref", "Function_Reference", "Structure_Constructor"}
 )
 
@@ -46,8 +53,7 @@ def find_helper_of(
     analysis: SourceEffects, routine: Routine, name: Base
 ) -> Routine | None:
     """
-    Find the helper that a name of a procedure calls, where it can call only
-    one.
+    Find the helper that a name of a routine calls, where it can call only one.
 
     Returns None for any other name.
     """
@@ -62,7 +68,7 @@ def is_intrinsic_shadowed(
 ) -> bool:
     """
     Tell whether the name of an intrinsic procedure may mean something else in a
-    procedure.
+    routine.
     """
     scope: Scope | None = routine.scope
     while scope is not None:
@@ -76,19 +82,20 @@ def is_intrinsic_shadowed(
     )
 
 
-def _is_named_call(node: object) -> bool:
+def is_named_call(node: object) -> TypeGuard[Base]:
     """
     Tell whether a node is a call or a reference of something that a plain name
     stands for.
     """
     return (
-        kind_of(node) in _CALLS
-        and kind_of(read_designator(node)) in FUNCTION_NAMES
+        isinstance(node, Base)
+        and kind_of(node) in HELPER_CALLS
+        and kind_of(get_designator(node)) in FUNCTION_NAMES
     )
 
 
-# Statements a PURE procedure may not hold, or that act on storage beyond the
-# procedure's own.
+# Statements a PURE routine may not hold, or that act on storage beyond the
+# routine's own.
 _IMPURE = frozenset(
     {
         "Write_Stmt",
@@ -122,9 +129,9 @@ def is_host_only(
     """
     Tell whether a statement of a nest is one that only the host can run.
 
-    It stops the program, writes, or calls a procedure that a nest cannot
-    take in: one the sources do not give as a numerical procedure, one that
-    is not pure, or one that calls itself.
+    It stops the program, writes, or calls a routine that a nest cannot take in:
+    one the sources do not give as a numerical routine, one that is not pure, or
+    one that calls itself.
     """
     kind = kind_of(statement)
     if kind in {"Stop_Stmt", "Error_Stop_Stmt", "Write_Stmt", "Print_Stmt"}:
@@ -144,7 +151,7 @@ def is_host_only(
     if helper is None or not is_pure(analysis, helper):
         return True
     return any(
-        _is_named_call(node)
+        is_named_call(node)
         and find_helper_of(analysis, helper, node.items[0]) is helper
         for node in walk(helper.execution)
     )
@@ -154,15 +161,14 @@ def is_pure(
     analysis: SourceEffects, helper: Routine, visiting: tuple[str, ...] = ()
 ) -> bool:
     """
-    Tell whether a helper does what a PURE procedure may, whether or not it says
+    Tell whether a helper does what a PURE routine may, whether or not it says
     so.
 
     It changes nothing but its own locals and its dummy arguments that have
-    INTENT(OUT) or INTENT(INOUT), keeps nothing from one call to the next,
-    does no input or output, does not stop the program, and calls only
-    procedures that are pure in the same sense or intrinsic. Every dummy
-    argument has an INTENT, as in a PURE procedure. Such a helper can be
-    inlined like one declared PURE.
+    INTENT(OUT) or INTENT(INOUT), keeps nothing from one call to the next, does
+    no input or output, does not stop the program, and calls only routines that
+    are pure in the same sense or intrinsic. Every dummy argument has an INTENT,
+    as in a PURE routine. Such a helper can be inlined like one declared PURE.
 
     ``visiting`` are the helpers whose calls led here: one that comes to
     itself again, or that is reached too deep, is not taken for pure.
@@ -208,7 +214,7 @@ def is_pure(
         return False
 
     for node in walk(helper.execution):
-        if not _is_named_call(node):
+        if not is_named_call(node):
             continue
 
         child = find_helper_of(analysis, helper, node.items[0])
@@ -239,9 +245,9 @@ def is_pure(
 
 def _changes(dummy: Binding) -> bool:
     """
-    Tell whether a procedure may change what its call hands a dummy argument.
+    Tell whether a routine may change what its call hands a dummy argument.
 
-    An argument passed by VALUE is the procedure's own copy.
+    An argument passed by VALUE is the routine's own copy.
     """
     return dummy.intent != "in" and "value" not in dummy.attributes
 
@@ -290,55 +296,43 @@ def resolve_helper_actuals(
     missing argument, and for arguments that cannot be matched to the dummy
     arguments.
     """
-    if not _is_named_call(node):
+    if not is_named_call(node):
         return None, ()
 
-    helper = find_helper_of(analysis, routine, read_designator(node))
+    helper = find_helper_of(analysis, routine, get_designator(node))
     if helper is None:
         return None, ()
 
-    # The actual argument of each dummy argument, by its name.
-    actuals: dict[str, Any] = {}
-
-    # The dummy arguments that the call names by keyword.
-    seen: set[str] = set()
-
-    positional = 0
-    for value in list_actual_arguments(node):
-        keyword_argument = read_keyword_argument(value)
-        if keyword_argument is not None:
-            dummy, value = keyword_argument.name, keyword_argument.value
-        else:
-            if seen or positional >= len(helper.arguments):
-                raise CompilationError(
-                    "inline numerical helper argument association is unsupported"
-                )
-
-            dummy = helper.arguments[positional]
-            positional += 1
-
-        if dummy not in helper.arguments or dummy in actuals:
+    try:
+        actuals = match_actuals_to_dummies(
+            helper.arguments, list_actual_arguments(node)
+        )
+    except MisplacedArgument as error:
+        if error.reason in {
+            Misplaced.TOO_MANY,
+            Misplaced.POSITIONAL_AFTER_KEYWORD,
+        }:
             raise CompilationError(
-                "inline numerical helper argument association is ambiguous"
-            )
+                "inline numerical helper argument association is unsupported"
+            ) from error
+        raise CompilationError(
+            "inline numerical helper argument association is ambiguous"
+        ) from error
 
-        actuals[dummy] = value
-        if keyword_argument is not None:
-            seen.add(dummy)
-
-    missing = set(helper.arguments) - set(actuals)
-    if missing:
-        if not allow_omitted_optional or any(
-            name not in helper.scope.bindings
-            or "optional" not in helper.scope.bindings[name].attributes
-            for name in missing
+    for name in helper.arguments:
+        if name in actuals:
+            continue
+        binding = helper.scope.bindings.get(name)
+        if (
+            not allow_omitted_optional
+            or binding is None
+            or "optional" not in binding.attributes
         ):
             raise CompilationError(
                 "inline numerical helper requires all original arguments"
             )
 
-        actuals.update((name, None) for name in missing)
-    return helper, tuple(actuals[name] for name in helper.arguments)
+    return helper, tuple(actuals.get(name) for name in helper.arguments)
 
 
 def is_same_named(
@@ -350,8 +344,8 @@ def is_same_named(
     visiting: tuple[str, ...] = (),
 ) -> bool:
     """
-    Tell whether every call of a helper in the region hands its dummy argument
-    the region's array of the same name.
+    Tell whether every call of a helper in the entry nests hands its dummy
+    argument the entry nests' array of the same name.
 
     The array comes whole and under that name at every call, in the nests
     and in the helpers that hand it on in turn.
@@ -365,7 +359,7 @@ def is_same_named(
     for owner, body in bodies:
         for node in walk(body):
             if (
-                not _is_named_call(node)
+                not is_named_call(node)
                 or find_helper_of(analysis, owner, node.items[0]) is not helper
             ):
                 continue
@@ -399,7 +393,7 @@ def is_handed_on(
 ) -> bool:
     """
     Tell whether a helper names an array only to hand it whole to another helper
-    of the region.
+    of the entry nests.
 
     The copy of each helper declares its array dummy arguments from one and
     shifts its own element references by the bounds it declared, so the array
@@ -407,22 +401,79 @@ def is_handed_on(
     elements as in the source.
     """
     # The call holds the argument in its list, after a keyword or without one.
-    above = name.parent
-    while kind_of(above) in {
-        *KEYWORD_ARGUMENTS,
-        "Actual_Arg_Spec_List",
-        "Component_Spec_List",
-        "Section_Subscript_List",
-    }:
-        above = above.parent
+    above = find_parent_past(
+        name,
+        {
+            *KEYWORD_ARGUMENTS,
+            "Actual_Arg_Spec_List",
+            "Component_Spec_List",
+            "Section_Subscript_List",
+        },
+    )
 
-    if not _is_named_call(above) or above.items[0] is name:
+    if not is_named_call(above) or get_designator(above) is name:
         return False
 
-    called = find_helper_of(analysis, helper, above.items[0])
+    called = find_helper_of(analysis, helper, get_designator(above))
     return called is not None and any(
         called is item for item in helpers.values()
     )
+
+
+def read_helper_lower(
+    helper: Routine, node: Base | None, *, for_index_check: bool = False
+) -> int | str:
+    """
+    Read a constant lower bound or the name of a read-only scalar dummy.
+
+    For ``u(lb:)``, keep ``lb`` in the shifted subscript so inlining gives it
+    the actual argument at each call. A bound is fixed on entry, so reading
+    a variable that can change later in the helper would be wrong.
+    """
+    if node is None:
+        return 1
+
+    name = str(node).lower()
+    if kind_of(node) == "Name" and (
+        for_index_check or name in helper.arguments
+    ):
+        bound = helper.scope.bindings.get(name)
+        if (
+            bound is not None
+            and bound.intent == "in"
+            and bound.rank == 0
+            and bound.dtype == "integer"
+            and (
+                for_index_check or (bound.dtype, bound.kind) == DEFAULT_INTEGER
+            )
+            and "pointer" not in bound.attributes
+        ):
+            return name
+
+        # Inlining can fold a named constant.
+        # An index check translates names as actual arguments and
+        # requires a read-only dummy.
+        if for_index_check:
+            raise CompilationError("cannot translate helper lower bound")
+
+    try:
+        return helper.scope.evaluate_constant(node)
+    except CompilationError as error:
+        raise CompilationError(
+            "inline helper array lower bounds must be constant or "
+            "read-only scalar INTEGER dummy arguments"
+        ) from error
+
+
+def find_component_selectors(
+    body: Base | None, *, include_first: bool
+) -> set[int]:
+    """Find parts of component references that cannot name helper calls."""
+    return {
+        id(part)
+        for reference in walk(body, F.Data_Ref)
+        for part in list_reference_parts(reference)[0 if include_first else 1 :]
+    }
 
 
 def collect_helper_closure(
@@ -444,17 +495,13 @@ def collect_helper_closure(
 
     def visit(owner: Routine, body: Base | None) -> None:
         # A field subscript is syntactically a Part_Ref too.
-        # Its component name must not resolve as a procedure of the same name.
-        component_selectors = {
-            id(part)
-            for reference in walk(body, F.Data_Ref)
-            for part in reference.items
-        }
+        # Its component name must not resolve as a routine of the same name.
+        component_selectors = find_component_selectors(body, include_first=True)
         for item in walk(body):
             if id(item) in component_selectors:
                 continue
 
-            if kind_of(item) not in _CALLS:
+            if kind_of(item) not in HELPER_CALLS:
                 continue
 
             helper, _ = resolve_helper_actuals(analysis, owner, item)

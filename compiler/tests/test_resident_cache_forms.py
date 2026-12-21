@@ -3,6 +3,7 @@ A nest written for a CPU's cache: its scratch array is read as what defines it,
 and its strips are joined.
 """
 
+import re
 import subprocess
 from textwrap import dedent
 
@@ -10,51 +11,14 @@ import pytest
 
 from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.configure import serialize_openmp
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    require_fortran,
+)
+from compiler.tests.source_paths import RESIDENT
 
-STRIPS = """module tiles
-implicit none
-integer :: strip = 5
-contains
-subroutine diff(v, u, n)
-integer, intent(in) :: n
-real(8), intent(in) :: u(-1:n+2)
-real(8), intent(inout) :: v(n)
-real(8) :: line(0:strip+1), wide(-1:strip+2), sq
-integer :: bi, i, li
-!$omp parallel private(bi, i, li, sq, line, wide)
-!$omp do schedule(runtime)
-do bi = 1, n, strip
-  do i = bi - 1, min(bi + strip - 1, n) + 1
-    li = i - bi + 1
-    sq = u(i) * u(i)
-    line(li) = sq + 1
-  end do
-  do i = bi, min(bi + strip - 1, n)
-    li = i - bi + 1
-    if (u(i) > 0) then
-      v(i) = v(i) + line(li + 1) - line(li - 1)
-    end if
-  end do
-end do
-!$omp end do
-!$omp do
-do bi = 1, n, strip
-  do i = bi - 2, min(bi + strip, n) + 1
-    li = i - bi + 1
-    wide(li) = u(i) + 0.5d0
-  end do
-  do i = bi, min(bi + strip - 1, n)
-    li = i - bi + 1
-    v(i) = v(i) * wide(li + 1) - wide(li - 2)
-  end do
-end do
-!$omp end do
-!$omp end parallel
-end subroutine
-end module
-"""
+STRIPS_SOURCE = RESIDENT / "cache_forms/tiles.f90"
+STRIPS = STRIPS_SOURCE.read_text()
 
 
 def serialize(text):
@@ -63,7 +27,95 @@ def serialize(text):
     return "".join(lines)
 
 
-def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_only():
+@pytest.mark.parametrize(
+    "between", ["x = 0", "!$omp simd", "!$ x = 1", "!$acc loop"]
+)
+def test_loop_directive_stops_at_code_or_another_directive(between):
+    source = dedent(f"""\
+        !$omp parallel do private(t)
+        {between}
+        do i = 1, n
+        end do
+        """)
+    assert "!$fort" not in serialize(source)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "outer: do i = 1, n",
+        "123 do i = 1, n",
+        dedent("""\
+            do i = 1, &
+              & n"""),
+    ],
+)
+def test_private_names_follow_complete_do_statement(opening):
+    source = dedent("""\
+        !$omp parallel do private(t)
+        OPENING
+        end do
+        """).replace("OPENING", opening)
+    assert opening + "  !$fort private(t)" in serialize(source)
+
+
+@pytest.mark.parametrize(
+    ("directive", "statement"),
+    [
+        ("parallel do private(t)", "do = 1"),
+        ("parallel if(do) private(t)", "do i = 1, n"),
+        ("parallel do reduction(+:s)", "!$omp barrier"),
+    ],
+)
+def test_unassociated_directive_leaves_no_loop_marker(directive, statement):
+    source = dedent(f"""\
+        !$omp {directive}
+        {statement}
+        do i = 1, n
+        end do
+        """)
+    assert "!$fort" not in serialize(source)
+
+
+def test_continued_construct_keeps_inherited_private_names():
+    source = STRIPS.replace(
+        "!$omp parallel private",
+        dedent("""\
+            !$omp parallel &
+            !$omp& private"""),
+    )
+    assert (
+        serialize(source).count("!$fort private(bi, i, li, line, sq, wide)")
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ["parallel do private(t", "parallel private(t", "do private(t u)"]
+)
+def test_malformed_clause_names_its_line(text):
+    with pytest.raises(ValueError, match="OpenMP.*line 1"):
+        serialize(
+            dedent(f"""\
+                !$omp {text}
+                do i = 1, n
+                end do
+                """)
+        )
+
+
+def test_unfinished_directive_names_its_line():
+    with pytest.raises(ValueError, match="OpenMP continuation at line 1"):
+        serialize(
+            dedent("""\
+            !$omp parallel do &
+            do i = 1, n
+            end do
+            """)
+        )
+
+
+def test_what_parallel_construct_makes_private_reaches_loops_it_stands_in_only():
     text = serialize(STRIPS)
 
     # The construct's clause speaks for both loops: each name stands in them and
@@ -92,7 +144,7 @@ def test_what_a_parallel_construct_makes_private_reaches_the_loops_it_stands_in_
     )
 
 
-def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
+def test_scratch_array_is_read_as_what_defines_it_and_strips_are_joined():
     text, records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     assert records == [
         {
@@ -137,7 +189,59 @@ def test_a_scratch_array_is_read_as_what_defines_it_and_the_strips_are_joined():
     assert body.count("do i = 1, n  !$fort private(i, li, sq)\n") == 2
 
 
-def test_a_joined_bound_keeps_the_quotient_it_multiplies():
+def write_point_step(source, step):
+    """Give each point loop its explicit step."""
+    return re.sub(r"(?m)^(  do i = .*)$", rf"\g<1>, {step}", source)
+
+
+@pytest.mark.parametrize("step", ["1", "1_8", "2 - 1", "width", "width + 0"])
+def test_proven_step_of_one_allows_forwarding_and_joining(step):
+    source = STRIPS.replace(
+        "integer :: strip",
+        dedent("""\
+            integer, parameter :: two = 2_8
+            integer :: strip"""),
+    ).replace(
+        "integer :: bi",
+        dedent("""\
+            integer, parameter :: width = two - 1
+            integer :: bi"""),
+    )
+    source = write_point_step(source, step)
+
+    text, arrays = forward_scratch_arrays(serialize(source), ["tiles::diff"])
+    assert [item.get("forwarded") for item in arrays] == [True, True]
+    text, joins = join_strips(text, ["tiles::diff"])
+    assert len(joins) == 2
+    assert text.count("do i = 1, n  !$fort private") == 2
+
+
+@pytest.mark.parametrize("step", ["2", "strip", "n - n + 1", "f() - f() + 1"])
+def test_unproven_step_keeps_point_loop(step):
+    text, _ = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
+    source = write_point_step(text, step)
+    assert join_strips(source, ["tiles::diff"]) == (source, [])
+
+
+def test_user_function_named_kind_cannot_prove_unit_step():
+    text, _ = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
+    prefix = dedent("""\
+        module kinds
+        contains
+          integer function kind(x)
+            integer :: x
+            kind = 5
+          end function
+        end module
+        module tiles
+        use kinds""")
+    source = write_point_step(
+        text.replace("module tiles", prefix), "kind(1) - 3"
+    )
+    assert join_strips(source, ["tiles::diff"]) == (source, [])
+
+
+def test_joined_bound_keeps_quotient_it_multiplies():
     # In Fortran 2*n/2 is (2*n)/2: the joined loop must say 2*(n/2), as the
     # strips did.
     source = STRIPS.replace(
@@ -213,7 +317,7 @@ def test_a_joined_bound_keeps_the_quotient_it_multiplies():
         ),
     ],
 )
-def test_a_scratch_array_stays_where_a_read_is_not_shown_to_be_what_the_nest_assigned(
+def test_scratch_array_stays_where_read_is_not_shown_to_be_what_nest_assigned(
     change, reason
 ):
     source = serialize(STRIPS.replace(*change))
@@ -227,7 +331,7 @@ def test_a_scratch_array_stays_where_a_read_is_not_shown_to_be_what_the_nest_ass
     assert "line(li) =" in text or "line(2 * li) =" in text
 
 
-def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_was_not_free():
+def test_strips_stay_where_something_but_bounds_names_them_or_their_order_was_not_free():
     source, _records = forward_scratch_arrays(
         serialize(STRIPS), ["tiles::diff"]
     )
@@ -262,47 +366,24 @@ def test_strips_stay_where_something_but_the_bounds_names_them_or_their_order_wa
     )
 
 
-DRIVER = """program check
-use tiles, only: diff, strip
-use joined, only: diff_joined => diff, strip_joined => strip
-implicit none
-integer, parameter :: n = 23
-real(8) :: u(-1:n+2), v(n), w(n)
-integer :: width
-call random_number(u)
-u = u - 0.3d0
-do width = -1, 9
-  if (width == 0) cycle
-  strip = width
-  strip_joined = width
-  call random_number(v)
-  w = v
-  call diff(v, u, n)
-  call diff_joined(w, u, n)
-  if (any(v /= w)) error stop 'differs'
-end do
-print *, 'same'
-end program
-"""
+DRIVER = RESIDENT / "cache_forms/check.f90"
 
 
-def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):
+def test_rewritten_nest_computes_what_original_did(tmp_path):
     fortran = require_fortran()
     text, _records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     text, _records = join_strips(text, ["tiles::diff"])
-    (tmp_path / "tiles.f90").write_text(STRIPS)
     (tmp_path / "joined.f90").write_text(
         text.replace("module tiles", "module joined")
     )
-    (tmp_path / "check.f90").write_text(DRIVER)
     subprocess.run(
         [
             fortran,
             "-O0",
             "-fcheck=all",
-            "tiles.f90",
+            str(STRIPS_SOURCE),
             "joined.f90",
-            "check.f90",
+            str(DRIVER),
             "-o",
             "check",
         ],
@@ -318,16 +399,10 @@ def test_the_rewritten_nest_computes_what_the_original_did(tmp_path):
     assert "same" in result.stdout
 
 
-def test_a_preparation_compiles_the_nests_and_records_what_it_took_back(
+def test_preparation_compiles_nests_and_records_what_it_took_back(
     tmp_path,
 ):
-    source = tmp_path / "tiles.f90"
-    source.write_text(STRIPS)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("tiles::diff",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, _ = prepare_sources(tmp_path, (STRIPS_SOURCE,), ("tiles::diff",))
     summary = prepared["selection"]
     assert (summary["nests"], summary["rejected"]) == (2, [])
     assert [

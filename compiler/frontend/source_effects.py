@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable, Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from fparser.two.utils import Base, walk
 
@@ -23,10 +23,11 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.kind_imports import KindImports
 from compiler.frontend.kinds import KindScope
+from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
+    Origins,
     Resolver,
     list_brought_from,
-    read_access,
 )
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.source_scopes import (
@@ -38,17 +39,28 @@ from compiler.frontend.source_scopes import (
     Routine,
     Scope,
     evaluate_kinds,
-    is_exported,
-    list_use_sources,
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    find_dimension,
+    find_entity_initializer,
+    find_entity_shape,
+    find_header,
     find_kind_selector,
     find_part,
+    get_header_binding,
+    get_header_prefix,
+    get_intrinsic_type_spec,
+    get_module_name,
     get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
-    read_intrinsic_type_spec,
+    list_dummy_argument_names,
+    list_written_in,
+    read_entity_name,
+    read_label,
+    require_header,
     require_part,
 )
 from compiler.frontend.uses import (
@@ -143,15 +155,8 @@ def _attach_execution_directives(node: Base) -> None:
         else:
             break
 
-    directives = [
-        str(item).strip().lower()
-        for item in trailing
-        if str(item).lstrip().lower().startswith("!$omp")
-    ]
-    if (
-        not directives
-        or re.match(r"!\$omp\s+parallel(?:\s|$)", directives[0]) is None
-    ):
+    opening = next(list_directives([str(item) for item in trailing]), None)
+    if opening is None or not re.match(r"(?i)parallel(?:\s|$)", opening.text):
         return
 
     for parent, comment in containers:
@@ -170,10 +175,10 @@ def _attach_execution_directives(node: Base) -> None:
     execution.content[:0] = trailing
 
 
-# What stands for the module in the identity of a procedure that no module of
-# the sources has.
-# In this order: a procedure of an intrinsic module, one without a module, a
-# main program, and one that is declared without a body to call.
+# What stands for the module in the identity of a routine that no module of the
+# sources has.
+# In this order: a routine of an intrinsic module, one without a module, a main
+# program, and one that is declared without a body to call.
 _INTRINSIC = "$intrinsic"
 _EXTERNAL = "$external"
 _PROGRAM = "$program"
@@ -182,16 +187,13 @@ _UNRESOLVED = "$unresolved_procedure"
 # What stands for the module in the resource of a dummy argument.
 _ARGUMENT = "argument"
 
-# The subprograms a module or a procedure contains.
-_SUBPROGRAMS = frozenset({"Subroutine_Subprogram", "Function_Subprogram"})
-
-# The intrinsic modules whose USE brings procedures and no variables.
+# The intrinsic modules whose USE brings routines and no variables.
 _IEEE_USED = IEEE_MODULES | {"ieee_features"}
 
-# The IEEE module that both others export the exception procedures of.
+# The IEEE module that both others export the exception routines of.
 _IEEE_EXCEPTIONS_MODULE = "ieee_exceptions"
 
-# The IEEE procedures that two intrinsic modules export as one: a USE of each
+# The IEEE routines that two intrinsic modules export as one: a USE of each
 # under one local name is no ambiguity.
 _IEEE_EXCEPTIONS = {
     "ieee_get_halting_mode",
@@ -208,8 +210,8 @@ _IEEE_EXCEPTIONS = {
 # The intrinsic procedures that read the IEEE exception flags.
 _IEEE_OBSERVERS = frozenset({"ieee_get_flag", "ieee_get_status"})
 
-# The parts of an interface block that declares procedures without implementing
-# or naming any.
+# The parts of an interface block that declares routines without implementing or
+# naming any.
 _INTERFACE_BODIES = frozenset(
     {
         "Interface_Stmt",
@@ -228,20 +230,9 @@ _DEPTH = 8
 _OPERATIONS = 4096
 
 
-class _Visited(NamedTuple):
-    """A name that a lookup of procedures has already looked up in a scope."""
-
-    module: str
-
-    # The ``id`` of the scope, which tells apart the scopes of one module.
-    scope_id: int
-
-    name: str
-
-
 def _find_ieee_procedure(identity: str) -> str | None:
     """
-    Find the name of the procedure of an IEEE module that an identity is of.
+    Find the name of the routine of an IEEE module that an identity is of.
 
     For ``$intrinsic::ieee_arithmetic::ieee_is_nan`` it is ``ieee_is_nan``.
     Returns None for any other identity.
@@ -258,8 +249,7 @@ def _find_ieee_procedure(identity: str) -> str | None:
 
 def _find_ieee_export(identity: str) -> str | None:
     """
-    Find the one identity of an IEEE exception procedure exported by both
-    modules.
+    Find the one identity of an IEEE exception routine exported by both modules.
 
     For ``$intrinsic::ieee_arithmetic::ieee_overflow`` it is
     ``$intrinsic::ieee_exceptions::ieee_overflow``. Returns None for any
@@ -273,11 +263,18 @@ def _find_ieee_export(identity: str) -> str | None:
     )
 
 
+def _can_resolve_call(origins: Origins) -> bool:
+    """Conflicting lists or an outside wildcard obscure calls in this scope."""
+    return not origins.conflicting_lists and all(
+        item.listed for item in origins.outside_names
+    )
+
+
 def _names_no_variable(scope: Scope, name: str) -> bool:
     """
     Tell whether a scope gives a name a meaning that is no variable.
 
-    Such a meaning is an alias that is not followed, or a procedure of an
+    Such a meaning is an alias that is not followed, or a routine of an
     intrinsic module.
     """
     return (
@@ -296,7 +293,7 @@ def _read_declared_type(spec: Base, scope: Scope) -> tuple[str, int | None]:
     be evaluated yet.
     """
     try:
-        return read_intrinsic_type_spec(
+        return get_intrinsic_type_spec(
             spec, scope.kinds, SourceLocation(FileLine(str(scope.path)), ())
         )
     except CompilationError:
@@ -305,18 +302,12 @@ def _read_declared_type(spec: Base, scope: Scope) -> tuple[str, int | None]:
 
 def _list_interface_names(node: Base) -> list[str]:
     """
-    List the names of the procedures whose interfaces an interface block gives.
+    List the names of the routines whose interfaces an interface block gives.
     """
-    headers = (
-        find_part(item, "Subroutine_Stmt")
-        if kind_of(item) == "Subroutine_Body"
-        else find_part(item, "Function_Stmt")
-        if kind_of(item) == "Function_Body"
-        else None
-        for item in list_children(node)
-    )
     return [
-        str(header.items[1]).lower() for header in headers if header is not None
+        get_routine_name(header)
+        for item in list_children(node)
+        if (header := find_header(item)) is not None
     ]
 
 
@@ -366,15 +357,11 @@ def _register_interface(scope: Scope, node: Base) -> bool:
     return True
 
 
-def _register_procedure_declaration(
-    scope: Scope, node: Base, arguments: Sequence[str]
-) -> bool:
+def _register_procedure_declaration(scope: Scope, node: Base) -> bool:
     """
     Register the names of a procedure declaration statement in a scope.
 
-    ``arguments`` are the names of the dummy arguments of the scope's
-    procedure. Returns False where the statement does more than name
-    procedures.
+    Returns False where the statement does more than name routines.
     """
     interface, attributes, entities = node.items
     if (
@@ -387,9 +374,9 @@ def _register_procedure_declaration(
     # Merely declaring an ordinary dummy procedure executes nothing.
     # An invocation still needs its own resolved source target; never infer its
     # effects from this type.
-    names = {str(item).lower() for item in list_children(entities)}
-    scope.procedure_arguments.update(names.intersection(arguments))
-    scope.externals.update(names)
+    scope.externals.update(
+        str(item).lower() for item in list_children(entities)
+    )
     return True
 
 
@@ -403,7 +390,7 @@ class SourceEffects:
     _native_metadata = False
 
     # Kept by ``scopes.resident_entries`` once worked out: the last names of all
-    # procedures.
+    # routines.
     # ``hasattr`` tells whether it has been.
     procedure_names: set[str]
 
@@ -424,7 +411,7 @@ class SourceEffects:
 
         ``operations`` bounds the type inspection of one call's actual
         arguments; ``program_roots`` names the main programs
-        (``$program::name``) whose bodies are analysed as procedures.
+        (``$program::name``) whose bodies are analysed as routines.
         """
         if operations < 1:
             raise CompilationError("source effect budgets must be positive")
@@ -440,11 +427,30 @@ class SourceEffects:
         self.functions: set[str] = set()
         self.numerical_helpers: dict[str, Routine] = {}
 
+        # C labels of Routine bodies, including external functions.
+        # None stands for an unknown label.
+        self.binding_labels: set[str | None] = set()
+
+        # Defined input or output, including type-bound generics.
+        self.defines_io = False
+
+        # Generic specs of defined assignment, including imports and bindings.
+        self.assignment_specs: list[Base] = []
+
         # Which scope gives a name its meaning, in the modules of the sources.
         self.resolver = Resolver(
             lambda module: (
                 self.modules[module].node if module in self.modules else None
             )
+        )
+
+        # Apply local call rules in each module before following its imports.
+        self._calls = self.resolver.copy_with_lookup_rules(
+            is_local=lambda module, name: (
+                self._find_local_candidates(self.modules[module], name)
+                is not None
+            ),
+            can_reexport=_can_resolve_call,
         )
 
         # What the names of variables and of derived types mean in the scopes.
@@ -460,8 +466,8 @@ class SourceEffects:
         # identity of its node.
         self._source_scopes: dict[int, Scope] = {}
 
-        # The procedure each resolved CALL statement calls, by the identity of
-        # its node.
+        # The routine each resolved CALL statement calls, by the identity of its
+        # node.
         self.resolved_calls: dict[int, Routine] = {}
 
         inputs = SourceInputs(paths)
@@ -491,11 +497,8 @@ class SourceEffects:
                 )
 
         for scope in self.modules.values():
-            for node in list_children(
-                find_part(scope.node, "Module_Subprogram_Part")
-            ):
-                if kind_of(node) in _SUBPROGRAMS:
-                    self._register_procedure(scope, node)
+            for node in list_written_in(scope.node):
+                self._register_procedure(scope, node)
 
         for filename, node in external_nodes:
             self._register_procedure(
@@ -519,7 +522,8 @@ class SourceEffects:
         Parse the sources and register their modules.
 
         Returns the subroutines of no module and the main programs asked for,
-        each with its file. The functions of no module are known by name only.
+        each with its file. External functions are known by name and binding
+        label only.
         """
         external_nodes: list[tuple[Path, Base]] = []
         program_nodes: list[tuple[Path, Base]] = []
@@ -538,7 +542,10 @@ class SourceEffects:
                 elif kind_of(node) == "Subroutine_Subprogram":
                     external_nodes.append((filename, node))
                 elif kind_of(node) == "Function_Subprogram":
-                    name = f"{_EXTERNAL}::{str(require_part(node, 'Function_Stmt').items[1]).lower()}"
+                    name = (
+                        f"{_EXTERNAL}::"
+                        f"{get_routine_name(require_part(node, 'Function_Stmt'))}"
+                    )
                     if name in self.functions:
                         raise CompilationError(
                             "duplicate external source procedure " + name
@@ -548,16 +555,32 @@ class SourceEffects:
 
             for node in walk(tree):
                 source_nodes += isinstance(node, Base)
+                if kind_of(node) == "Dtio_Generic_Spec":
+                    self.defines_io = True
+                if (
+                    kind_of(node) == "Generic_Spec"
+                    and str(node).lower() == "assignment(=)"
+                ):
+                    self.assignment_specs.append(node)
+
+                if kind_of(node) in {
+                    "Function_Subprogram",
+                    "Subroutine_Subprogram",
+                }:
+                    header = require_header(node)
+                    if get_header_binding(header) is not None:
+                        self.binding_labels.add(read_label(header))
+
                 if kind_of(node) != "Module":
                     continue
 
-                module = str(require_part(node, "Module_Stmt").items[1]).lower()
+                module = get_module_name(node)
                 if module in self.modules:
                     raise CompilationError(f"duplicate source module {module}")
 
                 self.modules[module] = Scope(module, filename, node)
 
-        # One bound for the procedures and declarations a lookup may pass: the
+        # One bound for the routines and declarations a lookup may pass: the
         # size of the sources.
         self.procedure_limit = max(1, source_nodes)
         return external_nodes, program_nodes
@@ -581,18 +604,16 @@ class SourceEffects:
         self, parent: Scope, node: Base, *, source_kind: str = "module"
     ) -> None:
         """
-        Register a subroutine or a function of a module, of a procedure or of
-        no module, and what it contains.
+        Register a subroutine or a function of a module, of a routine or of no
+        module, and what it contains.
 
         ``source_kind`` says which of these a subroutine is; a function says it
         for itself.
         """
         _attach_execution_directives(node)
         function = kind_of(node) == "Function_Subprogram"
-        stmt = require_part(
-            node, "Function_Stmt" if function else "Subroutine_Stmt"
-        )
-        name = str(stmt.items[1]).lower()
+        stmt = require_header(node)
+        name = get_routine_name(stmt)
         qualified = getattr(parent, "qualified", parent.module) + "::" + name
         if qualified in self.routines or qualified in self.functions:
             raise CompilationError("duplicate source procedure " + qualified)
@@ -605,15 +626,13 @@ class SourceEffects:
         )
         child.qualified = qualified
         parent.procedures[name] = qualified
-        arguments = tuple(
-            str(argument).lower() for argument in list_children(stmt.items[2])
-        )
+        arguments = tuple(list_dummy_argument_names(stmt))
         issues = parent.issues + self._read_specification(
             child, arguments, qualified
         )
 
-        # Its internal procedures see what it declares: what is wrong with that
-        # is wrong for them.
+        # Its internal routines see what it declares: what is wrong with that is
+        # wrong for them.
         child.issues = list(issues)
 
         if function:
@@ -646,7 +665,7 @@ class SourceEffects:
         prefix_type = next(
             (
                 item
-                for item in list_children(stmt.items[0])
+                for item in list_children(get_header_prefix(stmt))
                 if kind_of(item) == "Intrinsic_Type_Spec"
             ),
             None,
@@ -718,20 +737,19 @@ class SourceEffects:
         self._register_internal(scope, node)
 
     def _register_internal(self, parent: Scope, node: Base) -> None:
-        for child in list_children(find_part(node, "Internal_Subprogram_Part")):
-            if kind_of(child) in _SUBPROGRAMS:
-                self._register_procedure(parent, child, source_kind="internal")
+        for child in list_written_in(node):
+            self._register_procedure(parent, child, source_kind="internal")
 
     @cached_property
     def exception_observers(self) -> tuple[str, ...]:
         """
         Who calls the intrinsic procedures that read the IEEE exception flags,
-        as ``<procedure> calls <name>``.
+        as ``<routine> calls <name>``.
 
         Device arithmetic does not publish the CPU exception flags. Until that
         effect can be represented, even an observer in another configured caller
         conservatively prevents admission of new numerical closures. A user
-        procedure with the same spelling is not an intrinsic observer.
+        routine with the same spelling is not an intrinsic observer.
         """
         observers: list[str] = []
         for qualified, routine in {
@@ -762,21 +780,14 @@ class SourceEffects:
         Read the declarations of a scope's specification part into the scope.
 
         Returns what of it is not understood, as issues. ``arguments`` are the
-        names of the dummy arguments of the scope's procedure, and
-        ``qualified`` is the identity of the procedure or construct, None for
-        a module.
+        names of the dummy arguments of the scope's routine, and ``qualified``
+        is the identity of the routine or construct, None for a module.
         """
         spec = find_part(scope.node, "Specification_Part")
         scope.kinds = KindScope(
             spec, scope.parent.kinds if scope.parent else None
         )
         issues: list[str] = []
-        scope.imports = [
-            item
-            for item in self.resolver.find_scope_names(scope.node).imports
-            if not self.resolver.means_intrinsic_module(item)
-        ]
-        scope.access = read_access(scope.node)
         for node in list_children(spec):
             name = kind_of(node)
             if name == "Use_Stmt":
@@ -785,16 +796,14 @@ class SourceEffects:
                 if not _register_interface(scope, node):
                     issues.append("non-module generic interface is unavailable")
             elif name == "Procedure_Declaration_Stmt":
-                if not _register_procedure_declaration(scope, node, arguments):
+                if not _register_procedure_declaration(scope, node):
                     issues.append(
                         "procedure association or initialization requires source proof"
                     )
             elif name == "External_Stmt":
-                names = {
+                scope.externals.update(
                     str(item).lower() for item in list_children(node.items[-1])
-                }
-                scope.externals.update(names)
-                scope.procedure_arguments.update(names.intersection(arguments))
+                )
             elif name == "Type_Declaration_Stmt":
                 self._declare(scope, node, arguments, qualified)
             elif name not in {
@@ -805,6 +814,10 @@ class SourceEffects:
             }:
                 issues.append(f"specification effect unavailable: {name}")
 
+        # An interface body can declare a dummy argument just as EXTERNAL can.
+        scope.procedure_arguments.update(
+            scope.externals.intersection(arguments)
+        )
         register_types(scope, spec)
         return issues
 
@@ -814,7 +827,7 @@ class SourceEffects:
         into a scope.
 
         What the USE statement of any other module brings, the resolver
-        answers (see ``Scope.imports``).
+        answers (see ``ScopeNames.imports``).
         """
         if use.module not in _IEEE_USED:
             return
@@ -864,10 +877,7 @@ class SourceEffects:
         )
         attrs = tuple(list_children(attrs))
         flags = frozenset(str(a).split("(")[0].lower() for a in attrs)
-        dimension = next(
-            (a.items[1] for a in attrs if kind_of(a) == "Dimension_Attr_Spec"),
-            None,
-        )
+        dimension = find_dimension(attrs)
         intent = next(
             (
                 str(a.items[1]).lower()
@@ -877,9 +887,9 @@ class SourceEffects:
             None,
         )
         for entity in entities.items:
-            variable, shape, _, initializer = entity.items
-            variable = str(variable).lower()
-            shape = shape if shape is not None else dimension
+            variable = read_entity_name(entity)
+            initializer = find_entity_initializer(entity)
+            shape = find_entity_shape(entity, dimension)
             dimensions = (
                 tuple(list_children(shape.items[0])) + (shape,)
                 if shape is not None and kind_of(shape) == "Assumed_Size_Spec"
@@ -921,42 +931,20 @@ class SourceEffects:
             if intrinsic and (kind := find_kind_selector(dtype)) is not None:
                 self.kind_expressions.append(KindSelector(binding, scope, kind))
 
-    # Whether a module makes one of its names accessible, under the name
-    # consumers call it by.
-    _exported = staticmethod(is_exported)
-
     def _find_binding(self, scope: Scope, name: Base | str) -> Binding | None:
         """
         Find the variable that a name or a component reference means in a scope.
 
         Returns None where it means no variable that can be followed.
         """
-        if kind_of(name) == "Data_Ref":
+        if isinstance(name, Base) and kind_of(name) == "Data_Ref":
             return resolve_binding(self, scope, name)
         return self.variables.resolve(scope, str(name).lower())
 
-    def _list_candidates(
-        self,
-        scope: Scope,
-        name: Base | str,
-        visited: frozenset[_Visited] = frozenset(),
-    ) -> list[str]:
-        """
-        List the identities of the procedures that a name may mean in a scope.
-
-        For a module subroutine ``take`` of the module ``m`` it is
-        ``["m::take"]``, and for a generic name there is one identity per
-        specific procedure. The list is empty where the name means a variable
-        or nothing that is known.
-
-        ``visited`` holds the lookups that led to this one, so that a lookup
-        through modules that use each other ends.
-        """
-        name = str(name).lower()
-        key = _Visited(scope.module, id(scope), name)
-        if key in visited:
-            return []
-
+    def _find_local_candidates(
+        self, scope: Scope, name: str
+    ) -> list[str] | None:
+        """Find the routines a scope itself names, None to consult imports."""
         if name in scope.bindings or name in scope.hidden:
             return []
 
@@ -983,16 +971,17 @@ class SourceEffects:
 
         # A USE statement that renames the name brings it under the new one
         # alone (Fortran 2018, 14.2.2).
-        wildcards = [
-            brought.module
-            for brought in list_brought_from(
-                self.resolver.find_scope_names(scope.node).imports, name
-            )
-            if not brought.listed
-            and brought.module in scope.intrinsic_wildcards
-        ]
-        if name in IEEE_NAMES and wildcards:
-            return ["::".join((_INTRINSIC, sorted(wildcards)[0], name))]
+        if name in IEEE_NAMES and scope.intrinsic_wildcards:
+            wildcards = [
+                brought.module
+                for brought in list_brought_from(
+                    self.resolver.find_scope_names(scope.node).imports, name
+                )
+                if not brought.listed
+                and brought.module in scope.intrinsic_wildcards
+            ]
+            if wildcards:
+                return ["::".join((_INTRINSIC, min(wildcards), name))]
 
         external = f"{_EXTERNAL}::{name}"
         if name in scope.externals:
@@ -1005,55 +994,53 @@ class SourceEffects:
         if name in scope.generics:
             return [m + "::" + p for m, p in scope.generics[name]]
 
-        # A name that the scope names as nothing above, such as an array that
-        # only a DIMENSION statement declares, means no routine that is known.
-        names = self.resolver.find_scope_names(scope.node)
-        if names.mentions(name):
-            return []
+        return None
 
-        sources = list_use_sources(scope, name)
-        if sources is None:
-            return []
+    def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
+        """
+        List the routines a name may mean, including each specific of a
+        generic interface. Return an empty list for an unresolved name.
+        """
+        name = str(name).lower()
+        while True:
+            local = self._find_local_candidates(scope, name)
+            if local is not None:
+                return local
 
-        found: list[str] = []
-        for brought in sources:
-            module, remote = brought.module, brought.original_name
-            if module not in self.modules:
-                if not brought.listed and self.resolver.may_bring_any_name(
-                    brought
-                ):
-                    return []
-
-                found.append(module + "::" + remote)
-                continue
-
-            # An included file may make the name private, or declare it.
-            if self.resolver.find_scope_names(
-                self.modules[module].node
-            ).includes:
+            names = self.resolver.find_scope_names(scope.node)
+            if names.mentions(name) or name in scope.ambiguous_imports:
                 return []
 
-            if not is_exported(self.modules[module], remote):
-                if brought.listed:
-                    return []
-                continue
+            origins = self._calls.find_brought_origins(names.imports, name)
+            if origins is None or not _can_resolve_call(origins):
+                return []
 
-            found += self._list_candidates(
-                self.modules[module], remote, visited | {key}
-            )
+            found = [
+                item.module + "::" + item.original_name
+                for item in origins.outside_names
+            ]
 
-        if found:
-            return sorted(set(found))
-        if names.includes:
-            return []
+            for declared in origins.declared:
+                if declared.module is not None:
+                    found.extend(
+                        self._find_local_candidates(
+                            self.modules[declared.module], declared.name
+                        )
+                        or ()
+                    )
 
-        if scope.parent is not None:
-            return self._list_candidates(scope.parent, name, visited | {key})
-        return (
-            [external]
-            if external in self.routines or external in self.functions
-            else []
-        )
+            if found:
+                return sorted(set(found))
+            if names.includes or origins.declared:
+                return []
+            if scope.parent is None:
+                external = f"{_EXTERNAL}::{name}"
+                return (
+                    [external]
+                    if external in self.routines or external in self.functions
+                    else []
+                )
+            scope = scope.parent
 
     def find_resource_identity_boundary(self, binding: Binding) -> str | None:
         """
@@ -1081,7 +1068,7 @@ class SourceEffects:
         while scope is not None:
             names = self.resolver.find_scope_names(scope.node)
             if names.includes or self.resolver.may_bring_unknown_names(
-                scope.imports
+                names.imports
             ):
                 return True
             scope = scope.parent

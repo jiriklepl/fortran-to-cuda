@@ -1,7 +1,8 @@
 """
 Each parse that the compiler makes stands alone: it reads the declarations a
 fresh process would, keeps none of its own in fparser's symbol tables, and
-leaves those of other users of fparser as it found them.
+leaves those of other users of fparser as it found them. It reads no file that
+an INCLUDE line names.
 """
 
 from __future__ import annotations
@@ -25,12 +26,12 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 from compiler.frontend import lower_file, syntax
 from compiler.frontend.source_inputs import SourceInputs
 from compiler.frontend.syntax import (
+    get_reference_name,
     kind_of,
     load_parser,
     parse_alone,
     parse_fortran,
     parse_fortran_once,
-    read_reference_name,
     take_fortran_tree,
 )
 from compiler.ir import CompilationError
@@ -42,41 +43,44 @@ from compiler.scopes.resident_entries import export_resident_entries
 ROOT = Path(__file__).resolve().parents[2]
 
 # A module that declares an array named as an intrinsic function.
-SHADOWING = """module m
-implicit none
-real :: abs(10)
-contains
-subroutine s(x)
-real :: x
-x = abs(1)
-end subroutine
-end module
-"""
+SHADOWING = dedent("""\
+    module m
+    implicit none
+    real :: abs(10)
+    contains
+    subroutine s(x)
+    real :: x
+    x = abs(1)
+    end subroutine
+    end module
+    """)
 
 # Another text of a module of that name, which calls the intrinsic.
-CALLING = """module m
-implicit none
-contains
-subroutine s(x)
-real :: x
-x = abs(x)
-end subroutine
-end module
-"""
+CALLING = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine s(x)
+    real :: x
+    x = abs(x)
+    end subroutine
+    end module
+    """)
 
 # A text of a module of that name that lowers, which calls the intrinsic.
-LOWERED = """module m
-implicit none
-contains
-subroutine s(x)
-real, intent(inout) :: x(:)
-integer :: i
-do i = 1, 10
-x(i) = abs(x(i))
-end do
-end subroutine
-end module
-"""
+LOWERED = dedent("""\
+    module m
+    implicit none
+    contains
+    subroutine s(x)
+    real, intent(inout) :: x(:)
+    integer :: i
+    do i = 1, 10
+    x(i) = abs(x(i))
+    end do
+    end subroutine
+    end module
+    """)
 
 # Parses and lowers a file in a process of its own, and writes the tree's text
 # and the IR of routine `s` to its output.
@@ -178,7 +182,7 @@ def _write_scaling_module(header: str) -> str:
 
 def _list_intrinsics(tree: Base) -> list[str]:
     return [
-        read_reference_name(node)
+        get_reference_name(node)
         for node in walk(tree)
         if kind_of(node) == "Intrinsic_Function_Reference"
     ]
@@ -216,13 +220,14 @@ def _read_with_lowering(text: str, directory: Path) -> list[str]:
 # Each path that parses a source, as a function of the source's text and of a
 # directory for its file, which gives the intrinsic functions the source calls.
 _Read = Callable[[str, Path], list[str]]
-PATHS = [
-    pytest.param(_read_with_parse_fortran, id="parse_fortran"),
-    pytest.param(_read_with_take_fortran_tree, id="take_fortran_tree"),
-    pytest.param(_read_with_parse_fortran_once, id="parse_fortran_once"),
-    pytest.param(_read_in_fixed_form, id="fixed_form"),
-    pytest.param(_read_with_lowering, id="lowering"),
-]
+READERS: dict[str, _Read] = {
+    "parse_fortran": _read_with_parse_fortran,
+    "take_fortran_tree": _read_with_take_fortran_tree,
+    "parse_fortran_once": _read_with_parse_fortran_once,
+    "fixed_form": _read_in_fixed_form,
+    "lowering": _read_with_lowering,
+}
+PATHS = [pytest.param(read, id=name) for name, read in READERS.items()]
 
 
 @pytest.fixture
@@ -234,6 +239,7 @@ def library_scope() -> Iterator[SymbolTable]:
     """
     SYMBOL_TABLES.enter_scope("library_unit")
     scope = SYMBOL_TABLES.current_scope
+    assert scope is not None
     scope.add_data_symbol("min", "real")
     yield scope
     SYMBOL_TABLES.clear()
@@ -261,14 +267,57 @@ def test_parse_beside_library_reads_as_fresh_process(
         SYMBOL_TABLES.lookup(module)
 
 
-@pytest.mark.parametrize("after_line", ["contains", "end subroutine"])
-@pytest.mark.parametrize("read", PATHS)
-def test_own_function_named_like_intrinsic_is_no_intrinsic(
-    read: _Read, after_line: str, tmp_path: Path
+def _write_declaring_source(declaration: str) -> str:
+    # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
+    # type.
+    return dedent("""\
+        module declaring
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        {declaration}
+        a(1) = scale(min(a(1), 1d0))
+        end subroutine
+        end module
+        """).format(declaration=declaration)
+
+
+@pytest.mark.parametrize(
+    ("read", "text"),
+    [
+        # A text that no other path has parsed, so that none keeps its tree.
+        *[
+            pytest.param(
+                read,
+                _write_scaling_source("scaling" + read.__name__, after_line),
+                id=f"own_function_named_like_intrinsic_is_no_intrinsic-{name}-{after_line}",
+            )
+            for name, read in READERS.items()
+            for after_line in ("contains", "end subroutine")
+        ],
+        *[
+            pytest.param(
+                _read_with_parse_fortran,
+                _write_declaring_source(declaration),
+                id=f"declared_routine_named_like_intrinsic_is_no_intrinsic-{name}",
+            )
+            for name, declaration in {
+                "interface_body": dedent("""\
+                    interface
+                    pure real(8) function scale(x)
+                    real(8), intent(in) :: x
+                    end function
+                    end interface"""),
+                "external": "external :: scale",
+                "procedure_pointer": "procedure(unary), pointer :: scale => null()",
+                "procedure_pointer_of_type": "procedure(type(vector(3))), pointer :: scale",
+            }.items()
+        ],
+    ],
+)
+def test_routine_named_like_intrinsic_is_no_intrinsic(
+    read: _Read, text: str, tmp_path: Path
 ):
-    # A text that no other path has parsed, so that none keeps its tree.
-    module = "scaling" + read.__name__
-    text = _write_scaling_source(module, after_line)
     assert read(text, tmp_path) == ["min"]
 
 
@@ -468,46 +517,6 @@ def test_function_inside_routine_hides_intrinsic_there_only():
 
 
 @pytest.mark.parametrize(
-    "declaration",
-    [
-        pytest.param(
-            dedent("""\
-                interface
-                pure real(8) function scale(x)
-                real(8), intent(in) :: x
-                end function
-                end interface"""),
-            id="interface_body",
-        ),
-        pytest.param("external :: scale", id="external"),
-        pytest.param(
-            "procedure(unary), pointer :: scale => null()",
-            id="procedure_pointer",
-        ),
-        pytest.param(
-            "procedure(type(vector(3))), pointer :: scale",
-            id="procedure_pointer_of_type",
-        ),
-    ],
-)
-def test_declared_routine_named_like_intrinsic_is_no_intrinsic(
-    declaration: str,
-):
-    # Without IMPLICIT NONE, so that an EXTERNAL statement gives `scale` no
-    # type.
-    text = f"""module declaring
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-{declaration}
-a(1) = scale(min(a(1), 1d0))
-end subroutine
-end module
-"""
-    assert _list_intrinsics(parse_fortran(text)) == ["min"]
-
-
-@pytest.mark.parametrize(
     "block",
     [
         pytest.param(
@@ -528,33 +537,35 @@ end module
     ],
 )
 def test_declaration_inside_block_leaves_intrinsic_outside(block: str):
-    text = f"""module blocks
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-{block}
-a(1) = scale(a(1), 2)
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module blocks
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        {block}
+        a(1) = scale(a(1), 2)
+        end subroutine
+        end module
+        """).format(block=block)
     assert _list_intrinsics(parse_fortran(text)) == ["scale"]
 
 
 def test_generic_interface_takes_what_intrinsic_cannot():
     # The generic interface extends the intrinsic: `scale(a(1), 2)` is the
     # intrinsic, and `scale(a(1))` the module's function.
-    text = f"""module generic
-implicit none
-interface scale
-module procedure scale_one
-end interface
-contains
-subroutine step(a)
-real(8), intent(inout) :: a(:)
-a(1) = scale(a(1)) + scale(a(1), 2)
-end subroutine
-{SCALE.replace("scale", "scale_one")}end module
-"""
+    text = dedent("""\
+        module generic
+        implicit none
+        interface scale
+        module procedure scale_one
+        end interface
+        contains
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = scale(a(1)) + scale(a(1), 2)
+        end subroutine
+        {scale_one}end module
+        """).format(scale_one=SCALE.replace("scale", "scale_one"))
     assert _list_intrinsics(parse_fortran(text)) == ["scale"]
 
 
@@ -602,23 +613,24 @@ def test_strict_form_beside_library_reads_as_fresh_process(
 # A module whose nests the export rewrites through parses of pieces of
 # Fortran: a MIN of three operands is taken one operand after another, and a
 # whole section in a loop becomes a loop over its elements.
-EXPORTED = """module exported
-implicit none
-contains
-subroutine s(a, b, c, n)
-real(8), intent(inout) :: a(:), b(:, :)
-real(8), intent(in) :: c(:, :)
-integer, intent(in) :: n
-integer :: i
-do i = 1, n
-a(i) = min(a(i), 1d0, 2d0) + ubound(a, 1)
-end do
-do i = 1, n
-b(:, i) = min(c(:, i), 1d0)
-end do
-end subroutine
-end module
-"""
+EXPORTED = dedent("""\
+    module exported
+    implicit none
+    contains
+    subroutine s(a, b, c, n)
+    real(8), intent(inout) :: a(:), b(:, :)
+    real(8), intent(in) :: c(:, :)
+    integer, intent(in) :: n
+    integer :: i
+    do i = 1, n
+    a(i) = min(a(i), 1d0, 2d0) + ubound(a, 1)
+    end do
+    do i = 1, n
+    b(:, i) = min(c(:, i), 1d0)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 def _export_entries(source: Path, directory: Path) -> dict[str, str]:
@@ -693,3 +705,123 @@ def test_trees_that_cache_lets_go_are_collectable(
     gc.collect()
     alive = [tree() is not None for tree in trees]
     assert alive == [False, False, False, True, True]
+
+
+# A module that includes the file `x.inc` among its routines, in a form that
+# reads as fixed and as free form.
+INCLUDING = indent(
+    dedent("""\
+        module including
+        implicit none
+        contains
+        include 'x.inc'
+        subroutine step(a)
+        real(8), intent(inout) :: a(:)
+        a(1) = 1
+        end subroutine
+        end module
+        """),
+    " " * 6,
+)
+
+# The routine `extra`, which `x.inc` would add to `INCLUDING`.
+INCLUDED = dedent("""\
+    subroutine extra(a)
+    real(8), intent(inout) :: a(:)
+    a(1) = 2
+    end subroutine
+    """)
+
+
+def _write_including_source(directory: Path, suffix: str) -> Path:
+    """
+    Write `INCLUDING` as a source in a folder of `directory`, with `x.inc`
+    both next to it and in `directory`.
+    """
+    source = directory / "sources" / f"including{suffix}"
+    source.parent.mkdir()
+    source.write_text(INCLUDING)
+    for folder in (directory, source.parent):
+        (folder / "x.inc").write_text(INCLUDED)
+    return source
+
+
+def _parse_text(source: Path) -> Base:
+    return parse_fortran_once(source.read_text())
+
+
+def _parse_configured_source(source: Path) -> Base:
+    return SourceInputs([source]).parse(source)
+
+
+@pytest.mark.parametrize(
+    ("parse", "suffix"),
+    [
+        pytest.param(_parse_text, ".f90", id="text"),
+        pytest.param(_parse_configured_source, ".f90", id="free_form"),
+        pytest.param(_parse_configured_source, ".f", id="fixed_form"),
+    ],
+)
+def test_parse_keeps_include_line(
+    parse: Callable[[Path], Base],
+    suffix: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    source = _write_including_source(tmp_path, suffix)
+    monkeypatch.chdir(tmp_path)
+
+    tree = parse(source.resolve())
+
+    assert [
+        str(node)
+        for node in walk(tree)
+        if kind_of(node) in {"Include_Stmt", "Subroutine_Stmt"}
+    ] == ["INCLUDE 'x.inc'", "SUBROUTINE step(a)"]
+
+
+def test_lowering_reads_no_included_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    source = _write_including_source(tmp_path, ".f90")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(CompilationError, match="Include_Stmt"):
+        lower_file(source, "step")
+    with pytest.raises(CompilationError, match="not found"):
+        lower_file(source, "extra")
+
+
+def test_separate_module_body_parses_without_declaring_module():
+    source = dedent("""\
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = 1
+          end procedure set
+        end submodule
+        """)
+
+    tree = parse_fortran(source)
+
+    assert "MODULE PROCEDURE set" in str(tree)
+    assert "mode = 1" in str(tree)
+    assert "END PROCEDURE set" in str(tree)
+
+
+def test_internal_function_hides_intrinsic_in_separate_body():
+    source = dedent("""\
+        submodule (settings) impl
+        contains
+          module procedure set
+            mode = scale(1, 2)
+          contains
+            integer function scale(i, j)
+              integer :: i, j
+              scale = i + j
+            end function
+          end procedure set
+        end submodule
+        """)
+
+    assert _list_intrinsics(parse_fortran(source)) == []

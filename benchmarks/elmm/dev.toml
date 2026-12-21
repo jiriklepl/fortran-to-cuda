@@ -44,6 +44,21 @@ exclude = [
     "elmm:src/customvolscalsource.f90",    # a custom source, compiled on request
 ]
 program = "elmm:src/main.f90"
+
+# The MPI routines that ELMM's parallel build declares by interfaces of its own (exchange_mpi.f90, custom_mpi.f90):
+# no source holds their bodies, and they change no variable of ELMM but through their arguments. A call of one
+# changes the arguments that its interface leaves without INTENT(IN) or VALUE, and MPI may keep what it is given
+# until a later call completes it; it runs a routine of ELMM only where a call of one of them hands it that
+# routine. Any other routine without a body in the sources may change any variable. The serial build declares
+# none of these.
+# The LAPACK routines that module LAPACK of lapack.f declares by interfaces are outside code too: lapack.f is built
+# with ELMM but is no source that the compiler reads.
+# A module that no source holds, such as `mpi` or LAPACK, is taken to bring only names that these patterns match:
+# any other name is ELMM's own wherever such a module is used, also in a routine whose own USE of it could
+# otherwise hide the name of its host. Specialization relies on it, and a name of such a module that no pattern
+# matches makes it unsound.
+outside_code = ["MPI_*", "gesvx", "[sd]gesvx", "getr[fis]", "[sd]getr[fis]"]
+
 # ELMM's SConstruct generates the module BuildInfo from the state of the checkout and the build's options, and the
 # program prints it at start-up: this build has none, and prints nothing of it.
 generated = ["BuildInfo"]
@@ -82,7 +97,7 @@ defines = ["DPREC"]
 [variants.sp]
 defines = []
 
-# The procedures whose loop nests become entries: the time step and the outputs, each by its name, with what
+# The procedures whose nests become entries: the time step and the outputs, each by its name, with what
 # they call where their entries run. ELMM moves, splits and adds procedures; the selection follows its calls, so
 # no list of them has to. What the threads of a construct the selection leaves to the host call stays host code,
 # and so does what asks which thread runs it; host statements in what is selected take the arrays they use.
@@ -104,13 +119,14 @@ reorder_sums = ["*"]
 #       else
 #           <the body as ELMM wrote it>
 #       end if
-# - Why: an IF on the configuration separates loop nests, and each of them becomes a GPU entry of its own.
+# - Why: an IF on the configuration separates nests, and each of them becomes a GPU entry of its own.
 #   With the IFs gone the nests follow each other directly, and the compiler makes one entry of them.
 # - Checked when the program runs: the conditions themselves, once in every call of the procedure, before
 #   either body runs. A run in which one does not hold (another boundary type, say) is still right: it
 #   runs the body as ELMM wrote it, and is slower for it.
-# - Checked when the description is prepared (each is an error): a listed procedure that assigns to a variable
-#   the conditions test, or passes one to a call; conditions that decide no IF of a listed procedure;
+# - Checked when the description is prepared (each is an error): a listed procedure that may change a variable
+#   the conditions test, by any statement, or uses that variable's name for an index or for an associate name
+#   of another variable; conditions that decide no IF of a listed procedure;
 #   conditions that contradict each other; a condition of another form than the three below.
 # - Not checked: that the tested variables keep their values from the test to the end of the call. A procedure
 #   that a listed one calls could change one as a module variable, and the specialization would run on. The

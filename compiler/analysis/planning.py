@@ -9,9 +9,12 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from itertools import count
+from typing import NamedTuple
 
 from compiler.driver.options import (
     DEFAULT_OPTIONS,
+    NO_CHECKED_TUPLES,
+    CheckedTuples,
     CompilerOptions,
     IndependentLoop,
 )
@@ -30,6 +33,7 @@ from compiler.ir import (
     Statement,
     Symbol,
     block_writes,
+    list_referenced_symbols,
 )
 
 from .dependence import (
@@ -47,12 +51,12 @@ from .semantics import validate_block, validate_function
 
 class ProofCache:
     """
-    The proofs of the nests of one procedure, kept while its statements are
+    The proofs of the nests of one routine, kept while its statements are
     rearranged.
 
-    Planning the procedure again after two of its nests are joined asks most
-    of the questions it asked before: of the same nest, under the same number,
-    with the same values known before it and the same scalars read after it.
+    Planning the routine again after two of its nests are joined asks most of
+    the questions it asked before: of the same nest, under the same number, with
+    the same values known before it and the same scalars read after it.
     """
 
     def __init__(self) -> None:
@@ -71,8 +75,7 @@ class ProofCache:
         defined: AbstractSet[Symbol],
         later: Block,
         *,
-        injective: AbstractSet[str] = frozenset(),
-        checked_reads: AbstractSet[str] = frozenset(),
+        checked_tuples: CheckedTuples = NO_CHECKED_TUPLES,
         promises: Mapping[int, IndependentLoop] = NO_PROMISES,
     ) -> ParallelRegion:
         """
@@ -85,6 +88,7 @@ class ProofCache:
         # Of the statements after the nest only the scalars of the nest that
         # they read matter.
         live = collect_upward_reads(later) & block_writes(Block((loop,)))
+        checked = checked_tuples.normalize()
 
         key = (
             region_id,
@@ -92,8 +96,7 @@ class ProofCache:
             frozenset(environment.items()),
             frozenset(defined),
             live,
-            frozenset(injective),
-            frozenset(checked_reads),
+            checked,
             frozenset(promises.values()),
         )
         known = self._proofs.get(key)
@@ -108,8 +111,7 @@ class ProofCache:
                     environment,
                     defined,
                     later,
-                    injective=injective,
-                    checked_reads=checked_reads,
+                    checked_tuples=checked,
                     promises=promises,
                 )
             except ParallelizationError as error:
@@ -129,6 +131,24 @@ class ProofCache:
         return answer
 
 
+class _PathState(NamedTuple):
+    """
+    What the statements before a block leave an entry able to test at its
+    start.
+
+    A condition of a region is tested there under the IF statements on the way
+    to the region (see ``EntryCondition`` in the emission).
+    """
+
+    # The symbols that the statements before the block change.
+    changed: frozenset[Symbol]
+
+    # Why the entry cannot evaluate the condition of an IF on the way at its
+    # start, such as "the IF at f.f90:9 reads 'k', which may change before it".
+    # None where it can evaluate that of each.
+    untestable: str | None = None
+
+
 def build_execution_plan(
     function: FunctionIR,
     *,
@@ -138,7 +158,7 @@ def build_execution_plan(
     """
     Build the plan of the function.
 
-    The plan holds the function's host statements, and its loop nests as
+    The plan holds the function's host statements, and its nests as
     regions proved independent. ``proofs`` keeps the proofs for the next plan
     of a function that shares nests with this one.
     """
@@ -152,7 +172,7 @@ def plan_function(
     proofs: ProofCache | None = None,
 ) -> tuple[FunctionIR, ExecutionPlan]:
     """
-    Plan the function, splitting each loop nest that is no region as it stands.
+    Plan the function, splitting each nest that is no region as it stands.
 
     Returns the function and its plan. A loop is split as ``distribute_loop``
     allows, and only where every loop it becomes is a region: the function
@@ -172,15 +192,14 @@ def _plan(
     """
     Validate the function and build its plan.
 
-    With ``distribute``, a loop nest that is no region is split as
+    With ``distribute``, a nest that is no region is split as
     ``plan_function`` describes, and the function returned has the loops it
     became.
     """
     validate_function(function)
 
     proofs = proofs or ProofCache()
-    injective = frozenset(name.lower() for name in options.injective_arrays)
-    checked_reads = frozenset(name.lower() for name in options.checked_reads)
+    checked_tuples = options.checked_tuples.normalize()
     promises = {loop.first: loop for loop in options.independent_loops}
     environment = {
         symbol: Affine.make_variable(name_value(symbol))
@@ -205,6 +224,7 @@ def _plan(
         environment: Mapping[Symbol, Affine],
         defined: AbstractSet[Symbol],
         continuation: Block,
+        path: _PathState,
     ) -> tuple[ExecutionPlan, Block]:
         """
         Build the plan of the block.
@@ -212,8 +232,13 @@ def _plan(
         Returns the plan, and the block with the loops split that are split;
         the block itself where none is. ``continuation`` holds the statements
         that run after the block.
+
+        A region that is independent only under a condition is refused where
+        ``path`` says that the entry cannot evaluate an IF around it at its
+        start.
         """
         environment, defined = dict(environment), set(defined)
+        changed = set(path.changed)
         steps, host = (
             list[HostBlock | ParallelRegion | ConditionalRegion](),
             list[Assignment](),
@@ -240,6 +265,7 @@ def _plan(
                             else make_snapshot(symbol)
                         )
                     defined.add(symbol)
+                changed.add(statement.target.symbol)
                 host.append(statement)
                 statements.append(statement)
                 continue
@@ -249,11 +275,16 @@ def _plan(
                 (*block.statements[index + 1 :], *continuation.statements)
             )
             if isinstance(statement, If):
+                inner = _PathState(
+                    frozenset(changed),
+                    path.untestable
+                    or _explain_untestable_condition(statement, changed),
+                )
                 then_plan, then_body = build(
-                    statement.then_body, environment, defined, later
+                    statement.then_body, environment, defined, later, inner
                 )
                 else_plan, else_body = build(
-                    statement.else_body, environment, defined, later
+                    statement.else_body, environment, defined, later, inner
                 )
                 reads, writes = collect_array_effects(Block((statement,)))
                 steps.append(
@@ -287,13 +318,26 @@ def _plan(
                         environment,
                         defined,
                         later,
-                        injective=injective,
-                        checked_reads=checked_reads,
+                        checked_tuples=checked_tuples,
                         promises=promises,
                     )
+                    if region.assumptions and path.untestable is not None:
+                        raise ParallelizationError(
+                            "Cannot parallelize: the nest is independent only "
+                            "under a condition, which the entry would test at "
+                            "its start, where it cannot evaluate the IF "
+                            f"statements around the nest: {path.untestable}",
+                            statement.location,
+                        )
                 except ParallelizationError:
                     split = (
-                        _split(statement, environment, defined, later)
+                        _split(
+                            statement,
+                            environment,
+                            defined,
+                            later,
+                            _PathState(frozenset(changed), path.untestable),
+                        )
                         if distribute
                         else None
                     )
@@ -311,6 +355,7 @@ def _plan(
                 defined = validate_block(Block((statement,)), defined)
                 written = block_writes(Block((statement,)))
 
+            changed |= written
             for symbol in written:
                 environment.pop(symbol, None)
                 if (
@@ -337,20 +382,21 @@ def _plan(
         environment: Mapping[Symbol, Affine],
         defined: AbstractSet[Symbol],
         later: Block,
+        path: _PathState,
     ) -> tuple[ExecutionPlan, Block] | None:
         """
         Split the loop into loops that are regions.
 
         Returns their plan and the loops. Returns None where ``distribute_loop``
-        allows no split or one of the loops is no region.
+        allows no split or one of the loops is no region. ``path`` is that of
+        the loop, as ``build`` takes it.
         """
         loops = distribute_loop(
             loop,
             environment,
             defined,
             later,
-            injective=injective,
-            checked_reads=checked_reads,
+            checked_tuples=checked_tuples,
         )
         if loops is None:
             return None
@@ -359,7 +405,7 @@ def _plan(
         place = len(reports)
 
         try:
-            plan, block = build(Block(loops), environment, defined, later)
+            plan, block = build(Block(loops), environment, defined, later, path)
         except ParallelizationError:
             return None
 
@@ -370,11 +416,39 @@ def _plan(
         )
         return plan, block
 
-    plan, body = build(function.body, environment, defined, Block(()))
+    plan, body = build(
+        function.body, environment, defined, Block(()), _PathState(frozenset())
+    )
     rewritten = (
         function if body is function.body else replace(function, body=body)
     )
     return rewritten, replace(plan, reports=tuple(dict.fromkeys(reports)))
+
+
+def _explain_untestable_condition(
+    branch: If, changed: AbstractSet[Symbol]
+) -> str | None:
+    """
+    Say why an entry cannot evaluate the condition of the IF at its start.
+
+    It can where the condition reads only scalar Dummy arguments that no
+    statement before the IF changes: their values at the start are those that
+    the IF reads. ``changed`` are the symbols that the statements before the IF
+    change. Returns None where the entry can.
+
+    For `if (k > 0)` after `k = n - 1` at f.f90:9: "the IF at f.f90:9 reads
+    'k', which may change before it".
+    """
+    for symbol in sorted(
+        list_referenced_symbols(branch.condition), key=lambda s: s.id
+    ):
+        if symbol.rank:
+            return (
+                f"the IF at {branch.location} reads the array '{symbol.name}'"
+            )
+        if not symbol.parameter or symbol in changed:
+            return f"the IF at {branch.location} reads '{symbol.name}', which may change before it"
+    return None
 
 
 def _describe_interchange(region: ParallelRegion) -> str:
@@ -433,10 +507,10 @@ def format_plan(plan: ExecutionPlan) -> str:
             )
         elif isinstance(step, ParallelRegion):
             lines.append(
-                f"region {step.id}: {len(step.loops)} mapped dimensions, parallel legality PROVEN"
+                f"region {step.id}: {len(step.loops)} mapped loops, parallel legality PROVEN"
             )
             lines.append(
-                f"  retained sequential loops: {len(tuple(walk_loops(step.body)))}"
+                f"  sequential loops: {len(tuple(walk_loops(step.body)))}"
             )
             lines.append(
                 f"  dependence model: {'conservative' if step.report.conservative else 'exact'}"

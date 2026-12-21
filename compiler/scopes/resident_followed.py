@@ -1,36 +1,56 @@
 """
-The procedures that selected code calls: which are looked at like it, and what
-the others do with arrays.
+The routines that selected code calls: which are looked at like it, and what the
+others do with arrays.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Binding, Routine
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.resolver import Declared, Origins
+from compiler.frontend.source_effects import Binding, Routine, Scope
 from compiler.frontend.syntax import (
+    find_header,
+    find_part,
     find_statement_of,
+    get_designator,
+    get_generic_name,
+    get_item_span,
+    get_parent,
     kind_of,
     list_children,
-    read_item_span,
+    list_dummy_argument_names,
+    list_reference_parts,
     walk_ancestors,
 )
 from compiler.ir import CompilationError
+from compiler.resident.callees import (
+    list_possible_implicit_calls,
+    may_call_source_binding,
+)
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
-    find_procedure,
+    find_declared_type,
+    find_routine,
     is_followable,
     list_call_sites,
     list_called,
+    list_scope_nodes,
+    may_be_ours,
 )
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import (
+    CallSite,
+    ExportFacts,
+    list_routine_pointers,
+)
 from compiler.scopes.resident_loops import holds_entries
-from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
+from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE, REENTRANT
 from compiler.scopes.resident_uses import (
     ArrayUses,
     collect_array_uses,
@@ -47,11 +67,11 @@ def find_launching_procedures(
     facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
     """
-    Find the procedures in whose calls an entry may run.
+    Find the routines in whose calls an entry may run.
 
-    Those are the selected procedures that hold a loop, which is what becomes an
+    Those are the selected routines that hold a loop, which is what becomes an
     entry, and whatever reaches one of them by calls. Looked at is what the
-    selected procedures reach by calls of procedures that could be followed (see
+    selected routines reach by calls of routines that could be followed (see
     ``is_followable``).
     """
     analysis = facts.analysis
@@ -80,13 +100,16 @@ def find_launching_procedures(
     return set(compute_closure(holders, lambda name: callers.get(name, ())))
 
 
-def _find_threaded_statements(execution: Base) -> tuple[set[int], bool]:
+def _find_threaded_statements(
+    execution: Base | None,
+) -> tuple[set[int], bool]:
     """
-    Find the statements that stand in a procedure's OpenMP parallel constructs.
+    Find the statements that stand in a routine's OpenMP parallel constructs.
 
-    Returns them by identity, and whether the procedure has an OpenMP directive
-    outside of the constructs: such a procedure is made to be called by the
-    threads of a construct elsewhere.
+    Returns them by identity, and whether the routine has an OpenMP directive
+    outside of the constructs: such a routine is made to be called by the
+    threads of a construct elsewhere. A routine without statements has
+    ``execution`` None.
     """
     inside: set[int] = set()
     orphaned = False
@@ -109,7 +132,7 @@ def _find_threaded_statements_of(routine: Routine) -> tuple[set[int], bool]:
     """
     Find the statements of ``routine`` in its OpenMP parallel constructs.
 
-    The result is that of ``_find_threaded_statements``. A procedure whose
+    The result is that of ``_find_threaded_statements``. A routine whose
     directives are not understood is taken as one made for threads elsewhere,
     with no statement in a construct.
     """
@@ -123,24 +146,24 @@ def _find_threaded_statements_of(routine: Routine) -> tuple[set[int], bool]:
 # or a conditional line (``!$``).
 _TEAM = re.compile(r"\bomp_get_(?:thread_num|num_threads)\b", re.IGNORECASE)
 
-# What hands a procedure to C, which may call it on a thread of its own.
+# What hands a routine to C, which may call it on a thread of its own.
 _TO_C = re.compile(r"\bc_funloc\s*\(\s*(\w+)\s*\)", re.IGNORECASE)
 
 
 @dataclass
 class _Reach:
     """
-    What the selected procedures reach by calls, as far as the calls could be
+    What the selected routines reach by calls, as far as the calls could be
     followed.
     """
 
-    # The procedures reached, the selected ones among them.
+    # The routines reached, the selected ones among them.
     seen: set[str]
 
-    # By procedure: what it calls where entries may run around the call.
+    # By routine: what it calls where entries may run around the call.
     calls: dict[str, set[str]]
 
-    # What an OpenMP parallel construct calls, and the procedures with OpenMP
+    # What an OpenMP parallel construct calls, and the routines with OpenMP
     # directives that belong to a construct elsewhere: threads run them.
     threaded: set[str]
 
@@ -152,12 +175,11 @@ class _Reach:
 class Followed(NamedTuple):
     """What ``find_followed_procedures`` finds."""
 
-    # The followed procedures, and those of them in whose calls an entry may
-    # run.
+    # The followed routines, and those of them in whose calls an entry may run.
     followed: list[str]
     reaching: list[str]
 
-    # All the procedures in whose calls an entry may run (see
+    # All the routines in whose calls an entry may run (see
     # ``find_launching_procedures``).
     launching: set[str]
 
@@ -174,7 +196,7 @@ def _is_beside_entries(
     Tell whether a call stands in a loop that holds no entries.
 
     ``holds_entries`` says that of a loop, from ``launching`` and ``nests``.
-    ``entered`` keeps the answer for each loop of the procedure, by identity.
+    ``entered`` keeps the answer for each loop of the routine, by identity.
     """
     for above in walk_ancestors(call):
         if above is routine.execution:
@@ -197,11 +219,11 @@ def _follow_calls(
     serialized: Collection[str] = (),
 ) -> _Reach:
     """
-    Follow the calls of the selected procedures and of what they call.
+    Follow the calls of the selected routines and of what they call.
 
     A call is followed where entries may run around it: what an OpenMP parallel
     construct calls, and what a loop that holds no entries calls, is set apart
-    (see ``_Reach``). The OpenMP directives of a ``serialized`` procedure are
+    (see ``_Reach``). The OpenMP directives of a ``serialized`` routine are
     taken as gone: one thread runs it, and whatever it calls.
     """
     analysis = facts.analysis
@@ -256,9 +278,9 @@ def _find_procedures_naming_arrays(
     facts: ExportFacts, names: Collection[str]
 ) -> tuple[set[str], set[str]]:
     """
-    Find the procedures among ``names`` that name an array not local to them.
+    Find the routines among ``names`` that name an array not local to them.
 
-    Returns them, and those that are not understood. A procedure that formats a
+    Returns them, and those that are not understood. A routine that formats a
     number names none. The call of one that is not understood is judged where it
     stands, as one that may do anything.
     """
@@ -283,21 +305,21 @@ def find_reached_selection(
     facts: ExportFacts, selected: Collection[str]
 ) -> list[str]:
     """
-    Find the procedures that a selection reaches by calls where its entries run.
+    Find the routines that a selection reaches by calls where its entries run.
 
     They are to be selected with it. Those are what ``find_followed_procedures``
     would follow, once they are selected: a loop that calls one launches entries
     then (see ``find_reachable_procedures``), and one thread runs each of them,
-    for its OpenMP directives go. So a procedure called by the threads of a
+    for its OpenMP directives go. So a routine called by the threads of a
     parallel construct of a reached one is reached too, and so is one with
-    OpenMP directives that belong to a construct elsewhere, where every
-    procedure that calls it is selected: none of them is left with threads to
-    run it. A procedure whose statements name it, other than in a call that is
-    understood, counts as one that calls it. What a team of threads computes
-    otherwise than one thread (see ``_find_team_bound``) keeps its team, and is
-    not reached, nor is a procedure handed to C (see ``_find_handed_to_c``).
-    Every procedure the selection may reach is taken to be selected at first;
-    what that does not bear out goes, until nothing else does.
+    OpenMP directives that belong to a construct elsewhere, where every routine
+    that calls it is selected: none of them is left with threads to run it. A
+    routine whose statements name it, other than in a call that is understood,
+    counts as one that calls it. What a team of threads computes otherwise than
+    one thread (see ``_find_team_bound``) keeps its team, and is not reached,
+    nor is a routine handed to C (see ``_find_handed_to_c``). Every routine the
+    selection may reach is taken to be selected at first; what that does not
+    bear out goes, until nothing else does.
     """
     analysis = facts.analysis
     anticipated = find_reachable_procedures(facts, selected)
@@ -341,13 +363,13 @@ def _find_team_bound(
     facts: ExportFacts, procedures: Collection[str]
 ) -> set[str]:
     """
-    Find the given procedures that need their team of threads.
+    Find the given routines that need their team of threads.
 
     They compute otherwise when one thread runs what a team runs: one that asks
     for its thread number or the size of its team (a stream of random numbers
     for each thread, a share of the work for each), and one whose parallel
-    constructs call such a procedure in turn, or that is made for the threads of
-    a construct elsewhere and calls one.
+    constructs call such a routine in turn, or that is made for the threads of a
+    construct elsewhere and calls one.
     """
     analysis = facts.analysis
     asking = {
@@ -378,11 +400,11 @@ def _find_handed_to_c(
     facts: ExportFacts, procedures: Collection[str]
 ) -> set[str]:
     """
-    Find the given procedures whose address some procedure hands to C.
+    Find the given routines whose address some routine hands to C.
 
-    It does so with ``c_funloc``. C may call such a procedure on a thread of its
+    It does so with ``c_funloc``. C may call such a routine on a thread of its
     own, at any time, while entries run: what it does stays host code that asks
-    the domain nothing. A procedure is known here by its name alone.
+    the domain nothing. A routine is known here by its name alone.
     """
     handed = {
         match.group(1).lower()
@@ -401,10 +423,10 @@ def _find_naming_procedures(
     facts: ExportFacts, procedures: Collection[str]
 ) -> dict[str, set[str]]:
     """
-    Find the procedures whose statements name each of the given ones.
+    Find the routines whose statements name each of the given ones.
 
-    A given procedure is looked for by its name in the source. The result has,
-    for each, the procedures that name it.
+    A given routine is looked for by its name in the source. The result has, for
+    each, the routines that name it.
     """
     words = {
         name: re.compile(
@@ -428,12 +450,12 @@ def find_reachable_procedures(
     facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
     """
-    Find the procedures that the selected ones reach by calls, in turn.
+    Find the routines that the selected ones reach by calls, in turn.
 
-    They are procedures of the sources that could be followed. Selecting what
-    the selected procedures reach needs the procedures that will launch entries
-    once selected: a loop that calls one holds entries then, and the calls in it
-    are followed.
+    They are routines of the sources that could be followed. Selecting what the
+    selected routines reach needs the routines that will launch entries once
+    selected: a loop that calls one holds entries then, and the calls in it are
+    followed.
     """
     return {
         name
@@ -446,7 +468,7 @@ def _collect_with_their_calls(
     facts: ExportFacts, procedures: Collection[str]
 ) -> set[str]:
     """
-    Collect the given procedures and all that they call in turn, by any call.
+    Collect the given routines and all that they call in turn, by any call.
     """
     return set(
         compute_closure(
@@ -464,37 +486,36 @@ def find_followed_procedures(
     excluded: Collection[str] = (),
 ) -> Followed:
     """
-    Find the procedures to follow among those the selected ones reach by calls.
+    Find the routines to follow among those the selected ones reach by calls.
 
-    The statements of a followed procedure are looked at like those of a
-    selected one. A call from a selected procedure into host code that is not
-    followed is judged where it stands, by everything the called procedure may
-    do. A procedure that is followed gets the access its own statements need,
-    where they need it, and its calls are followed in turn; its loop nests stay
-    on the host.
+    The statements of a followed routine are looked at like those of a selected
+    one. A call from a selected routine into host code that is not followed is
+    judged where it stands, by everything the called routine may do. A routine
+    that is followed gets the access its own statements need, where they need
+    it, and its calls are followed in turn; its nests stay on the host.
 
-    The statements of a followed procedure ask the domain. That is worth its
-    cost where the host runs between entries, and nowhere else: not once per
-    point, and not in every iteration of a loop that is host code as a whole.
-    One thread must run them, too. Not followed, wherever else it is called, is
+    The statements of a followed routine ask the domain. That is worth its cost
+    where the host runs between entries, and nowhere else: not once per point,
+    and not in every iteration of a loop that is host code as a whole. One
+    thread must run them, too. Not followed, wherever else it is called, is
     therefore what is called in a loop that holds no entries (see
     ``holds_entries``: a loop over the elements of arrays, or one whose calls
-    come to no entry), what an OpenMP parallel construct calls, a procedure with
+    come to no entry), what an OpenMP parallel construct calls, a routine with
     OpenMP directives that belong to a construct elsewhere, and whatever one of
-    these calls in turn. A ``serialized`` procedure is about to be selected, and
+    these calls in turn. A ``serialized`` routine is about to be selected, and
     to lose its OpenMP directives (see ``_follow_calls``). That a loop that
     holds no entries calls it in turn does not keep it from being followed: once
-    selected, it is called there as a selected procedure may be called anywhere.
-    An ``excluded`` procedure is not followed either, nor is one handed to C
-    (see ``_find_handed_to_c``).
+    selected, it is called there as a selected routine may be called anywhere.
+    An ``excluded`` routine is not followed either, nor is one handed to C (see
+    ``_find_handed_to_c``).
 
-    Followed are those of the reached procedures that have to do with arrays:
-    they name one that is not a local of their own, or reach a procedure that
-    does or that is selected.
+    Followed are those of the reached routines that have to do with arrays: they
+    name one that is not a local of their own, or reach a routine that does or
+    that is selected.
     """
     chosen = set(selected)
 
-    # Procedures that are about to be selected launch entries as well (see
+    # Routines that are about to be selected launch entries as well (see
     # ``find_reachable_procedures``).
     launching = find_launching_procedures(facts, {*selected, *anticipated})
 
@@ -523,7 +544,7 @@ def find_followed_procedures(
 @dataclass(frozen=True)
 class Stays:
     """
-    The procedures that open a stay on the device, by qualified name.
+    The routines that open a stay on the device, by qualified name.
 
     One that holds ``enter`` leaves the stay open when it returns, so the
     stay goes on in its callers; one that holds ``stay`` closes it again with
@@ -536,7 +557,7 @@ class Stays:
 
 def _collect_callers(facts: ExportFacts) -> dict[str, set[str]]:
     """
-    Collect the procedures that call each procedure, by whatever call.
+    Collect the routines that call each routine, by whatever call.
 
     One whose calls are not understood calls none.
     """
@@ -559,13 +580,12 @@ _CLOSING = re.compile(
 
 def _list_own_nodes(routine: Routine) -> list[Base]:
     """
-    List the nodes of a procedure's own statements and comments.
+    List the nodes of a routine's own statements and comments.
 
-    Those of its internal procedures are left out.
+    Those of its internal routines are left out.
     """
-    assert routine.execution is not None
     found: list[Base] = []
-    pending = [routine.execution.parent or routine.execution]
+    pending = [routine.scope.node]
     while pending:
         node = pending.pop()
         if kind_of(node) == "Internal_Subprogram_Part":
@@ -580,21 +600,300 @@ def _list_own_nodes(routine: Routine) -> list[Base]:
     return found
 
 
+def _list_generic_targets(
+    facts: ExportFacts, scope: Scope, origin: Declared
+) -> Iterator[str]:
+    """Include specifics from interface bodies, USE and host association."""
+    analysis = facts.analysis
+    resolver = analysis.resolver
+    pending = [origin]
+    seen: list[Declared] = []
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.append(current)
+
+        owner = scope
+        if current.module is not None:
+            owner = analysis.modules[current.module]
+        else:
+            while owner.parent is not None and owner.node is not current.node:
+                owner = owner.parent
+
+        # The call graph omits interface bodies, even in a generic
+        # that also lists a module Routine.
+        node, name = owner.node, current.name
+        if any(
+            find_header(item) is not None
+            for block in list_children(find_part(node, "Specification_Part"))
+            if kind_of(block) == "Interface_Block"
+            and get_generic_name(block) == name
+            for item in list_children(block)
+        ):
+            yield OPAQUE
+            return
+
+        for module, specific in owner.generics.get(name, ()):
+            target = f"{module}::{specific}"
+            if find_routine(analysis, target) is None:
+                yield OPAQUE
+                return
+            yield target
+
+        brought = resolver.find_brought_origins(
+            resolver.find_scope_names(node).imports, name
+        )
+        if brought is None:
+            yield OPAQUE
+            return
+        pending.extend(brought.declared)
+
+        if owner.parent is not None:
+            outer = resolver.find_origins(list_scope_nodes(owner.parent), name)
+            if outer is None:
+                yield OPAQUE
+                return
+            pending.extend(
+                item for item in outer.declared if resolver.is_generic(item)
+            )
+
+
+def _names_indirect_routine(
+    facts: ExportFacts, origins: Origins, *, resolved: bool
+) -> bool:
+    """Check each visible declaration, following USE renames and reexports."""
+    resolver = facts.analysis.resolver
+    labels = facts.analysis.binding_labels
+    for declaration in origins.declared:
+        name = declaration.name
+        node = (
+            resolver.find_module(declaration.module)
+            if declaration.module is not None
+            else declaration.node
+        )
+
+        if name in facts.routine_pointers and (
+            node is None or name in list_routine_pointers(facts.analysis, node)
+        ):
+            return True
+
+        # A C binding label can name a body with another Fortran name.
+        if node is not None and may_call_source_binding(node, name, labels):
+            return True
+
+        # A Dummy argument can be called from an internal Routine.
+        # An interface body or a separate declaration can make it callable
+        # without giving it a variable binding.
+        if (
+            not resolved
+            and node is not None
+            and name in resolver.find_scope_names(node).not_variables
+            and (header := find_header(node)) is not None
+            and name in list_dummy_argument_names(header)
+        ):
+            return True
+
+    return False
+
+
+def _list_possible_targets(
+    facts: ExportFacts, routine: Routine, site: CallSite
+) -> list[str]:
+    """Include targets missing from the call graph, marking Opaque calls."""
+    designator = get_designator(site.node)
+    if kind_of(designator) == "Procedure_Designator":
+        return site.names or [OPAQUE]
+
+    # A forwarded Dummy argument may have an unresolved name in the graph.
+    analysis = facts.analysis
+    resolved = bool(site.names) and all(
+        find_routine(analysis, target) is not None for target in site.names
+    )
+
+    name = str(designator).lower()
+    scope = find_source_scope(analysis, site.node, routine.scope)
+    if scope is not routine.scope:
+        # A specific module Routine imported in a BLOCK has an explicit
+        # interface even where a wildcard USE could also bring its name.
+        # Two distinct specific Routines would make the reference invalid.
+        resolver = analysis.resolver
+        declaration = resolver.find_visible_declaration(
+            list_scope_nodes(scope), name
+        )
+        if (
+            declaration is not None
+            and declaration.module is not None
+            and not resolver.is_generic(declaration)
+        ):
+            target = f"{declaration.module}::{declaration.name}"
+            if find_routine(analysis, target) is not None:
+                return [target]
+
+        # The call graph uses the enclosing Routine.
+        # A BLOCK can import another target or declare one for which
+        # the graph has no candidate.
+        candidates = analysis._list_candidates(scope, name)
+        if any(
+            target not in site.names
+            and (
+                target in analysis.functions
+                or find_routine(analysis, target) is not None
+            )
+            for target in candidates
+        ):
+            return [OPAQUE]
+
+        resolved = resolved and bool(candidates)
+
+    origins = analysis.resolver.find_origins(list_scope_nodes(scope), name)
+    if origins is None:
+        if name in facts.routine_pointers:
+            return [OPAQUE]
+    elif _names_indirect_routine(facts, origins, resolved=resolved):
+        return [OPAQUE]
+    else:
+        generic = [
+            item
+            for item in origins.declared
+            if analysis.resolver.is_generic(item)
+        ]
+        if generic:
+            if not resolved:
+                return [OPAQUE]
+            targets = set(site.names)
+            for item in generic:
+                targets.update(_list_generic_targets(facts, scope, item))
+            return [OPAQUE] if OPAQUE in targets else sorted(targets)
+
+    if resolved:
+        return site.names
+
+    # A typed function reference parses like an array element.
+    binding = analysis._find_binding(scope, designator)
+    if kind_of(site.node) != "Call_Stmt" and binding is not None:
+        if binding.rank:
+            return []
+
+        if (
+            binding.root.startswith("argument::")
+            and "external" in binding.attributes
+        ):
+            return [OPAQUE]
+    elif may_be_ours(facts, routine, name):
+        return [OPAQUE]
+
+    # A USE rename can hide the name of an external Routine.
+    names = {item.name for item in origins.declared} if origins else set()
+    if any(
+        f"$external::{item}" in analysis.functions
+        or f"$external::{item}" in analysis.routines
+        for item in names or {name}
+    ):
+        return [OPAQUE]
+    return site.names
+
+
+def list_possible_calls(
+    facts: ExportFacts, routine: Routine
+) -> Iterator[CallSite]:
+    """List possible calls, marking Opaque calls that can reach any Entry."""
+    for site in list_call_sites(facts, routine):
+        # In h%q(a), q(a) parses like a subscripted array component.
+        # Look for data in the type of h, ignoring unrelated names q.
+        parent = get_parent(site.node)
+        if (
+            kind_of(parent) == "Data_Ref"
+            and list_reference_parts(parent)[-1] is site.node
+        ):
+            if find_declared_type(facts.analysis, routine, parent) is None:
+                yield CallSite(site.node, [OPAQUE])
+        else:
+            yield CallSite(
+                site.node, _list_possible_targets(facts, routine, site)
+            )
+
+
+def find_epoch_exits(
+    facts: ExportFacts,
+    selected: Collection[str],
+    generated: Mapping[str, set[int]],
+) -> dict[str, set[int]]:
+    """
+    Find the lines that can end the epoch, directly or through calls.
+
+    Even a routine with no executable statements can hold a leave directive.
+    Attribute its effects to the call in the caller's own source order.
+    """
+    exits = {name: set(lines) for name, lines in generated.items()}
+    calls: dict[str, set[str]] = {}
+
+    def visit(name: str) -> set[str]:
+        routine = find_routine(facts.analysis, name)
+        if routine is None:
+            return set()
+
+        lines = {
+            get_item_span(node)[0]
+            for node in _list_own_nodes(routine)
+            if kind_of(node) == "Comment"
+            and node.item is not None
+            and _CLOSING.match(str(node))
+        }
+
+        # An implicit call may reach a generated exit.
+        if generated:
+            lines.update(
+                get_item_span(find_statement_of(item))[0]
+                for item in list_possible_implicit_calls(
+                    facts.modules,
+                    name,
+                    list_scope_nodes(routine.scope),
+                    defines_io=facts.analysis.defines_io,
+                )
+            )
+
+        # An unresolved call through a pointer can reach a routine with
+        # an exit even when there is no edge to it in the call graph.
+        calls[name] = set()
+        for site in list_possible_calls(facts, routine):
+            if OPAQUE in site.names:
+                lines.add(get_item_span(find_statement_of(site.node))[0])
+            else:
+                calls[name].update(site.names)
+
+        if lines:
+            exits.setdefault(name, set()).update(lines)
+        return calls[name]
+
+    compute_closure(selected, visit)
+    callers = invert_edges(calls)
+    closing = set(compute_closure(exits, lambda name: callers.get(name, ())))
+    for name in closing.intersection(selected):
+        routine = facts.analysis.routines[name]
+        exits.setdefault(name, set()).update(
+            get_item_span(find_statement_of(site.node))[0]
+            for site in list_possible_calls(facts, routine)
+            if not closing.isdisjoint(site.names)
+        )
+    return exits
+
+
 def find_stay_spans(
     facts: ExportFacts, procedure: str, opening: Collection[str]
 ) -> list[tuple[int, int]] | None:
     """
-    Find the lines of a procedure that may run while a stay is open.
+    Find the lines of a routine that may run while a stay is open.
 
     Returns them as spans, each with its first and its last line; None where
     none can be told apart.
 
     A stay opens at an ``enter`` or ``stay`` directive, and comes back from a
-    call of a procedure of ``opening``, which leave one open. It may be open in
-    a loop that holds such a place, and from the first place on, up to a
-    directive that may end it after the last place, outside every construct.
+    call of a routine of ``opening``, which leave one open. It may be open in a
+    loop that holds such a place, and from the first place on, up to a directive
+    that may end it after the last place, outside every construct.
 
-    For a procedure with ``!$fort enter`` on line 11 and nothing else to do with
+    For a routine with ``!$fort enter`` on line 11 and nothing else to do with
     stays, whose last statement stands on line 12: ``[(11, 12)]``.
     """
     routine = facts.analysis.routines[procedure]
@@ -603,7 +902,7 @@ def find_stay_spans(
 
     nodes = _list_own_nodes(routine)
     places = [
-        read_item_span(node)[0]
+        get_item_span(node)[0]
         for node in nodes
         if kind_of(node) == "Comment"
         and node.item is not None
@@ -619,12 +918,12 @@ def find_stay_spans(
 
     end = read_statement_span(routine.execution)[1]
     closing = [
-        read_item_span(node)[0]
+        get_item_span(node)[0]
         for node in routine.execution.content
         if kind_of(node) == "Comment"
         and node.item is not None
         and _CLOSING.match(str(node))
-        and read_item_span(node)[0] > max(places)
+        and get_item_span(node)[0] > max(places)
     ]
 
     spans = [(min(places), min(closing, default=end))]
@@ -643,14 +942,14 @@ def find_held_procedures(
     looked_at: Collection[str],
 ) -> tuple[list[str], list[str]]:
     """
-    Find the procedures whose statements may run while a stay is open.
+    Find the routines whose statements may run while a stay is open.
 
-    Those ``looked_at`` already are left out. Those are the procedures that open
-    a stay, and whatever calls one that opens it with ``enter``, in turn: the
-    stay goes on after the call. Their statements are looked at like those of a
-    followed procedure; what they call is judged where it stands, by all it may
+    Those ``looked_at`` already are left out. Those are the routines that open a
+    stay, and whatever calls one that opens it with ``enter``, in turn: the stay
+    goes on after the call. Their statements are looked at like those of a
+    followed routine; what they call is judged where it stands, by all it may
     do. Returns them, and those of them in whose calls an entry may run: they
-    reach a procedure of ``launching`` or one of them that opens a stay.
+    reach a routine of ``launching`` or one of them that opens a stay.
     """
     if not stays.entering and not stays.staying:
         return [], []
@@ -684,7 +983,7 @@ def find_held_procedures(
 
 class OutsideArray(TypedDict):
     """
-    An array that a host procedure touches and that is not its own (see
+    An array that a host routine touches and that is not its own (see
     ``build_host_procedure_records``).
     """
 
@@ -697,13 +996,14 @@ class OutsideArray(TypedDict):
 
 class HostRecord(TypedDict):
     """
-    What a procedure outside the selection does with arrays (see
+    What a routine outside the selection does with arrays (see
     ``build_host_procedure_records``).
     """
 
     used: list[str]
     calls: list[str]
     opaque: bool
+    reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
 
@@ -712,30 +1012,31 @@ def build_host_procedure_records(
     facts: ExportFacts, selected: Collection[str]
 ) -> tuple[Callable[[str], HostRecord | None], dict[str, HostRecord]]:
     """
-    Build the records of what procedures outside the selection do with arrays.
+    Build the records of what routines outside the selection do with arrays.
 
     Returns a function from a name to a record, and all the records that the
     function has made, by name.
 
-    The function answers None for a selected procedure, which sees to its own
-    arrays, and for one that is no procedure of the sources: a library procedure
-    sees only what it is handed. A record has the arrays the procedure ``used``
-    other than by passing them whole, by resource; the procedures it ``calls``;
-    ``opaque`` where a call of it may reach a procedure of the sources that is
-    not known; and under ``outside`` the arrays it touches that are not its own
+    The function answers None for a selected routine, which sees to its own
+    arrays, and for one that is no routine of the sources: a library routine
+    sees only what it is handed. A record has the arrays the routine ``used``
+    other than by passing them whole, by resource; the routines it ``calls``;
+    ``opaque`` where a call of it may reach a routine of the sources that is not
+    known; and under ``outside`` the arrays it touches that are not its own
     dummies or locals, each with whether it is only ``passed`` whole to
-    procedures, may be ``written`` or ``released``, and the ``host`` procedure
-    it belongs to if it is no module array (an internal procedure sees the
-    variables of its host). Under ``inside`` stand the fields it reaches in
-    elements of arrays of derived type that none of these arrays stands for
+    routines, may be ``written`` or ``released``, and the ``host`` routine it
+    belongs to if it is no module array (an internal routine sees the variables
+    of its host). Under ``inside`` stand the fields it reaches in elements of
+    arrays of derived type that none of these arrays stands for
     (``list_fields_inside``).
 
-    For a procedure that only doubles its dummy argument ``arr``:
+    For a routine that only doubles its dummy argument ``arr``:
 
         {
             "used": ["argument::arr"],
             "calls": [],
             "opaque": False,
+            "reentrant": False,
             "outside": {},
             "inside": [],
         }
@@ -747,7 +1048,7 @@ def build_host_procedure_records(
         if name in records:
             return records[name]
 
-        routine = find_procedure(analysis, name)
+        routine = find_routine(analysis, name)
         if name in selected or routine is None or routine.execution is None:
             return None
 
@@ -777,7 +1078,7 @@ def build_host_procedure_records(
             if root.startswith(name + "::") and root in uses.through:
                 calls = calls | {OPAQUE}
 
-            # An array of an object the procedure is handed is the object's:
+            # An array of an object the routine is handed is the object's:
             # whoever hands it on names it.
             entity = root.rsplit("::", 1)[-1].split("%", 1)[0]
             own = root.startswith(name + "::") or (
@@ -814,8 +1115,9 @@ def build_host_procedure_records(
 
         records[name] = {
             "used": sorted(uses.elsewhere),
-            "calls": sorted(calls - {OPAQUE}),
+            "calls": sorted(calls - {OPAQUE, REENTRANT}),
             "opaque": OPAQUE in calls,
+            "reentrant": REENTRANT in calls,
             "outside": outside,
             "inside": inside,
         }

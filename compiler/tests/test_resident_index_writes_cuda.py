@@ -1,0 +1,153 @@
+"""
+A nest that writes an array through index values, at run time: the values are
+the native program's, on the device where the nest leaves what its index check
+reads and on the host where it changes it.
+"""
+
+import pytest
+
+from compiler.tests.resident_application_support import (
+    build_and_run,
+    count_launches,
+)
+from compiler.tests.source_paths import RESIDENT
+from compiler.tests.test_resident_index_writes import (
+    CHANGES,
+    HALVED,
+    HALVED_BY_CALL,
+    KEPT,
+    KEYED,
+    SELECTED,
+    SET_BEFORE,
+)
+
+pytestmark = pytest.mark.cuda
+
+# Four zeros, and index values that name each element once.
+STEPPING = RESIDENT / "index_writes/stepping.f90"
+
+
+@pytest.mark.parametrize(
+    ("source", "launches"),
+    [
+        (KEPT["nothing"].source, 1),
+        (CHANGES["the index array"], 0),
+        (SET_BEFORE, 1),
+    ],
+    ids=["reading the index array", "changing it", "changing it before"],
+)
+def test_index_writes_keep_native_values(
+    tmp_path, source, launches, resident_builder
+):
+    # The nest that changes the index values names element 1 four times, while a
+    # check before it would see each element named once.
+    # Split from the nest that sets them, the nest checks them after it: the
+    # first nest runs on the device, the second on the host.
+    device, native = build_and_run(
+        tmp_path, resident_builder, source, STEPPING, "m::step"
+    )
+    assert device.output == native.output
+    assert count_launches(device.trace) == launches, "\n".join(
+        device.trace[-40:]
+    )
+
+
+# Point i adds to the cells from 2i + 1 on, as many as it has.
+# Each starts with one, and the nest gives it 3 more: then each two points
+# next to each other add to two cells together.
+BOUNDING = RESIDENT / "index_writes/bounding.f90"
+
+
+def test_nest_changing_its_loop_bound_keeps_native_values(
+    tmp_path, resident_builder
+):
+    # A check before the nest would see the cells of each point apart.
+    # The loop over the cells of a point stays on the host too: as an entry of
+    # its own, its check would run again at each point.
+    device, native = build_and_run(
+        tmp_path,
+        resident_builder,
+        CHANGES["the field of a loop bound"],
+        BOUNDING,
+        "m::step",
+    )
+    assert device.output == native.output
+    assert not count_launches(device.trace)
+
+
+# Points 2m - 1 and 2m add to cell m + 2.
+# The first flag is set for the even points only, so that each point that it
+# chooses has a cell of its own; the second for all, so that two points add to
+# each cell.
+SELECTING = RESIDENT / "index_writes/selecting.f90"
+
+
+def test_check_of_writes_runs_again_where_scalar_of_condition_changes(
+    tmp_path,
+    resident_builder,
+):
+    # The first call runs on the device, and the second, whose points share
+    # cells, on the host.
+    device, native = build_and_run(
+        tmp_path, resident_builder, SELECTED, SELECTING, "walls::fill"
+    )
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
+
+
+# In the first call point i has the left 2i + 1, whose half the nest makes i:
+# it adds to cell 2i.
+# In the second call it has the left i + 1: points 2m - 1 and 2m add to cell
+# 2m.
+HALVING = RESIDENT / "index_writes/halving.f90"
+
+
+def test_check_of_writes_marks_cells_of_converted_forwarded_scalar(
+    tmp_path, resident_builder
+):
+    # A check of the unconverted values would find the left 2n + 1 past the end
+    # of the cells in the first call, and no two points sharing a cell in the
+    # second.
+    device, native = build_and_run(
+        tmp_path, resident_builder, HALVED, HALVING, "walls::fill"
+    )
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
+
+
+# Point i has the cell i, which the nest halves: points 2m - 1 and 2m add to
+# cell m.
+SHARING = RESIDENT / "index_writes/sharing.f90"
+
+
+def test_nest_changing_forwarded_scalar_by_call_keeps_native_values(
+    tmp_path, resident_builder
+):
+    # A check of the cells before the CALL would see each point apart.
+    device, native = build_and_run(
+        tmp_path, resident_builder, HALVED_BY_CALL, SHARING, "walls::fill"
+    )
+    assert device.output == native.output
+    assert not count_launches(device.trace)
+
+
+# Point i adds to the cells from 2i + 1 on, as many as the first count says: in
+# the first call to one, and in the second to three, so that each two points
+# next to each other add to one cell.
+COUNTING = RESIDENT / "index_writes/counting.f90"
+
+
+def test_check_of_writes_runs_again_where_element_passed_as_value_changes(
+    tmp_path,
+    resident_builder,
+):
+    # The first call runs on the device, and the second on the host.
+    device, native = build_and_run(
+        tmp_path,
+        resident_builder,
+        KEYED["an element in a loop bound"].source,
+        COUNTING,
+        "walls::fill",
+    )
+    assert device.output == native.output
+    assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])

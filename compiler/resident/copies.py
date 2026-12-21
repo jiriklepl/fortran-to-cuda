@@ -1,6 +1,6 @@
 """
 What stands in the resident sources for the copies that calls would hand
-procedures that see to their arrays.
+routines that see to their arrays.
 
 ``compiler.scopes.resident_copies`` finds the calls whose callee takes an
 array through a copy that the callee would then see to as if it were the
@@ -54,9 +54,10 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from textwrap import dedent
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fparser.two.Fortran2003 import (
     Call_Stmt,
@@ -69,15 +70,20 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_construct_name,
+    get_item_span,
+    get_label,
+    get_parent,
     kind_of,
     list_children,
     parse_fortran,
-    read_item_span,
-    read_label,
     walk_ancestors,
 )
+from compiler.resident.callees import OPERATIONS
 from compiler.resident.editing import (
     Edit,
+    Numbered,
+    Prefix,
     apply_edits,
     read_indent,
     shares_lines,
@@ -88,31 +94,13 @@ from compiler.resident.procedures import (
     list_procedures,
     list_type_declarations,
     read_entity_name,
-    read_line_span,
 )
+from compiler.scopes.resident_copies import find_exit_statement
 from compiler.scopes.resident_export import _CUT, _QUOTED_LENGTH
 from compiler.scopes.resident_syntax import normalize_text_of, write_text_of
 
-# What the names of the temporaries and of the pointers begin with, before their
-# number.
-_TEMPORARY, _POINTER = "fort_copy", "fort_contig"
-
-# The statements that stand inside a construct after its first: what goes before
-# them goes before the construct.
-_INSIDE = frozenset(
-    {
-        "Else_If_Stmt",
-        "Else_Stmt",
-        "End_If_Stmt",
-        "Case_Stmt",
-        "End_Select_Stmt",
-        "End_Do_Stmt",
-        "Masked_Elsewhere_Stmt",
-        "Elsewhere_Stmt",
-        "End_Where_Stmt",
-        "Type_Guard_Stmt",
-    }
-)
+if TYPE_CHECKING:
+    from compiler.resident.project import AuditFinding
 
 # The statements whose reference of a function can be written anew in a branch
 # of their own.
@@ -143,7 +131,7 @@ class CopyWriter:
         self,
         files: Mapping[Path, Path],
         calls: Iterable[Mapping[str, Any]],
-        findings: Sequence[Mapping[str, Any]],
+        findings: Sequence[AuditFinding],
     ) -> None:
         originals = {str(path): original for original, path in files.items()}
         originals.update(
@@ -168,13 +156,13 @@ class CopyWriter:
         return text
 
     @property
-    def audit(self) -> list[dict[str, Any]]:
+    def audit(self) -> list[AuditFinding]:
         """Merge the audit's findings with those of the calls."""
-        findings = [dict(item) for item in self.findings]
+        findings = [item.copy() for item in self.findings]
 
         # The finding of each statement, by its id: two statements of one text
-        # in one procedure share it.
-        by_id: dict[str, dict[str, Any]] = {}
+        # in one routine share it.
+        by_id: dict[str, AuditFinding] = {}
         for finding in findings:
             by_id.setdefault(finding["id"], finding)
 
@@ -212,8 +200,9 @@ class CopyWriter:
             if "leave" in item:
                 finding["access"] = "leave"
 
-            if tested.get((item["procedure"], item["text"])):
-                finding["unless"] = tested[item["procedure"], item["text"]]
+            test = tested.get((item["procedure"], item["text"]))
+            if test:
+                finding["unless"] = test
 
         return findings
 
@@ -224,10 +213,10 @@ def place_copies(
     """
     Rewrite the calls of one source that would hand copies (see ``CopyWriter``).
 
-    A call is found in its procedure by its text, wherever the preparation
-    put it: each statement that makes it is written anew. Returns the new
-    text and a record per call: what stands in for its copies, whether it is
-    tested, or the ``reason`` nothing was written.
+    A call is found in its routine by its text, wherever the preparation put it:
+    each statement that makes it is written anew. Returns the new text and a
+    record per call: what stands in for its copies, whether it is tested, or the
+    ``reason`` nothing was written.
     """
     lines = text.splitlines(keepends=True)
     scopes = {
@@ -242,24 +231,44 @@ def place_copies(
         execution = (
             None if scope is None else find_part(scope.node, "Execution_Part")
         )
-        kinds = (Call_Stmt,) if item["kind"] == "Call_Stmt" else _REFERENCES
-        found.append(
-            [
+        if execution is None:
+            found.append([])
+            continue
+
+        if item["kind"] in OPERATIONS:
+            nodes = (
                 node
-                for node in walk(execution, kinds)
-                if normalize_text_of(node) == item["call"]
-            ]
-            if execution is not None
-            else []
+                for node in walk(execution)
+                if kind_of(node) == item["kind"]
+            )
+        else:
+            kinds = (Call_Stmt,) if item["kind"] == "Call_Stmt" else _REFERENCES
+            nodes = walk(execution, kinds)
+        found.append(
+            [node for node in nodes if normalize_text_of(node) == item["call"]]
         )
+
+    # Separate loop termination from the branch target before moving labels.
+    loops = _expand_terminal_loops(lines, found)
+    if loops:
+        return place_copies("".join(apply_edits(lines, loops)), calls)
 
     # A statement with two calls or references that hand copies is written in
     # one branch only: as it stands.
     shared = Counter(
-        read_item_span(find_statement_of(node))[0]
+        get_item_span(find_statement_of(node))[0]
         for nodes in found
         for node in nodes
     )
+
+    # An inner function can force the stay to end before an outer CALL.
+    # Leave the CALL intact so the Fortran compiler manages its copies.
+    leaving = {
+        get_item_span(find_statement_of(node))[0]
+        for item, nodes in zip(calls, found, strict=True)
+        if "leave" in item
+        for node in nodes
+    }
 
     # The statements written already, by their first line.
     written: set[int] = set()
@@ -282,6 +291,15 @@ def place_copies(
             )
             continue
 
+        if "leave" not in item:
+            nodes = [
+                node
+                for node in nodes
+                if get_item_span(find_statement_of(node))[0] not in leaving
+            ]
+            if not nodes:
+                continue
+
         tested = untested = ""
         for node in nodes:
             edit, test, untested = _rewrite_statement(
@@ -290,7 +308,7 @@ def place_copies(
                 lines,
                 scope,
                 names,
-                shared[read_item_span(find_statement_of(node))[0]] == 1,
+                shared[get_item_span(find_statement_of(node))[0]] == 1,
             )
             tested = test or tested
             if edit.first not in written:
@@ -315,20 +333,8 @@ class _Names:
     """
 
     def __init__(self, text: str) -> None:
-        self.taken = {
-            prefix: max(
-                (
-                    int(number)
-                    for number in re.findall(rf"(?i)\b{prefix}(\d+)\b", text)
-                ),
-                default=0,
-            )
-            for prefix in (_TEMPORARY, _POINTER)
-        }
-
-    def make_fresh_name(self, prefix: str) -> str:
-        self.taken[prefix] += 1
-        return f"{prefix}{self.taken[prefix]}"
+        self.temporaries = Numbered.start_after(Prefix.COPY, text)
+        self.pointers = Numbered.start_after(Prefix.CONTIGUOUS, text)
 
 
 class _Rewriting(NamedTuple):
@@ -365,6 +371,9 @@ def _rewrite_statement(
     """
     statement = find_statement_of(node)
     arguments = item["arguments"]
+    if not arguments:
+        return _Rewriting(_end_stay_before(node, lines), "", item["leave"])
+
     whole = [argument for argument in arguments if argument["whole"]]
 
     # An array that is not tested may be absent, or is of a type no pointer is
@@ -417,31 +426,31 @@ def _rewrite_statement(
     )
     if "leave" not in item:
         return _Rewriting(
-            _rewrite_call(node, arguments, lines, scope.node, names, test),
+            _rewrite_call(node, arguments, lines, names, test),
             test,
             why,
         )
 
     if why:
-        return _Rewriting(_end_stay_before(node, lines, scope.node), test, why)
+        return _Rewriting(_end_stay_before(node, lines), test, why)
 
     # A function's reference: the statement once with pointers, once after the
     # end of the stay.
-    first, last = read_item_span(statement)
+    first, last = get_item_span(statement)
     if shares_lines(lines[first - 1 : last]):
         raise ValueError(
             "A call that is tested for contiguity shares its lines: "
             + lines[first - 1].strip()
         )
 
-    before, line = _move_label(statement, lines, scope.node)
-    indent = read_indent(line)
+    before, body = _move_label(statement, lines)
+    indent = read_indent(body[0])
     tested = _write_call_block(
         node, arguments, indent + "  ", names, pointed=True, statement=statement
     )
     untested = [
         *_write_stay_end(indent + "  "),
-        *(indent + "  " + text.lstrip() for text in [line, *lines[first:last]]),
+        *(indent + "  " + text.lstrip() for text in body),
     ]
     return _Rewriting(
         Edit(
@@ -473,8 +482,8 @@ def _write_branches(
 
 def _is_target(scope: Procedure, name: str) -> bool:
     """
-    Tell whether the procedure's own declarations give an array the TARGET or
-    the POINTER attribute.
+    Tell whether the routine's own declarations give an array the TARGET or the
+    POINTER attribute.
     """
     spelled = name.lower()
     if any(
@@ -495,39 +504,81 @@ def _is_target(scope: Procedure, name: str) -> bool:
     )
 
 
+def _expand_terminal_loops(
+    lines: Sequence[str], found: Sequence[Sequence[Base]]
+) -> list[Edit]:
+    """
+    Give each DO ending at a rewritten statement its own END DO.
+
+    The statement keeps its label for branches, which must also reach the
+    generated Host access on every iteration.
+    """
+    edits = []
+    seen: set[int] = set()
+    for node in chain.from_iterable(found):
+        statement = find_statement_of(node)
+        parent = get_parent(statement)
+        if (
+            kind_of(parent) != "Action_Term_Do_Construct"
+            or list_children(parent)[-1] is not statement
+            or id(statement) in seen
+        ):
+            continue
+
+        seen.add(id(statement))
+        ends = []
+        for header in list_children(parent):
+            if kind_of(header) != "Label_Do_Stmt":
+                continue
+
+            first, last = get_item_span(header)
+            if shares_lines(lines[first - 1 : last]):
+                raise ValueError("A labelled DO shares its lines")
+
+            indent = read_indent(lines[first - 1])
+            label = get_label(header)
+            name = get_construct_name(header)
+            opening = f"{label} " if label else ""
+            if name:
+                opening += f"{name}: "
+            control = find_part(header, "Loop_Control")
+            opening += "do" if control is None else f"do {control}"
+            edits.append(Edit(first, last, wrap_statement(opening, indent)))
+            end = f"end do {name}" if name else "end do"
+            ends.append(f"{indent}{end}\n")
+
+        edits.append(Edit.insert_after(get_item_span(statement)[1], ends[::-1]))
+    return edits
+
+
 def _move_label(
-    statement: Base, lines: Sequence[str], procedure: Base
-) -> tuple[list[str], str]:
+    statement: Base, lines: Sequence[str]
+) -> tuple[list[str], Sequence[str]]:
     """
-    Move the label of a statement to a CONTINUE statement of its own.
+    Move a statement label to a CONTINUE before its generated code.
 
-    Returns the lines that go before the statement, and the first line of the
-    statement without its label. For ``10 call scale(y)``, they are
-    ``10 continue`` and ``   call scale(y)``; for a statement without a
-    label, no lines and its first line as it is.
-
-    Branches to the label then reach the CONTINUE statement first. A label
-    that ends a DO loop cannot go, since the statements put in would stand
-    outside the loop's last one: ValueError.
+    Branches to ``10 call scale(y)`` reach ``10 continue`` first.
     """
-    first, _last = read_item_span(statement)
-    line = lines[first - 1]
-    label = read_label(statement)
+    first, last = get_item_span(statement)
+    body = lines[first - 1 : last]
+    label = get_label(statement)
     if label is None:
-        return [], line
+        return [], body
 
-    if any(
-        kind_of(node) == "Label_Do_Stmt" and str(node.items[1]) == str(label)
-        for node in walk(procedure)
-    ):
-        raise ValueError(
-            f"A call that hands copies ends the DO loop of label {label}: {line.strip()}"
-        )
+    before = [f"{read_indent(body[0])}{label} continue\n"]
+    # A label may end on a line of its own: `11&` then `& call scale(y)`.
+    # Strip its digits and continuation markers up to the first token.
+    for index, line in enumerate(body):
+        rest = line.lstrip().removeprefix("&").lstrip()
+        rest = rest.lstrip("0123456789").lstrip()
+        if rest and not rest.startswith(("&", "!")):
+            opening = " " * (len(line) - len(rest)) + rest
+            return before, [opening, *body[index + 1 :]]
 
-    statement_text = re.sub(rf"^\s*0*{label}\s+", "", line)
-    return [f"{read_indent(line)}{label} continue\n"], " " * (
-        len(line) - len(statement_text)
-    ) + statement_text
+        if "!" in line:
+            before.append(line[line.index("!") :])
+
+    raise ValueError(f"No statement after label {label}")
 
 
 def _write_stay_end(indent: str) -> list[str]:
@@ -545,7 +596,7 @@ def _write_stay_end(indent: str) -> list[str]:
     return [indent + line for line in block.splitlines(keepends=True)]
 
 
-def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
+def _end_stay_before(node: Base, lines: Sequence[str]) -> Edit:
     """
     End the stay on the device before the statement that holds a call or a
     reference.
@@ -554,32 +605,19 @@ def _end_stay_before(node: Base, lines: Sequence[str], procedure: Base) -> Edit:
     after its first, an ELSE IF say, takes it before the construct, and so
     does one of a WHERE or a FORALL construct, which holds assignments alone.
     """
-    statement = find_statement_of(node)
-    while kind_of(statement) in _INSIDE and statement.parent is not None:
-        statement = statement.parent
-
-    for above in walk_ancestors(statement):
-        if kind_of(above) in {"Where_Construct", "Forall_Construct"}:
-            statement = above
-
-    first, _last = read_line_span(statement)
+    head = find_exit_statement(node)
+    first, last = get_item_span(head)
     block = _write_stay_end(read_indent(lines[first - 1]))
-    head = (
-        statement
-        if getattr(statement, "item", None) is not None
-        else statement.content[0]
-    )
-    before, line = _move_label(head, lines, procedure)
+    before, body = _move_label(head, lines)
     if not before:
         return Edit.insert_before(first, block)
-    return Edit(first, first, [*before, *block, line])
+    return Edit(first, last, [*before, *block, *body])
 
 
 def _rewrite_call(
     node: Base,
     arguments: Sequence[Mapping[str, Any]],
     lines: Sequence[str],
-    procedure: Base,
     names: _Names,
     test: str,
 ) -> Edit:
@@ -592,7 +630,7 @@ def _rewrite_call(
     lines with another statement.
     """
     statement = find_statement_of(node)
-    first, last = read_item_span(statement)
+    first, last = get_item_span(statement)
     if shares_lines(lines[first - 1 : last]):
         what = (
             "is tested for contiguity"
@@ -603,8 +641,8 @@ def _rewrite_call(
             f"A call that {what} shares its lines: " + lines[first - 1].strip()
         )
 
-    before, line = _move_label(statement, lines, procedure)
-    indent = read_indent(line)
+    before, body = _move_label(statement, lines)
+    indent = read_indent(body[0])
     inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
     if test:
         block = _write_branches(
@@ -656,9 +694,7 @@ def _declare_pointers(
     replaced: dict[int, str] = {}
     for argument in arguments:
         if argument["whole"]:
-            name = replaced[argument["position"]] = names.make_fresh_name(
-                _POINTER
-            )
+            name = replaced[argument["position"]] = names.pointers.take_name()
             declared.append(
                 f"{argument['type']}(kind({argument['array']})), pointer, contiguous :: "
                 f"{name}({', '.join(':' * argument['rank'])})"
@@ -701,9 +737,7 @@ def _write_call_block(
         if argument["position"] in replaced:
             continue
 
-        name = replaced[argument["position"]] = names.make_fresh_name(
-            _TEMPORARY
-        )
+        name = replaced[argument["position"]] = names.temporaries.take_name()
         actual, shape = argument["actual"], ", ".join(":" * argument["rank"])
         declared.append(
             f"{argument['type']}(kind({argument['array']})), allocatable :: {name}({shape})"

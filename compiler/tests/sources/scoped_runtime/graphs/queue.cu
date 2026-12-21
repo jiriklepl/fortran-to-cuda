@@ -1,0 +1,327 @@
+#include "fixture.cuh"
+#include <string>
+__global__ void delayed_copy(const double *input,double *output,unsigned long long cycles) {
+    const int i=threadIdx.x; if(i>=8) return;
+    const auto start=clock64(); while(clock64()-start<cycles) {}
+    output[i]=input[i];
+}
+__device__ unsigned long long counted_runs;
+__global__ void count_run() { if(!blockIdx.x && !threadIdx.x) ++counted_runs; }
+unsigned long long runs() {
+    unsigned long long result=0;
+    assert(cudaDeviceSynchronize()==cudaSuccess);
+    assert(cudaMemcpyFromSymbol(&result,counted_runs,sizeof(result))==cudaSuccess);
+    return result;
+}
+void enqueue(Fixture &f,size_t i) {
+    size_t sizes[6]={sizeof(double *),sizeof(double *),sizeof(int),sizeof(int),sizeof(int),sizeof(double)};
+    check(fort_scope_graph_enqueue_v1(f.context,100+i,&f.tasks[i],sizes));
+}
+void chain(Fixture &f) { enqueue(f,0); enqueue(f,1); }
+int main(int argc,char **argv) {
+    assert(argc==2); const std::string mode=argv[1];
+    if (!has_device()) return 77;
+    if(mode=="queue_off") setenv("FORT_SCOPE_GRAPH_QUEUE","0",1);
+    if(mode=="graphs_off") setenv("FORT_SCOPE_CUDA_GRAPHS","0",1);
+    if(mode=="work_unlimited") setenv("FORT_SCOPE_GRAPH_QUEUE_WORK","0",1);
+    if(mode=="work_one") setenv("FORT_SCOPE_GRAPH_QUEUE_WORK","1",1);
+    if(mode=="long_mirrors" || mode=="pressure") setenv("FORT_SCOPE_QUEUE_TEST_BUDGET","192",1);
+    Fixture f(false,std::getenv("FORT_SCOPE_QUEUE_TEST_BUDGET"));
+    if(mode=="stable_parameters") {
+        for(int round=0;round<6;++round) {
+            if(round==3) f.add=4;
+            if(round==4) f.tasks[0].kernel.grid[0]=2;
+            if(round==5) f.rebind();
+            chain(f);
+            if(round==5) f.observe(f.other); else f.observe(f.out);
+            const auto *out=round==5?f.host_other:f.host_out;
+            for(int i=0;i<8;++i) assert(out[i]==3*(i+(round<3?2:4)));
+            const auto updates=f.stats().parameter_updates;
+            assert(updates==(round<3?0u:unsigned(round-2)));
+        }
+    } else if(mode=="dispose_queued") {
+        fort_scope_graph_task_v1 counted=f.tasks[0];
+        counted.kernel.function=reinterpret_cast<const void *>(count_run);
+        counted.kernel.arguments=nullptr; counted.kernel.argument_count=0;
+        check(fort_scope_graph_enqueue_v1(f.context,300,&counted,nullptr));
+        check(fort_scope_graph_flush_v1(f.context));
+        assert(runs()==1);
+        // A launch still queued when the context fails never runs.
+        check(fort_scope_graph_enqueue_v1(f.context,300,&counted,nullptr));
+        assert(f.stats().pending_tasks==1);
+        assert(fort_scope_execution_error(f.context,"failed")==FORT_SCOPE_EXECUTION);
+        check(fort_scope_dispose_v1(f.context));
+        assert(runs()==1);
+        return 0;
+    } else if(mode=="work_limit" || mode=="work_unlimited" || mode=="work_one") {
+        // The queue holds launches back to save host time, but not more device work than a moment's worth.
+        if(mode!="work_one") { f.tasks[0].kernel.grid[0]=1u<<11; f.tasks[0].kernel.block[0]=128; }
+        enqueue(f,0);
+        if(mode=="work_unlimited") assert(f.stats().pending_tasks==1 && !f.stats().launches);
+        else assert(!f.stats().pending_tasks && f.stats().launches==1 && f.stats().queue_submissions==1);
+        enqueue(f,1);
+        // The small consumer waits for a reason to run, unless every launch is a reason.
+        if(mode=="work_one") assert(!f.stats().pending_tasks && f.stats().launches==2);
+        else assert(f.stats().pending_tasks==(mode=="work_unlimited"?2u:1u));
+        f.observe(f.out);
+        assert(!f.stats().pending_tasks && f.stats().launches==2);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
+    } else if(mode=="trace_origins") {
+        double *other=nullptr;
+        fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,f.host_other,f.extent,f.lower,1};
+        check(fort_scope_register(f.context,4,1,&layout,0,&f.other));
+        check(fort_scope_device_reserve_many_v1(f.context,&f.other,1,reinterpret_cast<void **>(&other)));
+        const std::string procedure(64,'b');
+        auto position=[&](char id) {
+            const std::string implementation(64,id);
+            fort_scope_trace_set_v1(f.context,FORT_SCOPE_TRACE_ALL,procedure.c_str(),implementation.c_str(),nullptr);
+        };
+        for(int round=0;round<3;++round) {
+            position('1'+3*round); enqueue(f,0);
+            position('2'+3*round);
+            {
+                double add=10+round; void *args[6]={&f.pa,&other,&f.n,&f.first,&f.last,&add};
+                auto task=f.tasks[0]; task.kernel.arguments=args;
+                fort_scope_plan_binding bindings[2]={f.producer[0],{f.other,f.producer[1].access}};
+                task.bindings=bindings;
+                size_t sizes[6]={8,8,4,4,4,8};
+                check(fort_scope_graph_enqueue_v1(f.context,200,&task,sizes));
+            }
+            position('3'+3*round); enqueue(f,1);
+            position('f');
+            f.observe(f.out); // Selective conflict flush: producer+consumer, middle task stays queued.
+            assert(f.stats().pending_tasks==1);
+            for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
+            f.observe(f.other);
+            for(int i=0;i<8;++i) assert(f.host_other[i]==i+10+round);
+            fort_scope_trace_state_v1 current{};
+            fort_scope_trace_set_v1(f.context,0,nullptr,nullptr,&current);
+            assert(std::string(current.implementation)==std::string(64,'f'));
+            assert(!f.stats().pending_tasks && f.stats().launches==3u*(round+1));
+        }
+    } else if(mode=="pressure") {
+        enqueue(f,0); assert(!f.stats().launches);
+        fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,f.host_other,f.extent,f.lower,1};
+        check(fort_scope_register(f.context,4,1,&layout,0,&f.other));
+        fort_buffer_t group[3]={f.a,f.out,f.other}; void *pointers[3]{};
+        check(fort_scope_device_reserve_many_v1(f.context,group,3,pointers));
+        f.pa=static_cast<double *>(pointers[0]); f.po=static_cast<double *>(pointers[1]);
+        // Pending producer arguments pinned their allocations until submission.
+        // The only unrequested victim is its dirty output B.
+        const auto pressure=f.stats();
+        assert(pressure.launches==1 && !pressure.pending_tasks);
+        assert(pressure.pressure_flushes==1 && pressure.dirty_evictions==1);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+2);
+        assert(pressure.upload_bytes==64 && pressure.download_bytes==64);
+        fort_buffer_t consume_group[2]={f.b,f.out};
+        check(fort_scope_device_reserve_many_v1(f.context,consume_group,2,pointers));
+        f.pb=static_cast<double *>(pointers[0]); f.po=static_cast<double *>(pointers[1]);
+        enqueue(f,1); f.observe(f.out);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
+        // Replay the producer graph after both of its allocation pointers have
+        // changed. No cached graph may retain an evicted pointer argument.
+        fort_buffer_t produce_group[2]={f.a,f.b};
+        check(fort_scope_device_reserve_many_v1(f.context,produce_group,2,pointers));
+        f.pa=static_cast<double *>(pointers[0]); f.pb=static_cast<double *>(pointers[1]); f.add=5;
+        enqueue(f,0); f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+5 && f.host_out[i]==3*(i+2));
+        const auto replayed=f.stats();
+        assert(replayed.creations==1 && !replayed.replays && replayed.direct_kernels==2);
+        assert(replayed.allocated_bytes==192 && replayed.peak_device_bytes==192);
+        assert(replayed.upload_bytes==192 && replayed.download_bytes==192);
+    } else if(mode=="long_mirrors") {
+        const auto allocations=f.stats().allocations;
+        auto read = read_all();
+        for(int round=0;round<16;++round) {
+            check(begin_access(f.context,f.a,&read)); check(fort_scope_host_end(f.context,f.a));
+            enqueue(f,0); check(fort_scope_graph_flush_v1(f.context));
+            check(begin_access(f.context,f.a,&read));
+            for(int i=0;i<8;++i) assert(f.host_a[i]==i);
+            check(fort_scope_host_end(f.context,f.a));
+            const auto stats=f.stats();
+            assert(stats.upload_bytes==64 && !stats.download_bytes && stats.allocations==allocations);
+        }
+        f.observe(f.b); assert(f.stats().download_bytes==64);
+        for(int round=0;round<16;++round) {
+            check(begin_access(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
+            enqueue(f,1); check(fort_scope_graph_flush_v1(f.context));
+            check(begin_access(f.context,f.b,&read));
+            for(int i=0;i<8;++i) assert(f.host_b[i]==i+2);
+            check(fort_scope_host_end(f.context,f.b));
+            const auto stats=f.stats();
+            assert(stats.upload_bytes==64 && stats.download_bytes==64 && stats.allocations==allocations);
+        }
+        // The output of the read probes is dead. Its retirement must not add
+        // publication traffic to the two preserved read-only mirrors.
+        check(fort_scope_retire_v1(f.context,f.out));
+        const auto retired=f.stats();
+        assert(retired.upload_bytes==64 && retired.download_bytes==64 && retired.allocations==allocations);
+        assert(retired.creations==2 && retired.replays==28 && retired.accepted_tasks==32);
+        assert(retired.direct_submissions==2 && retired.direct_kernels==2);
+    } else if(mode=="mirrors") {
+        enqueue(f,0); f.observe(f.b);
+        auto read=fort_scope_access{}; read.flags=FORT_SCOPE_READ_ALL;
+        const auto original=f.stats();
+        check(begin_access(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
+        enqueue(f,1); check(fort_scope_graph_flush_v1(f.context));
+        const auto submitted=f.stats();
+        assert(submitted.upload_bytes==original.upload_bytes && submitted.download_bytes==original.download_bytes);
+        f.observe(f.out);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
+        size_t lo[1]={0},hi[1]={2}; fort_scope_section first{lo,hi};
+        fort_scope_access writes{0,0,nullptr,1,&first,1,&first};
+        check(begin_access(f.context,f.b,&writes)); f.host_b[0]=-1; f.host_b[1]=-2;
+        check(fort_scope_host_end(f.context,f.b));
+        const auto before=f.stats(); enqueue(f,1); check(fort_scope_graph_flush_v1(f.context));
+        assert(f.stats().upload_bytes==before.upload_bytes+2*sizeof(double));
+        check(begin_access(f.context,f.b,&read)); check(fort_scope_host_end(f.context,f.b));
+        assert(f.stats().download_bytes==before.download_bytes);
+        f.observe(f.out); assert(f.host_out[0]==-3 && f.host_out[1]==-6);
+    } else if(mode=="host_mirror") {
+        auto write=fort_scope_access{}; write.flags=FORT_SCOPE_WRITE_ALL|FORT_SCOPE_OVERWRITE_ALL;
+        auto read=fort_scope_access{}; read.flags=FORT_SCOPE_READ_ALL;
+        check(begin_access(f.context,f.a,&write));
+        for(int i=0;i<8;++i) f.host_a[i]=100+i;
+        check(fort_scope_host_end(f.context,f.a));
+        enqueue(f,0); check(fort_scope_graph_flush_v1(f.context));
+        const auto before=f.stats(); assert(before.upload_bytes==64 && !before.download_bytes);
+        assert(before.explicit_flushes==1 && !before.conflict_flushes);
+        check(begin_access(f.context,f.a,&read));
+        for(int i=0;i<8;++i) assert(f.host_a[i]==100+i);
+        check(fort_scope_host_end(f.context,f.a));
+        const auto after=f.stats();
+        assert(after.upload_bytes==before.upload_bytes && after.download_bytes==before.download_bytes);
+        f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==102+i);
+    } else if(mode=="selective") {
+        enqueue(f,0);
+        double *other=nullptr;
+        fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,f.host_other,f.extent,f.lower,1};
+        check(fort_scope_register(f.context,4,1,&layout,0,&f.other));
+        check(fort_scope_device_reserve_many_v1(f.context,&f.other,1,reinterpret_cast<void **>(&other)));
+        { // Every argument and coordinate here expires before observation.
+            double add=10; void *args[6]={&f.pa,&other,&f.n,&f.first,&f.last,&add};
+            auto task=f.tasks[0]; task.kernel.arguments=args;
+            fort_scope_plan_binding bindings[2]={f.producer[0],{f.other,f.producer[1].access}};
+            task.bindings=bindings;
+            size_t sizes[6]={8,8,4,4,4,8};
+            check(fort_scope_graph_enqueue_v1(f.context,200,&task,sizes));
+        }
+        enqueue(f,1);
+        const auto queued=f.stats();
+        assert(!queued.launches && queued.pending_tasks==3);
+        f.observe(f.out);
+        const auto first=f.stats();
+        assert(first.pending_tasks==1 && first.queue_submissions==1 && first.launches==2);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2) && f.host_other[i]==0);
+        f.observe(f.other);
+        for(int i=0;i<8;++i) assert(f.host_other[i]==i+10);
+        const auto second=f.stats();
+        assert(second.queue_submissions==2 && !second.pending_tasks && second.upload_bytes==64);
+        assert(second.conflict_flushes==2 && !second.explicit_flushes);
+    } else if(mode=="war") {
+        int previous=0; void *raw=nullptr; check(fort_scope_gpu_enter(f.context,&previous,&raw));
+        int khz=0; assert(cudaDeviceGetAttribute(&khz,cudaDevAttrClockRate,0)==cudaSuccess);
+        unsigned long long cycles=static_cast<unsigned long long>(khz)*40;
+        void *args[3]={&f.pa,&f.pb,&cycles}; size_t sizes[3]={sizeof(f.pa),sizeof(f.pb),sizeof(cycles)};
+        auto task=f.tasks[0]; task.kernel.function=reinterpret_cast<const void *>(delayed_copy);
+        task.kernel.arguments=args; task.kernel.argument_count=3;
+        check(fort_scope_graph_enqueue_v1(f.context,300,&task,sizes));
+        auto overwrite = overwrite_all();
+        check(begin_access(f.context,f.a,&overwrite));
+        cudaEvent_t marker=nullptr; assert(cudaEventCreateWithFlags(&marker,cudaEventDisableTiming)==cudaSuccess);
+        assert(cudaEventRecord(marker,static_cast<cudaStream_t>(raw))==cudaSuccess);
+        assert(cudaEventQuery(marker)==cudaErrorNotReady); // The kernel is still running.
+        for(int i=0;i<8;++i) f.host_a[i]=100+i;
+        check(fort_scope_host_end(f.context,f.a)); f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i);
+        assert(cudaEventDestroy(marker)==cudaSuccess); check(fort_scope_gpu_leave(f.context,previous));
+        enqueue(f,0); f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==102+i);
+    } else if(mode=="rollover") {
+        // While the chain waits, 4,200 launches that do nothing each read a list of sections of their own.
+        // The context keeps 4,096 parsed lists and launch plans, so both begin anew: the chain holds its own.
+        chain(f);
+        std::vector<double> host_wide(4200);
+        size_t wide_extent[1]={4200}; int64_t wide_lower[1]={0}; fort_buffer_t wide=0; void *pointer=nullptr;
+        fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host_wide.data(),wide_extent,wide_lower,1};
+        check(fort_scope_register(f.context,5,1,&layout,1,&wide));
+        check(fort_scope_device_reserve_many_v1(f.context,&wide,1,&pointer));
+        int none=0; void *args[6]={&f.pa,&f.pb,&none,&f.first,&f.last,&f.add};
+        size_t sizes[6]={sizeof(double *),sizeof(double *),sizeof(int),sizeof(int),sizeof(int),sizeof(double)};
+        for(size_t end=1;end<=4200;++end) {
+            size_t lo[1]={0},hi[1]={end}; fort_scope_section section{lo,hi};
+            fort_scope_plan_binding binding{wide,{0,1,&section,0,nullptr,0,nullptr}};
+            auto task=f.tasks[0]; task.kernel.arguments=args; task.bindings=&binding; task.binding_count=1;
+            check(fort_scope_graph_enqueue_v1(f.context,400,&task,sizes));
+        }
+        assert(f.stats().pending_tasks==4202 && !f.stats().launches);
+        f.observe(f.out);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+2));
+        assert(f.stats().pending_tasks==4200);
+        check(fort_scope_graph_queue_cancel_v1(f.context));
+    } else if(mode=="entry_observe" || mode=="entry_failure") {
+        if(mode=="entry_failure") { chain(f); check(f.observe_all()); }
+        chain(f); assert(f.stats().pending_tasks==2);
+        if(mode=="entry_failure") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH","1",1);
+        const int status=f.observe_all();
+        if(mode=="entry_failure") {
+            assert(status==FORT_SCOPE_EXECUTION);
+            assert(f.observe_all()==FORT_SCOPE_EXECUTION);
+            assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
+            assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
+            return 0;
+        }
+        check(status);
+        assert(!f.stats().pending_tasks && f.stats().launches==2);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i+2 && f.host_out[i]==3*(i+2));
+        assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
+        auto read = read_all(); void *pointer=nullptr;
+        check(begin_access(f.context,f.b,&read,&pointer));
+        check(fort_scope_device_end(f.context,f.b)); assert(pointer==f.pb);
+        check(f.observe_all());
+        assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
+    } else {
+        if(mode=="resource_fallback" || mode=="launch_failure") {
+            chain(f); f.observe(f.out); // Warm directly before exercising actual graph APIs.
+            assert(!f.stats().creations && f.stats().direct_submissions==1);
+        }
+        const int repetitions=mode=="repeated"?3:1;
+        for(int round=0;round<repetitions;++round) { f.add=2+round; chain(f); }
+        // Mutating all original metadata/values after acceptance cannot alter
+        // captured kernel parameters or effect footprints.
+        f.add=f.factor=999; f.lo[0]=4; f.hi[0]=5; f.first=4; f.last=5;
+        if(mode!="queue_off") {
+            assert(f.stats().launches==((mode=="resource_fallback" || mode=="launch_failure")?2u:0u));
+            assert(f.stats().pending_tasks==2u*repetitions);
+        }
+        double host_x[8]{}; size_t extent[1]={8}; int64_t lower[1]={0}; fort_buffer_t x=0;
+        fort_scope_layout layout{1,FORT_SCOPE_REAL64,8,host_x,extent,lower,1};
+        check(fort_scope_register(f.context,99,1,&layout,1,&x));
+        auto native = overwrite_all();
+        check(begin_access(f.context,x,&native)); host_x[0]=77; check(fort_scope_host_end(f.context,x));
+        if(mode!="queue_off") assert(f.stats().pending_tasks==2u*repetitions);
+        if(mode=="resource_fallback") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_CREATE","1",1);
+        if(mode=="launch_failure") setenv("FORT_SCOPE_TEST_FAIL_GRAPH_LAUNCH","1",1);
+        const int status=fort_scope_observe_v1(f.context,&f.out,1);
+        if(mode=="launch_failure") {
+            assert(status==FORT_SCOPE_EXECUTION);
+            assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
+            assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
+            return 0;
+        }
+        check(status);
+        for(int i=0;i<8;++i) assert(f.host_out[i]==3*(i+1+repetitions));
+        const unsigned previous=mode=="resource_fallback"?1u:0u;
+        const auto stats=f.stats();
+        assert(!stats.pending_tasks && stats.launches==2u*(repetitions+previous));
+        assert(stats.upload_bytes==64 && stats.download_bytes==64u*(1u+previous));
+        if(mode=="queue_off") assert(stats.queue_submissions==2 && !stats.graph_submissions);
+        else assert(stats.queue_submissions==1u+previous);
+        if(mode=="graphs_off" || mode=="resource_fallback") {
+            assert(!stats.creations && stats.direct_submissions==1u+previous && stats.direct_kernels==2u*(1u+previous));
+            if(mode=="resource_fallback") assert(stats.graph_resource_fallbacks==1);
+        }
+    }
+    check(fort_scope_close(f.context)); std::puts("deferred graph queue accepted");
+}

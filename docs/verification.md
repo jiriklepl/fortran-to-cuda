@@ -1,0 +1,242 @@
+# Verifying a change
+
+Run from the [repository root](../README.md#setup) with `.venv` active.
+Start with the affected tests and [check what skipped](#passed-or-skipped).
+
+| Command | Task |
+| --- | --- |
+| `scripts/pre-commit` | [Pre-commit checks](#coding-standards) |
+| `python -m pytest compiler/tests/test_language.py` | One compiler module |
+| `python -m pytest scripts/tests` | Script tests |
+| `python -m pytest containers/tests` | Node runner |
+| `python -m pytest -n auto` | Full suite |
+| `python scripts/check_pyright.py main` | [New compiler type errors](#types) |
+| `python -m pyright` | All compiler type errors |
+| `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
+| `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
+
+For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
+and [ELMM comparisons](#elmm-preparation-versus-builds).
+
+## Pairwise tests
+
+Use [PairwiseCases](../compiler/tests/pairwise_support.py) when many forms of
+one input should behave alike. Define a `NamedTuple` with one hashable field
+per choice. Keep expected results separate from those fields.
+
+1. Pass every valid row as `valid`. Filter out illegal combinations here.
+   Pass an ordered table of common cases as `defaults` and name the family's
+   environment variable with `exhaustive_env`.
+2. Call `cases.assert_coverage(required=regressions)` in a test. It checks
+   that defaults include every pair found in valid rows and retain each
+   required regression. Add rows when the test names uncovered pairs.
+3. Parametrize tests with `cases.select()`. For expensive checks, use
+   `cases.select(sample=representatives)` with a subset of defaults.
+   Setting the variable to `1` expands both selections to all valid rows.
+
+See the [small declaration example](../compiler/tests/test_pairwise_support.py)
+and the [callback tests](../compiler/tests/test_resident_components.py).
+
+## Component callbacks
+
+The default callback tests keep six whole-array regressions and cover every
+pair across four choices in ten cases. These vary the component type spec,
+call syntax, whole array or full section, and direct or associated reference.
+Each case goes through preparation and GNU Fortran. Four also compare native
+and resident output and check launch counts with the graph queue on and off.
+
+Run all 24 combinations, including CUDA, with the following command.
+Append `-m 'not cuda'` for preparation and native tests only.
+
+```sh
+FORT_TEST_CALLBACK_EXHAUSTIVE=1 python -m pytest -k callback_keywords \
+  compiler/tests/test_resident_components.py \
+  compiler/tests/test_resident_host_writes_cuda.py
+```
+
+## Push checks
+
+[Enable hooks](../README.md#development-setup) once per checkout.
+[Pre-push](../scripts/pre-push) checks standards on each pushed commit against its merge base
+with remote `main`. Tests run on each pushed tip in a temporary directory. You can keep editing.
+
+| Changes in tested paths | Pytest selection |
+| --- | --- |
+| None | Skip |
+| `scripts/` only | `scripts/tests` |
+| Direct `compiler/tests/test_*.py` modules only | Changed modules and their direct and transitive test importers |
+| Both groups | Combine selections |
+| Other changes under `compiler/`, `benchmarks/` or `containers/`, or to `run_on_node.sh` or `pyproject.toml` | Full suite |
+
+Deleting an unimported test alone selects nothing. Missing bases or ambiguous imports can force a full run.
+
+Watch progress, worker limits and the 20 slowest test phases (`--durations=20`).
+
+```bash
+tail -f "$(git rev-parse --git-path pre-push.log)"
+```
+
+- **Workers** scale with CPU load and available memory (1,500 MB per worker, minimum one).
+  Set `PYTEST_XDIST_AUTO_NUM_WORKERS=4` to override both limits.
+- `--no-verify` skips local hooks for one commit or push. Avoid it for routine work.
+- **[CI](../.github/workflows/hooks.yml)** runs both hooks on PRs and pushes to `main`. CUDA tests skip there.
+
+## Coding standards
+
+`scripts/pre-commit` runs all four checks. See [rules and examples](../CODING_STANDARDS.md).
+
+| Command | Check |
+| --- | --- |
+| `python -m ruff check .` | Lint |
+| `python -m ruff format --check .` | Formatting |
+| `python scripts/check_glossary.py GLOSSARY.md` | Glossary |
+| `python scripts/check_standards.py` | New standards violations in staged files |
+
+[The standards checker](../scripts/check_standards.py) ignores findings that move within a module.
+
+- `compiler/` — Comment and docstring length, positional fparser reads, multiline Fortran and glossary terms.
+- `scripts/` — Comment and docstring length.
+- Tests in both trees and `containers/tests/` — No articles (`a`, `an` or `the`) in test names.
+
+| Setting or option | Scope |
+| --- | --- |
+| `STANDARDS_BASE=REV` | Override the default staged comparison against `HEAD` |
+| `--all` | All tracked and non-ignored Python modules in scope |
+| `--base REV --commit TIP` | Committed changes using the checkout's checker and `TIP`'s glossary |
+| `--summary` | Counts by rule and distinct files |
+
+## Types
+
+| Scope | Checks | CI |
+| --- | --- | --- |
+| [Compiler](../scripts/check_pyright.py) | New errors in changed modules and direct importers. Existing errors may move within a module. | PRs |
+| [Scripts](../pyright-scripts.json) | All errors in scripts and tests | PRs and pushes to `main` |
+
+The compiler check compares with the merge base of a fetched revision.
+Use `--exact` for the revision itself. See [Pyright settings](../pyproject.toml) and [fparser stubs](../typings/fparser-stubs/README.md).
+
+Pyright flags reads of `.parent` on typed fparser nodes and allows writes.
+Use [syntax parent readers](../CODING_STANDARDS.md#names-over-positions) even where Pyright cannot check
+a read, such as `getattr(node, "parent")` or access through `Any`.
+
+Pylance in the editor and `python scripts/check_pyright.py main` use this rule.
+CI runs the compiler check on pull requests. Local hooks check positional fparser reads only.
+After changing settings or stubs, run `python -m pyright` too.
+The comparison uses the same settings and stubs for both revisions, so it can miss errors they introduce.
+
+## Rebases
+
+[Check for edits lost from merge commits](../scripts/check_rebase.py).
+Differences between `HEAD` and a plain merge of the old tip and `main` are informational.
+A push replacing commits runs the check as a warning.
+
+| Option | Use |
+| --- | --- |
+| `--base <parent>` | Compare a stacked branch against its parent |
+| `--each` | Run pre-commit and changed tests on each rebased commit |
+
+### Exit codes for standards, compiler types and rebases
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Clean |
+| `1` | Findings or failed tests |
+| `2` | Incomplete check |
+
+## Supplying inputs
+
+PolyBench tests download the [pinned archive](../benchmarks/README.md#polybenchfortran).
+Without network access they skip unless you supply a matching archive.
+
+```bash
+POLYBENCH_ARCHIVE=/path/to/polybench-fortran-1.0.tar.gz \
+    python -m pytest compiler/tests/test_polybench.py -n auto
+```
+
+### Optional ELMM test
+
+To check the `[[assume]]` routines in [master.toml](../benchmarks/elmm/master.toml),
+prepare the pinned ELMM revision with `--prepare-only --output out/elmm`.
+
+```bash
+export ELMM_CONFIGURED="$PWD/out/elmm/resident/configured"
+python -m pytest compiler/tests/test_resident_change_summaries.py::test_elmm_assumed_routines_have_known_summaries
+```
+
+- Use an absolute path to the preprocessed `*.f90` files so pre-push can find them.
+  Sources preprocessed with `PAR` also work.
+- `unset ELMM_CONFIGURED` skips this test again.
+
+## ELMM: preparation versus builds
+
+Compare two committed revisions with GNU Fortran and the [pinned checkouts or descendants](../containers/README.md#prepare-dependencies).
+Each revision uses its own compiler and description. No GPU required.
+
+```bash
+python scripts/check_elmm.py --base main \
+    --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
+    --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver
+```
+
+| Override | Default |
+| --- | --- |
+| `--head my-branch` | `HEAD` |
+| `--description benchmarks/elmm/dev.toml` | `benchmarks/elmm/master.toml` |
+| `--variant sp` | `dp` |
+| `--jobs 4` | 2 |
+| `--fortran gfortran-15` | `gfortran` |
+| `--report out/comparison` | New temporary directory |
+
+| Exit | Result |
+| --- | --- |
+| `0` | Same Entries, no regression |
+| `1` | Worse yield |
+| `2` | Changed Entries without regression |
+| `3` | Comparison failed |
+
+### Shared runs and cache
+
+Set `lock` to your shared lock file. Pin revisions before waiting so moving branches cannot change the comparison.
+
+```bash
+flock "$lock" python scripts/check_elmm.py \
+    --base "$(git rev-parse main)" --head "$(git rev-parse HEAD)" \
+    --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
+    --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver
+```
+
+- **Report** — Inspect `export/`, `preparation/` and `preparation.log` under `base/` and `head/`.
+  Treat linked files as read-only. Clearing the cache breaks report links.
+- **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
+  Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
+  Changing output paths can change Entry hashes through `__FILE__`.
+- **Reuse** — `Reusing` requires matching compiler, description, variant, preprocessor and input contents,
+  including local edits. Inputs are rechecked on cache hits. Extra search paths from `CPATH`,
+  `GCC_EXEC_PREFIX` or `COMPILER_PATH` can force `Preparing`.
+
+### GPU builds
+
+- [Build native and resident executables](../benchmarks/README.md#elmm) with CUDA.
+- [Compare both runs on a GPU node](../containers/README.md).
+
+## Passed or skipped
+
+Check pytest's summary or `pre-push.log`. A passing run can skip every GPU test.
+
+```text
+pre-push: selected: 101 passed, 0 failed, 0 errored, 21 skipped
+pre-push: cuda: 0 passed, 0 failed, 0 errored, 20 skipped (all 20 CUDA tests skipped)
+pre-push: skips: 20 (20 CUDA) CUDA device unavailable
+pre-push: skips: 1 (0 CUDA) ELMM_CONFIGURED names no sources
+```
+
+| Report | Meaning |
+| --- | --- |
+| `selected` | Each test once. Setup and teardown errors take precedence. |
+| `cuda` | Selected GPU tests, including module marks. `no CUDA tests selected` means the selection included none. |
+| `subtests` | Counted separately, including skips |
+| `skips` | Grouped by reason, with the CUDA share in parentheses |
+| `test counts unavailable` | Interrupted run, worker failure or missing report. Pytest still determines the push result. |
+
+- `-m "not cuda"` excludes GPU tests.
+- `FORT_TEST_CUDA_ARCH=sm_86` selects the target for supported builds. Execution still needs a compatible device.

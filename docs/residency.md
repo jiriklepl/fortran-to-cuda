@@ -1,0 +1,296 @@
+# Keeping arrays on the GPU
+
+[Resident builds](../compiler/README.md#resident-build-of-an-application) keep host and device copies
+in a residency domain. The application decides when an epoch starts and ends.
+FTC inserts calls for Entries and for host statements that touch their arrays.
+
+| Task | Reference |
+| --- | --- |
+| Keep fields between calls | [Directives](#directives) and [TOML edits](#source-edits) |
+| Diagnose transfers | [Host access](#host-access), [array copies](#array-copies) and [temporary storage](#temporary-storage) |
+| Use generated Entries directly | [Caller-owned domains](#caller-owned-domains) and [buffer lifetime](#buffer-lifetime) |
+| Limit GPU resources | [Memory budget](#memory-budget) and [launch queue](#launch-queue) |
+
+## Directives
+
+The [CDU driver](../benchmarks/cdu/cdu.toml) keeps arrays on the device across warm-up and timed calls.
+A native Fortran compiler treats these directives as comments.
+
+```fortran
+!$fort enter
+call warm_up()
+do i = 1, steps
+  call advance()
+end do
+!$fort leave
+call report()
+!$fort close
+```
+
+| Directive after `!$fort` | Effect |
+| --- | --- |
+| `enter [budget(<bytes>)] [if(<condition>)] [device(<n>)]` | Begin an epoch if inactive. |
+| `leave` | Publish all values and end the epoch. |
+| `stay` … `end stay` | Scope residency to this block. Takes the same options as `enter`. Nested stays preserve the outer epoch and host team. |
+| `close` | Publish values and release device state. Call before deallocating the registered arrays. |
+| `publish [if(<condition>)]` | Bring back all values and forget device copies before unknown host accesses. |
+| `observe(<arrays>) [if(<condition>)]` | Refresh named arrays for host reads only. Device copies stay valid. Use `publish` if the host may write. |
+| `release(<arrays>)` | Discard temporary device copies without downloading their values before deallocation. |
+| `active(<logical>)` | Store whether residency is active. |
+| `host` | Inside a loop, leave it entirely to host code that manages its own accesses. FTC skips extraction, descent and reporting. |
+| `reduction(<op>: <scalars>) [private(<scalars>)]` | Before a Nest, permit [reordered accumulation](resident-rewrites.md#reductions). |
+
+A directive between Nests ends their shared Entry. A directive inside a Nest keeps it on the host.
+
+- `FORT_RESIDENT_HOST_THREADS=N` narrows the team during epochs started with `enter`.
+  The original size returns at epoch end. Initialization can depend on the starting thread count.
+- `domain%begin_epoch(device, keep_team=.true.)` preserves a parallel host team.
+
+## Source edits
+
+To keep directives out of the original sources, use `[[edit]]` in the
+[application description](../compiler/resident/application.py). For example, insert a directive before a unique call.
+
+```toml
+[[edit]]
+procedure = "run"
+call = "warm_up"
+directive = "enter"
+```
+
+1. Narrow the search with `file` or `procedure`.
+2. Match a unique span (`at`), range (`between`), call, module or Routine end, or whole Routine.
+   Text matches tolerate layout and comments.
+3. Insert a template before, after or in place of the match, or generate a statement.
+
+| Key | Generated statement |
+| --- | --- |
+| `directive = "enter"` | Residency directive |
+| `phase = "loop"` | Start a wall-clock phase and end the preceding one |
+| `report = "phases"` | End the final phase and print each duration |
+| `dump = ["U", "Outputs::U_avg"]` | Write allocated arrays and shapes to files |
+| `checksum = ["A"]` | Print array sums |
+| `serial_reductions = ["total"]` | Run OpenMP loops summing `total` on one thread for repeatable host order. Device sums can still use partial results. |
+
+| Scope | When the edit applies |
+| --- | --- |
+| `builds = ["native", "gpu"]` or `["*"]` | Both source copies before preparation |
+| `[[rewrite]]` | Preprocessed GPU sources before export |
+| Default or `builds = ["gpu"]` | GPU sources after Entry calls, before directive expansion |
+| `option = "timing"` | Main program of each executable listing that option, native or GPU |
+
+## Host access
+
+Start with `audit` in `resident/prepared.json`. Each finding gives the Routine, source span,
+statement, arrays and access. Look for an access repeated inside a time loop.
+
+| Access | What moves | Common cause |
+| --- | --- | --- |
+| `arrays` | Only affected arrays or fields | Host reads, writes or a fallback Nest |
+| `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
+| `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage |
+
+Reads refresh host values and keep device copies. Possible writes first refresh the host and invalidate
+the corresponding device values. The handover finishes before the statement, so an early return needs
+no cleanup. Release precedes deallocation. `MOVE_ALLOC(from,to)` retires the old target and keeps the
+source allocation's registration under the new name. If the old target may run a FINAL binding,
+FTC ends the epoch before the call. A finalizer can call an Entry and then read its result.
+Fortran runs the finalizer only when the old target was allocated.
+
+- **Guards.** Access occurs inside the branch that needs it. For host loops, FTC skips access when
+  it can safely determine that no iteration runs. Empty, unallocated and unregistered arrays cost no transfer.
+  An Entry declined by a binding, Index check, scalar condition or branch uses the same host access rules.
+- **Scope.** Selected and Followed routines get per-statement access. Other host code running during an
+  epoch may need explicit directives. A directive immediately before a statement takes responsibility for it.
+  Bounds and allocation inquiries do not read array values.
+- **Loops.** A loop around Entries can acquire arrays on each iteration. A host write followed by a device
+  use can cost two transfers per iteration. Point loops and other wholly host loops acquire once for the loop.
+  Indexing a fixed stage table or selecting a whole field need not make a loop a point loop.
+
+### Calls and derived types
+
+Check `followed` for Routines whose host statements manage their own access. Following can extend
+through wrapper calls to code that accesses nonlocal arrays. Whole-array forwarding, full slices and
+contiguous leading dimensions with fixed trailing indices need no extra access at such calls.
+Other expressions and sections count as uses.
+
+FTC avoids following unknown, PURE and ELEMENTAL Routines, calls inside unsplit host loops or parallel
+constructs, incompatible OpenMP contexts and callees reached through those paths. Their effects are
+handled at the call. A host OpenMP construct in a Followed routine normally gets one access around it.
+
+- Include module and host-associated arrays reached through callees. Generated blocks can import visible
+  module arrays. Private, hidden or unresolved effects can force publication.
+- A type-bound call includes possible bindings in related types. A dummy Routine includes the Routines
+  passed by its callers. Unresolved dispatch can require publication. Outside code has the
+  [effects declared by the application](resident-rewrites.md#specialization).
+- The runtime finds overlapping registered parts by storage, even under a different name. A read of
+  `faces(i,j)%points(k)%flux` may refresh only the Element field, checking each List.
+  A field write, vector read or whole-array use can bring back all kept fields via `host_objects`.
+  Writes invalidate them. Unknown pointer paths or separately stored Lists can require full publication.
+- A whole-object use covers the object's array components such as `current%energy`. Whole-object assignment
+  releases them first because it may reallocate. An indirect path such as `runs(i)%profiles%energy` may
+  require full publication.
+
+### Array copies
+
+A noncontiguous actual passed to a `CONTIGUOUS`, explicit-shape or assumed-size dummy may be packed.
+An implicit temporary can hide current device values and leave a registration after its storage is freed.
+Check `copies` for `tested` or `untested` calls. An audit finding with `unless` applies when its test fails.
+
+1. For a whole array, FTC tests `is_contiguous` where needed. A contiguous pointer or target passes
+   through a `CONTIGUOUS` pointer. Eligible dummies with `INTENT` get `TARGET`.
+2. Otherwise FTC can refresh the array, pack into an allocatable temporary, call the Routine,
+   refresh and copy back the result, then unregister the temporary before deallocation.
+   A pointer's original target remains available for Copy-back.
+3. For sections, a simply contiguous slice of a contiguous array needs no copy. Read-only sections may
+   use a managed temporary. A section that an Entry-bearing callee may change can end the epoch.
+4. Where no temporary is possible, the epoch ends on test failure or before an untestable call.
+   Examples include function references, optional dummies, components and types outside REAL,
+   INTEGER, LOGICAL and COMPLEX.
+
+### Temporary storage
+
+`temporaries` lists local rank-three REAL or default INTEGER arrays eligible for Lent storage.
+Pair `ALLOCATE` and `DEALLOCATE` in the same statement sequence with no intervening exit.
+The Routine must have no RETURN or internal reference to the array. Uses must allow a contiguous pointer
+(elements, sections, bounds or whole-array arguments to ordinary dummies).
+
+During residency, the domain lends host and device storage by Site and shape. Outside it, allocation
+proceeds normally. `FORT_RESIDENT_WORK_SHAPES` sets the positive number of idle Slots per Site
+(default 8). Invalid values stop domain creation. The oldest idle Slot goes first. Active recursive calls
+retain their Slots. Host guards use `associated` for the replacement pointer.
+
+## Caller-owned domains
+
+[Export the runtime](../compiler/README.md#shared-residency-runtime) once and compile each Entry separately.
+Use the generated `build_sources` list, argument order, array types, execution modes and
+[numerical contract](../compiler/README.md#numerical-contract). The artifact and Entry report schemas are both
+version 2. The Entry ABI is 3. The common runtime ABI is **2**.
+
+Rebuild all clients, Entries, Fortran modules and the Runtime library together.
+Compare `fort_scope_abi_version()` with `FORT_SCOPE_ABI_VERSION` before using the runtime.
+The common version also appears in the runtime manifest and in `scoped.abi_version`.
+The graph, external-call and trace interfaces retain their independent version 1.
+
+| Removed ABI 1 interface | ABI 2 replacement |
+| --- | --- |
+| `fort_scope_stats_get` and `fort_scope_stats` | `fort_scope_stats_get_v2` and `fort_scope_stats_v2` |
+| `fort_scope_completion_stats_get_v1` and `fort_scope_residency_stats_get_v1` | Read both groups of counters from `fort_scope_stats_v2`. |
+| `fort_scope_graph_stats_get_v1` and `fort_scope_graph_queue_stats_get_v1` | Read `graph_submissions` and `queue_submissions` separately in `fort_scope_stats_v2`. |
+| `fort_scope_host_begin` | Pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1` with `device=0`. |
+| `fort_scope_device_begin` | Call `fort_scope_access_begin_v1` with one binding, `device=1` and one output pointer. |
+
+With tracing enabled, close and disposal each emit one `statistics` evidence record per context.
+
+The following queue operations remain available.
+
+- `fort_scope_graph_flush_v1` submits pending work without waiting.
+- `fort_scope_wait` submits pending work and waits for completion.
+- `fort_scope_graph_queue_cancel_v1` cancels unsubmitted work and keeps the context open.
+
+Direct Fortran clients can declare `bind(C)` interfaces from the C header.
+See the [example client](../compiler/tests/sources/scoped_runtime/client.f90) for the new statistics and access calls.
+The Fortran module also drops declarations for these C functions.
+
+- `fort_scope_forget_definition`, `fort_scope_device_end` and `fort_scope_cancel_access`
+- `fort_scope_gpu_enter` and `fort_scope_gpu_leave`
+- `fort_scope_note_launch` and `fort_scope_execution_error`
+
+A serial caller owns array handles, scalar control flow, activation and native effects. C scalar pointers
+correspond to Fortran reference arguments. Binding a reference need not read it.
+A scalar protected by a conditional or possibly empty Sequential loop can keep its worker native while
+other workers run on the GPU. See `region_execution`. A guarded offset may require a conservative
+whole-buffer access. A scalar-dependent independence test runs only under its original guards,
+which must use unchanged scalar dummy arguments.
+
+For manual integration, link the translation units in `compiler.runtime.RESIDENT_SOURCES`.
+Forced device placement rejects Entries that would leave a region on the host.
+
+| API | Task |
+| --- | --- |
+| [`export_resident_entries`](../compiler/scopes/resident_entries.py) | Record source spans and bindings |
+| [`compile_resident_entry` or `compile_resident_entries`](../compiler/scopes/resident_compile.py) | Write `compiler-report.json` per Entry |
+| [`splice_resident_entries`](../compiler/scopes/resident_splice.py) | Insert calls and fallback blocks |
+| [`make_arrays_addressable`](../compiler/resident/storage.py) | Add `TARGET` where required |
+
+External device code such as ELMM's solver shares the stream and domain.
+Use the [`resident_domain`](../compiler/runtime/resident_domain.f90) named `resident` in `fort_resident_application`.
+
+| Call | Purpose |
+| --- | --- |
+| `domain%bind` | Bind each array |
+| `fort_scope_external_execute_v1` | Declare reads and writes for the external call |
+| `fort_scope_domain_workspace_reserve_v1` | Claim workspace. Use the matching `_resize_v1` and `_release_v1` calls as needed. |
+| `domain%at_close(procedure)` | Clean up once after pending work and publication, before closing |
+
+### Buffer lifetime
+
+See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](../compiler/runtime/scoped_memory.f90).
+
+- Register stable contiguous host storage with an identity, generation and layout. Keep it alive until
+  unregister or close. Both publish changes before returning. Independent overlapping registrations are invalid.
+- Describe reads, possible writes and proven overwrites separately. Sections use zero-based physical
+  coordinates and exclusive upper bounds. Exact rectangles merge only if their union is rectangular.
+  Limits are 128 rectangles and 8,192 intersections. Excess fragmentation triggers reconciliation
+  before coarsening or a pre-execution boundary for partial initialization.
+- Access begin/end coordinates host and device validity. Writes invalidate affected sections on the
+  other side. Host writes wait for conflicting work and pending DMA reads. Independent CPU work need not wait.
+- `fort_scope_forget_definition` clears semantic coverage while preserving physical versions and storage.
+  Exact writes define values. Retaining or registering storage does not define its contents.
+  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a graph owner.
+- Close publishes values and releases the stream and pool.
+
+### After execution failure
+
+**Never replay failed work.** A failed context still accepts the following calls.
+
+- `fort_scope_stats_get_v2`, `fort_scope_domain_device_get_v1` and `fort_scope_domain_budget_get_v1` report state.
+- `fort_scope_domain_workspace_release_v1` releases a workspace claim.
+- `fort_scope_gpu_leave` restores the previous device.
+- `fort_scope_execution_error` reports an execution error.
+- `fort_scope_trace_set_v1` and `fort_scope_trace_restore_v1` remain best effort.
+- `fort_scope_dispose_v1` frees the context without publishing. The handle becomes stale even if disposal
+  cannot confirm completion of device use of host memory. In that case do not reuse that memory.
+
+### Memory budget
+
+Set `fort_scope_set_device_budget` before CUDA initialization. Native-only and empty accesses initialize
+no CUDA resources. On first device use the context creates a non-default stream and, where supported,
+a private pool retaining up to 64 MiB for reuse. Other devices use synchronous allocation.
+
+The first epoch sets the device and budget until `close`. The first applicable limit wins.
+
+1. Explicit `budget` clause.
+2. `FORT_RESIDENT_DEVICE_BUDGET` in bytes, optionally suffixed `K`, `M` or `G`.
+3. Free memory at epoch start less a reserve of one sixteenth of device capacity, at least 512 MiB.
+
+A grouped reservation pins all required arrays. The runtime evicts older unrequested buffers,
+publishing only dirty sections. Full layouts and external workspace count against the budget.
+`domain%unclaimed()` gives the remaining space. If the task cannot fit **before execution**,
+generated host loops can run even after previous operations have completed.
+
+### Launch queue
+
+Set its [environment variables](#environment-variables) before creating the context.
+A host access drains conflicting tasks and dependencies.
+An explicit flush trades batching for overlap. Cancellation only discards unsubmitted work.
+
+### Environment variables
+
+A value that a variable does not take stops the run with a message naming the variable and what it takes.
+No variable takes an empty value, a sign, or blanks or text around the number.
+
+| Variable | Takes | Default | Effect | Read |
+| --- | --- | --- | --- | --- |
+| `FORT_SCOPE_GRAPH_QUEUE` | `0` or `1` | `1` | `0` submits each task immediately. | Context creation |
+| `FORT_SCOPE_GRAPH_QUEUE_WORK` | 0 to 2⁶⁴ − 1 | 2¹⁸ | Submit at this many device threads. Zero removes the threshold. | Context creation |
+| `FORT_SCOPE_CUDA_GRAPHS` | `0` or `1` | `1` | `0` uses ordered direct launches. Recoverable prelaunch graph resource failures also take this path. | Context creation |
+| `FORT_SCOPE_GRAPH_CACHE` | 1 to 2⁶⁴ − 1 | 1,024 | Keep this many of the most recent launch sequences. | Context creation |
+| `FORT_RUNTIME_TRACE` | `0` or `1` | `0` | `1` writes a trace to standard error. | Checked at context creation |
+| `FORT_RESIDENT_DEVICE_BUDGET` | Positive bytes below 2⁶⁴, optionally with `K`, `M` or `G` in either case | From free device memory | Limit the domain's device memory. | Domain creation without `budget` |
+| `FORT_RESIDENT_HOST_THREADS` | 1 to 2147483647 | The application's count | Limit OpenMP host threads during an epoch. | Epoch start without `keep_team` |
+| `FORT_RESIDENT_WORK_SHAPES` | 1 to 2147483647 | 8 | Keep this many idle Slots per Site of Lent storage. | Domain creation |
+
+The two integer `FORT_RESIDENT_` variables also refuse values longer than 16 characters.
+In the C API, `fort_scope_create` returns `FORT_SCOPE_ARGUMENT` for an invalid value,
+as does `fort_scope_device_budget_default_v1` for the budget. `fort_scope_error` gives the message.

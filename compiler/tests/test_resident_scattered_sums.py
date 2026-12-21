@@ -9,93 +9,42 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_scattered_sums
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
 # The stresses of the wall model, each point's added to the level of the profile
 # that the point stands at.
-STRESS = """module params
-implicit none
-integer, parameter :: knd = 8
-end module
-
-module grid
-use params
-implicit none
-integer :: nz = 6
-real(knd), allocatable :: dz(:)
-end module
-
-module profiles
-use params
-implicit none
-type profile_set
-  real(knd), allocatable :: uwsgs(:), vwsgs(:)
-end type
-type(profile_set) :: current_profiles
-end module
-
-module wall
-use params
-implicit none
-type wmpoint
-  integer :: xi, yj
-
-  ! The level of the point.
-  integer :: zk
-  real(knd) :: fluxp, fluxm
-end type
-type(wmpoint), allocatable, target :: lower(:), upper(:)
-end module
-
-module kernels
-use params
-use grid
-use profiles, only: current_profiles
-use wall, only: lower, upper
-implicit none
-contains
-subroutine stress_profiles()
-integer :: k, l
-do l = 1, size(lower)
-  k = lower(l)%zk
-  current_profiles%uwsgs(k-1) = current_profiles%uwsgs(k-1) + lower(l)%fluxp * dz(k)
-end do
-do l = 1, size(upper)
-  k = upper(l)%zk
-  current_profiles%uwsgs(k) = current_profiles%uwsgs(k) + upper(l)%fluxm * dz(k)
-end do
-end subroutine
-end module
-"""
+STRESS_SOURCE = RESIDENT / "scattered_sums/stress.f90"
+STRESS = STRESS_SOURCE.read_text()
 
 # A histogram of cells, and a sum of weights by cell, into dummy arrays, each in
 # an order a directive leaves free.
-HISTOGRAM = """module counts
-implicit none
-integer, allocatable :: cell(:)
-contains
-subroutine histogram(hist, weights, sums)
-integer, intent(inout) :: hist(0:)
-real(8), intent(in) :: weights(:)
-real(8), intent(inout) :: sums(0:)
-integer :: i, c
-!$fort reduction(+: hist)
-do i = 1, size(cell)
-  c = cell(i)
-  hist(c) = hist(c) + 1
-end do
-!$fort reduction(+: sums)
-do i = 1, size(cell)
-  sums(cell(i)) = sums(cell(i)) + weights(i)
-end do
-end subroutine
-end module
-"""
+HISTOGRAM = dedent("""\
+    module counts
+    implicit none
+    integer, allocatable :: cell(:)
+    contains
+    subroutine histogram(hist, weights, sums)
+    integer, intent(inout) :: hist(0:)
+    real(8), intent(in) :: weights(:)
+    real(8), intent(inout) :: sums(0:)
+    integer :: i, c
+    !$fort reduction(+: hist)
+    do i = 1, size(cell)
+      c = cell(i)
+      hist(c) = hist(c) + 1
+    end do
+    !$fort reduction(+: sums)
+    do i = 1, size(cell)
+      sums(cell(i)) = sums(cell(i)) + weights(i)
+    end do
+    end subroutine
+    end module
+    """)
 
 # The histogram alone, without a directive.
 COUNTS = (
@@ -108,40 +57,17 @@ COUNTS = (
 )
 
 # A function of the module, which may read what the nest sums into.
-PICK = """integer function pick(i)
-integer, intent(in), optional :: i
-pick = 0
-end function
-"""
+PICK = dedent("""\
+    integer function pick(i)
+    integer, intent(in), optional :: i
+    pick = 0
+    end function
+    """)
 
-MAIN = """program main
-use params
-use grid
-use profiles
-use wall
-use kernels
-implicit none
-integer :: l
-allocate(dz(0:nz + 1))
-dz = [(0.5_knd * l, l = 0, nz + 1)]
-allocate(current_profiles%uwsgs(0:nz))
-current_profiles%uwsgs = 1
-allocate(lower(1000), upper(700))
-do l = 1, size(lower)
-  lower(l)%zk = 1 + mod(7 * l, nz)
-  lower(l)%fluxp = 0.25_knd * mod(l, 13)
-end do
-do l = 1, size(upper)
-  upper(l)%zk = mod(5 * l, nz)
-  upper(l)%fluxm = 0.5_knd * mod(l, 11)
-end do
-call stress_profiles()
-print '(7es25.17)', current_profiles%uwsgs
-end program
-"""
+MAIN = RESIDENT / "scattered_sums/main.f90"
 
 
-def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_of_each_slot():
+def test_sum_that_value_of_nest_chooses_element_of_goes_into_copy_of_each_slot():
     text, records = lower_scattered_sums(
         STRESS, ["kernels::stress_profiles"], unordered=["*"]
     )
@@ -158,7 +84,7 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
         },
     ]
 
-    # The copies have the type of the component, which the procedure names as
+    # The copies have the type of the component, which the routine names as
     # the type's module does.
     assert (
         "  REAL(KIND = knd), allocatable, save :: fort_sct1_p1(:, :)\n" in text
@@ -205,30 +131,23 @@ def test_a_sum_that_a_value_of_the_nest_chooses_the_element_of_goes_into_a_copy_
     ) in text
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None, reason="GNU Fortran is required"
-)
-def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
+def test_sums_into_copies_give_what_loops_give(tmp_path):
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
     outputs = []
-    for name, text in (
-        ("original", STRESS),
-        (
-            "copies",
-            lower_scattered_sums(
-                STRESS, ["kernels::stress_profiles"], unordered=["*"]
-            )[0],
-        ),
-    ):
-        (tmp_path / f"{name}.f90").write_text(text)
-        (tmp_path / "main.f90").write_text(MAIN)
+    copies = tmp_path / "copies.f90"
+    copies.write_text(
+        lower_scattered_sums(
+            STRESS, ["kernels::stress_profiles"], unordered=["*"]
+        )[0]
+    )
+    for name, source in (("original", STRESS_SOURCE), ("copies", copies)):
         subprocess.run(
             [
                 require_fortran(),
                 "-ffree-line-length-none",
-                f"{name}.f90",
-                "main.f90",
+                str(source),
+                str(MAIN),
                 "-o",
                 name,
             ],
@@ -251,40 +170,38 @@ def test_the_sums_into_copies_give_what_the_loops_give(tmp_path):
 
 # A histogram over two loops, one of them counting down, whose loop variables
 # are read after the nest.
-GRID = """module cells
-implicit none
-integer, allocatable :: map(:, :), hist(:)
-contains
-subroutine count_cells()
-integer :: i, j, c
-!$fort reduction(+: hist)
-do j = size(map, 2), 1, -2
-  do i = 2, size(map, 1)
-    c = map(i, j)
-    if (c > 0) hist(c) = hist(c) + i * j
-  end do
-end do
-print '(i4, i4)', i, j
-end subroutine
-end module
+GRID = dedent("""\
+    module cells
+    implicit none
+    integer, allocatable :: map(:, :), hist(:)
+    contains
+    subroutine count_cells()
+    integer :: i, j, c
+    !$fort reduction(+: hist)
+    do j = size(map, 2), 1, -2
+      do i = 2, size(map, 1)
+        c = map(i, j)
+        if (c > 0) hist(c) = hist(c) + i * j
+      end do
+    end do
+    print '(i4, i4)', i, j
+    end subroutine
+    end module
 
-program main
-use cells
-implicit none
-integer :: i, j
-allocate(map(7, 9), hist(10))
-map = reshape([((mod(3 * i + 5 * j, 11), i = 1, 7), j = 1, 9)], [7, 9])
-hist = 0
-call count_cells()
-print '(10i6)', hist
-end program
-"""
+    program main
+    use cells
+    implicit none
+    integer :: i, j
+    allocate(map(7, 9), hist(10))
+    map = reshape([((mod(3 * i + 5 * j, 11), i = 1, 7), j = 1, 9)], [7, 9])
+    hist = 0
+    call count_cells()
+    print '(10i6)', hist
+    end program
+    """)
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None, reason="GNU Fortran is required"
-)
-def test_the_slots_take_the_iterations_of_all_the_loops_and_leave_the_loop_variables_as_the_loops_do(
+def test_slots_take_iterations_of_all_loops_and_leave_loop_variables_as_loops_do(
     tmp_path,
 ):
     rewritten, records = lower_scattered_sums(GRID, ["cells::count_cells"])
@@ -317,7 +234,7 @@ def test_the_slots_take_the_iterations_of_all_the_loops_and_leave_the_loop_varia
     assert outputs[0].split()[:2] == ["8", "-1"]
 
 
-def test_a_directive_leaves_the_order_of_a_histogram_and_of_a_sum_of_reals_free():
+def test_directive_leaves_order_of_histogram_and_of_sum_of_reals_free():
     text, records = lower_scattered_sums(HISTOGRAM, ["counts::histogram"])
     assert [record["arrays"] for record in records] == [["hist"], ["sums"]]
     assert "  INTEGER, allocatable, save :: fort_sct1_p1(:, :)\n" in text
@@ -334,7 +251,7 @@ def test_a_directive_leaves_the_order_of_a_histogram_and_of_a_sum_of_reals_free(
     assert "!$fort reduction" not in text
 
 
-def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
+def test_sum_in_order_nothing_leaves_free_stays_as_it_is():
     assert lower_scattered_sums(STRESS, ["kernels::stress_profiles"]) == (
         STRESS,
         [],
@@ -356,7 +273,7 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         ("  hist(c) = hist(c) + 1\n", "  hist(i) = hist(i) + 1\n"),
         # The nest reads the array otherwise as well.
         ("  hist(c) = hist(c) + 1\n", "  hist(c) = hist(c) + hist(0)\n"),
-        # The array may have another name, two axes, a size the procedure does
+        # The array may have another name, two axes, a size the routine does
         # not know, or be absent.
         (":: hist(0:)\n", ", target :: hist(0:)\n"),
         (":: hist(0:)\n", ":: hist(0:, 0:)\n"),
@@ -402,7 +319,7 @@ def test_a_sum_in_an_order_nothing_leaves_free_stays_as_it_is():
         ),
     ],
 )
-def test_a_histogram_that_does_more_stays_as_it_is(old, new):
+def test_histogram_that_does_more_stays_as_it_is(old, new):
     assert lower_scattered_sums(COUNTS, ["counts::histogram"], unordered=["*"])[
         1
     ]
@@ -431,7 +348,7 @@ def test_a_histogram_that_does_more_stays_as_it_is(old, new):
         ("lower(l)%fluxp * dz(k)", "lower(l)%flux(1) * dz(k)", [48]),
     ],
 )
-def test_a_sum_into_a_component_that_does_more_stays_as_it_is(old, new, taken):
+def test_sum_into_component_that_does_more_stays_as_it_is(old, new, taken):
     assert STRESS.count(old) == 1
     changed = STRESS.replace(old, new)
     records = lower_scattered_sums(
@@ -440,9 +357,9 @@ def test_a_sum_into_a_component_that_does_more_stays_as_it_is(old, new, taken):
     assert [record["line"] for record in records] == taken
 
 
-def test_copies_of_a_type_of_a_kind_the_procedure_sees_otherwise_are_not_declared():
-    # The procedure has a constant of its own under the name of the kind of the
-    # component.
+def test_copies_are_omitted_when_routine_sees_different_kind():
+    # The routine declares a named constant with the same name as the
+    # component's kind.
     shadowed = STRESS.replace(
         "subroutine stress_profiles()\n",
         dedent("""\
@@ -455,20 +372,12 @@ def test_copies_of_a_type_of_a_kind_the_procedure_sees_otherwise_are_not_declare
     ) == (shadowed, [])
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-def test_the_loops_over_the_wall_points_become_entries(tmp_path):
-    source = tmp_path / "stress.f90"
-    source.write_text(STRESS)
-    prepared = prepare(
-        ResidentProject(
-            (source,),
-            Selection(("kernels::stress_profiles",), reorder_sums=("*",)),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_loops_over_wall_points_become_entries(tmp_path):
+    prepared, _ = prepare_sources(
+        tmp_path,
+        (STRESS_SOURCE,),
+        ("kernels::stress_profiles",),
+        reorder_sums=("*",),
     )
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["current_profiles%uwsgs"]
@@ -485,24 +394,15 @@ def test_the_loops_over_the_wall_points_become_entries(tmp_path):
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
-    source = tmp_path / "counts.f90"
-    source.write_text(
-        HISTOGRAM.replace(
-            "!$fort reduction(+: hist)",
-            "!$omp parallel do private(c) reduction(+:hist)",
-        ).replace(
-            "!$fort reduction(+: sums)", "!$omp parallel do reduction(+:sums)"
-        )
+def test_openmp_reduction_into_histogram_becomes_entries(tmp_path):
+    text = HISTOGRAM.replace(
+        "!$fort reduction(+: hist)",
+        "!$omp parallel do private(c) reduction(+:hist)",
+    ).replace(
+        "!$fort reduction(+: sums)", "!$omp parallel do reduction(+:sums)"
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("counts::histogram",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"counts.f90": text}, ("counts::histogram",)
     )
     assert [record["arrays"] for record in prepared["scattered_sums"]] == [
         ["hist"],
@@ -525,28 +425,29 @@ def test_an_openmp_reduction_into_a_histogram_becomes_entries(tmp_path):
 # The mass sources of ELMM's immersed boundary: each point adds its flux to the
 # cell on one side of its face and takes it from the cell on the other, so two
 # points next to each other add to one cell.
-SOURCES = """module forcing
-implicit none
-type point
-  integer :: xi, yj, zk
-end type
-type(point), allocatable :: up(:)
-real(8), allocatable :: dx(:)
-contains
-subroutine sources(q, u)
-real(8), intent(inout) :: q(0:,0:,0:)
-real(8), intent(in) :: u(-2:,-2:,-2:)
-integer :: i, xi, yj, zk
-do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)
-  xi = up(i)%xi
-  yj = up(i)%yj
-  zk = up(i)%zk
-  q(xi,yj,zk) = q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)
-  q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)
-end do
-end subroutine
-end module
-"""
+SOURCES = dedent("""\
+    module forcing
+    implicit none
+    type point
+      integer :: xi, yj, zk
+    end type
+    type(point), allocatable :: up(:)
+    real(8), allocatable :: dx(:)
+    contains
+    subroutine sources(q, u)
+    real(8), intent(inout) :: q(0:,0:,0:)
+    real(8), intent(in) :: u(-2:,-2:,-2:)
+    integer :: i, xi, yj, zk
+    do i = 1, ubound(up, 1)  !$fort private(xi, yj, zk)
+      xi = up(i)%xi
+      yj = up(i)%yj
+      zk = up(i)%zk
+      q(xi,yj,zk) = q(xi,yj,zk) + u(xi,yj,zk) / dx(xi)
+      q(xi+1,yj,zk) = q(xi+1,yj,zk) - u(xi,yj,zk) / dx(xi+1)
+    end do
+    end subroutine
+    end module
+    """)
 
 
 # The same, with functions that a nest may call and a loop bound to change: the
@@ -563,47 +464,49 @@ integer :: last = 0
 end subroutine
 end module
 """,
-    """contains
-integer function first(i)
-integer, intent(in) :: i
-first = up(i)%xi
-end function
-integer function counted(i)
-integer, intent(in) :: i
-last = last + 1
-counted = up(i)%xi
-end function
-real(8) function peek(i)
-integer, intent(in) :: i
-peek = q(i,1,1)
-end function
-integer function depth(i)
-integer, intent(in) :: i
-depth = zk + i
-end function
-real(8) function face(i, j, k)
-integer, intent(in) :: i, j, k
-face = merge(0d0, u(i,j,k), closed(i))
-end function
-end subroutine
-end module
-""",
+    dedent("""\
+        contains
+        integer function first(i)
+        integer, intent(in) :: i
+        first = up(i)%xi
+        end function
+        integer function counted(i)
+        integer, intent(in) :: i
+        last = last + 1
+        counted = up(i)%xi
+        end function
+        real(8) function peek(i)
+        integer, intent(in) :: i
+        peek = q(i,1,1)
+        end function
+        integer function depth(i)
+        integer, intent(in) :: i
+        depth = zk + i
+        end function
+        real(8) function face(i, j, k)
+        integer, intent(in) :: i, j, k
+        face = merge(0d0, u(i,j,k), closed(i))
+        end function
+        end subroutine
+        end module
+        """),
 )
 
 # The module of the function that the face calls.
-WALLS = """module walls
-implicit none
-integer :: wall = 0
-contains
-logical function closed(i) result(res)
-integer, intent(in) :: i
-res = i == wall
-end function
-end module
-"""
+WALLS = dedent("""\
+    module walls
+    implicit none
+    integer :: wall = 0
+    contains
+    logical function closed(i) result(res)
+    integer, intent(in) :: i
+    res = i == wall
+    end function
+    end module
+    """)
 
 
-def test_a_split_nest_may_call_functions_that_only_compute_their_results():
+def test_split_nest_may_call_functions_that_only_compute_their_results():
     with_face = WITH_FUNCTIONS.replace(
         """\
 module forcing
@@ -620,7 +523,7 @@ implicit none
     text, records = lower_scattered_sums(
         with_face, ["forcing::sources"], unordered=["*"], sources=[WALLS]
     )
-    assert records[0]["split"] == 2
+    assert records[0].get("split") == 2
 
     # The assignments of the scalars, which every nest repeats, may call a
     # function that only computes its result too.
@@ -629,7 +532,7 @@ implicit none
     assert (
         lower_scattered_sums(
             first, ["forcing::sources"], unordered=["*"], sources=[WALLS]
-        )[1][0]["split"]
+        )[1][0].get("split")
         == 2
     )
 
@@ -651,7 +554,22 @@ wall = wall + 1
     ) == (with_face, [])
 
 
-def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
+def test_scattered_split_rejects_clock_read_in_copied_assignment():
+    text = WITH_FUNCTIONS.replace("xi = up(i)%xi", "xi = first(i)").replace(
+        "first = up(i)%xi",
+        dedent("""\
+            integer :: ticks
+            call system_clock(ticks)
+            first = up(i)%xi"""),
+    )
+    selected = ["forcing::sources"]
+    safe = text.replace("call system_clock(ticks)", "ticks = 0")
+    _, records = lower_scattered_sums(safe, selected, unordered=["*"])
+    assert records[0].get("split") == 2
+    assert lower_scattered_sums(text, selected, unordered=["*"]) == (text, [])
+
+
+def test_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_for_each():
     text, records = lower_scattered_sums(
         SOURCES, ["forcing::sources"], unordered=["*"]
     )
@@ -680,7 +598,8 @@ def test_a_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest
     assert lower_scattered_sums(SOURCES, ["forcing::sources"]) == (SOURCES, [])
     licensed = SOURCES.replace("do i = 1", "!$fort reduction(+: q)\ndo i = 1")
     assert (
-        lower_scattered_sums(licensed, ["forcing::sources"])[1][0]["split"] == 2
+        lower_scattered_sums(licensed, ["forcing::sources"])[1][0].get("split")
+        == 2
     )
 
 
@@ -729,7 +648,7 @@ do i = 1, last  !$fort private(xi, yj, zk)
         ("u(xi,yj,zk) / dx(xi+1)", "peek(xi) / dx(xi+1)"),
     ],
 )
-def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
+def test_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     assert old in WITH_FUNCTIONS
     changed = WITH_FUNCTIONS.replace(old, new)
     assert lower_scattered_sums(
@@ -737,7 +656,7 @@ def test_a_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     ) == (changed, [])
 
 
-def test_a_nest_whose_bound_another_name_changes_is_not_split():
+def test_nest_whose_bound_another_name_changes_is_not_split():
     # p is another name for last: the first nest leaves last at 1, and the
     # second would count to that.
     changed = WITH_FUNCTIONS
@@ -772,19 +691,12 @@ do i = 1, last  !$fort private(xi, yj, zk)
     ) == (plain, [])
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
-    source = tmp_path / "forcing.f90"
-    source.write_text(SOURCES)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("forcing::sources",), reorder_sums=("*",))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_each_nest_of_split_checks_only_its_own_elements(tmp_path):
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"forcing.f90": SOURCES},
+        ("forcing::sources",),
+        reorder_sums=("*",),
     )
     assert prepared["scattered_sums"][0]["split"] == 2
     assert prepared["selection"]["entries"] == 2
@@ -792,11 +704,23 @@ def test_each_nest_of_a_split_checks_only_its_own_elements(tmp_path):
 
     # Each entry asks that the cells of its own addition differ.
     package = json.loads((tmp_path / "prepared/packages.json").read_text())
-    regions = [item["region"] for item in package[0]["entries"]]
+    entry_nests = [item["entry_nests"] for item in package[0]["entries"]]
     assert [
-        [requirement["indices"] for requirement in region["injective"]]
-        for region in regions
+        [item["indices"] for item in nests["checked_tuples"]]
+        for nests in entry_nests
     ] == [
-        [["(up(i) % xi)", "(up(i) % yj)", "(up(i) % zk)"]],
-        [["(up(i) % xi) + 1", "(up(i) % yj)", "(up(i) % zk)"]],
+        [
+            [
+                "int(up(i) % xi, kind(xi))",
+                "int(up(i) % yj, kind(yj))",
+                "int(up(i) % zk, kind(zk))",
+            ]
+        ],
+        [
+            [
+                "int(up(i) % xi, kind(xi)) + 1",
+                "int(up(i) % yj, kind(yj))",
+                "int(up(i) % zk, kind(zk))",
+            ]
+        ],
     ]

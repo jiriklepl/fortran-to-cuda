@@ -197,7 +197,7 @@ class ApplicationLogTests(unittest.TestCase):
             with self.subTest(marker=marker), self.assertRaises(ValueError):
                 validate_log(successful_log() + marker, expected_max_steps=7)
 
-    def test_early_stop_is_not_a_successful_measurement(self):
+    def test_early_stop_is_not_successful_measurement(self):
         with self.assertRaisesRegex(ValueError, "stopped"):
             validate_log(successful_log(3) + "STOP\n", expected_max_steps=7)
 

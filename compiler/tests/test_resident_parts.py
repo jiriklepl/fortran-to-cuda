@@ -6,9 +6,17 @@ own.
 import re
 from textwrap import dedent
 
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
-from compiler.tests.resident_parts_support import PROCEDURES, TRACERS
+import pytest
+
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    read_routine_text,
+)
+from compiler.tests.resident_parts_support import (
+    PROCEDURES,
+    TRACERS,
+    TRACERS_SOURCE,
+)
 
 
 def prepare_tracers(directory, text, procedures=PROCEDURES):
@@ -18,31 +26,16 @@ def prepare_tracers(directory, text, procedures=PROCEDURES):
     Check that no nest is rejected, and return the record of the preparation
     and the prepared source of the module.
     """
-    module = directory / "tracers.f90"
-    module.write_text(text)
-    prepared = prepare(
-        ResidentProject((module,), Selection(procedures)),
-        directory / "prepared",
-        fortran=require_fortran(),
-    )
-    assert prepared["selection"]["rejected"] == []
-    return prepared, (directory / "prepared/sources/tracers.f90").read_text()
+    sources = prepare_sources(directory, {"tracers.f90": text}, procedures)
+    assert sources.project["selection"]["rejected"] == []
+    return sources.select_source("tracers.f90")
 
 
-def find_procedure(text, name):
-    """
-    Find the subroutine `name`, as its header writes it, such as
-    `record(weight)`, up to its `end subroutine`.
-    """
-    return text[text.index("subroutine " + name + "\n") :].split(
-        "end subroutine", 1
-    )[0]
-
-
-def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
-    prepared, text = prepare_tracers(tmp_path, TRACERS)
+def test_nests_that_name_elements_of_part_handed_on_bind_that_part(tmp_path):
+    prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
     assert prepared["selection"]["nests"] == 9
-    sources = find_procedure(text, "sources")
+    sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
 
     # The part, with the lower bounds of the array, where the array is there and
     # has it.
@@ -78,22 +71,22 @@ def test_nests_that_name_elements_of_a_part_handed_on_bind_that_part(tmp_path):
         "if (any([wall_i(p), wall_j(p), s] < lbound(change)) .or. " in sources
     )
 
-    # The procedures that are handed the parts bind their dummies, and a nest
+    # The routines that are handed the parts bind their dummies, and a nest
     # over all parts the array.
-    assert "resident%bind_real64(c,lbound(c),.true." in find_procedure(
-        text, "tendency(c, t)"
-    )
-    assert (
-        "resident%bind_real64(tracer,lbound(tracer),.true."
-        in find_procedure(text, "average")
-    )
+    tendency = read_routine_text(text, "tendency")
+    assert tendency.splitlines()[0].endswith("subroutine tendency(c, t)")
+    assert "resident%bind_real64(c,lbound(c),.true." in tendency
+    average = read_routine_text(text, "average")
+    assert average.splitlines()[0].endswith("subroutine average")
+    assert "resident%bind_real64(tracer,lbound(tracer),.true." in average
 
 
-def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
+def test_host_goes_from_part_to_part_where_parts_are_handed_on(
     tmp_path,
 ):
-    _prepared, text = prepare_tracers(tmp_path, TRACERS)
-    record = find_procedure(text, "record(weight)")
+    _prepared, text = prepare_tracers(tmp_path, TRACERS_SOURCE)
+    record = read_routine_text(text, "record")
+    assert record.splitlines()[0].endswith("subroutine record(weight)")
 
     # A function is handed each tracer: the loop is the host's, and nothing in
     # it asks for the array.
@@ -126,16 +119,13 @@ def test_the_host_goes_from_part_to_part_where_the_parts_are_handed_on(
 """
         in record
     )
-    assert (
-        "resident%bind_real64(t,lbound(t),.true."
-        in text[
-            text.index("function volume") : text.index("subroutine tendency")
-        ]
+    assert "resident%bind_real64(t,lbound(t),.true." in read_routine_text(
+        text, "volume"
     )
 
 
-def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
-    # The same nests in a procedure that hands nothing on: no other code keeps
+def test_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
+    # The same nests in a routine that hands nothing on: no other code keeps
     # the part.
     alone = TRACERS.replace(
         "call tendency(change(:,:,s), tracer(:,:,s))\n", ""
@@ -143,35 +133,36 @@ def test_an_array_is_bound_whole_where_no_part_of_it_is_handed_on(tmp_path):
     _prepared, text = prepare_tracers(
         tmp_path, alone, ("tracers::advance", "tracers::advance::sources")
     )
-    sources = find_procedure(text, "sources")
+    sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
     assert "resident%bind_real64(change,lbound(change),.true." in sources
     assert "fort_part" not in sources
 
 
-def test_an_array_is_bound_whole_where_the_nests_name_more_than_the_part(
-    tmp_path,
-):
-    # An element of another part, and the array's size: the entry needs the
-    # array.
-    for line in (
+# An element of another part, and the array's size: the entry needs the array.
+@pytest.mark.parametrize(
+    "line",
+    [
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s - tracer(i,j,1)",
         "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s / size(tracer, 3)",
-    ):
-        directory = tmp_path / str(len(line))
-        directory.mkdir()
-        _prepared, text = prepare_tracers(
-            directory,
-            TRACERS.replace(
-                "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s",
-                line,
-            ),
-        )
-        sources = find_procedure(text, "sources")
-        assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
-        assert "resident%bind_real64(change(:,:,s), &" in sources
+    ],
+    ids=["another part", "array size"],
+)
+def test_array_is_bound_whole_where_nests_name_more_than_part(tmp_path, line):
+    _prepared, text = prepare_tracers(
+        tmp_path,
+        TRACERS.replace(
+            "change(i,j,s) = change(i,j,s) - 0.25d0 * tracer(i,j,s) * s",
+            line,
+        ),
+    )
+    sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
+    assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
+    assert "resident%bind_real64(change(:,:,s), &" in sources
 
 
-def test_an_array_is_bound_whole_where_a_function_of_the_nests_names_it(
+def test_array_is_bound_whole_where_function_of_nests_names_it(
     tmp_path,
 ):
     # The entry takes in the function, which reads another part: one binding of
@@ -190,12 +181,13 @@ def test_an_array_is_bound_whole_where_a_function_of_the_nests_names_it(
             subroutine tendency(c, t)"""),
     )
     _prepared, text = prepare_tracers(tmp_path, text)
-    sources = find_procedure(text, "sources")
+    sources = read_routine_text(text, "sources")
+    assert sources.splitlines()[0].endswith("subroutine sources")
     assert "resident%bind_real64(tracer,lbound(tracer),.true." in sources
     assert "fort_part" not in sources
 
 
-def test_a_part_handed_on_is_one_plane_and_not_the_planes_an_array_of_indices_names(
+def test_part_handed_on_is_one_plane_and_not_planes_array_of_indices_names(
     tmp_path,
 ):
     from fparser.two.Fortran2003 import Call_Stmt, Part_Ref
@@ -205,23 +197,26 @@ def test_a_part_handed_on_is_one_plane_and_not_the_planes_an_array_of_indices_na
     from compiler.scopes.resident_parts import is_whole_part
 
     source = tmp_path / "planes.f90"
-    source.write_text("""module planes
-real(8), allocatable :: a(:, :, :)
-integer :: cells(2), one
-contains
-subroutine show(p)
-real(8), intent(in) :: p(:, :, :)
-print *, sum(p)
-end subroutine
-subroutine s()
-call show(a(:, :, one))
-call show(a(:, :, cells(one)))
-call show(a(:, :, cells))
-call show(a(:, :, [1, 2]))
-call show(a(:, :, abs(cells)))
-end subroutine
-end module
-""")
+    source.write_text(
+        dedent("""\
+            module planes
+            real(8), allocatable :: a(:, :, :)
+            integer :: cells(2), one
+            contains
+            subroutine show(p)
+            real(8), intent(in) :: p(:, :, :)
+            print *, sum(p)
+            end subroutine
+            subroutine s()
+            call show(a(:, :, one))
+            call show(a(:, :, cells(one)))
+            call show(a(:, :, cells))
+            call show(a(:, :, [1, 2]))
+            call show(a(:, :, abs(cells)))
+            end subroutine
+            end module
+            """)
+    )
     analysis = SourceEffects([source])
     routine = analysis.routines["planes::s"]
     binding = analysis._find_binding(routine.scope, "a")

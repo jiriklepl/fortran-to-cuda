@@ -63,7 +63,7 @@ def test_only_resident_reports_are_plotted(tmp_path, monkeypatch):
     assert not (tmp_path / "figures").exists()
 
 
-def test_reproduce_plots_redraws_only_an_explicit_saved_report(tmp_path, monkeypatch):
+def test_reproduce_plots_redraws_only_explicit_saved_report(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(workflow, "plot_experiment", lambda report, output: calls.append((report, output)))
     monkeypatch.setattr(

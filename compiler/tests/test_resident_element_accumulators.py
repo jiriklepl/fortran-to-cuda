@@ -3,58 +3,29 @@ A nest that accumulates into one element of an array, which none of its loops
 chooses, accumulates in a scalar.
 """
 
-import os
-import subprocess
 from textwrap import dedent
 
 import pytest
 
-from compiler.resident.build import build
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import (
     lower_element_accumulators,
     lower_reductions,
 )
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    require_cuda_toolchain,
-    require_fortran,
+    build_programs,
+    count_launches,
+    prepare_sources,
+    run_twins,
 )
+from compiler.tests.source_paths import RESIDENT
 
 # The flow through two faces of a box, each summed into its element of a small
 # array.
-FACES = """module faces
-implicit none
-integer, parameter :: we = 1, ea = 2
-real(8), allocatable :: u(:,:,:)
-integer, allocatable :: kinds(:,:,:)
-contains
-subroutine through(flows)
-real(8), intent(out) :: flows(2)
-real(8) :: flux(6)
-integer :: j, k, nx
-flux = 0
-nx = size(u, 1) - 1
-if (nx > 1) then
-  do k = 1, size(u, 3)
-    do j = 1, size(u, 2)
-      if (kinds(0,j,k) <= 0) flux(We) = flux(We) + u(0,j,k)
-    end do
-  end do
-end if
-!$fort reduction(+: flux)
-do k = 1, size(u, 3)
-  do j = 1, size(u, 2)
-    flux(ea) = flux(ea) - u(nx,j,k)
-  end do
-end do
-flows = flux(1:2)
-end subroutine
-end module
-"""
+FACES_SOURCE = RESIDENT / "element_accumulators/faces.f90"
+FACES = FACES_SOURCE.read_text()
 
 
-def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
+def test_element_becomes_scalar_that_nest_accumulates_in():
     text, records = lower_element_accumulators(FACES, ["faces::through"])
     assert records == [
         {"procedure": "faces::through", "line": 14, "elements": ["flux(We)"]},
@@ -145,7 +116,7 @@ def test_the_element_becomes_a_scalar_that_the_nest_accumulates_in():
         ("real(8) :: flux(6)", "real(8), target :: flux(6)"),
     ],
 )
-def test_a_nest_that_does_more_with_the_array_stays_as_it_is(old, new):
+def test_nest_that_does_more_with_array_stays_as_it_is(old, new):
     first = FACES.split("!$fort")[0] + dedent("""\
         flows = flux(1:2)
         end subroutine
@@ -159,7 +130,7 @@ def test_a_nest_that_does_more_with_the_array_stays_as_it_is(old, new):
     )
 
 
-def test_a_nest_in_a_loop_takes_a_directive_and_an_array_of_the_module_stays():
+def test_nest_in_loop_takes_directive_and_array_of_module_stays():
     # The loop around the first nest does more than accumulate.
     looped = FACES.replace(
         "if (nx > 1) then", "do nx = 1, 2\n  flows(nx) = 0"
@@ -176,42 +147,12 @@ def test_a_nest_in_a_loop_takes_a_directive_and_an_array_of_the_module_stays():
     assert lower_element_accumulators(held, ["faces::through"]) == (held, [])
 
 
-MAIN = """program main
-use faces
-implicit none
-real(8) :: flows(2)
-integer :: i, j, k
-allocate(u(0:8, 7, 5), kinds(0:8, 7, 5))
-do k = 1, 5
-  do j = 1, 7
-    do i = 0, 8
-      u(i, j, k) = 0.25d0 * mod(3 * i + 5 * j + 7 * k, 11)
-      kinds(i, j, k) = mod(i + j * k, 3) - 1
-    end do
-  end do
-end do
-!$fort enter
-call through(flows)
-!$fort leave
-print '(2es25.17)', flows
-!$fort close
-end program
-"""
+MAIN = RESIDENT / "element_accumulators/main.f90"
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
-    module = tmp_path / "faces.f90"
-    module.write_text(FACES)
-    prepared = prepare(
-        ResidentProject(
-            (module,), Selection(("faces::through",), reorder_sums=("*",))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_both_nests_become_entries_where_order_of_sums_is_free(tmp_path):
+    prepared, _ = prepare_sources(
+        tmp_path, (FACES_SOURCE,), ("faces::through",), reorder_sums=("*",)
     )
     assert prepared["selection"]["rejected"] == []
     assert [
@@ -221,103 +162,33 @@ def test_both_nests_become_entries_where_the_order_of_sums_is_free(tmp_path):
 
 
 @pytest.mark.cuda
-def test_the_device_sums_the_faces_as_the_host_does(tmp_path):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
-    module.write_text(FACES)
-    source.write_text(MAIN)
-    project = ResidentProject(
-        (module, source), Selection(("faces::through",), reorder_sums=("*",))
+def test_device_sums_faces_as_host_does(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (FACES_SOURCE,),
+        {"main": MAIN},
+        ("faces::through",),
+        reorder_sums=("*",),
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
+    device, native = run_twins(binaries, "main", tmp_path)
 
     # Every term is a multiple of a quarter, so that every order of the sums
     # gives the same values.
-    assert outputs[0].stdout == outputs[1].stdout
+    assert device.output == native.output
 
-    assert any(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in outputs[0].stderr.splitlines()
-    )
+    assert count_launches(device.trace)
 
 
 # The mean of a field over the cells a mask marks, summed as an OpenMP reduction
 # over a small array.
-MEAN = """module grid
-implicit none
-integer, parameter :: knd = 8
-integer :: nx = 6, ny = 5, nz = 4
-real(knd), allocatable :: dz(:)
-logical, allocatable :: active(:,:,:)
-end module
-
-module masked
-use grid
-implicit none
-contains
-subroutine remove_mean(a)
-real(knd), contiguous, intent(inout) :: a(-1:,-1:,-1:)
-integer :: i, j, k
-real(knd) :: s(2)
-s = 0
-!$omp parallel do private(i,j,k) reduction(+:s)
-do k = 1, nz
-  do j = 1, ny
-    do i = 1, nx
-      if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]
-    end do
-  end do
-end do
-!$omp end parallel do
-!$omp parallel do private(i,j,k)
-do k = 1, nz
-  do j = 1, ny
-    do i = 1, nx
-      if (active(i,j,k)) a(i,j,k) = a(i,j,k) - s(1) / s(2)
-    end do
-  end do
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
+MEAN_SOURCE = RESIDENT / "element_accumulators/mean.f90"
+MEAN = MEAN_SOURCE.read_text()
 
 DIRECTIVE = "!$omp parallel do private(i,j,k) reduction(+:s)"
 
 
-def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_element():
+def test_small_array_that_nest_sums_into_whole_gets_scalar_for_each_element():
     text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s) private(i, j, k)")
     text, records = lower_element_accumulators(text, ["masked::remove_mean"])
     assert records == [
@@ -363,7 +234,7 @@ def test_a_small_array_that_a_nest_sums_into_whole_gets_a_scalar_for_each_elemen
     assert rewritten["variables"] == ["fort_elt1", "fort_elt2"]
 
 
-def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_for_each_element():
+def test_small_array_that_nest_sums_into_element_by_element_gets_scalar_for_each_element():
     text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s)").replace(
         "if (active(i,j,k)) s = s + [a(i,j,k) * dz(k), dz(k)]",
         "s(2) = s(2) + dz(k)\n      s(1) = s(1) + a(i,j,k) * dz(k)",
@@ -406,7 +277,7 @@ def test_a_small_array_that_a_nest_sums_into_element_by_element_gets_a_scalar_fo
         ("real(knd) :: s(2)", "real(knd), target :: s(2)"),
     ],
 )
-def test_a_nest_that_does_more_with_a_small_array_stays_as_it_is(old, new):
+def test_nest_that_does_more_with_small_array_stays_as_it_is(old, new):
     text = MEAN.replace(DIRECTIVE, "!$fort reduction(+: s)")
     assert text.count(old) == 1
     changed = text.replace(old, new)
@@ -416,17 +287,9 @@ def test_a_nest_that_does_more_with_a_small_array_stays_as_it_is(old, new):
     )
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
-    source = tmp_path / "mean.f90"
-    source.write_text(MEAN)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("masked::remove_mean",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_openmp_reduction_over_small_array_becomes_entry(tmp_path):
+    prepared, _ = prepare_sources(
+        tmp_path, (MEAN_SOURCE,), ("masked::remove_mean",)
     )
     assert prepared["selection"]["rejected"] == []
     assert [
@@ -438,13 +301,12 @@ def test_an_openmp_reduction_over_a_small_array_becomes_an_entry(tmp_path):
 
     # Without the clause the order of the sum is not free: the nest stays on the
     # host.
-    source.write_text(
-        MEAN.replace(DIRECTIVE, "!$omp parallel do private(i,j,k)")
-    )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("masked::remove_mean",))),
-        tmp_path / "unordered",
-        fortran=require_fortran(),
+    unordered = MEAN.replace(DIRECTIVE, "!$omp parallel do private(i,j,k)")
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {MEAN_SOURCE.name: unordered},
+        ("masked::remove_mean",),
+        output="unordered",
     )
     assert [record["reason"] for record in prepared["reductions"]] == [
         "the sum fort_elt1 depends on the order of its terms; a reduction(+: fort_elt1) directive, an OpenMP "

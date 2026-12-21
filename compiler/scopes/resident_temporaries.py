@@ -1,11 +1,12 @@
 """
-The temporary arrays of a procedure: locals that it allocates and deallocates in
+The temporary arrays of a routine: locals that it allocates and deallocates in
 pairs, in every call.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
+from itertools import takewhile
 
 from fparser.two.Fortran2003 import (
     Allocate_Stmt,
@@ -21,9 +22,17 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.call_bindings import resolve_original_call
 from compiler.frontend.source_effects import Routine, SourceEffects
-from compiler.frontend.syntax import find_index_of, kind_of, list_children
+from compiler.frontend.syntax import (
+    find_index_of,
+    get_keyword,
+    get_parent,
+    kind_of,
+    list_actual_arguments,
+    list_children,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure
+from compiler.scopes.resident_calls import bind_actuals
 from compiler.scopes.resident_records import Temporary
 from compiler.scopes.resident_syntax import DO_CONSTRUCT
 from compiler.scopes.segments import read_statement_span
@@ -34,8 +43,8 @@ _LENT_RANK = 3
 # And of these types and kinds.
 _LENT_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
 
-# The statements by which control leaves a procedure, or goes on elsewhere in
-# it, past a DEALLOCATE.
+# The statements by which control leaves a routine, or goes on elsewhere in it,
+# past a DEALLOCATE.
 _JUMPS = frozenset({"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"})
 
 # The inquiries that a pointer answers as the allocatable array it stands for
@@ -62,7 +71,7 @@ def _leaves(nodes: Iterable[Base]) -> bool:
     One does that is in no loop of the statements, or that names a construct.
     """
 
-    def may_leave(node: object, loops: int) -> bool:
+    def may_leave(node: Base, loops: int) -> bool:
         kind = kind_of(node)
         if kind in {"Exit_Stmt", "Cycle_Stmt"}:
             return not loops or list_children(node)[1] is not None
@@ -78,16 +87,17 @@ def _leaves(nodes: Iterable[Base]) -> bool:
 
 
 def _are_paired(
-    allocations: Sequence[Base], deallocations: Sequence[Base]
+    allocations: Sequence[Base],
+    deallocations: Sequence[Base],
+    exits: Collection[int] = (),
 ) -> bool:
     """
     Tell whether each ALLOCATE has its DEALLOCATE.
 
     The DEALLOCATE comes later among the same statements, and is reached
     whenever the ALLOCATE is. The two stand in one list of statements, in one
-    branch where the list has branches, and nothing between them leaves it. A
-    pair is through
-    before the next one begins.
+    branch where the list has branches. Nothing between them leaves the list
+    or ends the epoch. A pair is through before the next one begins.
     """
     if not allocations or len(allocations) != len(deallocations):
         return False
@@ -97,14 +107,20 @@ def _are_paired(
         key=lambda item: read_statement_span(item)[0],
     )
     for first, second in zip(ordered[::2], ordered[1::2], strict=True):
+        parent = get_parent(first)
         if (
             kind_of(first) != "Allocate_Stmt"
             or kind_of(second) != "Deallocate_Stmt"
-            or first.parent is not second.parent
+            or parent is not get_parent(second)
         ):
             return False
 
-        siblings = list_children(first.parent)
+        start = read_statement_span(first)[1]
+        end = read_statement_span(second)[0]
+        if any(start < line < end for line in exits):
+            return False
+
+        siblings = list_children(parent)
         between = siblings[
             find_index_of(siblings, first) + 1 : find_index_of(siblings, second)
         ]
@@ -116,30 +132,33 @@ def _are_paired(
 
 
 def _list_temporaries(
-    analysis: SourceEffects, routine: Routine, procedure: str
+    analysis: SourceEffects,
+    routine: Routine,
+    procedure: str,
+    exits: Collection[int] = (),
 ) -> list[Temporary]:
     """
-    List the temporary arrays of a procedure.
+    List the temporary arrays of a routine.
 
     They are locals that its own statements allocate and deallocate in pairs.
-    Between the two statements of a pair such an array belongs to one call,
-    and its values are dead before and after. That is all the domain needs to
-    know to lend storage that stays from call to call (see
-    ``compiler.resident.storage.lend_storage``), which takes a pointer in
-    place of the allocatable. The exchange is exact only where the array is
-    used like any array: by its elements and sections, by its bounds, or
-    passed whole to a procedure that takes an ordinary array. Listed are REAL
-    and default INTEGER arrays of rank three, what the domain lends, each with
-    the lines of its ALLOCATE and DEALLOCATE statements. A procedure with a
-    RETURN gets none, nor does a temporary that an internal procedure names or
-    that is used in any other way.
+    Between the two statements of a pair such an array belongs to one call, and
+    its values are dead before and after. That is all the domain needs to know
+    to lend storage that stays from call to call (see
+    ``compiler.resident.storage.lend_storage``), which takes a pointer in place
+    of the allocatable. The exchange is exact only where the array is used like
+    any array: by its elements and sections, by its bounds, or passed whole to a
+    routine that takes an ordinary array. Listed are REAL and default INTEGER
+    arrays of rank three, what the domain lends, each with the lines of its
+    ALLOCATE and DEALLOCATE statements. A routine with a RETURN gets none, nor
+    does a temporary that an internal routine names or that is used in any other
+    way.
     """
     node = routine.scope.node
     execution = routine.execution
     if any(kind_of(item) in _JUMPS for item in walk(execution)):
         return []
 
-    # What the internal procedures name of this one's: not what they declare
+    # What the internal routines name of this one's: not what they declare
     # themselves.
     inner: set[str] = set()
     for part in (
@@ -229,20 +248,13 @@ def _list_temporaries(
         try:
             callee = resolve_original_call(analysis, routine.scope, call)
         except CompilationError:
-            callee = None
-        for position, argument in enumerate(
-            list_children(call.items[1]) if call.items[1] is not None else ()
-        ):
-            dummy = (
-                callee.arguments[position]
-                if callee is not None and position < len(callee.arguments)
-                else None
-            )
-            binding = (
-                callee.scope.bindings.get(dummy)
-                if callee is not None and dummy is not None
-                else None
-            )
+            continue
+
+        # Only an ordinary positional argument permits lent storage.
+        positional = takewhile(
+            lambda item: get_keyword(item) is None, list_actual_arguments(call)
+        )
+        for argument, binding in bind_actuals(callee, positional):
             if (
                 kind_of(argument) == "Name"
                 and binding is not None
@@ -259,7 +271,9 @@ def _list_temporaries(
     for name, binding in sorted(candidates.items()):
         allocations = statements["Allocate_Stmt"].get(name, [])
         deallocations = statements["Deallocate_Stmt"].get(name, [])
-        if name in refused or not _are_paired(allocations, deallocations):
+        if name in refused or not _are_paired(
+            allocations, deallocations, exits
+        ):
             continue
 
         found.append(

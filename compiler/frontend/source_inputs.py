@@ -7,11 +7,15 @@ from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 
-from fparser.common.readfortran import FortranFileReader
+from fparser.common.readfortran import FortranReaderBase
 from fparser.two.Fortran2003 import Program
 from fparser.two.utils import FortranSyntaxError
 
-from compiler.frontend.syntax import run_parser, take_fortran_tree
+from compiler.frontend.syntax import (
+    open_file_reader,
+    run_parser,
+    take_fortran_tree,
+)
 from compiler.ir import CompilationError, FileLine, SourceLocation
 
 # The suffixes of free-form sources, which the parser reads without a file.
@@ -51,7 +55,7 @@ class SourceInputs:
         The parser consumes the exact bytes already hashed. A free-form
         source is read as the passes read their texts, and the tree their
         last parse of it left is taken; the filename of any other determines
-        its form and where its INCLUDE lines are looked up. Invalid Fortran
+        its form. An INCLUDE line stays an INCLUDE statement. Invalid Fortran
         raises ``CompilationError``.
         """
         text = self._texts[str(path)]
@@ -67,8 +71,8 @@ class SourceInputs:
             ) from error
 
 
-def _open_file_reader(text: str, path: Path) -> FortranFileReader:
+def _open_file_reader(text: str, path: Path) -> FortranReaderBase:
     """Open a reader of ``text`` as the file ``path`` would be read."""
     source = StringIO(text)
     source.name = str(path)
-    return FortranFileReader(source, ignore_comments=False)
+    return open_file_reader(source)

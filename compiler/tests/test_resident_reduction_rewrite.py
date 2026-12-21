@@ -1,12 +1,12 @@
 """
-Loop nests that only accumulate scalars are rewritten into nests that store
+Nests that only accumulate scalars are rewritten into nests that store
 partial results.
 """
 
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 from typing import NamedTuple
 
 import pytest
@@ -14,62 +14,22 @@ import pytest
 from compiler.resident.configure import configure_sources
 from compiler.resident.directives import expand_directives
 from compiler.resident.editing import rename_in_lines
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import DIRECT, FINAL, SLOTS, lower_reductions
 from compiler.scopes.segments import parse_license, write_license_line
-from compiler.tests.resident_application_support import find_fortran_compiler
+from compiler.tests.resident_application_support import (
+    find_fortran_compiler,
+    prepare_sources,
+    read_routine_text,
+    run_fortran_program,
+)
+from compiler.tests.source_paths import RESIDENT
 
-SOURCE = """module measures
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-  real(knd), allocatable :: u(:,:,:), mass(:)
-  integer :: nx, ny, nz
-  real(knd) :: dx
-contains
-  subroutine limits(fastest, nan, cells)
-    real(knd), intent(out) :: fastest
-    logical, intent(out) :: nan
-    integer, intent(out) :: cells
-    integer :: i, j, k
-    real(knd) :: p
-    fastest = 0
-    nan = .false.
-    cells = 0
-    do k = 1, nz
-      do j = 1, ny
-        do i = 1, nx, 2
-          p = abs(u(i,j,k)) / dx   ! speed over spacing
-          fastest = max(fastest, p)
-          if (p /= p) nan = .true.
-          if (p > 1) cells = cells + 1
-        end do
-      end do
-    end do
-  end subroutine limits
-
-  real(knd) function total() result(amount)
-    integer :: q
-    amount = 0
-    @LICENSE@
-    do q = 1, size(mass)
-      amount = amount + mass(q)
-    end do
-  end function total
-
-  subroutine plain(w)
-    real(knd), intent(inout) :: w(:)
-    integer :: q
-    do q = 1, size(w)
-      w(q) = 2 * w(q)
-    end do
-  end subroutine plain
-end module measures
-"""
+SOURCE = (RESIDENT / "reduction_rewrite/measures.f90").read_text()
 LICENSED = SOURCE.replace("@LICENSE@", "!$fort reduction(+: amount)")
 UNLICENSED = SOURCE.replace("    @LICENSE@\n", "")
 
 
-def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
+def test_openmp_reduction_clause_becomes_statement_about_order():
     assert parse_license(
         "parallel do private(i, J) reduction(max:Top) reduction(+ : a,b) schedule(static)"
     ) == (
@@ -86,6 +46,9 @@ def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
         is None
     )
 
+    # Clause names inside expressions do not declare private variables.
+    assert parse_license("parallel do if(private(t)) private(i)") == ({}, {"i"})
+
     # FIRSTPRIVATE and LASTPRIVATE variables keep their values across the loop's
     # boundaries: they are not private.
     assert parse_license(
@@ -93,7 +56,19 @@ def test_an_openmp_reduction_clause_becomes_a_statement_about_the_order():
     ) == ({}, {"c"})
 
 
-def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fields():
+def test_reduction_marker_reaches_loop_across_ordinary_comments():
+    source = SOURCE.replace(
+        "@LICENSE@",
+        dedent("""\
+        !$fort reduction(+: amount)
+        ! Sum terms in any order."""),
+    )
+    _, records = lower_reductions(source, ["measures::total"])
+    (total,) = records
+    assert "tag" in total
+
+
+def test_renamed_variable_keeps_its_name_in_character_literals_comments_and_fields():
     assert rename_in_lines(
         [
             "  print *, 'i = ', i, \"i\", a%i ! i\n",
@@ -106,7 +81,7 @@ def test_a_renamed_variable_keeps_its_name_in_character_literals_comments_and_fi
     ]
 
 
-def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_original():
+def test_nest_that_only_accumulates_gets_partial_results_fold_and_its_original():
     text, records = lower_reductions(LICENSED, ["measures::*"])
     limits, total = records
     assert "tag" in limits
@@ -118,11 +93,9 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     )
     assert limits["tag"] == "fort_red1_"
     assert total["tag"] == "fort_red2_"
-    body = text[
-        text.index("subroutine limits") : text.index("end subroutine limits")
-    ]
+    body = read_routine_text(text, "limits")
 
-    # The procedure declares what the rewritten nests need after its own
+    # The routine declares what the rewritten nests need after its own
     # declarations, and asks a directive whether the values are on the device:
     # nothing else in it names the domain.
     assert body.index("real(knd) :: p\n") < body.index(
@@ -225,7 +198,7 @@ def test_a_nest_that_only_accumulates_gets_partial_results_a_fold_and_its_origin
     assert "          fastest = max(fastest, p)\n" in rest
 
 
-def test_a_single_loop_and_a_function_result_take_the_short_form():
+def test_single_loop_and_function_result_take_short_form():
     text, records = lower_reductions(LICENSED, ["measures::total"])
     (record,) = records
     assert "tag" in record
@@ -233,7 +206,7 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
         "measures::total",
         ["amount"],
     )
-    body = text[text.index("function total") : text.index("end function total")]
+    body = read_routine_text(text, "total")
     assert (
         "fort_red1_v_q = fort_red1_l1 + (fort_red1_t - 1) * fort_red1_s1\n"
         in body
@@ -241,20 +214,11 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
     assert "fort_red1_a1 = fort_red1_a1 + mass(fort_red1_v_q)\n" in body
     assert "amount = amount + fort_red1_q1(fort_red1_slot)\n" in body
 
-    # The line that stated the order is used up, and other procedures are left
+    # The line that stated the order is used up, and other routines are left
     # alone.
     assert "!$fort reduction" not in text
-    assert (
-        text[
-            text.index("subroutine limits") : text.index(
-                "end subroutine limits"
-            )
-        ]
-        == LICENSED[
-            LICENSED.index("subroutine limits") : LICENSED.index(
-                "end subroutine limits"
-            )
-        ]
+    assert read_routine_text(text, "limits") == read_routine_text(
+        LICENSED, "limits"
     )
 
     # What is left expands like any source with residency directives.
@@ -268,56 +232,23 @@ def test_a_single_loop_and_a_function_result_take_the_short_form():
     assert "!$fort" not in expanded
 
 
-LISTED = """module walls
-  implicit none
-  type point
-    real(8) :: flux
-  end type
-  type face
-    type(point), pointer :: points(:)
-  end type
-  type(face) :: faces(6, 2)
-  real(8), allocatable :: plain(:,:)
-contains
-  real(8) function through() result(total)
-    integer :: i, j, k
-    total = 0
-    !$fort reduction(+: total)
-    do j = 1, 2
-      do i = 1, 6
-        do k = 1, size(faces(i, j)%points)
-          total = total + faces(i, j)%points(k)%flux
-        end do
-      end do
-    end do
-  end function through
-
-  real(8) function whole() result(total)
-    integer :: i, k
-    total = 0
-    !$fort reduction(+: total)
-    do i = 1, size(plain, 2)
-      do k = 1, size(plain, 1)
-        total = total + plain(k, i)
-      end do
-    end do
-  end function whole
-end module walls
-"""
+LISTED = (RESIDENT / "reduction_rewrite/listed.f90").read_text()
 
 
-def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_back():
+def test_loops_that_only_choose_array_run_every_sum_before_values_come_back():
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     assert [
-        (record["procedure"], record["variables"], record.get("listed", False))
+        (
+            record["procedure"],
+            record.get("variables"),
+            record.get("listed", False),
+        )
         for record in records
     ] == [
         ("walls::through", ["total"], True),
         ("walls::whole", ["total"], False),
     ]
-    through = text[
-        text.index("function through") : text.index("end function through")
-    ]
+    through = read_routine_text(text, "through")
 
     # Each element of faces has a list of its own: the host goes from list to
     # list, and the sum over one list is what the device takes, once for each.
@@ -382,9 +313,7 @@ def test_loops_that_only_choose_the_array_run_every_sum_before_the_values_come_b
 
     # The loops over one array of two dimensions are one nest, as before.
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
-    whole = text[
-        text.index("function whole") : text.index("end function whole")
-    ]
+    whole = read_routine_text(text, "whole")
     assert (
         "do i = 1, size(plain, 2)"
         not in whole[
@@ -418,7 +347,7 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         "fort_red1_",
         "fort_red2_",
     ]
-    body = text[text.index("function total") : text.index("end function total")]
+    body = read_routine_text(text, "total")
 
     # Both nests are started before the host asks for either result, and it asks
     # once.
@@ -480,12 +409,12 @@ def test_nests_that_follow_each_other_bring_their_values_back_together():
         == 1
     )
     text, _records = lower_reductions(bounded, ["measures::total"])
-    body = text[text.index("function total") : text.index("end function total")]
+    body = read_routine_text(text, "total")
     assert body.count("!$fort observe(") == 2
     assert body.index("    q = fort_red1_") < body.index("fort_red2_l1 = q - 1")
 
 
-def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
+def test_sum_of_reals_is_rewritten_only_where_order_is_free():
     text, records = lower_reductions(
         UNLICENSED, ["measures::total", "measures::plain"]
     )
@@ -493,6 +422,7 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     (record,) = records
     assert record["procedure"] == "measures::total"
     assert "tag" not in record
+    assert "reason" in record
     assert (
         "the sum amount depends on the order of its terms" in record["reason"]
     )
@@ -500,11 +430,12 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     # A nest that accumulates nothing is not mentioned at all.
     assert lower_reductions(UNLICENSED, ["measures::plain"]) == (UNLICENSED, [])
 
-    # The description may leave the order of a procedure's sums free.
+    # The description may leave the order of a routine's sums free.
     text, records = lower_reductions(
         UNLICENSED, ["measures::total"], unordered=["measures::total"]
     )
     (record,) = records
+    assert "variables" in record
     assert record["variables"] == ["amount"]
     assert "fort_red1_a1 = fort_red1_a1 + " in text
     assert (
@@ -515,7 +446,7 @@ def test_a_sum_of_reals_is_rewritten_only_where_the_order_is_free():
     )
 
 
-def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_own():
+def test_temporary_that_what_follows_assigns_before_it_reads_it_is_nests_own():
     # p is named again after the nest, in a branch that assigns it first: no
     # value of the nest's reaches it.
     changed = UNLICENSED.replace(
@@ -530,6 +461,60 @@ def test_a_temporary_that_what_follows_assigns_before_it_reads_it_is_the_nests_o
     _text, records = lower_reductions(changed, ["measures::limits"])
     assert [record.get("reason") for record in records] == [None]
     assert records[0].get("variables")
+
+
+def _write_cell_sum(temporary, following, directive=""):
+    return dedent(f"""\
+        module m
+          implicit none
+          type cell
+            integer :: x = 0, y(4) = 0
+          end type cell
+          integer, allocatable :: a(:), idx(:)
+          type(cell), allocatable :: p(:)
+        contains
+          subroutine work(n, s)
+            integer, intent(in) :: n
+            integer, intent(out) :: s
+            integer :: i, {temporary}
+            s = 0
+            {temporary} = 1
+            {directive}
+            do i = 1, n
+              {temporary} = idx(i)
+              s = s + a({temporary})
+            end do
+            {following}
+          end subroutine work
+        end module m
+        """)
+
+
+@pytest.mark.parametrize(
+    "following", ["p(k)%x = s", "p(1)%y(k) = s", "a(k) = s", "p(1)%x = k"]
+)
+def test_assignment_after_nest_reads_temporary_in_subscript_or_value(following):
+    source = _write_cell_sum("k", following)
+    text, (record,) = lower_reductions(source, ["m::*"])
+    assert record.get("reason") == (
+        "k is read after the nest and no private clause names it"
+    )
+    assert text == source
+
+
+def test_component_name_after_nest_does_not_read_temporary():
+    _, (record,) = lower_reductions(
+        _write_cell_sum("x", "p(1)%x = s"), ["m::*"]
+    )
+    assert record.get("variables") == ["s"]
+
+
+def test_private_clause_allows_rewrite_despite_later_subscript():
+    source = _write_cell_sum(
+        "k", "p(k)%x = s", "!$fort reduction(+: s) private(k)"
+    )
+    _, records = lower_reductions(source, ["m::*"])
+    assert any(record.get("variables") == ["s"] for record in records)
 
 
 class Change(NamedTuple):
@@ -556,7 +541,7 @@ class Change(NamedTuple):
         ),
     ],
 )
-def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedures(
+def test_temporary_stays_with_routine_if_one_path_reads_it_first_after_nest(
     old, new, reason
 ):
     text, records = lower_reductions(
@@ -616,18 +601,19 @@ def test_a_temporary_that_one_path_after_the_nest_reads_first_stays_the_procedur
         ),
     ],
 )
-def test_what_the_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
+def test_what_rewrite_cannot_keep_exact_stays_as_it_is(old, new, reason):
     assert old in UNLICENSED
     changed = UNLICENSED.replace(old, new)
     text, records = lower_reductions(changed, ["measures::limits"])
     (record,) = records
     assert text == changed
     assert "tag" not in record
+    assert "reason" in record
     assert reason in record["reason"]
 
 
-def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
-    # The temporaries of an internal procedure's nest belong to its host; only a
+def test_private_clause_supplies_information_missing_from_routine():
+    # The temporaries of an internal routine's nest belong to its host; only a
     # clause says they are free.
     hosted = UNLICENSED.replace(
         """    integer :: i, j, k
@@ -670,11 +656,9 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     assert "tag" in records[0]
     assert records[0]["variables"] == ["cells", "fastest", "nan"]
 
-    # The internal procedure declares the copies with the types its host gave
+    # The internal routine declares the copies with the types its host gave
     # the variables.
-    search = text[
-        text.index("subroutine search") : text.index("end subroutine search")
-    ]
+    search = read_routine_text(text, "search")
     assert "REAL(KIND = knd) :: fort_red1_v_p\n" in search
 
     # A clause that names another operator than the nest uses is a mistake to
@@ -692,33 +676,34 @@ def test_a_private_clause_stands_in_for_what_the_procedure_cannot_show():
     )
 
 
-RESIDUAL = """module solve
-  implicit none
-  real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)
-  integer :: nx, ny, nz
-contains
-  subroutine residual(bnorm)
-    real(8), intent(out) :: bnorm
-    integer :: i, j, k
-    real(8) :: t
-    bnorm = 0
-    !$fort reduction(max: bnorm) private(i, j, k, t)
-    do k = 1, nz
-      do j = 1, ny
-        do i = 1, nx
-          t = abs(b(i,j,k))
-          r(i,j,k) = b(i,j,k) - a(i,j,k)
-          bnorm = max(bnorm, t)
+RESIDUAL = dedent("""\
+    module solve
+      implicit none
+      real(8), allocatable :: r(:,:,:), a(:,:,:), b(:,:,:)
+      integer :: nx, ny, nz
+    contains
+      subroutine residual(bnorm)
+        real(8), intent(out) :: bnorm
+        integer :: i, j, k
+        real(8) :: t
+        bnorm = 0
+        !$fort reduction(max: bnorm) private(i, j, k, t)
+        do k = 1, nz
+          do j = 1, ny
+            do i = 1, nx
+              t = abs(b(i,j,k))
+              r(i,j,k) = b(i,j,k) - a(i,j,k)
+              bnorm = max(bnorm, t)
+            end do
+          end do
         end do
-      end do
-    end do
-    bnorm = max(bnorm, tiny(1d0))
-  end subroutine residual
-end module solve
-"""
+        bnorm = max(bnorm, tiny(1d0))
+      end subroutine residual
+    end module solve
+    """)
 
 
-def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
+def test_nest_that_accumulates_beside_other_assignments_is_split_in_two():
     text, records = lower_reductions(RESIDUAL, ["solve::residual"])
     split, rewritten = records
     assert split == {
@@ -726,8 +711,8 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
         "line": 12,
         "split": ["bnorm"],
     }
-    assert rewritten["variables"] == ["bnorm"]
     assert "tag" in rewritten
+    assert rewritten["variables"] == ["bnorm"]
 
     # The other assignments run in a nest of their own, before the accumulation;
     # the scalar that the accumulation reads is computed in both.
@@ -791,7 +776,7 @@ def test_a_nest_that_accumulates_beside_other_assignments_is_split_in_two():
         ("          t = abs(b(i,j,k))", "          t = abs(b(i,j,k)) + tick()"),
     ],
 )
-def test_a_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
+def test_nest_whose_parts_depend_on_each_other_is_not_split(old, new):
     assert old in RESIDUAL
     changed = RESIDUAL.replace(old, new)
     text, records = lower_reductions(changed, ["solve::residual"])
@@ -829,23 +814,26 @@ INNER = (
     )
     .replace(
         "    bnorm = max(bnorm, tiny(1d0))\n",
-        """\
-    bnorm = max(bnorm, tiny(1d0))
-  contains
-    real(8) function half(x)
-      real(8), intent(in) :: x
-      half = x / 2
-    end function
-    integer function width(n)
-      integer, intent(in) :: n
-      width = n
-    end function
-    integer function counted(n)
-      integer, intent(in) :: n
-      calls = calls + 1
-      counted = n
-    end function
-""",
+        indent(
+            dedent("""\
+                  bnorm = max(bnorm, tiny(1d0))
+                contains
+                  real(8) function half(x)
+                    real(8), intent(in) :: x
+                    half = x / 2
+                  end function
+                  integer function width(n)
+                    integer, intent(in) :: n
+                    width = n
+                  end function
+                  integer function counted(n)
+                    integer, intent(in) :: n
+                    calls = calls + 1
+                    counted = n
+                  end function
+                """),
+            "  ",
+        ),
     )
 )
 
@@ -856,10 +844,154 @@ HALF = """\
 """
 
 
-def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_is_split():
+@pytest.mark.parametrize(
+    ("declaration", "value"),
+    [("", "size(1)"), ("integer :: work(size(1))", "sum(shape(work))")],
+    ids=["value", "extent"],
+)
+@pytest.mark.parametrize("direct", [True, False])
+def test_reduction_calls_helper_reading_volatile_import_once(
+    tmp_path, declaration, value, direct
+):
+    expose = dedent("""\
+        module expose
+          integer, volatile :: size(1) = [1]
+        end module
+        """)
+    source = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent("""\
+                    real(8) :: y
+                    call observe(y)
+                    half = x / 2 + y"""),
+            ),
+            (
+                "end module solve",
+                dedent(f"""\
+                    subroutine observe(y)
+                      use expose
+                      real(8), intent(out) :: y
+                      {declaration}
+                      y = {value}
+                    end subroutine
+                    end module solve"""),
+            ),
+        ],
+    )
+    if direct:
+        source = _edit(
+            source,
+            [
+                (
+                    "function half(x)",
+                    dedent("""\
+                        function half(x)
+                          use expose"""),
+                ),
+                (
+                    "call observe(y)",
+                    dedent(f"""\
+                        {declaration}
+                        y = {value}"""),
+                ),
+            ],
+        )
+    text, records = lower_reductions(
+        source, ["solve::residual"], sources=[expose]
+    )
+    counted = text.replace(
+        "half = x / 2 + y",
+        dedent("""\
+            calls = calls + 1
+            half = x / 2 + y"""),
+    )
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [expose, counted],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [1, 2.5]
+    assert not any("split" in record for record in records)
+
+
+@pytest.mark.parametrize("name", ["x", "half"], ids=["dummy", "result"])
+@pytest.mark.parametrize("save", [", save", ""], ids=["explicit", "implicit"])
+def test_split_preserves_counter_hiding_dummy_or_result(tmp_path, name, save):
+    source = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    integer :: count
+                    block
+                      integer{save} :: {name} = 0
+                      {name} = {name} + 1
+                      count = {name}
+                    end block
+                    half = x / 2 + count"""),
+            ),
+        ],
+    )
+    text, records = lower_reductions(source, ["solve::residual"])
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [0, 2.5]
+    assert not any("split" in record for record in records)
+
+    stable = source.replace(
+        f"integer{save} :: {name} = 0",
+        dedent(f"""\
+            integer :: {name}
+            {name} = 0"""),
+    )
+    assert _is_split(stable)
+
+
+def test_implied_do_control_in_copied_assignment_runs_once(tmp_path):
+    source = (
+        INNER.replace("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))")
+        .replace("bnorm = max(bnorm, half(t))", "bnorm = max(bnorm, t)")
+        .replace(
+            HALF,
+            indent(
+                dedent("""\
+                    real(8), intent(in) :: x
+                    integer :: i, y(1)
+                    y = [(i, i=1,counted(1))]
+                    half = x / 2 + y(1) + calls
+                    """),
+                " " * 6,
+            ),
+        )
+    )
+    text, records = lower_reductions(source, ["solve::residual"])
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [1, 3.5]
+    assert not any("split" in record for record in records)
+
+
+def test_function_that_only_computes_its_result_may_be_called_where_nest_is_split():
     assert "subroutine residual(bnorm, r)" in INNER
     assert "allocatable :: r" not in INNER
-    assert lower_reductions(INNER, ["solve::residual"])[1][0]["split"] == [
+    assert lower_reductions(INNER, ["solve::residual"])[1][0].get("split") == [
         "bnorm"
     ]
 
@@ -867,9 +999,9 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
     # in a bound.
     bounded = INNER.replace("do i = 1, nx", "do i = 1, width(nx)")
     assert "width(nx)" in bounded
-    assert lower_reductions(bounded, ["solve::residual"])[1][0]["split"] == [
-        "bnorm"
-    ]
+    assert lower_reductions(bounded, ["solve::residual"])[1][0].get(
+        "split"
+    ) == ["bnorm"]
 
     # A function that changes a variable, or one that sees r, keeps the nest
     # whole; so does r as a module array, which any function may read.
@@ -889,14 +1021,17 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             "          bnorm = max(bnorm, half(t))",
         ).replace(
             "    bnorm = max(bnorm, tiny(1d0))\n",
-            """\
-    bnorm = max(bnorm, tiny(1d0))
-  contains
-    real(8) function half(x)
-      real(8), intent(in) :: x
-      half = x / 2
-    end function
-""",
+            indent(
+                dedent("""\
+                      bnorm = max(bnorm, tiny(1d0))
+                    contains
+                      real(8) function half(x)
+                        real(8), intent(in) :: x
+                        half = x / 2
+                      end function
+                    """),
+                "  ",
+            ),
         ),
     ):
         assert not any(
@@ -982,15 +1117,18 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
       counted = n
     end function
 """,
-                """\
-      counted = n
-    end function
-    real(8) function at(p, i, j, k)
-      real(8), pointer, intent(in) :: p(:,:,:)
-      integer, intent(in) :: i, j, k
-      at = p(i, j, k)
-    end function
-""",
+                indent(
+                    dedent("""\
+                          counted = n
+                        end function
+                        real(8) function at(p, i, j, k)
+                          real(8), pointer, intent(in) :: p(:,:,:)
+                          integer, intent(in) :: i, j, k
+                          at = p(i, j, k)
+                        end function
+                        """),
+                    "    ",
+                ),
             ),
         ],
         # A type-bound function, which counts its calls, called through an
@@ -1021,15 +1159,15 @@ def test_a_function_that_only_computes_its_result_may_be_called_where_the_nest_i
             ),
             (
                 "end module solve\n",
-                """\
-  integer function counter_next(c, k)
-    class(counter), intent(in) :: c
-    integer, intent(in) :: k
-    calls = calls + 1
-    counter_next = k
-  end function
-end module solve
-""",
+                dedent("""\
+                      integer function counter_next(c, k)
+                        class(counter), intent(in) :: c
+                        integer, intent(in) :: k
+                        calls = calls + 1
+                        counter_next = k
+                      end function
+                    end module solve
+                    """),
             ),
         ],
         # A local of a type whose final subroutine counts: the function calls
@@ -1056,13 +1194,13 @@ end module solve
             ),
             (
                 "end module solve\n",
-                """\
-  subroutine drop(t)
-    type(tally), intent(inout) :: t
-    calls = calls + 1
-  end subroutine
-end module solve
-""",
+                dedent("""\
+                      subroutine drop(t)
+                        type(tally), intent(inout) :: t
+                        calls = calls + 1
+                      end subroutine
+                    end module solve
+                    """),
             ),
         ],
         # An assignment through a pointer component writes what the component
@@ -1094,19 +1232,22 @@ end module solve
         [
             (
                 "    integer function width(n)\n",
-                """\
-    real(8) function abs(x)
-      real(8), intent(in) :: x
-      calls = calls + 1
-      abs = x
-    end function
-    integer function width(n)
-""",
+                indent(
+                    dedent("""\
+                        real(8) function abs(x)
+                          real(8), intent(in) :: x
+                          calls = calls + 1
+                          abs = x
+                        end function
+                        integer function width(n)
+                        """),
+                    "    ",
+                ),
             )
         ],
     ],
 )
-def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
+def test_function_that_does_more_than_compute_its_result_keeps_nest_whole(
     edits,
 ):
     changed = INNER
@@ -1119,7 +1260,7 @@ def test_a_function_that_does_more_than_compute_its_result_keeps_the_nest_whole(
     )
 
 
-def test_the_selected_routines_may_be_given_once_as_an_iterator():
+def test_selected_routines_may_be_given_once_as_iterator():
     text, records = lower_reductions(
         RESIDUAL, (name for name in ["solve::residual"])
     )
@@ -1145,6 +1286,736 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     return text
+
+
+def _call_from_residual(call: str, routines: str) -> str:
+    """Replace half(t) with a call to a module function."""
+    return _edit(
+        INNER,
+        [
+            ("half(t)", call),
+            ("end module solve", routines + "end module solve"),
+        ],
+    )
+
+
+def test_split_reads_pruned_copy(tmp_path):
+    text = _call_from_residual(
+        "scale(t)",
+        dedent("""\
+            pure real(8) function scale(x, weight)
+              real(8), intent(in) :: x
+              real(8), optional, intent(in) :: weight
+              scale = x
+              if (present(weight)) scale = weight * x
+            end function
+            """),
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"solve.f90": text}, ("solve::residual",)
+    )
+    assert prepared["helpers"][0]["version"] == "scale_fort_1"
+    assert prepared["reductions"][0]["split"] == ["bnorm"]
+
+
+@pytest.mark.parametrize("depth", [4, 5])
+def test_split_follows_function_chain(depth):
+    routines = ""
+    for i in range(1, depth + 1):
+        value = f"f{i + 1}(x)" if i < depth else "x / 2"
+        routines += dedent(f"""\
+            real(8) function f{i}(x)
+              real(8), intent(in) :: x
+              f{i} = {value}
+            end function
+            """)
+    assert _is_split(_call_from_residual("f1(t)", routines))
+
+
+# A generic name whose routine for REAL(8) changes a variable of its module.
+GENERIC = dedent("""\
+    module counting
+    implicit none
+    real(8) :: total = 0
+    interface f
+      module procedure f, f_counted
+    end interface
+    contains
+    real function f(x)
+      real, intent(in) :: x
+      f = 2 * x
+    end function
+    real(8) function f_counted(x)
+      real(8), intent(in) :: x
+      total = total + x
+      f_counted = total
+    end function
+    end module
+    """)
+
+
+def test_split_requires_safe_generic_specifics():
+    text = INNER.replace("half(t)", "f(t)").replace(
+        "  implicit none",
+        dedent("""\
+            use counting
+            implicit none"""),
+    )
+    assert not _is_split(text, [GENERIC])
+    safe = _edit(GENERIC, [("  total = total + x\n", "")])
+    assert _is_split(text, [safe])
+
+
+def _write_type_bound_call() -> str:
+    """Call a binding that computes only its result."""
+    return (
+        _call_from_residual(
+            "o%scaled(t)",
+            dedent("""\
+                real(8) function scaled(self, x)
+                  class(scaler), intent(in) :: self
+                  real(8), intent(in) :: x
+                  scaled = self%f * x
+                end function
+                """),
+        )
+        .replace(
+            "  implicit none",
+            indent(
+                dedent("""\
+                    implicit none
+                    type scaler
+                      real(8) :: f = 0.5d0
+                    contains
+                      procedure :: scaled
+                    end type"""),
+                "  ",
+            ),
+        )
+        .replace(
+            "    real(8) :: t",
+            indent(
+                dedent("""\
+                    real(8) :: t
+                    type(scaler) :: o"""),
+                "    ",
+            ),
+        )
+    )
+
+
+def test_split_can_repeat_type_bound_function():
+    text = _write_type_bound_call()
+    assert _is_split(text)
+    assert not _is_split(
+        _edit(text, [("o%scaled(t)", "o%scaled(counted(1)*t)")])
+    )
+
+
+@pytest.mark.parametrize(
+    "increment",
+    [
+        "call bump(obj%get(1))",
+        dedent("""\
+            associate (z => obj%get())
+              call bump(z)
+            end associate"""),
+    ],
+    ids=["direct", "associate"],
+)
+def test_split_keeps_single_write_through_type_bound_pointer_result(
+    tmp_path, increment
+):
+    source = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (
+                "calls = 0",
+                dedent("""\
+                    calls = 0
+                    target :: calls
+                    type box
+                    contains
+                      procedure :: get
+                    end type
+                    type(box) :: obj"""),
+            ),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    {increment}
+                    half = x / 2 + calls"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    function get(self, n) result(ptr)
+                      class(box), intent(in) :: self
+                      integer, optional, intent(in) :: n
+                      integer, pointer :: ptr
+                      ptr => calls
+                    end function
+                    subroutine bump(z)
+                      integer, intent(inout) :: z
+                      z = z + 1
+                    end subroutine
+                    end module solve"""),
+            ),
+        ],
+    )
+    text, records = lower_reductions(source, ["solve::residual"])
+    printed = run_fortran_program(
+        tmp_path / "reduction",
+        [text],
+        ["-std=f2018", "-O0", "-fcheck=bounds"],
+        main=RESIDENT / "reduction_rewrite/implied_do.f90",
+    )
+    assert list(map(float, printed.split())) == [1, 2.5]
+    assert not any("split" in record for record in records)
+
+
+def _write_polymorphic_call() -> str:
+    """Pass the object to residual so a caller can supply an extension."""
+    return _edit(
+        _write_type_bound_call(),
+        [
+            ("    type(scaler) :: o", ""),
+            (
+                "  subroutine residual(bnorm, r)",
+                indent(
+                    dedent("""\
+                        subroutine residual(bnorm, r, o)
+                          class(scaler), intent(in) :: o"""),
+                    "  ",
+                ),
+            ),
+            ("o%scaled(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = o%scaled(abs(b(i,j,k)))"),
+        ],
+    )
+
+
+@pytest.mark.parametrize("indirect", [False, True])
+def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
+    text = _write_polymorphic_call()
+    if indirect:
+        text = _edit(
+            text,
+            [
+                ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+                ("half = x / 2", "half = o%scaled(x)"),
+            ],
+        )
+
+    override = dedent("""\
+        module user
+          use solve
+          type, extends(scaler) :: child
+          contains
+            !$ procedure :: scaled => counting
+          end type
+        contains
+          real(8) function counting(self, x)
+            class(child), intent(in) :: self
+            real(8), intent(in) :: x
+            calls = calls + 1
+            counting = x / 2
+          end function
+        end module
+        """)
+    assert not _is_split(text, [override])
+    assert not _is_split(text, [override.replace("!$ ", "")])
+    assert not _is_split(text)
+    assert _is_split(
+        text.replace(
+            "procedure :: scaled", "procedure, non_overridable :: scaled"
+        )
+    )
+
+
+@pytest.mark.parametrize("release", ["", "deallocate(local)"])
+def test_split_requires_known_finalization_of_local(release):
+    # The caller can supply an extension whose FINAL routine counts calls.
+    text = _edit(
+        _write_polymorphic_call(),
+        [
+            ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    class(scaler), allocatable :: local
+                    allocate(local, source=o)
+                    half = local%f * x + calls
+                    {release}"""),
+            ),
+        ],
+    )
+    extension = dedent("""\
+        module user
+          use solve
+          type, extends(scaler) :: child
+          contains
+            procedure, nopass :: noop
+            !$ final :: counting
+          end type
+        contains
+          subroutine noop()
+          end subroutine
+          subroutine counting(self)
+            type(child) :: self
+            calls = calls + 1
+          end subroutine
+        end module
+        """)
+    assert not _is_split(text)
+    assert not _is_split(text, [extension])
+    fixed = _edit(
+        text,
+        [
+            ("class(scaler), intent(in) :: o", "type(scaler), intent(in) :: o"),
+            ("class(scaler), allocatable", "type(scaler), allocatable"),
+        ],
+    )
+    assert _is_split(fixed)
+
+
+@pytest.mark.parametrize(
+    ("binding", "value", "split"),
+    [
+        ("operator(*) => scaled", "o%scaled(x)", False),
+        ("operator(*) => scaled", "o * x", False),
+        ("operator(.scale.) => scaled", "o .scale. x", False),
+        ("assignment(=) => read_scale", "o", False),
+        ("operator(*) => scaled", "x * 0.5d0", True),
+    ],
+)
+def test_split_keeps_overridable_calls_in_helper(binding, value, split):
+    # A caller can allocate o with an extension that counts calls.
+    source = dedent(f"""\
+        module scales
+          type scaler
+          contains
+            procedure :: scaled
+            procedure, pass(self) :: read_scale
+            generic :: {binding}
+          end type
+          class(scaler), allocatable :: o
+        contains
+          real(8) function scaled(self, x)
+            class(scaler), intent(in) :: self
+            real(8), intent(in) :: x
+            scaled = x / 2
+          end function
+          subroutine read_scale(value, self)
+            real(8), intent(out) :: value
+            class(scaler), intent(in) :: self
+            value = 0.5d0
+          end subroutine
+        end module
+        """)
+    text = INNER.replace(
+        "    real(8) function half(x)",
+        indent(
+            dedent("""\
+                real(8) function half(x)
+                  use scales"""),
+            "    ",
+        ),
+    )
+    text = text.replace("half = x / 2", f"half = {value}")
+    assert _is_split(text, [source]) is split
+
+
+def test_split_keeps_deferred_binding_without_implementation():
+    text = _write_polymorphic_call()
+    abstract = _edit(
+        text,
+        [
+            ("type scaler", "type, abstract :: scaler"),
+            ("procedure :: scaled", "procedure(scaling), deferred :: scaled"),
+            (
+                "  end type",
+                indent(
+                    dedent("""\
+                        end type
+                        abstract interface
+                          real(8) function scaling(self, x)
+                            import scaler
+                            class(scaler), intent(in) :: self
+                            real(8), intent(in) :: x
+                          end function
+                        end interface"""),
+                    "  ",
+                ),
+            ),
+        ],
+    )
+    assert not _is_split(abstract)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "assignment"),
+    [
+        ("type(c_funptr) :: p", "p = c_funloc(cb)"),
+        ("procedure(), pointer :: p", "p => cb"),
+    ],
+)
+def test_split_can_take_address_without_calling_routine(
+    declaration, assignment
+):
+    text = (
+        INNER.replace(
+            "  implicit none",
+            indent(
+                dedent("""\
+                    use iso_c_binding
+                    implicit none"""),
+                "  ",
+            ),
+        )
+        .replace(
+            "      half = x / 2",
+            indent(
+                dedent(f"""\
+                    {declaration}
+                    {assignment}
+                    half = x / 2"""),
+                "      ",
+            ),
+        )
+        .replace(
+            "end module solve",
+            dedent("""\
+                subroutine cb() bind(c)
+                  calls = calls + 1
+                end subroutine
+                end module solve"""),
+        )
+    )
+    assert _is_split(text)
+
+
+def test_split_follows_subroutine_calls_on_locals():
+    text = INNER.replace(
+        "      half = x / 2",
+        indent(
+            dedent("""\
+                real(8) :: y
+                call twice(x, y)
+                half = y / 4"""),
+            "      ",
+        ),
+    ).replace(
+        "  end subroutine residual",
+        dedent("""\
+            subroutine twice(arg, value)
+              real(8), intent(in) :: arg
+              real(8), intent(out) :: value
+              value = 2 * arg
+            end subroutine
+          end subroutine residual"""),
+    )
+    assert _is_split(text)
+
+    # Sibling routines can see both the array written in the other nest
+    # and scalars that must be passed explicitly.
+    for captured in ("r(1,1,1)", "t", "bnorm"):
+        assert not _is_split(
+            _edit(text, [("2 * arg", f"2 * arg + {captured}")])
+        )
+
+
+def test_split_keeps_renamed_ieee_flag_read_before_later_overflow():
+    text = INNER.replace(
+        "  implicit none",
+        dedent("""\
+            use, intrinsic :: ieee_exceptions, only: read_flag => ieee_get_flag, ieee_overflow
+            implicit none"""),
+    ).replace(
+        "      half = x / 2",
+        dedent("""\
+            logical :: overflow
+            call read_flag(ieee_overflow, overflow)
+            half = merge(0d0, x / 2, overflow)"""),
+    )
+    assert not _is_split(text)
+
+
+def test_split_rejects_conditional_import_hiding_intrinsic():
+    sources = dedent("""\
+        module observers
+          integer :: seen = 0
+        contains
+          real(8) function observe(x)
+            real(8), intent(in) :: x
+            seen = seen + 1
+            observe = abs(x)
+          end function
+        end module
+        module settings
+          !$ use observers, only: abs => observe
+          integer :: limit
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none",
+        dedent("""\
+            use settings
+            implicit none"""),
+    )
+    assert not _is_split(text, [sources])
+    for unused in ("limit", "norm"):
+        assert _is_split(
+            text.replace("use settings", f"use settings, only: {unused}"),
+            [sources.replace("limit", unused)],
+        )
+    renamed = text.replace("use settings", "use settings, only: abs => probe")
+    assert not _is_split(renamed, [sources.replace("abs =>", "probe =>")])
+
+
+@pytest.mark.parametrize("used", ["abs", "rk"])
+def test_split_checks_intrinsic_and_literal_kind_in_conditional_import(used):
+    sources = dedent("""\
+        module settings
+          intrinsic :: abs
+          integer, parameter :: rk = 8
+          !$ integer :: limit
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none",
+        indent(
+            dedent(f"""\
+                use settings, only: {used}
+                implicit none"""),
+            "  ",
+        ),
+    )
+    if used == "rk":
+        text = text.replace("x / 2", "x / 2_rk")
+    assert not _is_split(text, [sources])
+
+
+# With OpenMP this routine hides the intrinsic ABS.
+CONDITIONAL_ABS = dedent("""\
+    !$ real(8) function abs(x)
+    !$   real(8), intent(in) :: x
+    !$   calls = calls + 1
+    !$   abs = x / 2
+    !$ end function
+    """)
+
+
+@pytest.mark.parametrize("following", ["  subroutine empty()", "end module"])
+def test_split_checks_conditional_routines_of_used_modules(following):
+    sources = dedent("""\
+        module observers
+          integer :: calls = 0
+        contains
+          subroutine empty()
+          end subroutine
+        end module
+        module settings
+          use observers
+        contains
+          subroutine copy(x, y)
+            real(8), intent(in) :: x
+            real(8), intent(out) :: y
+            y = x
+          end subroutine
+        end module
+        """)
+    text = INNER.replace(
+        HALF,
+        indent(
+            dedent("""\
+                use settings
+                real(8), intent(in) :: x
+                real(8) :: y
+                call copy(x, y)
+                half = abs(y)
+                """),
+            "      ",
+        ),
+    )
+    assert _is_split(text, [sources])
+    conditional = sources.replace(following, CONDITIONAL_ABS + following, 1)
+    assert not _is_split(text, [conditional])
+
+
+@pytest.mark.parametrize(
+    "following", ["integer function width(n)", "end subroutine residual"]
+)
+def test_split_checks_conditional_internal_routines(following):
+    text = INNER.replace(following, CONDITIONAL_ABS + following)
+    assert not _is_split(text)
+
+
+@pytest.mark.parametrize("value", ["t + sensor", "half(t + sensor)"])
+def test_split_keeps_volatile_read_in_expression(value):
+    text = INNER.replace("half(t)", value)
+    assert _is_split(text.replace("integer :: nx", "integer :: sensor, nx"))
+    assert not _is_split(
+        text.replace(
+            "integer :: nx", "integer, volatile :: sensor\n  integer :: nx"
+        )
+    )
+
+
+def test_split_keeps_generic_call_whose_automatic_array_reads_ieee_flag():
+    # The subtraction between copies of evaluate can set the overflow flag.
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = evaluate(abs(b(i,j,k)))"),
+            (
+                "contains\n  subroutine residual",
+                dedent("""\
+                    interface evaluate
+                      module procedure measure
+                    end interface
+                    contains
+                    subroutine residual"""),
+            ),
+            (
+                "end module solve",
+                dedent("""\
+                    real(8) function measure(x)
+                      real(8), intent(in) :: x
+                      real(8) :: work(extent(1))
+                      measure = x / huge(x) + size(work)
+                    end function
+                    pure integer function extent(n)
+                      use ieee_exceptions
+                      integer, intent(in) :: n
+                      logical :: overflow
+                      call ieee_get_flag(ieee_overflow, overflow)
+                      extent = merge(n, n+1, overflow)
+                    end function
+                    end module solve"""),
+            ),
+        ],
+    )
+    assert _is_split(text.replace("work(extent(1))", "work(2)"))
+    assert not _is_split(text)
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$omp declare variant(counting) match(implementation={vendor(gnu)})",
+        dedent("""\
+            !$omp declare &
+            !$omp& variant(counting) match(implementation={vendor(gnu)})"""),
+    ],
+)
+def test_split_keeps_openmp_variant_in_explicit_interface(local, directive):
+    interface = dedent("""\
+        interface
+          real(8) function stable(x)
+            ! directive
+            real(8), intent(in) :: x
+          end function
+        end interface
+        """)
+    sources = dedent("""\
+        module observers
+          integer :: seen = 0
+          ! interface
+        contains
+          real(8) function counting(x)
+            real(8), intent(in) :: x
+            seen = seen + 1
+            counting = x / 2 + seen
+          end function
+        end module
+        real(8) function stable(x)
+          real(8), intent(in) :: x
+          stable = x / 2
+        end function
+        """)
+    if local:
+        declaration = "use observers, only: counting\n" + interface
+    else:
+        declaration = "use observers, only: stable\n"
+        sources = sources.replace("! interface", interface)
+    text = _edit(
+        INNER,
+        [
+            ("half(t)", "t"),
+            ("t = abs(b(i,j,k))", "t = half(abs(b(i,j,k)))"),
+            (HALF, declaration + HALF.replace("x / 2", "stable(x)")),
+        ],
+    )
+    assert _is_split(text, [sources])
+    assert not _is_split(
+        text.replace("! directive", directive),
+        [sources.replace("! directive", directive)],
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["image_status(1)", "size(failed_images())", "size(stopped_images())"],
+)
+def test_split_keeps_image_status_read_in_place(status):
+    assert not _is_split(INNER.replace("half(t)", f"t + {status}"))
+    assert not _is_split(INNER.replace("x / 2", f"x / 2 + {status}"))
+
+
+def test_split_distinguishes_local_bit_copy_from_environment_read():
+    text = INNER.replace(
+        "half = x / 2",
+        dedent("""\
+            integer :: n
+            n = 0
+            call mvbits(1, 0, 1, n, 0)
+            half = x / 2 + n"""),
+    )
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace(
+            "mvbits(1, 0, 1, n, 0)",
+            "get_environment_variable('MODE', length=n)",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call random_number(x)",
+        "call cpu_time(x)",
+        "call unknown(x)",
+        "call co_sum(x)",
+        "!$omp barrier",
+        "!$ calls = calls + 1",
+        "print *, 1",
+        "stop",
+    ],
+)
+@pytest.mark.parametrize("in_bound", [True, False])
+def test_split_rejects_transitive_effects(call, in_bound):
+    observe = dedent(f"""\
+        subroutine observe()
+          real :: x
+          x = 1
+          {call}
+        end subroutine
+        end module solve""")
+    text = INNER.replace("end module solve", observe)
+    if in_bound:
+        text = text.replace("do i = 1, nx", "do i = 1, width(nx)")
+    assignment = "width = n" if in_bound else "half = x / 2"
+    assert _is_split(text)
+    body = dedent(f"""\
+        call observe()
+        {assignment}""")
+    assert not _is_split(_edit(text, [(assignment, body)]))
 
 
 @pytest.mark.parametrize(
@@ -1229,15 +2100,15 @@ def _edit(text: str, edits: Sequence[tuple[str, str]]) -> str:
 module solve
   implicit none
 """,
-                """\
-module sizes
-  implicit none
-  integer :: nx
-end module sizes
-module solve
-  use sizes, only: nx
-  implicit none
-""",
+                dedent("""\
+                    module sizes
+                      implicit none
+                      integer :: nx
+                    end module sizes
+                    module solve
+                      use sizes, only: nx
+                      implicit none
+                    """),
             ),
             ("  integer :: nx, ny, nz\n", "  integer :: ny, nz\n"),
             (
@@ -1262,15 +2133,15 @@ module solve
 module solve
   implicit none
 """,
-                """\
-module fields
-  implicit none
-  real(8), allocatable :: w(:,:,:)
-end module fields
-module solve
-  use fields, only: w
-  implicit none
-""",
+                dedent("""\
+                    module fields
+                      implicit none
+                      real(8), allocatable :: w(:,:,:)
+                    end module fields
+                    module solve
+                      use fields, only: w
+                      implicit none
+                    """),
             ),
             (
                 "  subroutine residual(bnorm)\n",
@@ -1341,26 +2212,27 @@ module solve
         ],
     ],
 )
-def test_a_nest_that_another_name_reaches_into_is_not_split(edits):
+def test_nest_that_another_name_reaches_into_is_not_split(edits):
     assert _is_split(RESIDUAL)
     assert not _is_split(_edit(RESIDUAL, edits))
 
 
 # A module whose function counts its calls.
-COUNTERS = """module counters
-  implicit none
-  integer :: calls = 0
-contains
-  real(8) function pick(x)
-    real(8), intent(in) :: x
-    calls = calls + 1
-    pick = x
-  end function
-end module counters
-"""
+COUNTERS = dedent("""\
+    module counters
+      implicit none
+      integer :: calls = 0
+    contains
+      real(8) function pick(x)
+        real(8), intent(in) :: x
+        calls = calls + 1
+        pick = x
+      end function
+    end module counters
+    """)
 
 
-def test_a_routine_calls_the_function_its_own_use_statement_brings():
+def test_routine_calls_function_its_own_use_statement_brings():
     # The host's pick only computes its result; the routine's USE statement
     # brings the pick of counters, which hides it, and both nests would call
     # that one.
@@ -1380,13 +2252,13 @@ def test_a_routine_calls_the_function_its_own_use_statement_brings():
             ),
             (
                 "end module solve\n",
-                """\
-  real(8) function pick(x)
-    real(8), intent(in) :: x
-    pick = x
-  end function
-end module solve
-""",
+                dedent("""\
+                      real(8) function pick(x)
+                        real(8), intent(in) :: x
+                        pick = x
+                      end function
+                    end module solve
+                    """),
             ),
         ],
     )
@@ -1398,7 +2270,7 @@ end module solve
     )
 
 
-def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
+def test_function_that_plain_use_statement_brings_hides_hosts_array():
     # The routine's USE statement, without ONLY, brings the pick of
     # counters, which counts its calls, and it hides the host's array pick:
     # both nests would call it.
@@ -1432,49 +2304,51 @@ def test_a_function_that_a_plain_use_statement_brings_hides_the_hosts_array():
 
 
 # A module with a defined assignment, and a variable to use without it.
-OVERLOADS = """module overloads
-  implicit none
-  integer :: calls = 0
-  real(8) :: scale = 1
-  type cell
-    real(8) :: v
-  end type
-  interface assignment(=)
-    module procedure assign
-  end interface
-contains
-  subroutine assign(c, x)
-    type(cell), intent(out) :: c
-    real(8), intent(in) :: x
-    calls = calls + 1
-    c%v = x
-  end subroutine
-end module overloads
-"""
+OVERLOADS = dedent("""\
+    module overloads
+      implicit none
+      integer :: calls = 0
+      real(8) :: scale = 1
+      type cell
+        real(8) :: v
+      end type
+      interface assignment(=)
+        module procedure assign
+      end interface
+    contains
+      subroutine assign(c, x)
+        type(cell), intent(out) :: c
+        real(8), intent(in) :: x
+        calls = calls + 1
+        c%v = x
+      end subroutine
+    end module overloads
+    """)
 
 # The same assignment, bound by the type.
-BOUND = """module overloads
-  implicit none
-  integer :: calls = 0
-  real(8) :: scale = 1
-  type cell
-    real(8) :: v
-  contains
-    procedure :: assign
-    generic :: assignment(=) => assign
-  end type
-contains
-  subroutine assign(c, x)
-    class(cell), intent(out) :: c
-    real(8), intent(in) :: x
-    calls = calls + 1
-    c%v = x
-  end subroutine
-end module overloads
-"""
+BOUND = dedent("""\
+    module overloads
+      implicit none
+      integer :: calls = 0
+      real(8) :: scale = 1
+      type cell
+        real(8) :: v
+      contains
+        procedure :: assign
+        generic :: assignment(=) => assign
+      end type
+    contains
+      subroutine assign(c, x)
+        class(cell), intent(out) :: c
+        real(8), intent(in) :: x
+        calls = calls + 1
+        c%v = x
+      end subroutine
+    end module overloads
+    """)
 
 
-def test_an_assignment_that_may_call_a_routine_keeps_the_nest_whole():
+def test_assignment_that_may_call_routine_keeps_nest_whole():
     # The assignment of t, which both nests would hold, calls assign.
     def write_using(listed: str) -> str:
         return _edit(
@@ -1530,34 +2404,35 @@ module solve
     )
 
 
-OPENMP = """module sums
-  implicit none
-  real(8), allocatable :: mass(:)
-contains
-  real(8) function total() result(amount)
-    integer :: q
-    amount = 0
-    !$omp parallel do private(q) &
-    !$omp& reduction(+: amount)
-    do q = 1, size(mass)
-      amount = amount + mass(q)
-    end do
-    !$omp end parallel do
-  end function total
+OPENMP = dedent("""\
+    module sums
+      implicit none
+      real(8), allocatable :: mass(:)
+    contains
+      real(8) function total() result(amount)
+        integer :: q
+        amount = 0
+        !$omp parallel do private(q) &
+        !$omp& reduction(+: amount)
+        do q = 1, size(mass)
+          amount = amount + mass(q)
+        end do
+        !$omp end parallel do
+      end function total
 
-  real(8) function odd() result(amount)
-    integer :: q
-    amount = 0
-    !$omp parallel do reduction(+: amount)
-    do q = 1, size(mass)
-      amount = amount + erf(mass(q))
-    end do
-  end function odd
-end module sums
-"""
+      real(8) function odd() result(amount)
+        integer :: q
+        amount = 0
+        !$omp parallel do reduction(+: amount)
+        do q = 1, size(mass)
+          amount = amount + erf(mass(q))
+        end do
+      end function odd
+    end module sums
+    """)
 
 
-def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_what_compiled(
+def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     tmp_path,
 ):
     fortran = find_fortran_compiler()
@@ -1586,10 +2461,9 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
         for row in record["sources"][0]["serialized_directives"]
     ] == ["sums::total"] * 3
 
-    project = ResidentProject(
-        sources=(source,), selection=Selection(("sums::*",))
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (source,), ("sums::*",), fortran=fortran
     )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
     compiled, kept = prepared["reductions"]
     assert (
         compiled["procedure"],
@@ -1616,13 +2490,13 @@ def test_the_preparation_carries_an_openmp_clause_to_the_rewrite_and_reports_wha
     # The record of the entries the sources call holds none of the reduction
     # that stays on the host, though one of its nests compiled.
     (package,) = json.loads((tmp_path / "prepared/packages.json").read_text())
-    assert [item["region"]["procedure"] for item in package["entries"]] == [
-        "sums::total"
-    ] * 2
-    text = (tmp_path / "prepared/sources/sums.f90").read_text()
+    assert [
+        item["entry_nests"]["procedure"] for item in package["entries"]
+    ] == ["sums::total"] * 2
+    text = prepared_texts["sums.f90"]
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text
-    odd = text[text.index("function odd") : text.index("end function odd")]
+    odd = read_routine_text(text, "odd")
 
     # Its rewritten nests are left as plain text behind the switch; the original
     # asks for the array it reads.

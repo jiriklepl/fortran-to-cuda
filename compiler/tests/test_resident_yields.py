@@ -3,18 +3,31 @@
 import json
 import shutil
 from pathlib import Path
+from textwrap import dedent, indent
+from typing import NamedTuple
 
 import pytest
 
+from compiler.resident.__main__ import main
 from compiler.resident.application import load, prepare
+from compiler.resident.comparison import (
+    count_entry_keys,
+)
 from compiler.resident.yields import (
+    AddedEntry,
+    Comparison,
+    EntryKey,
+    Yield,
+    collect_entry_sequential,
+    collect_gather_statements,
     collect_reasons,
     collect_statements,
     compare,
+    compare_entries,
     compute_yield,
+    list_added_entries,
 )
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
     require_fortran,
 )
 
@@ -28,12 +41,11 @@ def make_package(*entries):
     Each of `entries` is a procedure and the number of nests of its entry,
     such as `("m::step", 2)`.
     """
-    # An entry of the walls runs one loop inside its parallel ones, in each of
-    # two regions.
+    # An entry of the walls runs one sequential loop, in each of two regions.
     return {
         "entries": [
             {
-                "region": {
+                "entry_nests": {
                     "procedure": procedure,
                     "source_loop_spans": [[1, 2]] * nests,
                 },
@@ -53,7 +65,7 @@ def make_rejection(procedure, reason, **flags):
     return {"procedure": procedure, "reason": reason, **flags}
 
 
-def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_the_device():
+def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
     summary = {
         "rejected": [
             make_rejection(
@@ -72,7 +84,9 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         {"procedure": "m::walls", "text": "CALL peek", "access": "publish"},
     ]
     found = compute_yield(
-        [make_package(("m::step", 2), ("m::step", 1), ("m::walls", 1))],
+        collect_entry_sequential(
+            [make_package(("m::step", 2), ("m::step", 1), ("m::walls", 1))]
+        ),
         summary,
         audit,
     )
@@ -81,15 +95,18 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
         "host": {"step": 2},
         "sequential": {"walls": 2},
         "accesses": {"step": 1},
+        "gather_accesses": {},
         "leaves": ["step: (a loop nest)", "step: CALL finish(a)"],
         "publishes": ["walls: CALL peek"],
     }
 
-    # A procedure goes by its name within its module, which it may leave for
+    # A routine goes by its name within its module, which it may leave for
     # another.
     assert (
         compute_yield(
-            [make_package(("other::step", 3), ("m::walls", 1))],
+            collect_entry_sequential(
+                [make_package(("other::step", 3), ("m::walls", 1))]
+            ),
             {"rejected": []},
             [],
         )["compiled"]
@@ -106,34 +123,36 @@ def test_a_yield_counts_nests_by_procedure_and_names_the_statements_that_leave_t
     }
 
 
-def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_is_better():
-    before = {
+def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
+    before: Yield = {
         "compiled": {"m::step": 3, "m::walls": 1, "m::moved": 2},
         "host": {"m::step": 1, "m::walls": 1},
         "sequential": {"m::walls": 2},
+        "gather_accesses": {},
         "accesses": {"m::step": 1, "m::walls": 2},
         "leaves": ["m::step: CALL finish(a)"],
         "publishes": [],
     }
-    found = {
+    found: Yield = {
         "compiled": {"m::step": 2, "m::walls": 2},
         "host": {"m::step": 2},
         "sequential": {"m::step": 2, "m::walls": 1},
+        "gather_accesses": {},
         "accesses": {"m::step": 4, "m::walls": 1},
         "leaves": ["m::walls: IF (masked) CALL correct(a)"],
         "publishes": ["m::step: CALL peek"],
     }
-    worse, better = compare(
+    comparison = compare(
         before,
         found,
         {"m::step": ["unsupported inline numerical statement: Exit_Stmt"]},
         {"m::step": ["CALL show(a)", "IF (kinds(1) == 3) THEN"]},
     )
 
-    # The nests of a procedure that entries no longer cover are no loss by
-    # themselves: they may have moved to another procedure.
+    # The nests of a routine that entries no longer cover are no loss by
+    # themselves: they may have moved to another routine.
     # Where they ended up on the host, or behind a host statement, that shows.
-    assert worse == [
+    assert comparison.worse == [
         "m::step: 2 loop nests stay on the host, 1 before (unsupported inline numerical statement: Exit_Stmt)",
         "m::step: entries run 2 loops one iteration after another, 0 before",
         "m::step: 4 host statements take arrays from the device, 1 before"
@@ -141,41 +160,508 @@ def test_more_on_the_host_or_a_new_way_off_the_device_is_worse_and_the_reverse_i
         "m::walls: 1 host statements end the stay on the device, 0 before\n      IF (masked) CALL correct(a)",
         "m::step: 1 host statements bring every value back, 0 before\n      CALL peek",
     ]
-    assert better == [
+    assert comparison.better == [
         "m::walls: 0 loop nests stay on the host, 1 before",
         "m::walls: entries run 1 loops one iteration after another, 2 before",
         "m::walls: 1 host statements take arrays from the device, 2 before",
         "m::step: 0 host statements end the stay on the device, 1 before",
     ]
-    assert compare(before, before, {}) == ([], [])
+    assert compare(before, before, {}) == Comparison([], [], [], [])
 
     # A statement that ends the stay as it did, with another text, is the
     # statement it was.
-    reworded = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
-    assert compare(before, reworded, {}) == ([], [])
+    reworded: Yield = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
+    assert compare(before, reworded, {}) == Comparison([], [], [], [])
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
+def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular():
+    audit = [
+        {
+            "procedure": "immersed::scalar_ib::fort_gath1",
+            "text": "fort_gath1_1_coef(n)  =  points(e)%ip(k)%coef",
+            "access": "arrays",
+        },
+        {
+            "procedure": "immersed::scalar_ib::fort_gath1_count",
+            "text": "t = t + size(points(e)%ip)",
+            "access": "read",
+        },
+        {
+            "procedure": "immersed::scalar_ib::fort_gath2",
+            "text": "CALL  bad_gather(a)",
+            "access": "leave",
+        },
+        {
+            "procedure": "immersed::scalar_ib::fort_gath2_count",
+            "text": "CALL  flush_gather",
+            "access": "publish",
+        },
+        {
+            "procedure": "walls::interp_fort_gath1",
+            "text": "s = s + c",
+            "access": "arrays",
+        },
+        {
+            "procedure": "walls::fort_gath1_helper1",
+            "text": "s = s + d",
+            "access": "arrays",
+        },
+    ]
+
+    found = compute_yield({}, {"rejected": []}, audit)
+
+    assert found["accesses"] == {
+        "fort_gath1_helper1": 1,
+        "interp_fort_gath1": 1,
+    }
+    assert found.get("gather_accesses") == {"scalar_ib": 2}
+    assert found["leaves"] == ["scalar_ib::fort_gath2: CALL bad_gather(a)"]
+    assert found["publishes"] == [
+        "scalar_ib::fort_gath2_count: CALL flush_gather"
+    ]
+    assert collect_statements(audit) == {
+        "interp_fort_gath1": ["s = s + c"],
+        "fort_gath1_helper1": ["s = s + d"],
+    }
+    assert collect_gather_statements(audit) == {
+        "scalar_ib": [
+            "fort_gath1_1_coef(n) = points(e)%ip(k)%coef",
+            "t = t + size(points(e)%ip)",
+        ]
+    }
+
+
+def test_gather_accesses_compare_without_entries():
+    older: Yield = {
+        "compiled": {"m::ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {"ib": 2},
+        "gather_accesses": {"ib": 2},
+        "leaves": [],
+        "publishes": [],
+    }
+
+    grown: Yield = {**older, "gather_accesses": {"ib": 3}}
+    comparison = compare(
+        older,
+        grown,
+        {},
+        gather_statements={"ib": ["a(n) = p(e)%c", "t = size(p(e)%ip)"]},
+    )
+    assert comparison.worse == [
+        "ib: gather runs 3 host statements taking arrays from the device, "
+        "2 before\n      a(n) = p(e)%c\n      t = size(p(e)%ip)"
+    ]
+    assert comparison.better == []
+    assert comparison.gather_costs == []
+
+    shrunk: Yield = {**grown, "gather_accesses": {"ib": 1}}
+    assert compare(older, shrunk, {}).better == [
+        "ib: gather runs 1 host statements taking arrays from the device, "
+        "2 before"
+    ]
+    assert compare(older, shrunk, {}).worse == []
+
+
+def test_leave_or_publish_in_gather_routine_is_worse_even_with_added_entry():
+    before: Yield = {
+        "compiled": {},
+        "host": {},
+        "sequential": {},
+        "accesses": {},
+        "gather_accesses": {},
+        "leaves": [],
+        "publishes": [],
+    }
+    found: Yield = {
+        "compiled": {"ib": 1},
+        "host": {},
+        "sequential": {},
+        "accesses": {},
+        "gather_accesses": {"ib": 2},
+        "leaves": ["ib::fort_gath1: CALL bad(a)"],
+        "publishes": ["ib::fort_gath1_count: CALL flush"],
+    }
+
+    comparison = compare(
+        before,
+        found,
+        {},
+        before_entries={},
+        found_entries={EntryKey("m::ib", ((10, 12),)): [0]},
+    )
+
+    assert comparison.worse == [
+        "ib::fort_gath1: 1 host statements end the stay on the device, "
+        "0 before\n      CALL bad(a)",
+        "ib::fort_gath1_count: 1 host statements bring every value back, "
+        "0 before\n      CALL flush",
+    ]
+    assert comparison.gather_costs == [
+        "ib: gather runs 2 host statements taking arrays from the device, "
+        "0 before"
+    ]
+
+
+def make_entry(procedure, *spans, directory="/out"):
+    """
+    Make an entry of `packages.json` whose **Entry nests** have `spans`.
+
+    Its paths and generated names lie in `directory`.
+    """
+    return {
+        "entry_nests": {
+            "procedure": procedure,
+            "source": f"{directory}/configured/a1_step.f90",
+            "input_path": f"{directory}/extracted/fort_inline_a1.f90",
+            "entry": "fort_inline_a1::region",
+            "source_loop_spans": [list(span) for span in spans],
+        },
+        "directory": f"{directory}/entries/a1",
+        "entry": {"region_execution": []},
+    }
+
+
+def count_entries(packages):
+    return count_entry_keys(collect_entry_sequential(packages))
+
+
+def test_entries_compare_by_routine_key_and_spans_without_paths():
+    before = [
+        {
+            "entries": [
+                make_entry("m::step", (10, 20)),
+                make_entry("m::walls", (5, 8), (9, 12)),
+            ]
+        }
+    ]
+    elsewhere = [
+        {
+            "entries": [
+                make_entry("m::walls", (5, 8), (9, 12), directory="/other"),
+            ]
+        },
+        {"entries": [make_entry("m::step", (10, 20), directory="/other")]},
+    ]
+    assert compare_entries(
+        count_entries(before),
+        count_entries(elsewhere),
+    ) == ([], [])
+
+    # As many nests in the routine as before, in other entries.
+    split = [
+        {
+            "entries": [
+                make_entry("m::step", (10, 20)),
+                make_entry("m::walls", (5, 8)),
+                make_entry("m::walls", (9, 12)),
+            ]
+        }
+    ]
+    assert compare_entries(
+        count_entries(before),
+        count_entries(split),
+    ) == (
+        [EntryKey("m::walls", ((5, 8),)), EntryKey("m::walls", ((9, 12),))],
+        [EntryKey("m::walls", ((5, 8), (9, 12)))],
+    )
+    assert (
+        EntryKey("m::walls", ((5, 8), (9, 12))).format()
+        == "m::walls, lines 5-8, 9-12"
+    )
+
+
+def test_entry_that_appears_more_often_is_added():
+    once = [{"entries": [make_entry("m::step", (10, 20))]}]
+    twice = [{"entries": [make_entry("m::step", (10, 20))] * 2}]
+
+    assert compare_entries(
+        count_entries(once),
+        count_entries(twice),
+    ) == (
+        [EntryKey("m::step", ((10, 20),))],
+        [],
+    )
+    assert compare_entries(
+        count_entries(twice),
+        count_entries(once),
+    ) == (
+        [],
+        [EntryKey("m::step", ((10, 20),))],
+    )
+
+
+def make_sequential_entry(procedure, *spans, sequential=0):
+    """Make a package entry with the given total sequential loop count."""
+    return {
+        "entry_nests": {
+            "procedure": procedure,
+            "source_loop_spans": [list(span) for span in spans],
+        },
+        "entry": {"region_execution": [{"sequential_loops": sequential}]},
+    }
+
+
+class CountedYield(NamedTuple):
+    """What one side yields and the counts it compares per **Entry**."""
+
+    yields: Yield
+    entries: dict[EntryKey, list[int]]
+
+
+def read_yield(packages, audit=()):
+    """Count sequential loops once for both the totals and the comparison."""
+    entries = collect_entry_sequential(packages)
+    return CountedYield(
+        compute_yield(entries, {"rejected": []}, audit), entries
+    )
+
+
+def test_added_entry_with_sequential_loops_and_gather_is_not_worse():
+    before_packages = [{"entries": [make_sequential_entry("m::ib", (1, 4))]}]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::ib", (1, 4)),
+                make_sequential_entry("m::ib", (10, 14), sequential=1),
+                make_sequential_entry("m::ib", (20, 24), sequential=2),
+            ]
+        }
+    ]
+    found_audit = [
+        {
+            "procedure": "m::ib::fort_gath1",
+            "text": "c(n) = p(e)%c",
+            "access": "arrays",
+        },
+        {
+            "procedure": "m::ib::fort_gath1_count",
+            "text": "t = size(p(e)%ip)",
+            "access": "read",
+        },
+    ]
+
+    before = read_yield(before_packages)
+    found = read_yield(found_packages, found_audit)
+
+    assert list_added_entries(before.entries, found.entries) == [
+        AddedEntry(EntryKey("m::ib", ((10, 14),)), 1),
+        AddedEntry(EntryKey("m::ib", ((20, 24),)), 2),
+    ]
+
+    comparison = compare(
+        before.yields,
+        found.yields,
+        {},
+        gather_statements=collect_gather_statements(found_audit),
+        before_entries=before.entries,
+        found_entries=found.entries,
+    )
+    assert comparison.worse == []
+    assert comparison.better == []
+    assert comparison.gather_costs == [
+        "ib: gather runs 2 host statements taking arrays from the device, "
+        "0 before"
+    ]
+    assert comparison.added_sequential == [
+        "m::ib, lines 10-14 (1 sequential loop)",
+        "m::ib, lines 20-24 (2 sequential loops)",
+    ]
+
+
+def test_matched_entry_sequential_increase_is_worse_beside_added_entry():
+    before_packages = [
+        {"entries": [make_sequential_entry("m::ib", (1, 4), sequential=0)]}
+    ]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::ib", (1, 4), sequential=2),
+                make_sequential_entry("m::ib", (10, 14), sequential=1),
+            ]
+        }
+    ]
+    before = read_yield(before_packages)
+    found = read_yield(found_packages)
+
+    comparison = compare(
+        before.yields,
+        found.yields,
+        {},
+        before_entries=before.entries,
+        found_entries=found.entries,
+    )
+    assert comparison.worse == [
+        "ib: entries run 2 loops one iteration after another, 0 before"
+    ]
+    assert comparison.added_sequential == [
+        "m::ib, lines 10-14 (1 sequential loop)"
+    ]
+
+
+def test_routine_with_removed_and_added_entries_falls_back_to_routine_total():
+    # Simulates a line shift (1-4 -> 2-5) with a sequential loop regression.
+    before_packages = [
+        {"entries": [make_sequential_entry("m::ib", (1, 4), sequential=0)]}
+    ]
+    found_packages = [
+        {"entries": [make_sequential_entry("m::ib", (2, 5), sequential=1)]}
+    ]
+    before = read_yield(before_packages)
+    found = read_yield(found_packages)
+
+    comparison = compare(
+        before.yields,
+        found.yields,
+        {},
+        before_entries=before.entries,
+        found_entries=found.entries,
+    )
+    assert comparison.worse == [
+        "ib: entries run 1 loops one iteration after another, 0 before"
+    ]
+    assert comparison.added_sequential == []
+
+
+def test_duplicate_entry_key_matches_base_multiplicity_and_treats_surplus_as_added():
+    before_packages = [
+        {"entries": [make_sequential_entry("m::ib", (1, 4), sequential=0)]}
+    ]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::ib", (1, 4), sequential=3),
+                make_sequential_entry("m::ib", (1, 4), sequential=0),
+            ]
+        }
+    ]
+    before = read_yield(before_packages)
+    found = read_yield(found_packages)
+
+    assert found.yields["compiled"] == {"ib": 2}
+    assert found.yields["sequential"] == {"ib": 3}
+    assert list_added_entries(before.entries, found.entries) == [
+        AddedEntry(EntryKey("m::ib", ((1, 4),)), 3)
+    ]
+
+    comparison = compare(
+        before.yields,
+        found.yields,
+        {},
+        before_entries=before.entries,
+        found_entries=found.entries,
+    )
+    assert comparison.worse == []
+    assert comparison.added_sequential == [
+        "m::ib, lines 1-4 (3 sequential loops)"
+    ]
+
+
+def test_gather_increase_without_added_entry_in_same_routine_is_worse():
+    before_packages = [{"entries": [make_sequential_entry("m::other", (1, 4))]}]
+    found_packages = [
+        {
+            "entries": [
+                make_sequential_entry("m::other", (1, 4)),
+                make_sequential_entry("m::other", (10, 14)),
+            ]
+        }
+    ]
+    found_audit = [
+        {
+            "procedure": "m::ib::fort_gath1",
+            "text": "c(n) = p(e)%c",
+            "access": "arrays",
+        }
+    ]
+    before = read_yield(before_packages)
+    found = read_yield(found_packages, found_audit)
+
+    comparison = compare(
+        before.yields,
+        found.yields,
+        {},
+        gather_statements=collect_gather_statements(found_audit),
+        before_entries=before.entries,
+        found_entries=found.entries,
+    )
+    assert comparison.worse == [
+        "ib: gather runs 1 host statements taking arrays from the device, "
+        "0 before\n      c(n) = p(e)%c"
+    ]
+    assert comparison.gather_costs == []
+
+
+@pytest.mark.parametrize(
+    ("record", "missing"),
+    [("prepared.json", "gather_accesses"), ("packages.json", "entry_nests")],
 )
-def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_on_request(
-    tmp_path, capsys
+def test_compare_rejects_unsupported_records_before_preparing(
+    tmp_path, capsys, record, missing
 ):
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    packages = [make_package(("m::step", 1))]
+    yielded = dict(
+        compute_yield(collect_entry_sequential(packages), {"rejected": []}, [])
+    )
+    if missing == "gather_accesses":
+        del yielded[missing]
+    else:
+        entry = packages[0]["entries"][0]
+        entry["region"] = entry.pop(missing)
+    (earlier / "prepared.json").write_text(json.dumps({"yields": yielded}))
+    (earlier / "packages.json").write_text(json.dumps(packages))
+    output = tmp_path / "new"
+
+    with pytest.raises(SystemExit) as failure:
+        main(
+            [
+                str(ROOT / "benchmarks/cdu/cdu.toml"),
+                "--compare",
+                str(earlier),
+                "--output",
+                str(output),
+                "--fortran",
+                "gfortran",
+                "--prepare-only",
+            ]
+        )
+
+    assert failure.value.code == 1
+    message = capsys.readouterr().err
+    assert str(earlier / record) in message
+    assert missing in message
+    assert "prepare it again" in message
+    assert "Traceback" not in message
+    assert not output.exists()
+
+
+@pytest.fixture(scope="module")
+def prepare_cdu(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("cdu") / "baseline"
     application = load(ROOT / "benchmarks/cdu/cdu.toml")
     first = prepare(
         application,
         {},
-        tmp_path / "first",
+        directory,
         variant="default",
         fortran=require_fortran(),
     )
+    return directory, first
+
+
+def test_preparation_says_what_it_yields_and_is_compared_with_earlier_one_on_request(
+    tmp_path, capsys, prepare_cdu
+):
+    application = load(ROOT / "benchmarks/cdu/cdu.toml")
+    baseline, first = prepare_cdu
     found = first["yields"]
     assert sum(found["compiled"].values()) >= 4
     assert found["host"] == {}
     assert (
-        json.loads((tmp_path / "first/prepared.json").read_text())["yields"]
-        == found
+        json.loads((baseline / "prepared.json").read_text())["yields"] == found
     )
 
     # The same preparation yields what the earlier one did.
@@ -186,12 +672,9 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         tmp_path / "same",
         variant="default",
         fortran=require_fortran(),
-        earlier=tmp_path / "first",
+        earlier=baseline,
     )
-    assert (
-        f"yields what the one in {tmp_path / 'first'} does"
-        in capsys.readouterr().out
-    )
+    assert f"yields what the one in {baseline} does" in capsys.readouterr().out
 
     # The sources change under the description: one loop of a nest now needs
     # what its last iteration left, so it runs its iterations one after another.
@@ -215,7 +698,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             tmp_path / "less",
             variant="default",
             fortran=require_fortran(),
-            earlier=tmp_path / "first",
+            earlier=baseline,
         )
     assert (
         "set: entries run 1 loops one iteration after another, 0 before"
@@ -237,7 +720,7 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
         earlier=tmp_path / "less",
     )
     assert (
-        f"Better than in {tmp_path / 'less'}: set: entries run 0 loops one iteration after another, 1 before"
+        f"Better than the one in {tmp_path / 'less'}:\n  set: entries run 0 loops one iteration after another, 1 before"
         in capsys.readouterr().out
     )
 
@@ -256,7 +739,8 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
     # Said before anything is prepared.
     assert not (tmp_path / "none").exists()
 
-    (tmp_path / "first/prepared.json").write_text(
+    old = shutil.copytree(baseline, tmp_path / "legacy")
+    (old / "prepared.json").write_text(
         json.dumps(
             {key: value for key, value in first.items() if key != "yields"}
         )
@@ -270,5 +754,71 @@ def test_a_preparation_says_what_it_yields_and_is_compared_with_an_earlier_one_o
             tmp_path / "old",
             variant="default",
             fortran=require_fortran(),
-            earlier=tmp_path / "first",
+            earlier=old,
+        )
+
+
+def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_packages(
+    tmp_path, capsys, prepare_cdu
+):
+    shutil.copytree(ROOT / "benchmarks/cdu", tmp_path / "cdu")
+    source = tmp_path / "cdu/src/cdu.f90"
+    changed_app = load(tmp_path / "cdu/cdu.toml")
+    baseline, _ = prepare_cdu
+
+    anchor = indent(
+        dedent("""\
+              !$OMP END PARALLEL DO
+            end subroutine set
+            """),
+        "  ",
+    )
+    assert anchor in source.read_text()
+    replacement = indent(
+        dedent("""\
+              !$OMP END PARALLEL DO
+              call start_hot()
+              do k = 2, Unz + 1
+                do j = 2, Uny + 1
+                  do i = 2, Unx + 1
+                    arr(i,j,k) = val + 0 * arr(i-1,j,k)
+                  end do
+                end do
+              end do
+            end subroutine set
+            """),
+        "  ",
+    )
+    source.write_text(source.read_text().replace(anchor, replacement, 1))
+
+    capsys.readouterr()
+    prepare(
+        changed_app,
+        {},
+        tmp_path / "with_packages",
+        variant="default",
+        fortran=require_fortran(),
+        earlier=baseline,
+    )
+    out = capsys.readouterr().out
+    # The new nest also moves the three entries that follow it.
+    assert "Entries added (4):" in out
+    assert "  momentumadvection::set, lines 30-36 (1 sequential loop)" in out
+    assert "Entries removed (3):" in out
+
+    # Without packages.json in the earlier preparation, comparison falls back
+    # to routine-level sequential totals and catches the increase.
+    old = shutil.copytree(baseline, tmp_path / "base")
+    (old / "packages.json").unlink()
+    with pytest.raises(
+        ValueError,
+        match="set: entries run 1 loops one iteration after another, 0 before",
+    ):
+        prepare(
+            changed_app,
+            {},
+            tmp_path / "without_packages",
+            variant="default",
+            fortran=require_fortran(),
+            earlier=old,
         )

@@ -12,33 +12,44 @@ from compiler.frontend import lower_file
 from compiler.ir import (
     ArrayAccess,
     Assignment,
+    Binary,
     CompilationError,
     IntrinsicCall,
     Literal,
+    Loop,
+    PrivateArrayOrigin,
     Reference,
     ScalarType,
     walk_expr,
 )
+from compiler.tests.frontend_support import write_entry, write_module
+from compiler.tests.ir_support import narrow
 
 
 def write_source(tmp_path, declarations, body, *, helpers="", precision=8):
-    path = tmp_path / "bounded_vectors.f90"
-    path.write_text(f"""\
-module renamed_vectors
-implicit none
-contains
-subroutine evaluate(a,b,n,origin)
-real({precision}),intent(in)::a(:)
-real({precision}),intent(inout)::b(:)
-integer,intent(in)::n,origin
-integer::i
-{declarations}
-{body}
-{helpers}
-end subroutine
-end module
-""")
-    return path
+    specification = dedent("""\
+        real({precision}),intent(in)::a(:)
+        real({precision}),intent(inout)::b(:)
+        integer,intent(in)::n,origin
+        integer::i
+        {declarations}""").format(
+        precision=precision, declarations=declarations
+    )
+    entry = write_entry(
+        specification,
+        dedent("""\
+            {body}
+            {helpers}""").format(body=body, helpers=helpers),
+        "a,b,n,origin",
+        name="evaluate",
+    )
+    return write_module(
+        tmp_path,
+        entry,
+        module="renamed_vectors",
+        filename="bounded_vectors.f90",
+        specification="implicit none",
+    )
 
 
 def collect_assignments(function):
@@ -84,9 +95,10 @@ enddo""",
         symbol for symbol in function.symbols if symbol.private_array_origin
     ]
     assert len(private) == 4
-    assert {symbol.private_array_origin.bounds for symbol in private} == {
-        ((-2, 1),)
-    }
+    assert {
+        narrow(symbol.private_array_origin, PrivateArrayOrigin).bounds
+        for symbol in private
+    } == {((-2, 1),)}
     assert all(symbol.dtype is dtype for symbol in private)
     assert all(
         not getattr(item.value, "elements", None)
@@ -118,7 +130,9 @@ def test_typed_constructor_converts_after_original_kind_arithmetic(tmp_path):
     ]
     assert any(
         value.dtype is ScalarType.REAL
-        and getattr(value.arguments[0], "operator", None) == "/"
+        and isinstance(value.arguments[0], Binary)
+        and value.arguments[0].operator == "/"
+        and isinstance(value.arguments[0].left, Literal)
         and value.arguments[0].left.dtype is ScalarType.REAL32
         for value in conversions
     )
@@ -145,9 +159,12 @@ enddo""",
         "evaluate",
     )
     (loop,) = function.body.statements
+    assignments = [
+        narrow(item, Assignment) for item in narrow(loop, Loop).body.statements
+    ]
     writes = [
         (index, item)
-        for index, item in enumerate(loop.body.statements)
+        for index, item in enumerate(assignments)
         if isinstance(item.target, Reference)
         and item.target.symbol.private_array_origin
     ]
@@ -155,17 +172,19 @@ enddo""",
     # The three overlapping RHS elements are all snapshotted before their
     # original private destinations are modified.
     shifted = writes[4:7]
-    snapshot_ids = {item.value.symbol for _, item in shifted}
+    snapshot_ids = {narrow(item.value, Reference).symbol for _, item in shifted}
     assert len(snapshot_ids) == 3
     snapshot_positions = [
         index
-        for index, item in enumerate(loop.body.statements)
+        for index, item in enumerate(assignments)
         if isinstance(item.target, Reference)
         and item.target.symbol in snapshot_ids
     ]
     assert max(snapshot_positions) < min(index for index, _ in shifted)
     assert [
-        item.target.symbol.private_array_origin.element_offset
+        narrow(
+            item.target.symbol.private_array_origin, PrivateArrayOrigin
+        ).element_offset
         for _, item in writes[7:11]
     ] == [3, 2, 1, 0]
     assert len(build_execution_plan(function).regions) == 1
@@ -237,12 +256,13 @@ def test_scalar_helper_broadcast_is_evaluated_once(tmp_path):
 g=[1.d0,2.d0,3.d0]+twice(a(i))
 b(i)=sum(g)
 enddo""",
-            helpers="""contains
-pure function twice(x) result(value)
-real(8),intent(in)::x
-real(8)::value
-value=x+x
-end function""",
+            helpers=dedent("""\
+                contains
+                pure function twice(x) result(value)
+                real(8),intent(in)::x
+                real(8)::value
+                value=x+x
+                end function"""),
         ),
         "evaluate",
     )
@@ -272,12 +292,13 @@ def test_constant_array_readonly_helper_forwarding_preserves_rebased_bounds(
                 do i=1,n
                 b(i)=weight(weights)*a(i)
                 enddo"""),
-            helpers="""contains
-pure function weight(g) result(value)
-real(8),intent(in)::g(0:2)
-real(8)::value
-value=sum(g)+g(0)+lbound(g,1)
-end function""",
+            helpers=dedent("""\
+                contains
+                pure function weight(g) result(value)
+                real(8),intent(in)::g(0:2)
+                real(8)::value
+                value=sum(g)+g(0)+lbound(g,1)
+                end function"""),
         ),
         "evaluate",
     )
@@ -285,135 +306,156 @@ end function""",
     build_execution_plan(function)
 
 
-@pytest.mark.parametrize("precision", [4, 8])
-@pytest.mark.parametrize("expression", ["sum(g)", "dot_product(g,g)"])
-def test_real_vector_reductions_retain_environment_requirement(
-    tmp_path, precision, expression
-):
-    function = lower_file(
-        write_source(
-            tmp_path,
-            f"real({precision})::g(3)",
-            dedent(f"""\
-                do i=1,n
-                g=a(i:i+2)
-                b(i)={expression}
-                enddo"""),
-            precision=precision,
-        ),
-        "evaluate",
-    )
-    assert function.requires_numerical_environment
-
-
-@pytest.mark.parametrize("expression", ["sum(g)", "dot_product(g,g)"])
-def test_integer_vector_reductions_do_not_require_floating_environment(
-    tmp_path, expression
-):
-    function = lower_file(
-        write_source(
-            tmp_path, "integer::g(3)", f"g=[1,2,3]\nb(1)={expression}"
-        ),
-        "evaluate",
-    )
-    assert not function.requires_numerical_environment
-
-
-def test_real_vector_work_without_reduction_retains_environment_contract(
-    tmp_path,
-):
-    function = lower_file(
-        write_source(tmp_path, "real(8)::g(3)", "g=a(1:3)+1.d0\nb(1:3)=g"),
-        "evaluate",
-    )
-    assert function.requires_numerical_environment
-
-
 @pytest.mark.parametrize(
-    "expression", ["sqrt(a(1:3))", "int(a(1:3))", "int(a(1))"]
-)
-def test_vector_math_and_float_to_integer_conversions_retain_environment_contract(
-    tmp_path, expression
-):
-    function = lower_file(
-        write_source(tmp_path, "integer::g(3)", f"g={expression}\nb(1)=g(1)"),
-        "evaluate",
-    )
-    assert function.requires_numerical_environment
-
-
-def test_integer_vector_metadata_inquiries_do_not_read_real_array_values(
-    tmp_path,
-):
-    function = lower_file(
-        write_source(tmp_path, "integer::g(3)", "g=[1,2,3]+size(a)\nb(1)=g(1)"),
-        "evaluate",
-    )
-    assert not function.requires_numerical_environment
-
-
-@pytest.mark.parametrize(
-    "expression", ["convert_value(a(1))", "[1,2,3]+convert_value(a(1))"]
-)
-def test_integer_vector_helper_broadcast_retains_transitive_float_environment(
-    tmp_path, expression
-):
-    function = lower_file(
-        write_source(
-            tmp_path,
-            "integer::g(3)",
-            f"g={expression}\nb(1)=g(1)",
-            helpers="""contains
-pure function convert_value(x) result(value)
-real(8),intent(in)::x
-integer::value
-value=int(sqrt(x))
-end function""",
-        ),
-        "evaluate",
-    )
-    assert function.requires_numerical_environment
-
-
-@pytest.mark.parametrize(
-    ("work", "floating"),
+    ("declarations", "body", "helpers", "precision", "expected"),
     [
-        (
+        *[
+            pytest.param(
+                f"real({precision})::g(3)",
+                dedent(f"""\
+                    do i=1,n
+                    g=a(i:i+2)
+                    b(i)={expression}
+                    enddo"""),
+                "",
+                precision,
+                True,
+                id=f"real_vector_reductions_retain_environment_requirement-{expression}-{precision}",
+            )
+            for expression in ("sum(g)", "dot_product(g,g)")
+            for precision in (4, 8)
+        ],
+        *[
+            pytest.param(
+                "integer::g(3)",
+                dedent(f"""\
+                    g=[1,2,3]
+                    b(1)={expression}"""),
+                "",
+                8,
+                False,
+                id=f"integer_vector_reductions_do_not_require_floating_environment-{expression}",
+            )
+            for expression in ("sum(g)", "dot_product(g,g)")
+        ],
+        pytest.param(
+            "real(8)::g(3)",
             dedent("""\
-                do k=1,m
-                if (x(k)>0.0d0) value=value+1
-                enddo"""),
+                g=a(1:3)+1.d0
+                b(1:3)=g"""),
+            "",
+            8,
             True,
+            id="real_vector_work_without_reduction_retains_environment_contract",
         ),
-        (
+        *[
+            pytest.param(
+                "integer::g(3)",
+                dedent(f"""\
+                    g={expression}
+                    b(1)=g(1)"""),
+                "",
+                8,
+                True,
+                id=f"vector_math_and_float_to_integer_conversions_retain_environment_contract-{expression}",
+            )
+            for expression in ("sqrt(a(1:3))", "int(a(1:3))", "int(a(1))")
+        ],
+        pytest.param(
+            "integer::g(3)",
             dedent("""\
-                do k=1,m
-                value=value+k
-                enddo"""),
+                g=[1,2,3]+size(a)
+                b(1)=g(1)"""),
+            "",
+            8,
             False,
+            id="integer_vector_metadata_inquiries_do_not_read_real_array_values",
         ),
+        *[
+            pytest.param(
+                "integer::g(3)",
+                dedent(f"""\
+                    g={expression}
+                    b(1)=g(1)"""),
+                dedent("""\
+                    contains
+                    pure function convert_value(x) result(value)
+                    real(8),intent(in)::x
+                    integer::value
+                    value=int(sqrt(x))
+                    end function"""),
+                8,
+                True,
+                id=f"integer_vector_helper_broadcast_retains_transitive_float_environment-{expression}",
+            )
+            for expression in (
+                "convert_value(a(1))",
+                "[1,2,3]+convert_value(a(1))",
+            )
+        ],
+        *[
+            pytest.param(
+                "integer::g(3)",
+                dedent("""\
+                    g=[1,2,3]+count_values(a,n)
+                    b(1)=g(1)"""),
+                dedent(f"""\
+                    contains
+                    pure function count_values(x,m) result(value)
+                    real(8),intent(in)::x(:)
+                    integer,intent(in)::m
+                    integer::value,k
+                    value=0
+                    do k=1,m
+                    {work}
+                    enddo
+                    end function"""),
+                8,
+                expected,
+                id=f"integer_vector_helper_loops_carry_float_environment_of_their_bodies-{expected}",
+            )
+            for work, expected in [
+                ("if (x(k)>0.0d0) value=value+1", True),
+                ("value=value+k", False),
+            ]
+        ],
+        *[
+            pytest.param(
+                "real(8)::g(3)",
+                dedent(f"""\
+                    g={intrinsic}(a(1:3),a(2:4))
+                    b(1:3)=g"""),
+                "",
+                8,
+                True,
+                id=f"real_two_operand_vectors_and_integer_varargs_remain_supported-{intrinsic}-real",
+            )
+            for intrinsic in ("min", "max")
+        ],
+        *[
+            pytest.param(
+                "integer::g(3),h(3)",
+                dedent(f"""\
+                    g=[1,2,3]
+                    h={intrinsic}(g,g+1,g+2)
+                    b(1)=h(1)"""),
+                "",
+                8,
+                False,
+                id=f"real_two_operand_vectors_and_integer_varargs_remain_supported-{intrinsic}-integer",
+            )
+            for intrinsic in ("min", "max")
+        ],
     ],
 )
-def test_integer_vector_helper_loops_carry_the_float_environment_of_their_bodies(
-    tmp_path, work, floating
+def test_fixed_vector_numerical_environment(
+    tmp_path, declarations, body, helpers, precision, expected
 ):
-    function = lower_file(
-        write_source(
-            tmp_path,
-            "integer::g(3)",
-            "g=[1,2,3]+count_values(a,n)\nb(1)=g(1)",
-            helpers=f"""contains
-pure function count_values(x,m) result(value)
-real(8),intent(in)::x(:)
-integer,intent(in)::m
-integer::value,k
-value=0
-{work}
-end function""",
-        ),
-        "evaluate",
+    path = write_source(
+        tmp_path, declarations, body, helpers=helpers, precision=precision
     )
-    assert function.requires_numerical_environment is floating
+    function = lower_file(path, "evaluate")
+    assert function.requires_numerical_environment is expected
 
 
 @pytest.mark.parametrize("precision", [4, 8])
@@ -428,44 +470,22 @@ def test_real_vector_varargs_require_proven_native_nan_ordering(
             write_source(
                 tmp_path,
                 f"real({precision})::g(3)",
-                f"g={intrinsic}(a(1:3),a(2:4),a(3:5))\nb(1:3)=g",
+                dedent(f"""\
+                    g={intrinsic}(a(1:3),a(2:4),a(3:5))
+                    b(1:3)=g"""),
                 precision=precision,
             ),
             "evaluate",
         )
 
 
-@pytest.mark.parametrize("intrinsic", ["min", "max"])
-def test_real_two_operand_vectors_and_integer_varargs_remain_supported(
-    tmp_path, intrinsic
-):
-    function = lower_file(
-        write_source(
-            tmp_path, "real(8)::g(3)", f"g={intrinsic}(a(1:3),a(2:4))\nb(1:3)=g"
-        ),
-        "evaluate",
-    )
-    assert function.requires_numerical_environment
-    function = lower_file(
-        write_source(
-            tmp_path,
-            "integer::g(3),h(3)",
-            dedent(f"""\
-                g=[1,2,3]
-                h={intrinsic}(g,g+1,g+2)
-                b(1)=h(1)"""),
-        ),
-        "evaluate",
-    )
-    assert not function.requires_numerical_environment
-
-
 def test_existing_scalar_real_varargs_behavior_is_unchanged(tmp_path):
     function = lower_file(
         write_source(tmp_path, "", "b(1)=max(a(1),a(2),a(3))"), "evaluate"
     )
-    assert isinstance(function.body.statements[0].value, IntrinsicCall)
-    assert len(function.body.statements[0].value.arguments) == 3
+    value = narrow(function.body.statements[0], Assignment).value
+    assert isinstance(value, IntrinsicCall)
+    assert len(value.arguments) == 3
 
 
 @pytest.mark.parametrize(
@@ -515,7 +535,7 @@ def test_empty_typed_vectors_and_sum_keep_positive_zero_seed(tmp_path):
         ),
         "evaluate",
     )
-    value = function.body.statements[0].value
+    value = narrow(function.body.statements[0], Assignment).value
     assert value == Literal("0.0", ScalarType.REAL)
 
 
@@ -526,16 +546,19 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
         write_source(tmp_path, "real(8)::g(-2:1)", "b(1)=sum(g(::-1))"),
         "evaluate",
     )
-    assert function.body.statements[0].value == Literal("0.0", ScalarType.REAL)
+    first = narrow(function.body.statements[0], Assignment)
+    assert first.value == Literal("0.0", ScalarType.REAL)
     function = lower_file(
         write_source(
             tmp_path,
             "real(8)::g(-2:1)",
-            "g=[1.d0,2.d0,3.d0,4.d0]\nb(1)=sum(g(:-2:-1))+sum(g(1::-1))",
+            dedent("""\
+                g=[1.d0,2.d0,3.d0,4.d0]
+                b(1)=sum(g(:-2:-1))+sum(g(1::-1))"""),
         ),
         "evaluate",
     )
-    last = function.body.statements[-1]
+    last = narrow(function.body.statements[-1], Assignment)
     used = [
         value.symbol.private_array_origin.element_offset
         for value in walk_expr(last.value)
@@ -544,10 +567,12 @@ def test_omitted_reverse_bounds_retain_declared_bounds_instead_of_reversing(
     assert used == [0, 3]
 
 
-def test_a_loop_around_a_point_of_the_loop_it_stands_in_is_written_out_iteration_by_iteration(
+def test_loop_around_point_of_loop_it_stands_in_is_written_out_iteration_by_iteration(
     tmp_path,
 ):
-    weights = "real(8),parameter::w(-1:1)=[0.25d0,0.5d0,0.25d0]\ninteger::ii"
+    weights = dedent("""\
+        real(8),parameter::w(-1:1)=[0.25d0,0.5d0,0.25d0]
+        integer::ii""")
     function = lower_file(
         write_source(
             tmp_path,
@@ -565,11 +590,11 @@ enddo""",
 
     # Wherever the point is, the loop has three iterations: none is left, and
     # each names its weight.
-    assert not any(hasattr(item, "body") for item in loop.body.statements)
+    assignments = [
+        narrow(item, Assignment) for item in narrow(loop, Loop).body.statements
+    ]
     sums = [
-        item
-        for item in loop.body.statements
-        if isinstance(item.target, ArrayAccess)
+        item for item in assignments if isinstance(item.target, ArrayAccess)
     ][1:]
     assert [
         literal.value
@@ -581,7 +606,7 @@ enddo""",
     # Its variable is the point and a constant.
     steps = [
         item
-        for item in loop.body.statements
+        for item in assignments
         if isinstance(item.target, Reference)
         and item.target.symbol.name == "ii"
     ]
@@ -610,7 +635,9 @@ enddo""",
         "evaluate",
     )
     (loop,) = function.body.statements
-    assert not any(hasattr(item, "body") for item in loop.body.statements)
+    assert not any(
+        isinstance(item, Loop) for item in narrow(loop, Loop).body.statements
+    )
 
     # A loop from a point to a bound has no such number of iterations, nor has
     # one around a variable that is no loop's.

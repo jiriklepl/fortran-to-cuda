@@ -6,8 +6,8 @@ import pytest
 
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.driver.options import CompilerOptions
-from compiler.frontend import lower_file
 from compiler.ir import (
+    Assignment,
     CompilationError,
     ConditionalRegion,
     If,
@@ -15,27 +15,8 @@ from compiler.ir import (
     ScalarType,
     walk_expr,
 )
-
-
-def lower(tmp_path, body, declarations="", arguments="a,n"):
-    """Write an entry whose statements are `body` to a file, and lower it."""
-    path = tmp_path / "language.f90"
-    path.write_text(f"""\
-! kernels
-module language_case
-integer,parameter::knd=kind(1.d0)
-contains
-! kernel
-subroutine entry({arguments})
-real(knd),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-{declarations}
-{body}
-end subroutine
-end module
-""")
-    return lower_file(path, "entry")
+from compiler.tests.frontend_support import lower_language_entry as lower
+from compiler.tests.ir_support import narrow
 
 
 def test_block_elseif_and_single_line_conditions_are_typed(tmp_path):
@@ -84,7 +65,7 @@ def test_logical_expressions_and_scalar_arguments(tmp_path):
 )
 def test_intrinsics_have_resolved_numeric_result_types(tmp_path, call):
     function = lower(tmp_path, "a(1)=" + call)
-    node = function.body.statements[0].value
+    node = narrow(function.body.statements[0], Assignment).value
     assert isinstance(node, IntrinsicCall)
     assert node.dtype in (
         ScalarType.INTEGER,

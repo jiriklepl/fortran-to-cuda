@@ -1,11 +1,11 @@
 """
-What a relation reaches from given items, in turn: the calls of procedures, the
+What a relation reaches from given items, in turn: the calls of routines, the
 parents of types.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 
 
 def compute_closure[T: Hashable](
@@ -21,14 +21,21 @@ def compute_closure[T: Hashable](
     For the seeds ``a`` and ``b``, where ``step`` gives ``c`` and ``d`` for
     ``b`` and nothing for the others, the result is ``[b, d, c, a]``.
     """
-    found: dict[T, None] = {}
+    return list(walk_closure(seeds, step))
+
+
+def walk_closure[T: Hashable](
+    seeds: Iterable[T], step: Callable[[T], Iterable[T]]
+) -> Iterator[T]:
+    """Yield each item of ``compute_closure`` before following its edges."""
+    found: set[T] = set()
     pending = list(seeds)
     while pending:
         item = pending.pop()
         if item not in found:
-            found[item] = None
-            pending += step(item)
-    return list(found)
+            found.add(item)
+            yield item
+            pending.extend(step(item))
 
 
 def invert_edges[T: Hashable](

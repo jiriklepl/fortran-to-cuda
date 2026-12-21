@@ -1,7 +1,7 @@
 """
 Read an array that is only ever given one constant as that constant.
 
-A procedure may keep a mask in an array of its own that, the way it is called,
+A routine may keep a mask in an array of its own that, the way it is called,
 holds one value everywhere: a version without an optional argument, for
 instance, is left with the default of what the argument would have refined:
 
@@ -33,29 +33,32 @@ with the loops and the IF constructs that they leave empty:
     end do
 
 The array is an allocatable INTEGER or LOGICAL array of default kind that the
-procedure declares for itself and that is no dummy argument. It stays where
-anything but assignments of one constant to it or to its elements could give
-it a value, or where it is used other than element by element: as an argument,
-in input or output, in an inquiry, or by an internal procedure. It also stays
-where a loop that would go leaves its variable to a later statement, or where
-a condition or a bound that would go calls a function. The record of such an
-array holds the reason.
+routine declares for itself and that is no dummy argument. It stays where
+anything but assignments of one constant to it or to its elements could give it
+a value, or where it is used other than element by element: as an argument, in
+input or output, in an inquiry, or by an internal routine. It also stays where a
+loop that would go leaves its variable to a later statement, or where a
+condition or a bound that would go calls a function. The record of such an array
+holds the reason.
 """
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
-    find_part,
+    find_parent_begun_by,
     find_statement_of,
+    get_parent,
     kind_of,
+    list_written_in,
     walk_ancestors,
+    widen_to_one_line_if,
 )
 from compiler.resident.editing import (
     Code,
@@ -70,13 +73,17 @@ from compiler.resident.procedures import (
     Loop,
     Procedure,
     Rewrite,
-    Selected,
+    RoutinePatterns,
     list_dummy_names,
     list_names_in,
     list_type_declarations,
     normalize,
     read_declarations,
     read_line_span,
+)
+from compiler.scopes.resident_syntax import (
+    collect_assigned_names,
+    find_target_base,
 )
 
 from .names import ELEMENTAL, Modules, Names, Unchanged, list_subscripts
@@ -223,8 +230,7 @@ def _mark_emptied(
     A construct whose own statement calls a function stays.
     """
     for node in list(gone.values()):
-        while True:
-            parent = node.parent
+        for parent in walk_ancestors(node):
             if kind_of(parent) == LOOP:
                 statement = Loop(parent).statement
             elif kind_of(parent) == "If_Construct" and not any(
@@ -241,7 +247,6 @@ def _mark_emptied(
                 break
 
             _mark_gone(parent, gone, lines)
-            node = parent
 
 
 def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
@@ -273,17 +278,17 @@ def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
         # that does, or assign it.
         counts = (
             kind_of(statement) == "Nonlabel_Do_Stmt"
-            and Loop(statement.parent).variable == name
+            and Loop(get_parent(statement)).variable == name
             and not any(
                 part is item
-                for bound in Loop(statement.parent).limits
+                for bound in Loop(get_parent(statement)).limits
                 for part in walk(bound)
             )
         )
         inside = any(
             kind_of(part) == LOOP and Loop(part).variable == name
             for part in walk_ancestors(
-                statement.parent
+                get_parent(statement)
                 if kind_of(statement) == "Nonlabel_Do_Stmt"
                 else statement
             )
@@ -303,7 +308,7 @@ def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
 
 class _Array:
     """
-    One array of a procedure that may hold one constant: what goes, and what its
+    One array of a routine that may hold one constant: what goes, and what its
     reads become.
     """
 
@@ -339,15 +344,14 @@ class _Array:
                 and list_names_in(statement.items[0])[:1] == [name]
                 and (
                     item is statement.items[0]
-                    or item.parent is statement.items[0]
+                    or get_parent(item) is statement.items[0]
                 )
             ):
                 self._note_assignment(statement, logical)
             elif (
-                kind_of(item.parent) == "Part_Ref"
-                and item.parent.items[0] is item
-            ):
-                reads.append(item.parent)
+                reference := find_parent_begun_by(item, "Part_Ref")
+            ) is not None:
+                reads.append(reference)
             else:
                 others.append(item)
 
@@ -413,11 +417,7 @@ class _Array:
         self.constant = constant
 
         # A one-line IF goes with the assignment it holds.
-        whole = (
-            statement.parent
-            if kind_of(statement.parent) == "If_Stmt"
-            else statement
-        )
+        whole = widen_to_one_line_if(statement)
         if _calls(whole, self.names):
             raise Unchanged("a statement that assigns it calls a function")
 
@@ -460,34 +460,26 @@ def _fold(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[ConstantArrayRecord]]:
     """
-    Make the edits that read the arrays of a procedure which hold one constant
-    as that constant, and a record for each candidate.
+    Make the edits that read the arrays of a routine which hold one constant as
+    that constant, and a record for each candidate.
 
-    ``execution`` is the executable part of the procedure and ``lines`` are
-    the lines of its source.
+    ``execution`` is the executable part of the routine and ``lines`` are the
+    lines of its source.
     """
     own, dummies = (
         read_declarations(scope.node),
         set(list_dummy_names(scope.node)),
     )
-    internal = find_part(scope.node, "Internal_Subprogram_Part")
 
-    # What the internal procedures name of this one's: not what they declare
+    # What the internal routines name of this one's: not what they declare
     # themselves.
     inner: set[str] = set()
-    for item in internal.content if internal is not None else ():
-        if kind_of(item) in {"Subroutine_Subprogram", "Function_Subprogram"}:
-            inner |= {
-                str(part).lower()
-                for part in walk(item)
-                if kind_of(part) == "Name"
-            } - set(read_declarations(item))
+    for item in list_written_in(scope.node):
+        inner |= {
+            str(part).lower() for part in walk(item) if kind_of(part) == "Name"
+        } - set(read_declarations(item))
 
-    assigned = {
-        list_names_in(item.items[0])[0]
-        for item in walk(execution)
-        if kind_of(item) == "Assignment_Stmt" and list_names_in(item.items[0])
-    }
+    assigned = collect_assigned_names([execution], target=find_target_base)
     records: list[ConstantArrayRecord] = []
     arrays: list[_Array] = []
     for name, declared in sorted(own.items()):
@@ -563,17 +555,19 @@ def _fold(
             if not array.constant.startswith("-")
             else "(" + array.constant + ")"
         )
-        for match in compile_name_pattern(array.name).finditer(code.masked):
+        pattern = compile_name_pattern(array.name)
+        for match, opening, closing in code.list_references(pattern):
             if first + bisect_right(starts, match.start()) - 1 in removed:
                 continue
 
-            opening = code.skip_blanks(match.end())
             if code.masked[opening : opening + 1] != "(":
                 raise ValueError(
                     f"{scope.qualified}: {array.name} is used by more than its elements"
                 )
 
-            code.change(match.start(), code.find_closing(opening) + 1, written)
+            code.change(
+                match.start(), code.require_closing(closing) + 1, written
+            )
 
         records.append(
             {
@@ -618,22 +612,22 @@ def _fold(
 
 
 def fold_constant_arrays(
-    text: str, procedures: Selected | Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ConstantArrayRecord]]:
     """
-    Read the arrays of the selected procedures of one source that hold one
+    Read the arrays of the selected routines of one source that hold one
     constant as that constant.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
-    ``sources`` are the texts of the project's other sources, where names
-    that reach a procedure through USE statements are declared. Returns the
-    new text and a record for each array that was looked at (see the module).
+    ``sources`` are the texts of the project's other sources, where names that
+    reach a routine through USE statements are declared. Returns the new text
+    and a record for each array that was looked at (see the module).
     """
     rewrite = Rewrite.begin(text, procedures)
     if rewrite is None or not re.search(r"(?i)\ballocatable\b", text):
         return text, []
 
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     records: list[ConstantArrayRecord] = []
     for scope, execution in rewrite.list_procedures():
         edits, noted = _fold(

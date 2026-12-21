@@ -1,5 +1,5 @@
 """
-Changes to a procedure's parse tree that last only while nests are exported with
+Changes to a routine's parse tree that last only while nests are exported with
 them.
 """
 
@@ -46,11 +46,11 @@ def replace_part(held: Any, old: Base, new: Base) -> Any:
 
 class TreeEdits:
     """
-    The changes made to the tree of a procedure and the names added to its
-    scope, and how to take them back.
+    The changes made to the tree of a routine and the names added to its scope,
+    and how to take them back.
 
-    The names are the procedure's for as long as they stand in the tree: an
-    entry exported meanwhile takes what they name as its own inputs.
+    The names are the routine's for as long as they stand in the tree: an entry
+    exported meanwhile takes what they name as its own inputs.
     """
 
     def __init__(self, routine: Routine) -> None:
@@ -82,19 +82,18 @@ class TreeEdits:
         its statements.
         """
         items = getattr(parent, "items", None)
-        replaced = (
-            replace_part(items, old, new) if isinstance(items, tuple) else items
+        if isinstance(items, tuple):
+            replaced = replace_part(items, old, new)
+            if replaced is not items:
+                self.set_items(parent, replaced)
+                return
+
+        self.set_content(
+            parent, [new if item is old else item for item in parent.content]
         )
-        if replaced is not items:
-            self.set_items(parent, replaced)
-        else:
-            self.set_content(
-                parent,
-                [new if item is old else item for item in parent.content],
-            )
 
     def bind(self, binding: Binding) -> None:
-        """Give the procedure's scope a name of the edits' own."""
+        """Give the routine's scope a name of the edits' own."""
         self._routine.scope.bindings[binding.name] = binding
         self._names.append(binding.name)
 

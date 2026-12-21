@@ -5,6 +5,7 @@ Numerical entries borrowing common buffers through the versioned public ABI.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from textwrap import dedent
 from typing import Any, TypedDict
 
 from compiler.analysis.effects import walk_loops
@@ -14,6 +15,7 @@ from compiler.emission.common.c_family import (
     indent,
     name_cpp_type,
     render_cpp_declaration,
+    render_expression,
     render_wide_condition,
 )
 from compiler.emission.common.names import (
@@ -21,10 +23,14 @@ from compiler.emission.common.names import (
     name_handle,
     name_worker,
 )
-from compiler.emission.common.resources import RuntimeManifest
+from compiler.emission.common.resources import (
+    RUNTIME_ABI_VERSION,
+    RuntimeManifest,
+)
 from compiler.emission.cuda.entry_analysis import (
     ENTRY_ABI_VERSION,
     EntryAnalysis,
+    EntryCondition,
     EntryIdentity,
 )
 from compiler.emission.cuda.entry_body import EntryBody, GraphLaunchGroup
@@ -65,21 +71,12 @@ class ScalarParameter(TypedDict):
     passing: str
 
 
-class NumericalEnvironment(TypedDict):
-    required: bool
-    check: str
-
-
 class RegionExecution(TypedDict):
     region: int
     gpu_available: bool
     protected_scalars: list[str]
     native_footprints: str
     reason: str | None
-
-    # The loops whose iterations run at the same time, and those inside them
-    # that run one iteration after another.
-    parallel_loops: int
     sequential_loops: int
 
 
@@ -101,18 +98,12 @@ class ScopedReport(TypedDict):
     numerical_contract: NumericalContract
     entry: str
     fortran_module: str
-    fortran_procedure: str
-    cuda_source: str
-    fortran_source: str
     array_parameters: list[ArrayParameter]
     scalar_parameters: list[ScalarParameter]
     argument_order: list[str]
     modes: dict[str, int]
     conditions: list[str]
-    numerical_environment: NumericalEnvironment
     runtime_provenance: dict[str, Any]
-    host_threads: int
-    definition_changes: list[str]
     sized: list[str]
     parallel_regions: int
     source: str
@@ -140,10 +131,7 @@ _MODES = {"native": 0, "gpu": 1}
 CUDA_SOURCE = "shared_entry.cu"
 FORTRAN_SOURCE = "shared_interface.f90"
 
-# The versions of the entry's report and of the runtime ABI its code is written
-# against.
-_REPORT_SCHEMA_VERSION = 1
-_RUNTIME_ABI_VERSION = 1
+_REPORT_SCHEMA_VERSION = 2
 
 
 def _write_kernel_sources(
@@ -258,8 +246,8 @@ def _write_prologue(
     # For others the entry does nothing and says so; its caller still has the
     # original statements.
     lines += [
-        f"    if (!{render_wide_condition(expression)}) return FORT_SCOPE_DECLINED;"
-        for expression in analysis.assumptions
+        f"    if (!{_render_condition(condition)}) return FORT_SCOPE_DECLINED;"
+        for condition in analysis.assumptions
     ]
     lines += [
         f"    {name_cpp_type(s)} {s.cpp_name};" for s in analysis.host_locals
@@ -273,6 +261,26 @@ def _write_prologue(
         *lines,
         f"    const bool fort_gpu_requested = fort_mode == {_MODES['gpu']};",
     ]
+
+
+def _render_condition(condition: EntryCondition) -> str:
+    """
+    Render a condition as the entry tests it.
+
+    The entry declines where the rendering is false.
+    It reads a scalar only where the source does on its way to the region: for
+    `n >= 3` behind `if (run > 0)`,
+    `(!((fort_v1_run > 0)) || (static_cast<long long>(fort_v2_n) >= 3LL))`.
+    The IF statements are rendered as the entry's body renders them.
+    """
+    tested = render_wide_condition(condition.condition)
+    if not condition.enclosing:
+        return tested
+
+    enclosing = " && ".join(
+        render_expression(item) for item in condition.enclosing
+    )
+    return f"(!({enclosing}) || {tested})"
 
 
 # How the entry ends: an error after work has started cannot be answered by
@@ -379,28 +387,29 @@ def _write_fortran_interface(
             ),
         ]
     )
-    return f"""\
-module {identity.name}
-  use iso_c_binding
-  implicit none
-  private
-  public :: run
-  interface
-{header}
-      import :: c_int, c_int64_t, c_double, c_float, c_bool
-      integer(c_int) :: fort_status
-      integer(c_int64_t), value :: fort_context
-      integer(c_int), value :: fort_mode
-{declarations}    end function
-  end interface
-end module {identity.name}
-"""
+    return dedent("""\
+        module {name}
+          use iso_c_binding
+          implicit none
+          private
+          public :: run
+          interface
+        {header}
+              import :: c_int, c_int64_t, c_double, c_float, c_bool
+              integer(c_int) :: fort_status
+              integer(c_int64_t), value :: fort_context
+              integer(c_int), value :: fort_mode
+        {declarations}    end function
+          end interface
+        end module {name}
+        """).format(
+        name=identity.name, header=header, declarations=declarations
+    )
 
 
 def _build_report(
     function: FunctionIR,
     plan: ExecutionPlan,
-    config: OffloadConfig,
     analysis: EntryAnalysis,
     identity: EntryIdentity,
     launches: list[GraphLaunchGroup],
@@ -412,14 +421,11 @@ def _build_report(
     )
     return {
         "schema_version": _REPORT_SCHEMA_VERSION,
-        "abi_version": _RUNTIME_ABI_VERSION,
+        "abi_version": RUNTIME_ABI_VERSION,
         "entry_abi_version": ENTRY_ABI_VERSION,
         "numerical_contract": make_numerical_build_contract(),
         "entry": identity.c_name,
         "fortran_module": identity.name,
-        "fortran_procedure": "run",
-        "cuda_source": CUDA_SOURCE,
-        "fortran_source": FORTRAN_SOURCE,
         "array_parameters": [
             {
                 "name": s.name,
@@ -447,16 +453,9 @@ def _build_report(
         # With conditions, the entry returns FORT_SCOPE_DECLINED where one does
         # not hold.
         "conditions": [
-            render_wide_condition(expression)
-            for expression in analysis.assumptions
+            _render_condition(condition) for condition in analysis.assumptions
         ],
-        "numerical_environment": {
-            "required": function.requires_numerical_environment,
-            "check": "fort_runtime::numerical_environment_supported",
-        },
         "runtime_provenance": identity.provenance.make_report(),
-        "host_threads": config.host_threads,
-        "definition_changes": [s.name for s in arrays if s.intent == "out"],
         # The arrays of whose extents the entry makes a value.
         # Any other array it only reaches into, so that a caller may hand it
         # something else where a right program reads none of its elements.
@@ -484,13 +483,12 @@ def _build_report(
                     if protected[r.id]
                     else None
                 ),
-                "parallel_loops": len(r.loops),
                 "sequential_loops": sum(1 for _ in walk_loops(r.body)),
             }
             for r in plan.regions
         ],
         "graph_execution": {
-            "abi_version": _RUNTIME_ABI_VERSION,
+            "abi_version": 1,
             "runtime_api": "fort_scope_graph_enqueue_v1",
             "groups": launches,
         },
@@ -533,7 +531,7 @@ def generate_scoped(
     ]
     fortran = _write_fortran_interface(analysis, identity)
     report = _build_report(
-        function, plan, config, analysis, identity, list(body.launches.values())
+        function, plan, analysis, identity, list(body.launches.values())
     )
     return ScopedEmission(
         write_numerical_source_prologue() + "\n".join(lines),

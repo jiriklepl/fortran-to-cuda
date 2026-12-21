@@ -32,7 +32,7 @@ def test_text_without_directives_is_unchanged():
     assert expand_directives(source) == (source, [])
 
 
-def test_enter_starts_an_epoch_once_under_its_condition():
+def test_enter_starts_epoch_once_under_its_condition():
     block, records = expand(
         "    !$FORT enter budget(2*1024**3) if(supported() .and. (n > 1)) device(gpu)"
     )
@@ -75,7 +75,7 @@ def test_enter_starts_an_epoch_once_under_its_condition():
     )
 
 
-def test_active_tells_the_source_and_host_and_reduction_generate_nothing():
+def test_active_tells_source_and_host_and_reduction_generate_nothing():
     block, records = expand("    !$fort active(on_device)")
     assert "      on_device = resident%active\n" in block
     assert records[0]["directive"] == "active"
@@ -107,7 +107,7 @@ def test_active_tells_the_source_and_host_and_reduction_generate_nothing():
             expand(line)
 
 
-def test_leave_close_and_publish_act_on_the_whole_domain():
+def test_leave_close_and_publish_act_on_whole_domain():
     assert (
         "if (resident%active) call resident%end_epoch()"
         in expand("!$fort leave")[0]
@@ -127,7 +127,7 @@ def test_leave_close_and_publish_act_on_the_whole_domain():
     )
 
 
-def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one():
+def test_stay_is_for_part_of_computation_and_stands_inside_longer_one():
     block, records = expand("    !$fort stay if(solvable()) device(gpu)")
 
     # Whether anything begins is the domain's to decide: it counts the stays
@@ -166,7 +166,7 @@ def test_a_stay_is_for_a_part_of_the_computation_and_stands_inside_a_longer_one(
             expand(line)
 
 
-def test_observe_binds_the_named_arrays_and_keeps_their_device_copies():
+def test_observe_binds_named_arrays_and_keeps_their_device_copies():
     block, records = expand("  !$fort observe(U, state%pressure) if(mode == 2)")
     assert block == (
         """\
@@ -185,7 +185,7 @@ def test_observe_binds_the_named_arrays_and_keeps_their_device_copies():
     assert records[0]["arrays"] == ["U", "state%pressure"]
 
 
-def test_observe_brings_one_field_of_an_array_of_derived_type_back():
+def test_observe_brings_one_field_of_array_of_derived_type_back():
     block, records = expand("!$fort observe(points(:)%seen, u) if(ready)")
     assert block == dedent("""\
         block

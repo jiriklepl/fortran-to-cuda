@@ -1,9 +1,8 @@
 """
-Procedures that a loop nest calls are written in a form the nest can take in,
+Routines that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
-import subprocess
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -13,15 +12,15 @@ import pytest
 from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
 from compiler.resident.project import (
     PreparedProject,
-    ResidentProject,
-    Selection,
-    prepare,
 )
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
+    prepare_sources,
     read_entry_source,
-    require_fortran,
+    read_routine_text,
+    run_fortran_program,
 )
+from compiler.tests.source_paths import RESIDENT
 
 pytestmark = pytest.mark.skipif(
     find_fortran_compiler() is None,
@@ -29,92 +28,69 @@ pytestmark = pytest.mark.skipif(
 )
 
 # A wall law in the style of an application's: a point loop over a list, and
-# procedures that are not declared PURE, leave out optional results, return
+# routines that are not declared PURE, leave out optional results, return
 # early and iterate to convergence with a cap.
-WALLS = """module walls
-implicit none
-integer, parameter :: knd = 8
-real(knd) :: viscosity = 1e-5_knd
-integer :: calls = 0
-type point
-  integer :: xi
-  real(knd) :: distx, disty, distz, ustar
-end type
-type(point), allocatable :: points(:)
-real(knd), allocatable :: visc(:)
-contains
-subroutine viscs(u)
-real(knd), intent(in) :: u(:)
-integer :: i, xi
-real(knd) :: dist(3), vel(3), wall
-do i = 1, size(points)
-  xi = points(i)%xi
-  dist = [points(i)%distx, points(i)%disty, points(i)%distz]
-  vel = [u(xi), 0.5_knd * u(xi), 0._knd]
-  call flat_visc(wall, points(i)%ustar, dist, vel)
-  visc(i) = wall
-end do
-end subroutine
-
-subroutine flat_visc(wall, ustar, distvect, uvect)
-real(knd), intent(out) :: wall
-real(knd), intent(inout) :: ustar
-real(knd), intent(in) :: distvect(3), uvect(3)
-real(knd) :: vel, dist
-if (viscosity <= 0) then
-  ustar = 0
-  wall = 0
-  return
-end if
-call flat_stress(ustar, distvect, uvect, vel, dist)
-if (vel > 0) then
-  wall = ustar**2 * dist / vel
-else
-  wall = viscosity
-end if
-end subroutine
-
-subroutine flat_stress(ustar, distvect, uvect, tan_vel, distance, tan_vect)
-real(knd), intent(inout) :: ustar
-real(knd), intent(in) :: distvect(3), uvect(3)
-real(knd), optional, intent(out) :: tan_vel, distance, tan_vect(3)
-real(knd) :: vel, dist
-dist = norm2(distvect)
-vel = norm2(uvect)
-if (vel /= 0) call flat_ustar(ustar, vel, dist)
-if (present(tan_vel)) tan_vel = vel
-if (present(distance)) distance = dist
-if (present(tan_vect)) tan_vect = uvect
-end subroutine
-
-subroutine flat_ustar(ustar, vel, dist)
-real(knd), intent(inout) :: ustar
-real(knd), intent(in) :: vel, dist
-real(knd) :: previous
-integer :: i
-i = 0
-do
-  i = i + 1
-  previous = ustar
-  ustar = vel / (log(dist * previous / viscosity) / 0.4_knd + 5.5_knd)
-  if (abs(ustar - previous) / abs(ustar) < 1e-4_knd) exit
-  if (i >= 50) then
-    ustar = 0
-    exit
-  end if
-end do
-end subroutine
-
-subroutine counted(wall)
-real(knd), intent(out) :: wall
-calls = calls + 1
-wall = 0
-end subroutine
-end module
-"""
+WALLS_SOURCE = RESIDENT / "helpers/walls.f90"
+WALLS = WALLS_SOURCE.read_text()
 
 
-def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent():
+def test_duplicate_argument_gets_no_pruned_copy():
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
+    call = "call scale(a(i), x=b(i))"
+    text, records = prepare_helpers(
+        source.read_text().replace("call scale(a(i))", call), ["work::run"]
+    )
+
+    assert call in text
+    assert "call scale_fort_1(b(i))" in text
+    assert len(records) == 1
+
+
+def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
+    source = RESIDENT / "helpers/repeated_calls/optional.f90"
+    prepared, _ = prepare_sources(tmp_path, (source,), ("work::run",))
+
+    (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
+    lines = configured.read_text().splitlines()
+    assert [
+        (lines[item["line"] - 1].strip(), item["absent"], item["version"])
+        for item in prepared["helpers"]
+        if item.get("caller") == "work::run" and item["callee"] == "work::scale"
+    ] == [
+        ("call scale(a(i))", ["f"], "scale_fort_1"),
+        ("call scale(b(i))", ["f"], "scale_fort_1"),
+    ]
+
+
+def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
+    directory = RESIDENT / "helpers/repeated_calls"
+    work = (directory / "work.f90").read_text()
+    other = (directory / "other.f90").read_text()
+
+    # The local pruned copy moves both calls of move once.
+    # Adding a USE for the other module's pruned copy moves both again.
+    texts, records = prepare_helpers_across(
+        {"work": work, "other": other}, ["work::run"]
+    )
+
+    assert "subroutine scale_fort_1(x)" in texts["work"]
+    assert "use other, only: add_fort_1" in texts["work"]
+    refused = [
+        item for _, item in records if item.get("callee") == "work::move"
+    ]
+    assert [item.get("line") for item in refused] == [26, 31]
+    assert all(
+        item.get("reason", "").startswith("p of work::move is not only read")
+        for item in refused
+    )
+    assert [
+        item.get("line")
+        for _, item in records
+        if item.get("callee") == "other::add"
+    ] == [28, 32]
+
+
+def test_call_that_if_statement_guards_keeps_its_optional_arguments_absent():
     guarded = WALLS.replace(
         "call flat_stress(ustar, distvect, uvect, vel, dist)",
         "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)",
@@ -124,6 +100,7 @@ def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent(
     record = next(
         item for item in records if item.get("callee") == "walls::flat_stress"
     )
+    assert "reason" in record
     assert record["reason"] == "the call is not a statement of its own"
     assert (
         "if (dist > 0) call flat_stress(ustar, distvect, uvect, vel, dist)"
@@ -131,30 +108,31 @@ def test_a_call_that_an_if_statement_guards_keeps_its_optional_arguments_absent(
     )
 
 
-def test_a_version_keeps_an_undecided_if_that_shares_a_line_and_says_why_it_cannot_fold_a_decided_one():
-    source = """module m
-contains
-subroutine helper(a, s)
-real :: a
-real, optional :: s
-if (a > 0) then; a = 2
-end if
-if (present(s)) a = a * s
-end subroutine
-subroutine caller(a)
-real :: a(3)
-integer :: i
-do i = 1, 3
-  call helper(a(i))
-end do
-end subroutine
-end module
-"""
+def test_version_keeps_undecided_if_that_shares_line_and_says_why_it_cannot_fold_decided_one():
+    source = dedent("""\
+        module m
+        contains
+        subroutine helper(a, s)
+        real :: a
+        real, optional :: s
+        if (a > 0) then; a = 2
+        end if
+        if (present(s)) a = a * s
+        end subroutine
+        subroutine caller(a)
+        real :: a(3)
+        integer :: i
+        do i = 1, 3
+          call helper(a(i))
+        end do
+        end subroutine
+        end module
+        """)
     text, records = prepare_helpers(source, ["m::caller"])
     assert (
-        next(item for item in records if item.get("callee") == "m::helper")[
+        next(item for item in records if item.get("callee") == "m::helper").get(
             "version"
-        ]
+        )
         == "helper_fort_1"
     )
     version = text[text.index("subroutine helper_fort_1") :]
@@ -170,12 +148,14 @@ end module
             """),
     )
     _text, records = prepare_helpers(shared, ["m::caller"])
-    assert next(item for item in records if item.get("callee") == "m::helper")[
-        "reason"
-    ].startswith("A decided IF shares a line with another statement")
+    record = next(item for item in records if item.get("callee") == "m::helper")
+    assert "reason" in record
+    assert record["reason"].startswith(
+        "A decided IF shares a line with another statement"
+    )
 
 
-def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
+def test_helpers_called_by_nest_allow_inlining():
     text, records = prepare_helpers(WALLS, ["walls::viscs"])
 
     # The call that leaves out tan_vect calls a version without it, in which
@@ -186,8 +166,7 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
         "absent": ["tan_vect"],
         "version": "flat_stress_fort_1",
     }.items() <= next(item for item in records if "version" in item).items()
-    version = text[text.index("subroutine flat_stress_fort_1(") :]
-    version = version[: version.index("end subroutine")]
+    version = read_routine_text(text, "flat_stress_fort_1")
     assert "tan_vect" not in version.split("\n", 1)[1]
     assert "present" not in version.lower()
     assert "tan_vel = vel" in version
@@ -195,11 +174,7 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     assert "call flat_stress_fort_1(ustar, distvect, uvect, vel, dist)" in text
 
     # The early RETURN ends a branch; what followed it is the ELSE.
-    visc = text[
-        text.index("subroutine flat_visc(") : text.index(
-            "end subroutine", text.index("subroutine flat_visc(")
-        )
-    ]
+    visc = read_routine_text(text, "flat_visc")
     assert "return" not in visc.lower()
     assert (
         visc.index("wall = 0")
@@ -209,9 +184,9 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
 
     # The iteration to convergence counts to its cap; each EXIT clears the flag
     # that guards what follows.
-    ustar = text[text.index("subroutine flat_ustar(") :]
+    ustar = read_routine_text(text, "flat_ustar")
     assert "do fort_trip_1 = 2, 50" in ustar
-    assert "exit" not in ustar.lower().split("end subroutine")[0]
+    assert "exit" not in ustar.lower()
     assert ustar.index("fort_go_1 = .false.") < ustar.index(
         "if (fort_go_1) then", ustar.index("fort_go_1 = .false.")
     )
@@ -220,7 +195,7 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
         == "walls::flat_ustar"
     )
 
-    # The selected procedure and what it does not reach keep their statements.
+    # The selected routine and what it does not reach keep their statements.
     assert (
         text[: text.index("subroutine flat_visc(")]
         == WALLS[: WALLS.index("subroutine flat_visc(")]
@@ -228,15 +203,9 @@ def test_the_procedures_a_nest_calls_are_written_so_that_they_can_be_inlined():
     assert text.endswith(WALLS[WALLS.index("subroutine counted(") :])
 
 
-def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(WALLS)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_point_loop_that_calls_them_is_entry(tmp_path):
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (WALLS_SOURCE,), ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -255,25 +224,20 @@ def test_a_point_loop_that_calls_them_is_an_entry(tmp_path):
         ("walls::flat_visc", "returns"),
         ("walls::flat_visc", "version"),
     ]
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
-def test_a_procedure_that_changes_a_module_variable_is_not_inlined(tmp_path):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        WALLS.replace(
-            "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
-            """\
+def test_routine_changing_module_variable_is_not_inlined(tmp_path):
+    text = WALLS.replace(
+        "  call flat_visc(wall, points(i)%ustar, dist, vel)\n",
+        """\
   call flat_visc(wall, points(i)%ustar, dist, vel)
   call counted(wall)
 """,
-        )
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("walls::viscs",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::viscs",)
     )
     (rejection,) = prepared["selection"]["rejected"]
     assert (
@@ -329,51 +293,10 @@ assert (
     2,
 )
 
-LEFT = """module m
-contains
-subroutine top(a, act)
-real(8), intent(inout) :: a(:)
-logical, intent(in) :: act(:)
-integer :: i
-do i = 1, size(a)
-  call newton(a(i))
-end do
-do i = 2, size(a) - 1
-  ! inactive points keep their values
-  if (.not. act(i)) cycle
-  a(i) = 2 * a(i)
-end do
-end subroutine
-subroutine newton(x)
-real(8), intent(inout) :: x
-real(8) :: z, z_new
-integer :: i
-z = x
-do i = 1, 100
-  z_new = z - (z*z - 2) / (2*z)
-  if (z_new < 0) exit
-  if (abs(z_new - z) <= 1d-12 * z) then
-    z = z_new
-    exit
-  end if
-  z = z_new
-end do
-x = z
-end subroutine
-subroutine search(x, found)
-real(8), intent(in) :: x(:)
-integer, intent(out) :: found
-integer :: i
-do i = 1, size(x)
-  if (x(i) > 0) exit
-end do
-found = i
-end subroutine
-end module
-"""
+LEFT = (RESIDENT / "helpers/left.f90").read_text()
 
 
-def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
+def test_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
     text, records = prepare_helpers(LEFT, ["m::top"])
     assert records == [
         {"procedure": "m::newton", "left": 21},
@@ -435,32 +358,33 @@ def test_a_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end
         searching[searching.index("subroutine search") :]
         == LEFT[LEFT.index("subroutine search") :]
     )
-    assert [record["procedure"] for record in records] == ["m::top"]
+    assert [record.get("procedure") for record in records] == ["m::top"]
 
 
 # Lines that hold more than one thing: a comment after a statement, and two
 # statements.
-SHARED = """module m
-contains
-subroutine count(a, n, c)
-real(8), intent(inout) :: a(:,:)
-integer, intent(in) :: n
-integer, intent(inout) :: c
-integer :: i, k
-do k = 1, n  ! the planes
-  c = c + 1  ! all of them
-  c = c + 1; a(1,k) = 0  ! twice
-  if (k > 3) cycle  ! the first three only
-  do i = 2, n
-    a(i,k) = 1  ! set
-  end do  ! i
-end do  ! k
-end subroutine
-end module
-"""
+SHARED = dedent("""\
+    module m
+    contains
+    subroutine count(a, n, c)
+    real(8), intent(inout) :: a(:,:)
+    integer, intent(in) :: n
+    integer, intent(inout) :: c
+    integer :: i, k
+    do k = 1, n  ! the planes
+      c = c + 1  ! all of them
+      c = c + 1; a(1,k) = 0  ! twice
+      if (k > 3) cycle  ! the first three only
+      do i = 2, n
+        a(i,k) = 1  ! set
+      end do  ! i
+    end do  ! k
+    end subroutine
+    end module
+    """)
 
 
-def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
+def test_line_of_loop_that_cycle_leaves_is_written_once():
     text, records = prepare_helpers(SHARED, ["m::count"])
     assert records == [{"procedure": "m::count", "left": 8}]
     assert text[text.index("do k") : text.index("end subroutine")] == (
@@ -486,17 +410,11 @@ def test_a_line_of_a_loop_that_cycle_leaves_is_written_once():
         assert prepare_helpers(shared, ["m::count"]) == (shared, [])
 
 
-def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
+def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(COUNTED)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": COUNTED}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -519,7 +437,7 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
 
     # The wall law's own constant is evaluated where the entry is called, by
     # Fortran, and passed by value.
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
     assert (
         "real(5 + EXP(- 0.6931471805599453_8), 8)"
         in text[text.index("fort_device_run(") :]
@@ -527,8 +445,8 @@ def test_a_point_loop_that_skips_points_and_iterates_a_counted_loop_is_an_entry(
 
 
 # The same wall law over points that keep a mean velocity: a vector field that a
-# called procedure relaxes, and a LOGICAL field that says whether it has one
-# yet, which the procedure sets.
+# called routine relaxes, and a LOGICAL field that says whether it has one
+# yet, which the routine sets.
 VECTORS = (
     WALLS.replace(
         "  real(knd) :: distx, disty, distz, ustar\n",
@@ -550,20 +468,21 @@ VECTORS = (
     .replace("  visc(i) = wall\n", "  visc(i) = wall + points(i)%mean(2)\n")
     .replace(
         "subroutine counted(wall)\n",
-        """subroutine relax(mean, seen, vel)
-real(knd), intent(inout) :: mean(3)
-logical, intent(inout) :: seen
-real(knd), intent(in) :: vel(3)
-if (seen) then
-  mean = mean + 0.25_knd * (vel - mean)
-else
-  mean = vel
-  seen = .true.
-end if
-end subroutine
+        dedent("""\
+            subroutine relax(mean, seen, vel)
+            real(knd), intent(inout) :: mean(3)
+            logical, intent(inout) :: seen
+            real(knd), intent(in) :: vel(3)
+            if (seen) then
+              mean = mean + 0.25_knd * (vel - mean)
+            else
+              mean = vel
+              seen = .true.
+            end if
+            end subroutine
 
-subroutine counted(wall)
-""",
+            subroutine counted(wall)
+            """),
     )
 )
 assert (
@@ -573,17 +492,11 @@ assert (
 ) == (2, 3, 3)
 
 
-def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_procedure_may_change(
+def test_called_routine_can_change_vector_field_as_two_dimensional_array(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(VECTORS)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"walls.f90": VECTORS}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -591,7 +504,7 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
         1,
         [],
     )
-    text = Path(prepared["sources"][0]["resident"]).read_text()
+    text = prepared_texts["walls.f90"]
 
     # The field is bound with the number of values each point holds, and its own
     # lower bound comes first.
@@ -623,22 +536,15 @@ def test_a_vector_field_of_the_points_is_an_array_of_two_axes_that_a_called_proc
     ).replace(" ", "").replace("\n", "")
 
 
-def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_keyword(
+def test_flag_stands_for_logical_field_that_call_hands_with_dummys_keyword(
     tmp_path,
 ):
-    source = tmp_path / "walls.f90"
-    source.write_text(
-        VECTORS.replace(
-            "call relax(points(i)%mean, points(i)%seen, vel)",
-            "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)",
-        )
+    text = VECTORS.replace(
+        "call relax(points(i)%mean, points(i)%seen, vel)",
+        "call relax(vel=vel, seen=points(i)%seen, mean=points(i)%mean)",
     )
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("walls::viscs",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"walls.f90": text}, ("walls::viscs",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -652,44 +558,45 @@ def test_a_flag_stands_for_a_logical_field_that_a_call_hands_with_the_dummys_key
     ).replace("\n", "")
 
 
-MATRICES = """module sgs
-implicit none
-integer, parameter :: knd = 8
-contains
-subroutine model(a, b)
-real(knd), intent(in) :: a(:)
-real(knd), intent(out) :: b(:)
-real(knd) :: g(2,2), h(2,2)
-integer :: i
-do i = 1, size(a)
-  g = a(i)
-  h = 2 * g + 1
-  call sigmas(b(i), h)
-end do
-h = 0
-end subroutine
-pure subroutine sigmas(s, grads)
-real(knd), intent(out) :: s
-real(knd), intent(in) :: grads(2,2)
-integer, parameter :: wide = 8
-real(wide) :: gr(2,2), v(2), scale
-scale = 2
-gr = real(grads, wide) * scale
-v = gr(:,1)
-gr = gr * gr(1,1)
-gr = matmul(gr, gr)
-s = real(gr(1,1) + v(2), knd)
-end subroutine
-end module
-"""
+MATRICES = dedent("""\
+    module sgs
+    implicit none
+    integer, parameter :: knd = 8
+    contains
+    subroutine model(a, b)
+    real(knd), intent(in) :: a(:)
+    real(knd), intent(out) :: b(:)
+    real(knd) :: g(2,2), h(2,2)
+    integer :: i
+    do i = 1, size(a)
+      g = a(i)
+      h = 2 * g + 1
+      call sigmas(b(i), h)
+    end do
+    h = 0
+    end subroutine
+    pure subroutine sigmas(s, grads)
+    real(knd), intent(out) :: s
+    real(knd), intent(in) :: grads(2,2)
+    integer, parameter :: wide = 8
+    real(wide) :: gr(2,2), v(2), scale
+    scale = 2
+    gr = real(grads, wide) * scale
+    v = gr(:,1)
+    gr = gr * gr(1,1)
+    gr = matmul(gr, gr)
+    s = real(gr(1,1) + v(2), knd)
+    end subroutine
+    end module
+    """)
 
 
-def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements(
+def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
     tmp_path,
 ):
     text, records = prepare_helpers(MATRICES, ["sgs::model"])
     assert [
-        (record["procedure"], record["elements"]) for record in records
+        (record.get("procedure"), record.get("elements")) for record in records
     ] == [
         ("sgs::model", 11),
         ("sgs::model", 15),
@@ -713,8 +620,8 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
         in model
     )
 
-    # Outside loops, an array assignment of a selected procedure becomes a loop
-    # nest elsewhere.
+    # Outside loops, an array assignment of a selected routine becomes a nest
+    # elsewhere.
     assert (
         dedent("""\
             end do
@@ -760,22 +667,17 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     text, _records = prepare_helpers(outside, ["sgs::model"])
     assert "gr = real(grads, wide) * scale\n" in text
 
-    # The nest that calls the procedure is an entry with the matrices as
+    # The nest that calls the routine is an entry with the matrices as
     # scalars.
-    source = tmp_path / "sgs.f90"
-    source.write_text(
-        MATRICES.replace(
-            dedent("""\
+    text = MATRICES.replace(
+        dedent("""\
                 gr = gr * gr(1,1)
                 gr = matmul(gr, gr)
                 """),
-            "",
-        )
+        "",
     )
-    prepared = prepare(
-        ResidentProject((source,), Selection(("sgs::model",), minimum_nests=1)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"sgs.f90": text}, ("sgs::model",), minimum_nests=1
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -785,29 +687,30 @@ def test_an_assignment_of_a_small_matrix_becomes_the_assignments_of_its_elements
     )
 
 
-def test_what_follows_an_early_return_keeps_the_directive_that_closes_it():
-    text = """module m
-contains
-subroutine top(a)
-real(8), intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-call inner(a(i))
-end do
-end subroutine
-subroutine inner(x)
-real(8), intent(inout) :: x
-if (x > 1) then
-x = 0
-return
-end if
-!$omp parallel
-x = 2 * x
-!$omp end parallel
-! Done.
-end subroutine
-end module
-"""
+def test_what_follows_early_return_keeps_directive_that_closes_it():
+    text = dedent("""\
+        module m
+        contains
+        subroutine top(a)
+        real(8), intent(inout) :: a(:)
+        integer :: i
+        do i = 1, size(a)
+        call inner(a(i))
+        end do
+        end subroutine
+        subroutine inner(x)
+        real(8), intent(inout) :: x
+        if (x > 1) then
+        x = 0
+        return
+        end if
+        !$omp parallel
+        x = 2 * x
+        !$omp end parallel
+        ! Done.
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::inner", "returns": 1}]
     inner = rewritten[rewritten.index("subroutine inner(") :]
@@ -824,30 +727,31 @@ end module
     )
 
 
-def test_a_return_or_an_exit_that_cannot_be_taken_out_stays():
-    text = """module m
-contains
-subroutine top(a)
-real(8), intent(inout) :: a(:)
-integer :: i
-do i = 1, size(a)
-call inner(a(i))
-end do
-end subroutine
-subroutine inner(x)
-real(8), intent(inout) :: x
-integer :: k
-do k = 1, 3
-if (x > 1) return
-x = 2 * x
-end do
-do
-x = x - 1
-if (x < 0) exit
-end do
-end subroutine
-end module
-"""
+def test_return_or_exit_that_cannot_be_taken_out_stays():
+    text = dedent("""\
+        module m
+        contains
+        subroutine top(a)
+        real(8), intent(inout) :: a(:)
+        integer :: i
+        do i = 1, size(a)
+        call inner(a(i))
+        end do
+        end subroutine
+        subroutine inner(x)
+        real(8), intent(inout) :: x
+        integer :: k
+        do k = 1, 3
+        if (x > 1) return
+        x = 2 * x
+        end do
+        do
+        x = x - 1
+        if (x < 0) exit
+        end do
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert rewritten == text
     assert records == [
@@ -858,32 +762,33 @@ end module
     ]
 
 
-def test_the_exit_of_a_loop_inside_a_loop_without_control_leaves_the_inner_loop_only():
-    text = """module m
-contains
-subroutine top(a)
-real(8), intent(inout) :: a(:)
-integer :: j
-do j = 1, size(a)
-call capped(a(j))
-end do
-end subroutine
-subroutine capped(x)
-real(8), intent(inout) :: x
-integer :: i, k
-i = 0
-do
-  i = i + 1
-  do k = 1, 4
-    if (x > k) exit
-    x = x + 1
-  end do
-  x = x / k
-  if (i >= 3) exit
-end do
-end subroutine
-end module
-"""
+def test_exit_of_loop_inside_loop_without_control_leaves_inner_loop_only():
+    text = dedent("""\
+        module m
+        contains
+        subroutine top(a)
+        real(8), intent(inout) :: a(:)
+        integer :: j
+        do j = 1, size(a)
+        call capped(a(j))
+        end do
+        end subroutine
+        subroutine capped(x)
+        real(8), intent(inout) :: x
+        integer :: i, k
+        i = 0
+        do
+          i = i + 1
+          do k = 1, 4
+            if (x > k) exit
+            x = x + 1
+          end do
+          x = x / k
+          if (i >= 3) exit
+        end do
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::capped", "loop": 14}]
     capped = rewritten[rewritten.index("subroutine capped(") :]
@@ -895,84 +800,40 @@ end module
     assert capped.count("if (i >= 3) fort_go_1 = .false.") == 2
 
 
-def test_a_do_while_loop_beside_a_pointer_at_the_elements_of_a_list_is_no_loop_over_them():
-    text = """module m
-type point
-  real(8) :: v
-end type
-type(point), allocatable, target :: points(:)
-contains
-subroutine top(n)
-integer, intent(in) :: n
-integer :: i
-type(point), pointer :: p
-i = 0
-do while (i < n)
-  i = i + 1
-end do
-do i = 1, size(points)
-  p => points(i)
-  p%v = 2 * p%v
-end do
-end subroutine
-end module
-"""
+def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them():
+    text = dedent("""\
+        module m
+        type point
+          real(8) :: v
+        end type
+        type(point), allocatable, target :: points(:)
+        contains
+        subroutine top(n)
+        integer, intent(in) :: n
+        integer :: i
+        type(point), pointer :: p
+        i = 0
+        do while (i < n)
+          i = i + 1
+        end do
+        do i = 1, size(points)
+          p => points(i)
+          p%v = 2 * p%v
+        end do
+        end subroutine
+        end module
+        """)
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"procedure": "m::top", "pointer": 16}]
     assert "  points(i)%v = 2 * points(i)%v\n" in rewritten
     assert "=>" not in rewritten
 
 
-ROUGH = """module rough
-implicit none
-real(8) :: nu = 1d-5
-type point
-  integer :: xi
-  real(8) :: ustar
-  logical :: fixed
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: visc(:)
-contains
-subroutine step(u)
-real(8), intent(in) :: u(:)
-integer :: i, xi
-do i = 1, size(points)
-  xi = points(i)%xi
-  call rough_ustar(points(i)%ustar, u(xi))
-  if (u(xi) > 1) then
-    continue
-  else
-    visc(xi) = nu * points(i)%ustar
-  end if
-end do
-end subroutine
-subroutine rough_ustar(ustar, vel)
-real(8), intent(inout) :: ustar
-real(8), intent(in) :: vel
-real(8) :: previous, zl
-integer :: i
-if (nu > 0) then
-  ustar = sqrt(nu * vel)
-  if (ustar > 1) return
-end if
-i = 0
-zl = 0
-do
-  i = i + 1
-  previous = ustar
-  zl = zl + (vel - zl) / 2
-  ustar = ustar + (vel * 0.4d0 / log(2 + zl) - ustar) / 2
-  if (abs(ustar - previous) < 1d-6) exit
-  if (i >= 30 .or. zl > 1d4) exit
-end do
-if (i >= 30) ustar = 0
-end subroutine
-end module
-"""
+ROUGH_SOURCE = RESIDENT / "helpers/rough.f90"
+ROUGH = ROUGH_SOURCE.read_text()
 
 
-def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or(
+def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
     tmp_path,
 ):
     text, records = prepare_helpers(ROUGH, ["rough::step"])
@@ -993,14 +854,8 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         < ustar.index("do fort_trip_1 = 2, 30")
     )
 
-    source = tmp_path / "rough.f90"
-    source.write_text(ROUGH)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("rough::step",), minimum_nests=1)
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, (ROUGH_SOURCE,), ("rough::step",), minimum_nests=1
     )
     summary = prepared["selection"]
 
@@ -1012,45 +867,75 @@ def test_a_return_inside_a_branch_sets_a_flag_and_a_cap_may_be_one_side_of_an_or
         1,
         [],
     )
-    entry = Path(prepared["sources"][0]["resident"]).read_text()
-    assert "fort_seen_1((points(i)%xi))" in entry.replace(" ", "")
+    entry = prepared_texts["rough.f90"]
+    assert "fort_seen_1(int(points(i)%xi,kind(xi)))" in entry.replace(" ", "")
 
 
-FUNCTIONS = """module slopes
-implicit none
-contains
-subroutine limit(s, a)
-real(8), intent(out) :: s(:)
-real(8), intent(in) :: a(:)
-integer :: i
-do i = 2, size(a) - 1
-s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep(a(i)) * limited(a(i), a(i+1), 1.5d0)
-end do
-end subroutine
-pure real(8) function limited(sl, sr, delta) result(res)
-real(8), intent(in) :: sl, sr
-real(8), intent(in), optional :: delta
-real(8) :: d
-d = 2
-if (present(delta)) d = delta
-res = min(d * abs(sl), abs(sr))
-end function
-pure real(8) function steep(x, factor)
-real(8), intent(in) :: x
-real(8), intent(in), optional :: factor
-steep = x
-if (present(factor)) steep = factor * x
-end function
-end module
-"""
+FUNCTIONS = dedent("""\
+    module slopes
+    implicit none
+    contains
+    subroutine limit(s, a)
+    real(8), intent(out) :: s(:)
+    real(8), intent(in) :: a(:)
+    integer :: i
+    do i = 2, size(a) - 1
+    s(i) = limited(a(i) - a(i-1), a(i+1) - a(i)) + steep(a(i)) * limited(a(i), a(i+1), 1.5d0)
+    end do
+    end subroutine
+    pure real(8) function limited(sl, sr, delta) result(res)
+    real(8), intent(in) :: sl, sr
+    real(8), intent(in), optional :: delta
+    real(8) :: d
+    d = 2
+    if (present(delta)) d = delta
+    res = min(d * abs(sl), abs(sr))
+    end function
+    pure real(8) function steep(x, factor)
+    real(8), intent(in) :: x
+    real(8), intent(in), optional :: factor
+    steep = x
+    if (present(factor)) steep = factor * x
+    end function
+    end module
+    """)
 
 
-def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_without_them():
+def test_two_references_in_one_statement_share_pruned_copy():
+    source = FUNCTIONS.replace("steep(a(i))", "steep(a(i)) + steep(a(i+1))")
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    assert "steep_fort_1(a(i)) + steep_fort_1(a(i+1))" in text
+    assert [item.get("version") for item in records if "version" in item] == [
+        "steep_fort_1",
+        "steep_fort_1",
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "steep(a(i)) + "])
+def test_continued_function_reference_reports_one_refusal(prefix):
+    continued = dedent("""\
+        steep &
+         &(a(i+1))""")
+    source = FUNCTIONS.replace("steep(a(i))", prefix + continued)
+    text, records = prepare_helpers(source, ["slopes::limit"])
+    calls = [item for item in records if item.get("callee") == "slopes::steep"]
+    assert continued in text
+    assert len(calls) == (2 if prefix else 1)
+    (kept,) = (item for item in calls if "reason" in item)
+    assert "continuation" in kept["reason"]
+    assert "version" not in kept
+    if prefix:
+        assert "steep_fort_1(a(i))" in text
+        assert calls[0].get("version") == "steep_fort_1"
+
+
+def test_function_that_statement_gives_fewer_arguments_gets_version_without_them():
     text, records = prepare_helpers(FUNCTIONS, ["slopes::limit"])
 
     # One statement names limited with and without its optional argument: a name
     # stands for one of the two.
     (kept,) = (record for record in records if "reason" in record)
+    assert "absent" in kept
     assert (kept["callee"], kept["absent"], kept["reason"]) == (
         "slopes::limited",
         ["delta"],
@@ -1063,11 +948,8 @@ def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_withou
 
     # The version's result goes by the version's name, and what the absent
     # argument decided is folded away.
-    version = text[
-        text.index("function steep_fort_1(x)") : text.index(
-            "end function", text.index("function steep_fort_1(x)")
-        )
-    ]
+    version = read_routine_text(text, "steep_fort_1")
+    assert "function steep_fort_1(x)" in version.splitlines()[0]
     assert "steep_fort_1 = x" in version
     assert "factor" not in version
 
@@ -1085,42 +967,10 @@ def test_a_function_that_a_statement_gives_fewer_arguments_gets_a_version_withou
     assert "d = delta" not in alone[alone.index("function limited_fort_1") :]
 
 
-ASSOCIATED = """module sources
-implicit none
-type volume
-integer :: xi, zk
-real(8) :: flux
-end type
-type(volume), allocatable :: volumes(:)
-contains
-subroutine add(temperature, k)
-real(8), dimension(-2:,-2:), intent(inout) :: temperature
-integer, intent(inout) :: k
-integer :: i
-associate (x => temperature, src => volumes)
-do i = 1, size(src)
-associate (xi => src(i)%xi, zk => src(i)%zk)
-x(xi, zk) = x(xi, zk) + src(i) % flux
-end associate
-end do
-end associate
-associate (first => temperature(k, 1))
-k = k + 1
-first = 0
-end associate
-associate (part => temperature(1:2, 1))
-part = 1
-end associate
-associate (n => k, cell => temperature(k, 2))
-n = n + 1
-cell = 0
-end associate
-end subroutine
-end module
-"""
+ASSOCIATED = (RESIDENT / "helpers/associated.f90").read_text()
 
 
-def test_an_associate_construct_that_only_names_variables_is_written_out():
+def test_associate_construct_that_only_names_variables_is_written_out():
     text, records = prepare_helpers(ASSOCIATED, ["sources::add"])
     assert sorted(
         key
@@ -1148,28 +998,29 @@ def test_an_associate_construct_that_only_names_variables_is_written_out():
     assert "associate (n => k, cell => temperature(k, 2))" in text
 
 
-def test_an_associate_name_that_a_statement_assigns_is_written_out_and_a_keyword_stays():
-    source = """module m
-type t
-  real :: total
-  real :: a(3)
-end type
-contains
-subroutine s(obj, i, out)
-type(t) :: obj
-integer :: i
-real :: out
-associate (x => obj%total, y => obj%a(i))
-  x = x + y
-  out = f(v=x)
-end associate
-end subroutine
-real function f(v)
-real :: v
-f = v
-end function
-end module
-"""
+def test_associate_name_that_statement_assigns_is_written_out_and_keyword_stays():
+    source = dedent("""\
+        module m
+        type t
+          real :: total
+          real :: a(3)
+        end type
+        contains
+        subroutine s(obj, i, out)
+        type(t) :: obj
+        integer :: i
+        real :: out
+        associate (x => obj%total, y => obj%a(i))
+          x = x + y
+          out = f(v=x)
+        end associate
+        end subroutine
+        real function f(v)
+        real :: v
+        f = v
+        end function
+        end module
+        """)
     text, records = prepare_helpers(source, ["m::s"])
     assert {"procedure": "m::s", "associate": 11} in records
     assert (
@@ -1181,44 +1032,24 @@ end module
     )
 
 
-def test_an_associate_construct_whose_selector_calls_a_function_stays():
-    # Each use of the name would call the function again.
-    source = """module m
-integer :: hits = 0
-contains
-integer function get(i)
-integer, intent(in) :: i
-hits = hits + 1
-get = hits
-end function
-subroutine s(a, b)
-integer, intent(inout) :: a(2), b(2)
-associate (p => get(1))
-a(1) = p
-b(1) = p
-end associate
-end subroutine
-end module
-"""
-    assert prepare_helpers(source, ["m::s"]) == (source, [])
-
-
-def test_an_element_of_an_array_of_another_source_is_written_out():
-    tables = """module tables
-real(8) :: weights(8)
-end module
-"""
-    scaled = """module scaled
-use tables
-contains
-subroutine s(a)
-real(8), intent(inout) :: a(8)
-associate (w => weights(1))
-a(1) = w * a(1)
-end associate
-end subroutine
-end module
-"""
+def test_element_of_array_of_another_source_is_written_out():
+    tables = dedent("""\
+        module tables
+        real(8) :: weights(8)
+        end module
+        """)
+    scaled = dedent("""\
+        module scaled
+        use tables
+        contains
+        subroutine s(a)
+        real(8), intent(inout) :: a(8)
+        associate (w => weights(1))
+        a(1) = w * a(1)
+        end associate
+        end subroutine
+        end module
+        """)
     texts, records = prepare_helpers_across(
         {"tables": tables, "scaled": scaled}, ["scaled::s"]
     )
@@ -1226,42 +1057,7 @@ end module
     assert records == [("scaled", {"procedure": "scaled::s", "associate": 6})]
 
 
-CHANGES_THROUGH_A_CALL = """module tally
-real(8) :: total(4)
-contains
-subroutine add(t, x)
-  real(8), intent(inout) :: t
-  real(8), intent(in) :: x
-  t = t + x
-end subroutine
-subroutine note(x)
-  real(8), intent(in) :: x
-  call add(total(1), x)
-end subroutine
-subroutine own(x, y)
-  real(8), intent(in) :: x
-  real(8), intent(inout) :: y
-  real(8) :: t
-  t = 0
-  call add(t, x)
-  call add(y, t)
-end subroutine
-subroutine s(a, b, n)
-  integer, intent(in) :: n
-  real(8), intent(inout) :: a(:), b(:)
-  integer :: i
-  do i = 1, n
-    call note(a(i))
-  end do
-  do i = 1, n
-    call own(a(i), b(i))
-  end do
-end subroutine
-end module
-"""
-
-
-def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_its_own(
+def test_helper_that_hands_module_variable_to_be_changed_changes_more_than_its_own(
     tmp_path,
 ):
     from compiler.scopes.resident_entries import export_resident_entries
@@ -1269,8 +1065,7 @@ def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_i
     # What a call may change of what it is handed, the caller changes: note
     # changes a module variable, which an entry's copy of it could not; own
     # changes only its local and its INOUT dummy.
-    source = tmp_path / "tally.f90"
-    source.write_text(CHANGES_THROUGH_A_CALL)
+    source = RESIDENT / "helpers/tally.f90"
     exported = export_resident_entries(
         [source], ["tally::s"], tmp_path / "exported"
     )
@@ -1282,35 +1077,32 @@ def test_a_helper_that_hands_a_module_variable_to_be_changed_changes_more_than_i
     )
 
 
-DAMPING = """module damping
-implicit none
-real(8), allocatable :: z(:), factor(:)
-contains
-elemental real(8) function damped(x)
-real(8), intent(in) :: x
-damped = 1 - x * x * (3 - 2 * x)
-end function
-subroutine profile()
-integer :: k
-real(8) :: zb
-do k = 1, size(z)
-  zb = z(k) / z(size(z))
-  factor(k) = damped(zb)
-end do
-end subroutine
-end module
-"""
+DAMPING = dedent("""\
+    module damping
+    implicit none
+    real(8), allocatable :: z(:), factor(:)
+    contains
+    elemental real(8) function damped(x)
+    real(8), intent(in) :: x
+    damped = 1 - x * x * (3 - 2 * x)
+    end function
+    subroutine profile()
+    integer :: k
+    real(8) :: zb
+    do k = 1, size(z)
+      zb = z(k) / z(size(z))
+      factor(k) = damped(zb)
+    end do
+    end subroutine
+    end module
+    """)
 
 
-def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
+def test_elemental_function_that_nest_calls_with_scalars_is_inlined(
     tmp_path,
 ):
-    source = tmp_path / "damping.f90"
-    source.write_text(DAMPING)
-    result = prepare(
-        ResidentProject((source,), Selection(("damping::profile",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, _ = prepare_sources(
+        tmp_path, {"damping.f90": DAMPING}, ("damping::profile",)
     )
 
     # ELEMENTAL is PURE: the nest takes the function in.
@@ -1322,20 +1114,22 @@ def test_an_elemental_function_that_a_nest_calls_with_scalars_is_inlined(
 
 # A function named like the intrinsic SCALE, which takes two arguments where
 # this one takes one.
-SCALE = """pure real(8) function scale(x)
-real(8), intent(in) :: x
-scale = 2 * x
-end function
-"""
+SCALE = dedent("""\
+    pure real(8) function scale(x)
+    real(8), intent(in) :: x
+    scale = 2 * x
+    end function
+    """)
 
 # A routine that returns early, so that the helpers pass writes it anew and
 # parses it without its module, and calls a function in `{reference}`.
-TWICE = """subroutine twice(y)
-real(8), intent(inout) :: y
-if (y < 0) return
-y = {reference}
-end subroutine
-"""
+TWICE = dedent("""\
+    subroutine twice(y)
+    real(8), intent(inout) :: y
+    if (y < 0) return
+    y = {reference}
+    end subroutine
+    """)
 
 
 def _write_scaling_module(
@@ -1375,13 +1169,12 @@ def _prepare_scaling_module(
     Prepare the routine `step` of a module as the only selected one, with the
     sources `libraries` before it.
     """
-    source = directory / "scaling.f90"
-    source.write_text(text)
-    return prepare(
-        ResidentProject((*libraries, source), Selection(("scaling::step",))),
-        directory / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        directory,
+        {**{path.name: path for path in libraries}, "scaling.f90": text},
+        ("scaling::step",),
     )
+    return prepared
 
 
 class _Selection(NamedTuple):
@@ -1427,12 +1220,13 @@ def test_function_named_like_intrinsic_taking_other_arguments_is_inlined(
 
 
 # A function named like the intrinsic SCALE that takes its two arguments.
-SCALE_TWO = """pure real(8) function scale(x, n)
-real(8), intent(in) :: x
-integer, intent(in) :: n
-scale = n * x
-end function
-"""
+SCALE_TWO = dedent("""\
+    pure real(8) function scale(x, n)
+    real(8), intent(in) :: x
+    integer, intent(in) :: n
+    scale = n * x
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1458,11 +1252,12 @@ def test_function_named_like_intrinsic_taking_its_arguments_is_inlined(
 
 
 # The function of issue #18's example.
-DOUBLED = """pure real(8) function twice(y)
-real(8), intent(in) :: y
-twice = 2 * y
-end function
-"""
+DOUBLED = dedent("""\
+    pure real(8) function twice(y)
+    real(8), intent(in) :: y
+    twice = 2 * y
+    end function
+    """)
 
 
 def test_function_referenced_with_keyword_is_inlined(tmp_path):
@@ -1473,11 +1268,12 @@ def test_function_referenced_with_keyword_is_inlined(tmp_path):
 
 
 # A function of two arguments, whose order matters.
-SUBTRACT = """pure real(8) function subtract(x, y)
-real(8), intent(in) :: x, y
-subtract = x - y
-end function
-"""
+SUBTRACT = dedent("""\
+    pure real(8) function subtract(x, y)
+    real(8), intent(in) :: x, y
+    subtract = x - y
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1541,16 +1337,17 @@ def test_keyword_named_like_variable_is_no_use_of_it(declaration, tmp_path):
 
 # A function that changes its argument, and `h`, which hands it a module
 # variable as `{argument}`.
-BUMP = """real(8) function bump(x)
-real(8), intent(inout) :: x
-x = x + 1
-bump = x
-end function
-real(8) function h(y)
-real(8), intent(in) :: y
-h = y + bump({argument})
-end function
-"""
+BUMP = dedent("""\
+    real(8) function bump(x)
+    real(8), intent(inout) :: x
+    x = x + 1
+    bump = x
+    end function
+    real(8) function h(y)
+    real(8), intent(in) :: y
+    h = y + bump({argument})
+    end function
+    """)
 
 
 @pytest.mark.parametrize("argument", ["g", "x=g"])
@@ -1577,12 +1374,13 @@ real(8) :: g = 0d0
 
 # A function that asks the size of its array dummy argument, which `step`
 # hands an array of another name.
-TOTAL = """pure real(8) function total(arr, k)
-real(8), intent(in) :: arr(:)
-integer, intent(in) :: k
-total = arr(k) * size(arr)
-end function
-"""
+TOTAL = dedent("""\
+    pure real(8) function total(arr, k)
+    real(8), intent(in) :: arr(:)
+    integer, intent(in) :: k
+    total = arr(k) * size(arr)
+    end function
+    """)
 
 
 @pytest.mark.parametrize("argument", ["i", "k=i"])
@@ -1605,17 +1403,18 @@ def test_size_of_dummy_handed_other_array_is_rejected(argument, tmp_path):
 
 # A function whose array dummy argument starts at zero, which it hands whole to
 # another function in `{reference}`.
-SHIFTED = """pure real(8) function first(v, k)
-real(8), intent(in) :: v(:)
-integer, intent(in) :: k
-first = v(k)
-end function
-pure real(8) function shifted(arr, k)
-real(8), intent(in) :: arr(0:)
-integer, intent(in) :: k
-shifted = {reference}
-end function
-"""
+SHIFTED = dedent("""\
+    pure real(8) function first(v, k)
+    real(8), intent(in) :: v(:)
+    integer, intent(in) :: k
+    first = v(k)
+    end function
+    pure real(8) function shifted(arr, k)
+    real(8), intent(in) :: arr(0:)
+    integer, intent(in) :: k
+    shifted = {reference}
+    end function
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1635,19 +1434,20 @@ def test_array_starting_at_zero_handed_on_is_inlined(reference, tmp_path):
 
 # A subroutine whose array dummy argument starts at zero, which it hands whole
 # to another subroutine in `call {call}`.
-SHIFTING = """pure subroutine take(v, k, r)
-real(8), intent(in) :: v(:)
-integer, intent(in) :: k
-real(8), intent(out) :: r
-r = v(k)
-end subroutine
-pure subroutine shift(arr, k, r)
-real(8), intent(in) :: arr(0:)
-integer, intent(in) :: k
-real(8), intent(out) :: r
-call {call}
-end subroutine
-"""
+SHIFTING = dedent("""\
+    pure subroutine take(v, k, r)
+    real(8), intent(in) :: v(:)
+    integer, intent(in) :: k
+    real(8), intent(out) :: r
+    r = v(k)
+    end subroutine
+    pure subroutine shift(arr, k, r)
+    real(8), intent(in) :: arr(0:)
+    integer, intent(in) :: k
+    real(8), intent(out) :: r
+    call {call}
+    end subroutine
+    """)
 
 
 @pytest.mark.parametrize(
@@ -1725,78 +1525,19 @@ end type point
 # A wall law in a module of its own source, and the forces of a list of points
 # in another: the forces call the law under another name and without one of its
 # optional results, and a function of the law's module.
-LAW = """module law
-implicit none
-private
-public :: stress, speed
-contains
-subroutine stress(u, s, distance, tangent)
-real(8), intent(in) :: u(3)
-real(8), intent(inout) :: s
-real(8), optional, intent(out) :: distance, tangent(3)
-integer :: i
-s = 0
-do i = 1, 3
-  if (u(i) < 0) cycle
-  s = s + u(i)
-end do
-if (s > 100) return
-if (present(distance)) distance = 2 * s
-if (present(tangent)) tangent = u / 2
-s = s + 1
-end subroutine
-function speed(u) result(v)
-real(8), intent(in) :: u(3)
-real(8) :: v
-integer :: i
-v = 0
-do i = 1, 3
-  if (u(i) < 0) exit
-  v = v + u(i)
-end do
-end function
-end module
-"""
-FORCES = """module forces
-use law, only: wall_stress => stress, speed
-implicit none
-contains
-subroutine force(f, u)
-real(8), intent(inout) :: f(:)
-real(8), intent(in) :: u(:,:)
-real(8) :: s, t(3)
-integer :: m
-!$omp parallel do private(m, s, t)
-do m = 1, size(f)
-  s = 0
-  t = 0
-  call wall_stress(u(1:3,m), s, tangent = t)
-  f(m) = s + t(1) + speed(u(1:3,m))
-end do
-!$omp end parallel do
-end subroutine
-end module
-"""
-FORCES_MAIN = """program main
-use forces
-implicit none
-real(8) :: f(4), u(3,4)
-u = reshape([1d0, 2d0, 3d0, -1d0, 2d0, 3d0, 4d0, -5d0, 6d0, 70d0, 80d0, 9d0], [3, 4])
-f = 0
-call force(f, u)
-print '(4f12.4)', f
-end program
-"""
+LAW = (RESIDENT / "helpers/force/law.f90").read_text()
+FORCES = (RESIDENT / "helpers/force/forces.f90").read_text()
+FORCES_MAIN = (RESIDENT / "helpers/force/main.f90").read_text()
 
 
-def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_absent_arguments(
+def test_call_into_another_source_is_followed_and_calls_version_without_its_absent_arguments(
     tmp_path,
 ):
     texts, records = prepare_helpers_across(
         {"law": LAW, "forces": FORCES}, ["forces::force"]
     )
 
-    # The law's procedures are rewritten as those of a source's own helpers are,
+    # The law's routines are rewritten as those of a source's own helpers are,
     # and the version with them.
     assert [
         (source, {key: value for key, value in record.items() if key != "line"})
@@ -1844,44 +1585,30 @@ def test_a_call_into_another_source_is_followed_and_calls_a_version_without_its_
     # One source alone follows no call out of it.
     assert prepare_helpers(FORCES, ["forces::force"]) == (FORCES, [])
 
-    # A procedure that is selected itself keeps its one name for the callers of
+    # A routine that is selected itself keeps its one name for the callers of
     # other sources.
     kept, found = prepare_helpers_across(
         {"law": LAW, "forces": FORCES}, ["forces::force", "law::stress"]
     )
     assert "stress_fort_1" not in kept["law"] + kept["forces"]
     assert [
-        record["reason"] for _source, record in found if "caller" in record
+        record.get("reason") for _source, record in found if "caller" in record
     ] == [
         "the routine is selected, in another source: the edits of a description name it there"
     ]
 
-    fortran = require_fortran()
-    printed = []
-    for name, sources in (
-        ("before", (LAW, FORCES)),
-        ("after", (texts["law"], texts["forces"])),
-    ):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text("".join((*sources, FORCES_MAIN)))
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
+    printed = [
+        run_fortran_program(tmp_path / name, [*sources, FORCES_MAIN])
+        for name, sources in (
+            ("before", (LAW, FORCES)),
+            ("after", (texts["law"], texts["forces"])),
         )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
+    ]
     assert printed[0] == printed[1]
     assert printed[0].split() == ["13.5000", "5.5000", "17.0000", "318.0000"]
 
 
-def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_are_not_followed():
+def test_name_that_more_than_one_module_may_bring_and_one_caller_declares_are_not_followed():
     twin = LAW.replace("module law", "module twin")
     forces = FORCES.replace(
         "use law, only: wall_stress => stress, speed", "use law\nuse twin"
@@ -1904,60 +1631,60 @@ def test_a_name_that_more_than_one_module_may_bring_and_one_the_caller_declares_
 
 # A flat law, and two sources that call it without its optional argument.
 # The first has a flat law of its own, which it calls so too.
-FLAT = """\
-module shapes
-implicit none
-contains
-subroutine flat(a, b)
-  real(8), intent(inout) :: a(:)
-  real(8), intent(in), optional :: b
-  integer :: i
-  do i = 1, size(a)
-    if (present(b)) then
-      a(i) = a(i) + b
-    else
-      a(i) = a(i) + 1
-    end if
-  end do
-end subroutine
-end module
-"""
-OWN_FLAT = """\
-module user1
-use shapes, only: sflat => flat
-implicit none
-real(8), allocatable :: v(:)
-contains
-subroutine flat(x, y)
-  real(8), intent(inout) :: x(:)
-  real(8), intent(in), optional :: y
-  integer :: i
-  do i = 1, size(x)
-    if (present(y)) then
-      x(i) = x(i) * y
-    else
-      x(i) = x(i) * 2
-    end if
-  end do
-end subroutine
+FLAT = dedent("""\
+    module shapes
+    implicit none
+    contains
+    subroutine flat(a, b)
+      real(8), intent(inout) :: a(:)
+      real(8), intent(in), optional :: b
+      integer :: i
+      do i = 1, size(a)
+        if (present(b)) then
+          a(i) = a(i) + b
+        else
+          a(i) = a(i) + 1
+        end if
+      end do
+    end subroutine
+    end module
+    """)
+OWN_FLAT = dedent("""\
+    module user1
+    use shapes, only: sflat => flat
+    implicit none
+    real(8), allocatable :: v(:)
+    contains
+    subroutine flat(x, y)
+      real(8), intent(inout) :: x(:)
+      real(8), intent(in), optional :: y
+      integer :: i
+      do i = 1, size(x)
+        if (present(y)) then
+          x(i) = x(i) * y
+        else
+          x(i) = x(i) * 2
+        end if
+      end do
+    end subroutine
 
-subroutine run1()
-  call flat(v)
-  call sflat(v)
-end subroutine
-end module
-"""
-FLAT_USER = """\
-module user2
-use shapes, only: flat
-implicit none
-real(8), allocatable :: q(:)
-contains
-subroutine run2()
-  call flat(q)
-end subroutine
-end module
-"""
+    subroutine run1()
+      call flat(v)
+      call sflat(v)
+    end subroutine
+    end module
+    """)
+FLAT_USER = dedent("""\
+    module user2
+    use shapes, only: flat
+    implicit none
+    real(8), allocatable :: q(:)
+    contains
+    subroutine run2()
+      call flat(q)
+    end subroutine
+    end module
+    """)
 FLAT_MAIN = """\
 program main
 use user1, only: v, run1
@@ -1973,7 +1700,7 @@ end program
 """
 
 
-def test_a_version_for_callers_in_other_sources_takes_a_name_that_no_source_has(
+def test_version_for_callers_in_other_sources_takes_name_that_no_source_has(
     tmp_path,
 ):
     texts = {"shapes": FLAT, "user1": OWN_FLAT, "user2": FLAT_USER}
@@ -1992,63 +1719,48 @@ def test_a_version_for_callers_in_other_sources_takes_a_name_that_no_source_has(
         ("user2::run2", "shapes::flat", "flat_fort_2"),
     ]
 
-    fortran = require_fortran()
-    printed = []
-    for name, sources in (("before", texts), ("after", rewritten)):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "all.f90").write_text(
-            "".join((*sources.values(), FLAT_MAIN))
-        )
-        subprocess.run(
-            [fortran, "all.f90", "-o", "run"], cwd=directory, check=True
-        )
-        printed.append(
-            subprocess.run(
-                ["./run"],
-                cwd=directory,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout
-        )
+    printed = [
+        run_fortran_program(tmp_path / name, [*sources.values(), FLAT_MAIN])
+        for name, sources in (("before", texts), ("after", rewritten))
+    ]
     assert [item.split() for item in printed] == [
         ["3.0", "5.0", "7.0", "11.0", "21.0", "31.0"]
     ] * 2
 
 
 # A SELECT CASE on a field of the point that a loop is at.
-COMPONENTS = """module m
-implicit none
-type point
-  integer :: component, i
-end type
-type(point), allocatable :: points(:)
-contains
-subroutine add(u, v, w, f)
-real(8), intent(inout) :: u(:), v(:), w(:)
-real(8), intent(in) :: f(:)
-integer :: m
-do m = 1, size(points)
-  select case (points(m)%component)
-    case (1)
-      u(points(m)%i) = u(points(m)%i) + f(m)
-    case (2)
-      v(points(m)%i) = v(points(m)%i) + f(m)
-    case default
-      w(points(m)%i) = w(points(m)%i) + f(m)
-  end select
-end do
-end subroutine
-integer function first(m)
-integer, intent(in) :: m
-first = m
-end function
-end module
-"""
+COMPONENTS = dedent("""\
+    module m
+    implicit none
+    type point
+      integer :: component, i
+    end type
+    type(point), allocatable :: points(:)
+    contains
+    subroutine add(u, v, w, f)
+    real(8), intent(inout) :: u(:), v(:), w(:)
+    real(8), intent(in) :: f(:)
+    integer :: m
+    do m = 1, size(points)
+      select case (points(m)%component)
+        case (1)
+          u(points(m)%i) = u(points(m)%i) + f(m)
+        case (2)
+          v(points(m)%i) = v(points(m)%i) + f(m)
+        case default
+          w(points(m)%i) = w(points(m)%i) + f(m)
+      end select
+    end do
+    end subroutine
+    integer function first(m)
+    integer, intent(in) :: m
+    first = m
+    end function
+    end module
+    """)
 
 
-def test_a_select_case_on_a_field_of_an_element_becomes_an_if_construct():
+def test_select_case_on_field_of_element_becomes_if_construct():
     text, records = prepare_helpers(COMPONENTS, ["m::add"])
     assert records == [{"procedure": "m::add", "cases": 13}]
     assert (
@@ -2074,7 +1786,7 @@ end do
     assert prepare_helpers(computed, ["m::add"]) == (computed, [])
 
 
-def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
+def test_point_loop_that_calls_into_another_source_is_entry(tmp_path):
     # The law reads a variable of its module in a branch, which the forces'
     # module does not name: the entry takes it by value all the same, since the
     # variable is there whether the branch runs or not.
@@ -2091,15 +1803,11 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
     )
     assert "kappa" in law.split("contains")[0]
     assert "s + kappa" in law
-    for name, text in (("law", law), ("forces", FORCES)):
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepared = prepare(
-        ResidentProject(
-            (tmp_path / "law.f90", tmp_path / "forces.f90"),
-            Selection(("forces::force",), minimum_nests=1),
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"law.f90": law, "forces.f90": FORCES},
+        ("forces::force",),
+        minimum_nests=1,
     )
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
@@ -2112,3 +1820,583 @@ def test_a_point_loop_that_calls_into_another_source_is_an_entry(tmp_path):
         for item in prepared["helpers"]
         if "version" in item
     ] == [("forces::force", "law::stress", "stress_fort_1")]
+
+
+def _write_scaled_module(statements: str, routines: str, uses: str = "") -> str:
+    """
+    Write the module `example`, whose routine `step` opens with the USE
+    statements `uses` and runs `statements` for each element of `a`, followed
+    by `routines`.
+    """
+    return dedent("""\
+        module example
+        implicit none
+        contains
+        subroutine step(a, n)
+        {uses}
+          real(8), intent(inout) :: a(:)
+          integer, intent(in) :: n
+          integer :: i
+          do i = 1, n
+        {statements}
+          end do
+        end subroutine
+        {routines}
+        end module
+        """).format(uses=uses, statements=statements, routines=routines)
+
+
+# The program that sets `a` to three ones, calls `step` and prints `a`.
+SCALED_MAIN = dedent("""\
+    program main
+    use example, only: step
+    implicit none
+    real(8) :: a(3)
+    a = 1
+    call step(a, 3)
+    print '(3f6.1)', a
+    end program
+    """)
+
+
+def _run_with_main(directory: Path, texts: list[str], main: str) -> list[str]:
+    """
+    Build `texts` with the program `main`, run it, and return the words it
+    prints.
+    """
+    return run_fortran_program(directory, [*texts, main]).split()
+
+
+# A function that counts its calls in a local that keeps its value.
+SAVED_COUNTER = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      integer, save :: calls = 0
+      calls = calls + 1
+      scaled = x * calls
+      if (present(factor)) scaled = scaled * factor
+    end function
+    """)
+
+
+@pytest.mark.parametrize(
+    "kept",
+    [
+        pytest.param("  integer, save :: calls = 0\n", id="save_attribute"),
+        pytest.param("  integer :: calls = 0\n", id="initialized"),
+        pytest.param(
+            """\
+  integer :: calls
+  save :: calls
+  data calls /0/
+""",
+            id="save_and_data_statements",
+        ),
+    ],
+)
+def test_helper_keeping_values_gets_no_pruned_copy(kept):
+    text = _write_scaled_module(
+        """\
+    a(i) = scaled(a(i))
+    a(i) = scaled(a(i), 2.0d0)
+""",
+        SAVED_COUNTER.replace("  integer, save :: calls = 0\n", kept),
+    )
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled keeps values between calls"
+    ]
+    assert prepared == text
+
+
+# A function with an ENTRY statement, `doubled`, which its body reaches without
+# `factor`.
+ENTRY_SCALED = dedent("""\
+    function scaled(x, factor) result(r)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      real(8) :: r
+      if (present(factor)) then
+        r = x * factor
+        return
+      end if
+    entry doubled(x) result(r)
+      r = 2 * x
+    end function
+    """)
+
+
+def test_helper_with_entry_statement_gets_no_pruned_copy():
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTRY_SCALED)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled has an ENTRY statement",
+        "an ENTRY statement may stand in no branch",
+    ]
+
+    # A copy would define `doubled` again, and a branch could not hold the
+    # ENTRY statement: gfortran would reject either.
+    assert prepared == text
+
+
+# A module whose `scaled` negates, beside the plain `scaled` of `example`.
+OTHER_SCALED = dedent("""\
+    module other
+    implicit none
+    contains
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = -x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    end module
+    """)
+
+PLAIN_SCALED = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    """)
+
+# `step` of `example` with a function `scaled` as a **Dummy argument**.
+HANDED_SCALED = dedent("""\
+    module example
+    implicit none
+    contains
+    subroutine step(a, n, scaled)
+      real(8), intent(inout) :: a(:)
+      integer, intent(in) :: n
+      interface
+        real(8) function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+        end function
+      end interface
+      integer :: i
+      do i = 1, n
+        a(i) = scaled(a(i))
+      end do
+    end subroutine
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(
+            _write_scaled_module(
+                "    a(i) = scaled(a(i))\n",
+                PLAIN_SCALED,
+                "  use other, only: scaled\n",
+            ),
+            id="use_statement",
+        ),
+        pytest.param(HANDED_SCALED, id="dummy_argument"),
+        pytest.param(
+            _write_scaled_module(
+                """\
+    block
+      use other, only: scaled
+      a(i) = scaled(a(i))
+    end block
+""",
+                PLAIN_SCALED,
+            ),
+            id="block_use_statement",
+        ),
+        pytest.param(
+            _write_scaled_module(
+                """\
+    associate (scaled => -a)
+      a(i) = scaled(i)
+    end associate
+""",
+                PLAIN_SCALED,
+            ),
+            id="associate_name",
+        ),
+    ],
+)
+def test_caller_giving_name_another_meaning_gets_no_pruned_copy(text):
+    prepared, records = prepare_helpers(
+        text, ["example::step"], others=[OTHER_SCALED]
+    )
+    assert [record.get("reason") for record in records] == [
+        "example::step gives scaled a meaning of its own"
+    ]
+    assert prepared == text
+
+
+# A function that hands its result to a function whose dummy has its name.
+KEYWORD_SCALED = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      scaled = x
+      scaled = keep(scaled=scaled)
+      if (present(factor)) scaled = scaled * factor
+    end function
+    real(8) function keep(scaled)
+      real(8), intent(in) :: scaled
+      keep = 3 * scaled
+    end function
+    """)
+
+# A function that tests a variable against a character constant that holds
+# its name.
+NAMED_IN_CONSTANT = dedent("""\
+    real(8) function scaled(x, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: factor
+      character(len=6) :: mode
+      mode = 'scaled'
+      scaled = x
+      if (mode == 'scaled') scaled = 2 * x
+      if (present(factor)) scaled = scaled * factor
+    end function
+    """)
+
+
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled names itself as a keyword"
+    ]
+
+    # A copy would rename the keyword, which `keep` does not take.
+    assert prepared == text
+
+
+@pytest.mark.parametrize("uses_factor", [False, True])
+def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
+    scaled = dedent(f"""\
+        real(8) & ! function scaled(fake)
+          function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+          scaled = multiply()
+        contains
+          real(8) function multiply()
+            multiply = x * {"factor" if uses_factor else "2"}
+          end function
+        end function scaled
+        """)
+    text = _write_scaled_module("    a(i) = scaled(a(i))", scaled)
+    prepared, (record,) = prepare_helpers(text, ["example::step"])
+    if uses_factor:
+        assert record.get("reason") == "the statements name an absent dummy"
+        assert prepared == text
+    else:
+        assert record.get("version") == "scaled_fort_1"
+        assert "function scaled_fort_1(x)" in prepared
+        assert "scaled_fort_1 = multiply()" in prepared
+        assert prepared.count("function multiply()") == 2
+
+
+def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", NAMED_IN_CONSTANT)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+    assert "if (mode == 'scaled') scaled_fort_1 = 2 * x" in prepared
+
+    for directory, built in (("before", text), ("after", prepared)):
+        assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [
+            "2.0",
+            "2.0",
+            "2.0",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("statement", "scaled", "printed"),
+    [
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            dedent("""\
+                pure real(8) function scaled(x, factor) bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  scaled = 2 * x
+                  if (present(factor)) scaled = scaled * factor
+                end function
+                """),
+            ["2.0", "2.0", "2.0"],
+            id="function",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            dedent("""\
+                pure function scaled(x, factor) result(r) bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  real(8) :: r
+                  r = 2 * x
+                  if (present(factor)) r = r * factor
+                end function
+                """),
+            ["2.0", "2.0", "2.0"],
+            id="result",
+        ),
+        pytest.param(
+            "    call scaled(a(i))\n",
+            dedent("""\
+                pure subroutine scaled(r, factor) bind(c, name='x')
+                  real(8), intent(inout) :: r
+                  real(8), intent(in), optional :: factor
+                  r = r + 2
+                  if (present(factor)) r = r * factor
+                end subroutine
+                """),
+            ["3.0", "3.0", "3.0"],
+            id="subroutine",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            dedent("""\
+                pure real(8) function scaled(x, factor) bind(c)
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  scaled = 2 * x
+                  if (present(factor)) scaled = scaled * factor
+                end function
+                """),
+            ["2.0", "2.0", "2.0"],
+            id="lone_bind",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            dedent("""\
+                pure real(8) function scaled(x, factor) &
+                    bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  scaled = 2 * x
+                  if (present(factor)) scaled = scaled * factor
+                end function
+                """),
+            ["2.0", "2.0", "2.0"],
+            id="continued",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            dedent("""\
+                pure function scaled(x, factor) &
+                    & bind(c, name='x') &
+                    & result(r)
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  real(8) :: r
+                  r = 2 * x
+                  if (present(factor)) r = r * factor
+                end function
+                """),
+            ["2.0", "2.0", "2.0"],
+            id="continued_before_result",
+        ),
+        pytest.param(
+            "    a(i) = scaled(a(i))\n",
+            dedent("""\
+                pure function scaled(x, factor) result(r) & ! the C name (x) isn't Fortran's
+                    ! as bind(c) alone would give
+                    bind(c, name='x')
+                  real(8), intent(in) :: x
+                  real(8), intent(in), optional :: factor
+                  real(8) :: r
+                  r = 2 * x
+                  if (present(factor)) r = r * factor
+                end function
+                """),
+            ["2.0", "2.0", "2.0"],
+            id="commented",
+        ),
+    ],
+)
+def test_pruned_copy_leaves_c_name_to_original(
+    tmp_path, statement, scaled, printed
+):
+    text = _write_scaled_module(statement, scaled)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+
+    # The original stays as it is, with the BIND clause for its C callers, and
+    # the copy after it has none.
+    _before, copy = prepared.split(scaled)
+    assert "bind(" not in copy
+
+    for directory, built in (("before", text), ("after", prepared)):
+        assert (
+            _run_with_main(tmp_path / directory, [built], SCALED_MAIN)
+            == printed
+        )
+
+
+# A generic name of a module, which one of its routines has too.
+STRETCHING = dedent("""\
+    module stretching
+    implicit none
+    interface stretch
+      module procedure stretch, stretch_whole
+    end interface
+    contains
+    subroutine stretch(x, factor)
+      real(8), intent(inout) :: x
+      real(8), intent(in), optional :: factor
+      x = 2 * x
+      if (present(factor)) x = x * factor
+    end subroutine
+    subroutine stretch_whole(k, factor)
+      integer, intent(inout) :: k
+      real(8), intent(in), optional :: factor
+      k = -k
+      if (present(factor)) k = int(k * factor)
+    end subroutine
+    end module
+    """)
+
+# `step` in another source, whose call of the generic name chooses the routine
+# for an INTEGER.
+STRETCHING_CALLER = dedent("""\
+    module example
+    use stretching, only: stretch
+    implicit none
+    contains
+    subroutine step(a, n)
+      real(8), intent(inout) :: a(:)
+      integer, intent(in) :: n
+      integer :: i, k
+      do i = 1, n
+        k = i
+        call stretch(k)
+        a(i) = k
+      end do
+    end subroutine
+    end module
+    """)
+
+
+def test_generic_name_in_another_source_gets_no_pruned_copy():
+    # If reached, stretch would have its ASSOCIATE written out.
+    source = STRETCHING.replace(
+        "x = 2 * x",
+        dedent("""\
+            associate (value => x)
+              value = 2 * value
+            end associate"""),
+    )
+    texts = {"stretching": source, "example": STRETCHING_CALLER}
+    prepared, records = prepare_helpers_across(texts, ["example::step"])
+    assert [record.get("reason") for _source, record in records] == [
+        "stretch is a generic name of stretching, which may mean another "
+        "routine"
+    ]
+    assert prepared == texts
+
+
+# A module whose generic name `scaled` takes an INTEGER.
+GENERIC_SCALED = dedent("""\
+    module third
+    implicit none
+    interface scaled
+      module procedure scaled_whole
+    end interface
+    contains
+    real(8) function scaled_whole(k)
+      integer, intent(in) :: k
+      scaled_whole = -k
+    end function
+    end module
+    """)
+
+
+def test_record_names_generic_that_caller_brings():
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n", PLAIN_SCALED, "  use third\n"
+    )
+    _prepared, records = prepare_helpers(
+        text, ["example::step"], others=[GENERIC_SCALED]
+    )
+    assert [record.get("reason") for record in records] == [
+        "scaled is a generic name of third, which may mean another routine"
+    ]
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        pytest.param("  use foreign\n", id="module_of_no_source"),
+        pytest.param("  use omp_lib\n", id="intrinsic_module_of_openmp"),
+    ],
+)
+def test_caller_using_unseen_module_without_only_gets_no_pruned_copy(uses):
+    # The module may bring a routine `scaled` of its own.
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", PLAIN_SCALED, uses)
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "the sources do not show what scaled means in example::step"
+    ]
+
+
+def test_helper_with_include_line_gets_no_pruned_copy():
+    # The file may keep values or hold an ENTRY statement.
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        SAVED_COUNTER.replace(
+            "  integer, save :: calls = 0\n", "  include 'counter.inc'\n"
+        ),
+    )
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [
+        "example::scaled has an INCLUDE line"
+    ]
+
+
+def test_block_use_selects_reached_helper():
+    def write_module(name):
+        return dedent(f"""\
+            module {name}
+            implicit none
+            contains
+            subroutine step(v)
+              integer :: v(:), i
+              do i = 1, size(v)
+                if (v(i) < 0) cycle
+                v(i) = 1
+              end do
+            end subroutine
+            end module
+            """)
+
+    sources = {
+        "other": write_module("other"),
+        "third": write_module("third"),
+        "config": dedent("""\
+            module config
+            implicit none
+            contains
+            subroutine run(v)
+              use other, only: step
+              integer :: v(:)
+              block
+                use third, only: step
+                call step(v)
+              end block
+            end subroutine
+            end module
+            """),
+    }
+    text, _records = prepare_helpers_across(sources, ["config::run"])
+    assert text["other"] == sources["other"]
+    assert "cycle" not in text["third"]

@@ -2,6 +2,7 @@
 
 from dataclasses import FrozenInstanceError, replace
 from itertools import product
+from typing import Any
 
 import pytest
 
@@ -24,11 +25,10 @@ from compiler.ir import (
     If,
     IntegerRange,
     IntrinsicCall,
-    Literal,
     Loop,
     ParallelRegion,
     Reference,
-    RegionReport,
+    RegionAddressing,
     RegionSchedule,
     ScalarType,
     Size,
@@ -37,6 +37,12 @@ from compiler.ir import (
     Unary,
 )
 from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN
+from compiler.tests.ir_support import (
+    EMPTY_REPORT,
+    evaluate,
+    make_integer,
+    narrow,
+)
 
 INTEGER = ScalarType.INTEGER
 ITERATOR = Symbol(0, "i", INTEGER)
@@ -48,10 +54,6 @@ INDICES = Symbol(5, "indices", INTEGER, rank=1, intent="in", parameter=True)
 LOCATION = SourceLocation(FileLine("addressing.f90", 12), ())
 POINT = Reference(ITERATOR)
 OTHER = Reference(INNER)
-
-
-def make_integer(value):
-    return Literal(str(value), INTEGER)
 
 
 def make_intrinsic(name, *arguments):
@@ -73,7 +75,7 @@ def make_region(*, body=None, lower=None, upper=None, step=1):
         (),
         (),
         (A, N),
-        RegionReport("", "", "", "", "", "", ""),
+        EMPTY_REPORT,
         body,
         schedule=RegionSchedule((0,)),
     )
@@ -195,50 +197,6 @@ def test_unsafe_intermediates_cannot_be_hidden_by_parent_expressions(
     assert reason in proof.reason
 
 
-def _evaluate(expression, values):
-    """
-    Evaluate `expression` exactly, independently of the compiler.
-
-    Every intermediate of the source arithmetic is validated: a zero divisor
-    or a result outside the default INTEGER raises `ArithmeticError`.
-    """
-    if isinstance(expression, Literal):
-        result = int(expression.value)
-    elif isinstance(expression, Reference):
-        result = values[expression.symbol]
-    elif isinstance(expression, Unary):
-        result = -_evaluate(expression.operand, values)
-    elif isinstance(expression, IntrinsicCall):
-        arguments = [
-            _evaluate(argument, values) for argument in expression.arguments
-        ]
-        result = (
-            abs(arguments[0])
-            if expression.name == "abs"
-            else {"min": min, "max": max}[expression.name](arguments)
-        )
-    else:
-        left = _evaluate(expression.left, values)
-        right = _evaluate(expression.right, values)
-        if expression.operator == "+":
-            result = left + right
-        elif expression.operator == "-":
-            result = left - right
-        elif expression.operator == "*":
-            result = left * right
-        else:
-            if right == 0:
-                raise ArithmeticError("zero divisor")
-
-            quotient, _ = divmod(abs(left), abs(right))
-            result = quotient if (left >= 0) == (right >= 0) else -quotient
-
-    if not INTEGER_MIN <= result <= INTEGER_MAX:
-        raise ArithmeticError("integer overflow")
-
-    return result
-
-
 @pytest.mark.parametrize(
     "expression",
     [
@@ -278,7 +236,12 @@ def test_range_proofs_are_sound_against_enumerated_source_arithmetic(
             range(left.lower, left.upper + 1),
             range(right.lower, right.upper + 1),
         ):
-            result = _evaluate(expression, {ITERATOR: x, INNER: y})
+            result = evaluate(
+                expression,
+                {ITERATOR: x, INNER: y},
+                key=lambda symbol: symbol,
+                checked=True,
+            )
             assert proof.interval.lower <= result <= proof.interval.upper
     assert accepted
 
@@ -363,20 +326,22 @@ def test_planner_mixes_source_and_wide_subscripts_without_changing_ir():
     )
     original = make_region(body=body)
     result = plan_region(original)
+    addressing = narrow(result.addressing, RegionAddressing)
     decisions = {
-        decision.expression: decision
-        for decision in result.addressing.decisions
+        decision.expression: decision for decision in addressing.decisions
     }
     assert decisions[POINT].mode == decisions[minus].mode == "wide"
     assert decisions[plus].mode == "source"
     assert "addition" in decisions[plus].reason
-    assert result.addressing.wide_iterators == (ITERATOR,)
+    assert addressing.wide_iterators == (ITERATOR,)
     assert result.body is original.body
     assert result.loops is original.loops
     assert result.schedule is original.schedule
     assert original.addressing is None
+    # Typed Any: the checker rejects the assignment the test makes fail.
+    frozen: Any = addressing
     with pytest.raises(FrozenInstanceError):
-        result.addressing.wide_iterators = ()
+        frozen.wide_iterators = ()
 
 
 def test_reports_count_repeated_occurrences_with_source_symbol_names():
@@ -390,7 +355,8 @@ def test_reports_count_repeated_occurrences_with_source_symbol_names():
     result = plan_addressing(
         ExecutionPlan((make_region(body=body),)), options=CompilerOptions()
     )
-    assert result.regions[0].addressing.decisions[0].occurrences == 2
+    addressing = narrow(result.regions[0].addressing, RegionAddressing)
+    assert addressing.decisions[0].occurrences == 2
     assert "region 0: auto indexing, 2/2 subscripts widened" in result.reports
     assert any(
         "i: wide" in line and "2 occurrence(s)" in line
@@ -401,18 +367,19 @@ def test_reports_count_repeated_occurrences_with_source_symbol_names():
 
 @pytest.mark.parametrize("options", [{"indexing": "source"}, {"opt_level": 0}])
 def test_source_mode_keeps_decisions_native(options):
-    result = plan_region(make_region(), **options)
-    assert not result.addressing.wide_iterators
-    assert all(
-        decision.mode == "source" for decision in result.addressing.decisions
+    addressing = narrow(
+        plan_region(make_region(), **options).addressing, RegionAddressing
     )
+    assert not addressing.wide_iterators
+    assert all(decision.mode == "source" for decision in addressing.decisions)
     assert all(
         decision.reason == "source indexing requested"
-        for decision in result.addressing.decisions
+        for decision in addressing.decisions
     )
-    assert plan_region(
-        make_region(), opt_level=0, indexing="auto"
-    ).addressing.wide_iterators == (ITERATOR,)
+    auto = plan_region(make_region(), opt_level=0, indexing="auto")
+    assert narrow(auto.addressing, RegionAddressing).wide_iterators == (
+        ITERATOR,
+    )
 
 
 def test_nested_subscripts_are_decided_separately_from_integer_loads():
@@ -421,14 +388,14 @@ def test_nested_subscripts_are_decided_separately_from_integer_loads():
         (Assignment(ArrayAccess(A, (outer,)), make_integer(1), LOCATION),)
     )
     result = plan_region(make_region(body=body))
+    addressing = narrow(result.addressing, RegionAddressing)
     decisions = {
-        decision.expression: decision
-        for decision in result.addressing.decisions
+        decision.expression: decision for decision in addressing.decisions
     }
     assert decisions[outer].mode == "source"
     assert decisions[outer].interval == FULL_INTEGER_RANGE
     assert decisions[POINT].mode == "wide"
-    assert result.addressing.wide_iterators == (ITERATOR,)
+    assert addressing.wide_iterators == (ITERATOR,)
 
 
 def test_bounds_and_sequential_headers_are_excluded_even_for_equal_subscripts():
@@ -451,9 +418,10 @@ def test_bounds_and_sequential_headers_are_excluded_even_for_equal_subscripts():
         upper=make_integer(4),
     )
     result = plan_region(item)
-    assert len(result.addressing.decisions) == 1
-    assert result.addressing.decisions[0].expression == POINT
-    assert result.addressing.decisions[0].occurrences == 1
+    addressing = narrow(result.addressing, RegionAddressing)
+    assert len(addressing.decisions) == 1
+    assert addressing.decisions[0].expression == POINT
+    assert addressing.decisions[0].occurrences == 1
     assert item.body is result.body
 
 
@@ -484,9 +452,10 @@ def test_body_predicates_count_accesses_without_refining_branch_ranges_or_assign
             ),
         )
     )
+    result = plan_region(make_region(body=body))
     decisions = {
         decision.expression: decision
-        for decision in plan_region(make_region(body=body)).addressing.decisions
+        for decision in narrow(result.addressing, RegionAddressing).decisions
     }
     assert decisions[POINT].mode == "wide"
     assert decisions[plus].mode == "source"
@@ -508,9 +477,11 @@ def test_host_steps_remain_unchanged_while_branch_regions_are_planned():
     result = plan_addressing(
         ExecutionPlan((branch,)), options=CompilerOptions()
     )
-    assert result.steps[0].then_plan.steps[0] is host
+    step = narrow(result.steps[0], ConditionalRegion)
+    assert step.then_plan.steps[0] is host
     assert all(
-        item.addressing.wide_iterators == (ITERATOR,) for item in result.regions
+        narrow(item.addressing, RegionAddressing).wide_iterators == (ITERATOR,)
+        for item in result.regions
     )
 
 
@@ -530,7 +501,6 @@ def test_empty_outer_domain_does_not_evaluate_or_rewrite_inner_header_accesses()
     item = replace(outer, loops=(*outer.loops, inner))
     result = plan_region(item)
     assert result.loops is item.loops
-    assert (
-        dict(result.addressing.iterator_ranges)[ITERATOR] == FULL_INTEGER_RANGE
-    )
-    assert result.addressing.decisions[0].expression == POINT
+    addressing = narrow(result.addressing, RegionAddressing)
+    assert dict(addressing.iterator_ranges)[ITERATOR] == FULL_INTEGER_RANGE
+    assert addressing.decisions[0].expression == POINT

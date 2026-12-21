@@ -53,11 +53,6 @@ module fort_scoped_memory
     type(c_ptr) :: host=c_null_ptr, extents=c_null_ptr, lower_bounds=c_null_ptr
     integer(c_int64_t) :: generation=0
   end type
-  type, bind(C), public :: fort_scope_stats
-    integer(c_int64_t) :: uploads=0, downloads=0, upload_bytes=0, download_bytes=0
-    integer(c_int64_t) :: allocations=0, allocated_bytes=0, peak_device_bytes=0
-    integer(c_int64_t) :: launches=0, waits=0, reconciliations=0
-  end type
 
   type, bind(C), public :: fort_scope_plan_binding
     integer(c_int64_t) :: buffer=0
@@ -68,18 +63,16 @@ module fort_scoped_memory
   public :: fort_scope_domain_device_get_v1
   public :: fort_scope_domain_workspace_reserve_v1, fort_scope_domain_workspace_resize_v1
   public :: fort_scope_domain_workspace_release_v1, fort_scope_external_execute_v1
-  public :: fort_scope_forget_definition, fort_scope_discard_v1
+  public :: fort_scope_discard_v1
   public :: fort_scope_recycle_v1
   public :: fort_scope_retire_v1
   public :: fort_scope_set_device_budget
   public :: fort_scope_device_budget_default_v1, fort_scope_domain_budget_get_v1
-  public :: fort_scope_host_begin, fort_scope_host_end
+  public :: fort_scope_host_end
   public :: fort_scope_original_host_begin_v1
-  public :: fort_scope_observe_v1
-  public :: fort_scope_device_begin, fort_scope_device_end, fort_scope_cancel_access
-  public :: fort_scope_gpu_enter, fort_scope_gpu_leave, fort_scope_note_launch, fort_scope_wait
-  public :: fort_scope_execution_error
-  public :: fort_scope_stats_get, fort_scope_unregister, fort_scope_close
+  public :: fort_scope_observe_v1, fort_scope_write_version_v1
+  public :: fort_scope_wait
+  public :: fort_scope_unregister, fort_scope_close
 
   interface
     function fort_scope_error() bind(C) result(message)
@@ -151,11 +144,6 @@ module fort_scoped_memory
       integer(c_int64_t), intent(out) :: buffer
       integer(c_int) :: status
     end function
-    function fort_scope_forget_definition(context, buffer) bind(C) result(status)
-      import c_int, c_int64_t
-      integer(c_int64_t), value :: context, buffer
-      integer(c_int) :: status
-    end function
     function fort_scope_discard_v1(context, buffer) bind(C) result(status)
       import c_int, c_int64_t
       integer(c_int64_t), value :: context, buffer
@@ -172,12 +160,6 @@ module fort_scoped_memory
       integer(c_int64_t), value :: context, buffer
       integer(c_int) :: status
     end function
-    function fort_scope_host_begin(context, buffer, access) bind(C) result(status)
-      import c_int, c_int64_t, fort_scope_access
-      integer(c_int64_t), value :: context, buffer
-      type(fort_scope_access), intent(in) :: access
-      integer(c_int) :: status
-    end function
     function fort_scope_original_host_begin_v1(context, bindings, count) bind(C) result(status)
       import c_int, c_int64_t, c_ptr, c_size_t
       integer(c_int64_t), value :: context
@@ -192,61 +174,22 @@ module fort_scoped_memory
       integer(c_size_t), value :: count
       integer(c_int) :: status
     end function
+    function fort_scope_write_version_v1(context, buffers, count, version) bind(C) result(status)
+      import c_int, c_int64_t, c_ptr, c_size_t
+      integer(c_int64_t), value :: context
+      type(c_ptr), value :: buffers
+      integer(c_size_t), value :: count
+      integer(c_int64_t), intent(out) :: version
+      integer(c_int) :: status
+    end function
     function fort_scope_host_end(context, buffer) bind(C) result(status)
       import c_int, c_int64_t
       integer(c_int64_t), value :: context, buffer
       integer(c_int) :: status
     end function
-    function fort_scope_device_begin(context, buffer, access, device) bind(C) result(status)
-      import c_int, c_int64_t, c_ptr, fort_scope_access
-      integer(c_int64_t), value :: context, buffer
-      type(fort_scope_access), intent(in) :: access
-      type(c_ptr), intent(out) :: device
-      integer(c_int) :: status
-    end function
-    function fort_scope_device_end(context, buffer) bind(C) result(status)
-      import c_int, c_int64_t
-      integer(c_int64_t), value :: context, buffer
-      integer(c_int) :: status
-    end function
-    function fort_scope_cancel_access(context, buffer) bind(C) result(status)
-      import c_int, c_int64_t
-      integer(c_int64_t), value :: context, buffer
-      integer(c_int) :: status
-    end function
-    function fort_scope_gpu_enter(context, previous_device, stream) bind(C) result(status)
-      import c_int, c_int64_t, c_ptr
-      integer(c_int64_t), value :: context
-      integer(c_int), intent(out) :: previous_device
-      type(c_ptr), intent(out) :: stream
-      integer(c_int) :: status
-    end function
-    function fort_scope_gpu_leave(context, previous_device) bind(C) result(status)
-      import c_int, c_int64_t
-      integer(c_int64_t), value :: context
-      integer(c_int), value :: previous_device
-      integer(c_int) :: status
-    end function
-    function fort_scope_note_launch(context) bind(C) result(status)
-      import c_int, c_int64_t
-      integer(c_int64_t), value :: context
-      integer(c_int) :: status
-    end function
-    function fort_scope_execution_error(context, message) bind(C) result(status)
-      import c_int, c_int64_t, c_ptr
-      integer(c_int64_t), value :: context
-      type(c_ptr), value :: message
-      integer(c_int) :: status
-    end function
     function fort_scope_wait(context) bind(C) result(status)
       import c_int, c_int64_t
       integer(c_int64_t), value :: context
-      integer(c_int) :: status
-    end function
-    function fort_scope_stats_get(context, stats) bind(C) result(status)
-      import c_int, c_int64_t, fort_scope_stats
-      integer(c_int64_t), value :: context
-      type(fort_scope_stats), intent(out) :: stats
       integer(c_int) :: status
     end function
     function fort_scope_unregister(context, buffer) bind(C) result(status)

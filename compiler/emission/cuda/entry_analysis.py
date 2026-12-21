@@ -5,10 +5,11 @@ any of its code is written.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence, Set
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, fields, is_dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import NamedTuple
 
 from compiler.emission.common.schedules import read_region_schedule
 from compiler.emission.common.symbols import (
@@ -28,6 +29,7 @@ from compiler.ir import (
     Reference,
     ScalarType,
     Symbol,
+    Unary,
     block_writes,
     list_referenced_symbols,
 )
@@ -220,6 +222,22 @@ class EntryIdentity:
         return f'fort_worker_trace.implementation("{self.implementations[region.id, "generated_cpu"]}");'
 
 
+class EntryCondition(NamedTuple):
+    """
+    A condition under which a region is independent, as the entry tests it at
+    its start.
+
+    The entry declines where the IF statements around the region hold and the
+    condition does not.
+    """
+
+    # The conditions of the IF statements around the region, the outermost
+    # first, each as it holds there: that of an ELSE branch under `.not.`.
+    enclosing: tuple[Expr, ...]
+
+    condition: Expr
+
+
 @dataclass(frozen=True)
 class EntryAnalysis:
     """
@@ -247,7 +265,7 @@ class EntryAnalysis:
 
     # The conditions on the entry's scalars under which every region is
     # independent.
-    assumptions: tuple[Expr, ...]
+    assumptions: tuple[EntryCondition, ...]
 
     # The runs of adjacent regions that one launch can execute.
     merged_launches: tuple[tuple[ParallelRegion, ...], ...]
@@ -305,13 +323,31 @@ class EntryAnalysis:
                 for region in plan.regions
             },
             frozenset(_list_written_arrays(plan)),
-            tuple(
-                expression
-                for region in plan.regions
-                for expression in region.assumptions
-            ),
+            tuple(_list_conditions(plan)),
             tuple(_list_launch_groups(plan, units, protected)),
         )
+
+
+def _list_conditions(
+    plan: ExecutionPlan, enclosing: tuple[Expr, ...] = ()
+) -> Iterator[EntryCondition]:
+    """
+    List the conditions of the plan's regions, each with the conditions of the
+    IF statements around its region.
+
+    ``enclosing`` holds those of the IF statements around the plan.
+    """
+    for step in plan.steps:
+        if isinstance(step, ParallelRegion):
+            for condition in step.assumptions:
+                yield EntryCondition(enclosing, condition)
+        elif isinstance(step, ConditionalRegion):
+            yield from _list_conditions(
+                step.then_plan, (*enclosing, step.condition)
+            )
+            yield from _list_conditions(
+                step.else_plan, (*enclosing, Unary(".not.", step.condition))
+            )
 
 
 def _collect_invariants(

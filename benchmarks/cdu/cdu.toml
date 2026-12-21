@@ -1,5 +1,5 @@
-# The advection of the zonal velocity, the kernel of ELMM that the first benchmarks timed: a module of OpenMP loop
-# nests and a driver that times them. The kernel's nests become entries; the driver keeps the fields on the device
+# The advection of the zonal velocity, the kernel of ELMM that the first benchmarks timed: a module of OpenMP nests
+# and a driver that times them. The kernel's nests become entries; the driver keeps the fields on the device
 # from the warm-up to the end of the timed loop, and gets them back for its report.
 #
 # How to read this file (the format is documented in compiler/resident/application.py):

@@ -7,14 +7,12 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_element_sums
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
-    read_compiler_report,
-    require_fortran,
+    prepare_sources,
+    read_execution_plans,
 )
-from compiler.tests.resident_element_sums_support import SUMS
+from compiler.tests.resident_element_sums_support import SUMS, SUMS_SOURCE
 
 NEST = """do k = 1 + l, n - 1, 2
 do j = 1, n
@@ -22,7 +20,7 @@ do i = 1, n
 """
 
 
-def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iteration():
+def test_sum_into_element_goes_through_partial_sum_of_each_outer_iteration():
     text, (record,) = lower_element_sums(SUMS, ["sums::exchange"])
     assert record == {
         "procedure": "sums::exchange",
@@ -110,7 +108,7 @@ def test_the_sum_into_an_element_goes_through_a_partial_sum_of_each_outer_iterat
         ),
     ],
 )
-def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
+def test_nest_that_does_anything_else_with_array_stays_as_it_is(old, new):
     changed = SUMS.replace(old, new)
     if new.startswith("do k"):
         changed = changed.replace(
@@ -127,7 +125,7 @@ def test_a_nest_that_does_anything_else_with_the_array_stays_as_it_is(old, new):
     assert lower_element_sums(changed, ["sums::exchange"]) == (changed, [])
 
 
-def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_directive():
+def test_where_description_leaves_order_of_sums_free_nest_needs_no_directive():
     plain = SUMS.replace("!$fort reduction(+: profile)\n", "")
 
     # In the loop over l, the nest may be one that each iteration of an outer
@@ -171,7 +169,7 @@ def test_where_the_description_leaves_the_order_of_sums_free_a_nest_needs_no_dir
     )
 
 
-def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
+def test_difference_and_sum_written_other_way_round_are_sums_too():
     for line in (
         "profile(k) = part + profile(k)",
         "profile(k) = profile(k) - part + 1",
@@ -184,20 +182,11 @@ def test_a_difference_and_a_sum_written_the_other_way_round_are_sums_too():
         assert line.replace("profile(k)", "fort_sum1_p1(j, k)") in text
 
 
-@pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
+def test_only_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     tmp_path,
 ):
-    source = tmp_path / "sums.f90"
-    source.write_text(SUMS)
-    prepared = prepare(
-        ResidentProject((source,), Selection(("sums::exchange",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    source = SUMS_SOURCE
+    prepared, _ = prepare_sources(tmp_path, (source,), ("sums::exchange",))
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"], summary["rejected"]) == (
         1,
@@ -216,15 +205,15 @@ def test_only_the_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
         }
     ]
 
-    plan = read_compiler_report(prepared["entries"][0])["execution_plan"]
+    plan = read_execution_plans(prepared)[0]
 
     # The nest with its innermost loop inside each iteration, the partial sum of
     # which it sets to zero first (the two nests are fused), and the sums of
     # each plane's partial sums.
     for region, shape in enumerate(
         [
-            "2 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1",
-            "1 mapped dimensions, parallel legality PROVEN\n  retained sequential loops: 1",
+            "2 mapped loops, parallel legality PROVEN\n  sequential loops: 1",
+            "1 mapped loops, parallel legality PROVEN\n  sequential loops: 1",
         ]
     ):
         assert f"region {region}: {shape}" in plan

@@ -1,11 +1,11 @@
 """
 Adapt an application to the resident build from a description of it in TOML.
 
-The description names the source trees an application is built from, the
-sources the compiler reads, the procedures whose loop nests become entries,
-the edits that connect the entries to the application's own code, and the
-build. ``prepare`` writes the resident sources; ``build`` compiles them with
-the application's native control. ``python -m compiler.resident`` runs both.
+The description names the source trees an application is built from, the sources
+the compiler reads, the routines whose nests become entries, the edits that
+connect the entries to the application's own code, and the build. ``prepare``
+writes the resident sources; ``build`` compiles them with the application's
+native control. ``python -m compiler.resident`` runs both.
 
 A description (paths are relative to the file; ``input:path`` names a file
 of an input tree)::
@@ -24,6 +24,10 @@ of an input tree)::
 
     # Modules that the application's own build generates (see below).
     generated = ["BuildInfo"]
+
+    # Routines without a body in the sources that change only what they are
+    # given (see below).
+    outside_code = ["MPI_*"]
 
     # The only sources whose own arrays get the TARGET a binding needs;
     # without the key, those of every source.
@@ -63,7 +67,7 @@ of an input tree)::
 
     [selection]
 
-    # The procedures whose loop nests become entries.
+    # The routines whose nests become entries.
     procedures = ["Step", "Walls::*"]
 
     # Those whose statements take the place of their calls from them.
@@ -75,10 +79,10 @@ of an input tree)::
     # Those whose sums of reals may be summed in parts, in any order.
     reorder_sums = ["*"]
 
-    # The number of source loop nests that entries must cover.
+    # The number of source nests that entries must cover.
     minimum_nests = 131
 
-    # Procedures, selected as well, and what usually holds when they run.
+    # Routines, selected as well, and what usually holds when they run.
     [[assume]]
     procedures = ["Faces"]
     conditions = ["kind(west) == PERIODIC"]
@@ -96,25 +100,34 @@ an edit, each ``[[executable]]`` an executable.
 
 An application has two builds. The ``native`` one is the application as its
 sources are, compiled for the host: the control. The ``gpu`` one is what the
-compiler makes of them, with the selected loop nests as entries that run on
+compiler makes of them, with the selected nests as entries that run on
 the device and keep their arrays there.
 
-An ``[[assume]]`` table lists procedures and conditions that are expected to
-hold when they run. Each of the procedures gets a specialization, a second
-body without the IF branches the conditions decide. It tests the conditions in
-every call and runs the specialization where they hold, and its body as
-written otherwise: a run in which they do not hold is still right, and slower.
-What is refused, and what is not checked (a called routine that changes a
-tested module variable during the call), is in ``compiler.resident.specialize``.
+An ``[[assume]]`` table lists routines and conditions that are expected to hold
+when they run. Each of the routines gets a specialization, a second body without
+the IF branches the conditions decide. It tests the conditions in every call and
+runs the specialization where they hold, and its body as written otherwise: a
+run in which they do not hold is still right, and slower. What is refused, and
+what the check assumes, is in ``compiler.resident.specialize``.
 
-A procedure is named by its name alone (``Step``: the procedure of that name
-in whichever module it stands, or in the main program), an internal procedure
-after its host (``Step::inner``), and several by a pattern (``Walls::*``: the
-procedures of that module); see ``Selection`` for the qualified names these
-stand for, and for ``inline``, ``reach``, ``reorder_sums`` and the assumed
-conditions. A procedure that ``reach`` names is selected with all it calls
-where its entries run, wherever that stands, so that the list need not follow
-the application's procedures as they move, split and appear.
+``outside_code`` names routines, by name or pattern, that the sources give no
+body and that cannot change the application's variables but through their
+arguments, such as the routines of an MPI library that a source declares by an
+interface of its own. A call of one changes its arguments that its interface
+does not give INTENT(IN) or VALUE, and they may keep what they are given. They
+run a routine of the application only where a call of one of them hands it
+that routine. Any other routine without a body in the sources may change
+anything. The list also tells which names a module that no source holds brings
+(see ``change_summaries.summarize_changes``).
+
+A routine is named by its name alone (``Step``: the routine of that name in
+whichever module it stands, or in the main program), an internal routine after
+its host (``Step::inner``), and several by a pattern (``Walls::*``: the routines
+of that module); see ``Selection`` for the qualified names these stand for, and
+for ``inline``, ``reach``, ``reorder_sums`` and the assumed conditions. A
+routine that ``reach`` names is selected with all it calls where its entries
+run, wherever that stands, so that the list need not follow the application's
+routines as they move, split and appear.
 
 A pattern among the ``sources`` (``*``, ``?``, ``[...]`` in the file name)
 stands for the files of its directory that match it and that ``exclude``
@@ -123,12 +136,11 @@ name keeps the place of its name. An application whose sources come and go
 needs no list of them that way.
 
 A module in ``generated`` is one that the application's own build writes and
-this one does not, such as one that records how the program was built: its
-USE statements go, and so does every CALL statement of a procedure they
-import, a one-line IF around it included. A USE statement of it lists what
-it imports (``only:``), and an imported name that stands anywhere but in a
-CALL statement is an error. Sources that use none of these modules need
-nothing.
+this one does not, such as one that records how the program was built: its USE
+statements go, and so does every CALL statement of a routine they import, a
+one-line IF around it included. A USE statement of it lists what it imports
+(``only:``), and an imported name that stands anywhere but in a CALL statement
+is an error. Sources that use none of these modules need nothing.
 
 A description holds no code. An edit names a place in a source and what goes
 there: a file of code that belongs to the description, or something the
@@ -150,14 +162,14 @@ An edit also says who gets it, in one of three ways:
 
 The place is, optionally, in the ``procedure`` it is confined to
 (``function = true`` for a function). It is one of ``at`` (a piece of text,
-found once, tolerant of layout), ``between`` (two pieces of text: from the
-start of the first to the end of the second), ``call`` (the CALL statement
-of that procedure), ``module_end`` (before ``END MODULE`` of that module),
-``procedure_end`` (the END statement of that procedure) or, with none of
-them, the whole procedure. It is in the one source in which it is found; a
-``file`` (a source's file name) says which, where several sources have it.
-``action`` is ``before``, ``after`` or ``replace``; a directive, and what
-goes at the end of a module, go ``before`` unless it says otherwise.
+found once, tolerant of layout), ``between`` (two pieces of text: from the start
+of the first to the end of the second), ``call`` (the CALL statement of that
+routine), ``module_end`` (before ``END MODULE`` of that module),
+``procedure_end`` (the END statement of that routine) or, with none of them, the
+whole routine. It is in the one source in which it is found; a ``file`` (a
+source's file name) says which, where several sources have it. ``action`` is
+``before``, ``after`` or ``replace``; a directive, and what goes at the end of a
+module, go ``before`` unless it says otherwise.
 
 What goes there is one of:
 
@@ -166,8 +178,9 @@ What goes there is one of:
     ``{original}`` stands for what it replaces.
 ``directive``
     A residency directive (``compiler.resident.directives``): ``enter``,
-    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure``
-    the edit names, unless an edit puts ``end stay`` in that procedure.
+    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure`` the
+    edit names, unless an edit puts ``end stay`` in that routine. A stay
+    that names no routine needs an explicit end in the same routine.
 ``phase``
     A phase of the program begins there, under the name the edit gives it
     (any name): the program measures the wall clock time from there until the
@@ -192,15 +205,15 @@ the place or after its last, indented like it; it replaces nothing.
 that sums one of them (see ``serialize_reductions``), so that two runs add
 in one order.
 
-A preparation writes down what it made of the selected procedures, as
-``yields`` in its ``prepared.json``: the loop nests of each that entries cover
-and those that stay on the host, the loops that entries run one iteration
-after another, and the host statements that take arrays from the device, end
-the stay on it or bring every value back (see ``yields``). Sources that
-changed under the description may still take every edit and lose what it was
-written for, and so may a change of the compiler: ``--compare DIRECTORY``
-says what the preparation has worse and better than the one in that
-directory, procedure by procedure, and fails where something is worse.
+A preparation writes down what it made of the selected routines, as ``yields``
+in its ``prepared.json``: the nests of each that entries cover and those
+that stay on the host, the loops that entries run one iteration after another,
+and the host statements that take arrays from the device, end the stay on it or
+bring every value back (see ``yields``). Sources that changed under the
+description may still take every edit and lose what it was written for, and so
+may a change of the compiler: ``--compare DIRECTORY`` says what the preparation
+has worse and better than the one in that directory, routine by routine, and
+fails where something is worse.
 
 The build::
 
@@ -286,22 +299,29 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 from textwrap import dedent
-from typing import Any, TypedDict
+from textwrap import indent as indent_text
+from typing import Any, NamedTuple, TypedDict
 
+from compiler.frontend.openmp import list_directives, read_parts
 from compiler.resident.anchors import (
+    AmbiguousAnchor,
     find_all_calls,
     find_routine_span,
     find_unique_span,
-    strip_inline_comment,
 )
-from compiler.resident.build import NATIVE
+from compiler.resident.build import NATIVE, RUNTIME_FOLDER, Toolchain
 from compiler.resident.build import RESIDENT as RESIDENT_OBJECTS
-from compiler.resident.directives import expand_directives
+from compiler.resident.directives import (
+    RoutineBody,
+    expand_directives,
+    locate_directives,
+)
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     compile_name_pattern,
     find_top_level_parts,
     read_code,
+    read_indent,
 )
 from compiler.resident.files import Identity, read_identity, write_record
 from compiler.resident.project import (
@@ -316,17 +336,16 @@ from compiler.resident.project import (
 from compiler.resident.project import prepare as prepare_project
 from compiler.resident.yields import (
     Yield,
-    collect_reasons,
-    collect_statements,
-    compare,
+    collect_entry_sequential,
     compute_yield,
 )
+from compiler.scopes.segments import parse_license, write_license_line
 
 # Where an edit puts what it brings, relative to its place.
 _ACTIONS = {"before", "after", "replace"}
 
 # The builds of an application, as a description names them: the application as
-# its sources are, and the one whose selected loop nests run on the device.
+# its sources are, and the one whose selected nests run on the device.
 GPU = "gpu"
 _BUILDS = (NATIVE, GPU)
 
@@ -337,13 +356,8 @@ _SCOPE = ("builds", "option")
 PHASE_CLOCK = "phase_clock.f90"
 
 # What a build's directory holds: the copies of the inputs, the preparation, the
-# runtime, the description's own files, and the records of each step.
-APPLICATION, RESIDENT, RUNTIME, OWN = (
-    "application",
-    "resident",
-    "runtime",
-    "own",
-)
+# description's own files, and the records of each step.
+APPLICATION, RESIDENT, OWN = "application", "resident", "own"
 SOURCE_INPUTS, HOST_ACCESSES, BUILT = (
     "source-inputs.json",
     "host-accesses.json",
@@ -368,12 +382,9 @@ _CONTENTS = ("template", *_WRITTEN, "serial_reductions")
 # The name of a phase.
 _PHASE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}\Z")
 
-# What ``serialize_reductions`` looks for: an OpenMP loop directive, with its
-# indentation and its clauses, the directive that ends its loop, and a
-# REDUCTION clause, with its operator and its scalars.
-_OMP_DO = re.compile(r"(?i)([ \t]*)!\$omp[ \t]+do\b(.*?)[ \t]*\Z")
-_OMP_END_DO = re.compile(r"(?i)[ \t]*!\$omp[ \t]+end[ \t]*do\b")
-_REDUCTION = re.compile(r"(?i)\breduction[ \t]*\(([^:()]+):([^()]*)\)")
+# Loop directives after joining their lines and removing sentinels.
+_OMP_DO = re.compile(r"(?i)do\b")
+_OMP_END_DO = re.compile(r"(?i)end\s*do\b")
 
 
 @dataclass(frozen=True)
@@ -414,6 +425,16 @@ class Edit:
     # Whether the lines call the phase clock, which the build then compiles with
     # the application.
     clock: bool = False
+
+
+class _Located(TypedDict):
+    """The parts of an ``Edit``'s place that a description gives as text."""
+
+    procedure: str | None
+    at: str | None
+    call: str | None
+    module_end: str | None
+    procedure_end: str | None
 
 
 @dataclass(frozen=True)
@@ -599,7 +620,7 @@ class PreparedApplication(TypedDict):
     entry_directories: list[str]
     packages: str
 
-    # What the preparation made of the selected procedures (see
+    # What the preparation made of the selected routines (see
     # ``compiler.resident.yields``).
     yields: Yield
 
@@ -730,7 +751,7 @@ def _write_dump(names: Sequence[str]) -> tuple[str, ...]:
 
 def _write_clock_call(call: str) -> tuple[str, ...]:
     """
-    Write the statements that call a procedure of the phase clock.
+    Write the statements that call a routine of the phase clock.
 
     The clock is ``compiler/runtime/phase_clock.f90``. For
     ``fort_phase_report()``:
@@ -814,10 +835,13 @@ def _read_edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
     if sum(key in table for key in _LOCATORS) > 1:
         raise ValueError(f"{where} locates its place in more than one way")
 
-    located = {
-        key: _read_optional(table, key, str, None, where)
-        for key in ("procedure", "at", "call", "module_end", "procedure_end")
-    }
+    located = _Located(
+        procedure=_read_optional(table, "procedure", str, None, where),
+        at=_read_optional(table, "at", str, None, where),
+        call=_read_optional(table, "call", str, None, where),
+        module_end=_read_optional(table, "module_end", str, None, where),
+        procedure_end=_read_optional(table, "procedure_end", str, None, where),
+    )
     file, function = (
         _read_optional(table, "file", str, "", where),
         _read_optional(table, "function", bool, False, where),
@@ -912,66 +936,35 @@ def _is_of_both_builds(table: Mapping[str, Any]) -> bool:
     return any(fnmatchcase(NATIVE, pattern) for pattern in named)
 
 
-# The directives that open a stay and that end one, as an edit has them.
-_STAY = re.compile(r"(?i)\s*stay\b")
-_END_STAY = re.compile(r"(?i)\s*end\s*stay\s*\Z")
+# Directives as written by _write_edit_lines, with spaces normalized.
+_STAY = re.compile(r"(?i)!\$fort stay\b")
+_END_STAY = re.compile(r"(?i)!\$fort end stay\Z")
+
+
+def _edits_stay(edit: Edit) -> bool:
+    """Tell whether this edit opens or ends a stay."""
+    return bool(
+        edit.lines
+        and (_STAY.match(edit.lines[0]) or _END_STAY.match(edit.lines[0]))
+    )
 
 
 def _read_edits(
     tables: Sequence[Mapping[str, Any]], root: Path
 ) -> tuple[Edit, ...]:
-    """
-    Read the edits of a description and end the stays they leave open.
-
-    A stay that an edit opens in a procedure ends with the procedure, unless an
-    edit ends it there: for
-
-        procedure = "Step"
-        call = "Solve"
-        directive = "stay if(ready)"
-
-    an edit with ``procedure_end = "Step"`` and ``directive = "end stay"``
-    follows the edits of the description.
-    """
-    edits = [_read_edit(table, root, "edit") for table in tables]
-
-    # The files and procedures in which an edit ends a stay.
-    ended = {
-        (
-            table.get("file", ""),
-            (
-                table.get("procedure") or table.get("procedure_end") or ""
-            ).lower(),
-        )
-        for table in tables
-        if _END_STAY.match(table.get("directive", ""))
-    }
-    for table in tables:
-        if not _STAY.match(table.get("directive", "")):
-            continue
-
-        procedure = table.get("procedure")
-        if procedure is None:
-            if not ended:
+    """Read GPU edits. Their sources and routines are known at preparation."""
+    edits = tuple(_read_edit(table, root, "edit") for table in tables)
+    if not any(edit.lines and _END_STAY.match(edit.lines[0]) for edit in edits):
+        for edit in edits:
+            if (
+                edit.procedure is None
+                and edit.lines
+                and _STAY.match(edit.lines[0])
+            ):
                 raise ValueError(
-                    f"edit: the stay {table['directive']!r} names no procedure for it to end with, and no edit ends it"
+                    f"edit: {edit.lines[0]} names no procedure for it to end with, and no edit ends it"
                 )
-            continue
-
-        if (table.get("file", ""), procedure.lower()) not in ended:
-            edits.append(
-                _read_edit(
-                    {
-                        key: value
-                        for key, value in table.items()
-                        if key in {"file", "function"}
-                    }
-                    | {"procedure_end": procedure, "directive": "end stay"},
-                    root,
-                    "edit",
-                )
-            )
-    return tuple(edits)
+    return edits
 
 
 def load(path: Path) -> Application:
@@ -994,6 +987,7 @@ def load(path: Path) -> Application:
             "addressable",
             "selection",
             "assume",
+            "outside_code",
             "rewrite",
             "edit",
             "build",
@@ -1061,6 +1055,7 @@ def load(path: Path) -> Application:
         _read_optional(selected, "minimum_nests", int, 0, "selection"),
         reach=_read_strings(selected, "reach", "selection"),
         reorder_sums=_read_strings(selected, "reorder_sums", "selection"),
+        outside_code=_read_strings(value, "outside_code", path.name),
     )
 
     build = value.get("build", {})
@@ -1338,64 +1333,69 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
     reduction, and where no END DO directive ends the loop; ``where`` names
     the source in the message.
     """
+    return "".join(_serialize_lines(text, names, where))
+
+
+def _serialize_lines(text: str, names: Sequence[str], where: str) -> list[str]:
+    """Return one replacement per original line, including empty ones."""
     lines = text.splitlines(keepends=True)
     wanted = {name.lower() for name in names}
     found: set[str] = set()
-    index = 0
-    while index < len(lines):
-        opening = _OMP_DO.match(lines[index].rstrip("\r\n"))
-        clause = _REDUCTION.search(opening.group(2)) if opening else None
-        summed = (
-            {name.strip().lower() for name in clause.group(2).split(",")}
-            if clause
-            else set()
-        )
-        if opening is None or clause is None or not summed & wanted:
-            index += 1
+    loops = (
+        directive
+        for directive in list_directives(lines)
+        if _OMP_DO.match(directive.text) or _OMP_END_DO.match(directive.text)
+    )
+    for opening in loops:
+        if not _OMP_DO.match(opening.text):
             continue
 
-        if (
-            opening.group(2)[: clause.start()]
-            + opening.group(2)[clause.end() :]
-        ).strip():
+        operators, _ = parse_license(opening.text)
+        summed = set(operators) & wanted
+        if not summed:
+            continue
+
+        index = opening.lines[0]
+        parts = read_parts(opening.text)
+        if not parts or len(parts) != 2:
             raise ValueError(
                 f"{where}: a loop with more clauses than its reduction is not made serial: "
                 + lines[index].strip()
             )
 
-        # The directive that ends the loop comes before the next loop directive.
-        end = next(
-            (
-                later
-                for later in range(index + 1, len(lines))
-                if _OMP_END_DO.match(lines[later])
-                or _OMP_DO.match(lines[later].rstrip("\r\n"))
-            ),
-            None,
-        )
-        if end is None or not _OMP_END_DO.match(lines[end]):
+        closing = next(loops, None)
+        if closing is None or not _OMP_END_DO.match(closing.text):
             raise ValueError(
                 f"{where}: no END DO directive ends the loop of "
                 + lines[index].strip()
             )
 
-        indent = opening.group(1)
-        operator, scalars = (
-            clause.group(1).strip(),
-            ", ".join(name.strip() for name in clause.group(2).split(",")),
+        indent = read_indent(lines[index])
+        for item in (*opening.lines, *closing.lines):
+            lines[item] = ""
+
+        stated = write_license_line(opening.text)
+        lines[index] = indent_text(
+            dedent(f"""\
+            !$omp master
+            {stated}
+            """),
+            indent,
         )
-        lines[index] = (
-            f"{indent}!$omp master\n{indent}!$fort reduction({operator}: {scalars})\n"
+        lines[closing.lines[0]] = indent_text(
+            dedent("""\
+            !$omp end master
+            !$omp barrier
+            """),
+            indent,
         )
-        lines[end] = f"{indent}!$omp end master\n{indent}!$omp barrier\n"
-        found |= summed & wanted
-        index = end + 1
+        found |= summed
 
     if wanted - found:
         raise ValueError(
             f"{where}: no OpenMP loop sums " + ", ".join(sorted(wanted - found))
         )
-    return "".join(lines)
+    return lines
 
 
 # A USE statement: its module and, where it has an ONLY list, what it lists.
@@ -1505,7 +1505,15 @@ def remove_generated(text: str, modules: Iterable[str], where: str) -> str:
     return "".join(kept)
 
 
-def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
+class _Replacement(NamedTuple):
+    """Text taking the place of source[start:end]."""
+
+    start: int
+    end: int
+    text: str
+
+
+def _put_beside(text: str, start: int, end: int, edit: Edit) -> _Replacement:
     """
     Put an edit's lines before the lines of ``text[start:end]`` or after them.
 
@@ -1514,17 +1522,18 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
     statement that continues over several lines.
     """
     first = text.rfind("\n", 0, start) + 1
-    indent = re.match(r"[ \t]*", text[first:]).group()
+    rest = text[first:]
+    indent = rest[: len(rest) - len(rest.lstrip(" \t"))]
     block = "".join(f"{indent}{line}\n" for line in edit.lines)
     if edit.action == "before":
-        if first and strip_inline_comment(
+        if first and read_code(
             text[text.rfind("\n", 0, first - 1) + 1 : first - 1]
-        )[0].rstrip().endswith("&"):
+        ).rstrip().endswith("&"):
             raise ValueError(
                 f"{edit.file or 'The program'}: the place of an edit begins in a statement that "
                 "goes on from the line before"
             )
-        return text[:first] + block + text[first:]
+        return _Replacement(first, first, block)
 
     # Where the line after the place starts.
     last = (
@@ -1533,19 +1542,19 @@ def _put_beside(text: str, start: int, end: int, edit: Edit) -> str:
         else text.find("\n", end) + 1
     )
     if not last:
-        text, last = text + "\n", len(text) + 1
+        last = len(text) + 1
 
     if (
-        strip_inline_comment(
-            text[text.rfind("\n", 0, last - 1) + 1 : last - 1]
-        )[0]
+        read_code(text[text.rfind("\n", 0, last - 1) + 1 : last - 1])
         .rstrip()
         .endswith("&")
     ):
         raise ValueError(
             f"{edit.file or 'The program'}: the place of an edit ends in a statement that goes on"
         )
-    return text[:last] + block + text[last:]
+    if last > len(text):
+        return _Replacement(len(text), len(text), "\n" + block)
+    return _Replacement(last, last, block)
 
 
 def apply_edit(text: str, edit: Edit) -> str:
@@ -1554,7 +1563,57 @@ def apply_edit(text: str, edit: Edit) -> str:
 
     Raises ValueError where the place of the edit is not found exactly once.
     """
-    # The procedure that the place is confined to, or the whole text.
+    return _apply_edit(text, edit, {})
+
+
+def _apply_edit(text: str, edit: Edit, stays: dict[int, Edit]) -> str:
+    """Apply one edit, moving earlier stay directives with their lines."""
+    changes = list(_find_replacements(text, edit))
+    pieces: list[str] = []
+    first = 0
+    for change in changes:
+        pieces.extend((text[first : change.start], change.text))
+        first = change.end
+
+    if stays:
+        moved = {
+            _move_stay(pos, text, changes): opening
+            for pos, opening in stays.items()
+        }
+        stays.clear()
+        stays.update(moved)
+
+    if _edits_stay(edit):
+        (insertion,) = changes
+        stays[insertion.start + insertion.text.index("!")] = edit
+    return "".join((*pieces, text[first:]))
+
+
+def _move_stay(pos: int, text: str, changes: Sequence[_Replacement]) -> int:
+    """Move a directive only by changes that precede it."""
+    shift = 0
+    for change in changes:
+        if pos < change.start:
+            break
+
+        if pos < change.end:
+            # A template can wrap the original, including a stay.
+            original = text[change.start : change.end]
+            if change.text.count(original) != 1:
+                raise ValueError(
+                    "An edit removes or duplicates a stay directive"
+                )
+
+            shift += change.text.index(original)
+            break
+
+        shift += len(change.text) - (change.end - change.start)
+    return pos + shift
+
+
+def _find_replacements(text: str, edit: Edit) -> Iterable[_Replacement]:
+    """Yield the spans changed by an edit in source order."""
+    # The routine that the place is confined to, or the whole text.
     low, high = 0, len(text)
     if edit.procedure is not None:
         low, high = find_routine_span(
@@ -1564,13 +1623,18 @@ def apply_edit(text: str, edit: Edit) -> str:
         )
     region = text[low:high]
     if edit.serial:
-        return (
-            text[:low]
-            + serialize_reductions(
-                region, edit.serial, edit.file or "The program"
-            )
-            + text[high:]
+        lines = _serialize_lines(
+            region, edit.serial, edit.file or "The program"
         )
+        start = low
+        for line, replacement in zip(
+            region.splitlines(keepends=True), lines, strict=True
+        ):
+            end = start + len(line)
+            if line != replacement:
+                yield _Replacement(start, end, replacement)
+            start = end
+        return
 
     # The place, as ``text[start:end]``.
     if edit.at is not None:
@@ -1593,7 +1657,8 @@ def apply_edit(text: str, edit: Edit) -> str:
     elif edit.call is not None:
         calls = find_all_calls(region, edit.call)
         if len(calls) != 1:
-            raise ValueError(
+            error = AmbiguousAnchor if calls else ValueError
+            raise error(
                 f"{edit.file or 'The program'}: expected one call to {edit.call}"
                 + (
                     f" in {edit.procedure}"
@@ -1623,13 +1688,16 @@ def apply_edit(text: str, edit: Edit) -> str:
         start, end = low, high
 
     if edit.lines:
-        return _put_beside(text, start, end, edit)
+        yield _put_beside(text, start, end, edit)
+        return
 
     if edit.action == "before":
-        return text[:start] + edit.text + text[start:]
+        yield _Replacement(start, start, edit.text)
+        return
 
     if edit.action == "after":
-        return text[:end] + edit.text + text[end:]
+        yield _Replacement(end, end, edit.text)
+        return
 
     replacement = edit.text.replace("{original}", text[start:end])
 
@@ -1637,21 +1705,26 @@ def apply_edit(text: str, edit: Edit) -> str:
     # of one.
     if replacement.endswith("\n") and not text[start:end].endswith("\n"):
         replacement = replacement[:-1]
-    return text[:start] + replacement + text[end:]
+    yield _Replacement(start, end, replacement)
 
 
 def _apply_edits(
     texts: Mapping[Path, str],
     edits: Iterable[Edit],
     locate: Callable[[str], Path],
+    *,
+    end_stays: bool = False,
 ) -> dict[Path, str]:
     """
     Apply edits to the texts of sources and return the changed texts.
 
     ``locate`` gives the path of the source whose file an edit names. An edit
     that names no file applies to the one source in which its place is found.
+    For GPU edits, end each stay in the source and routine where it opened,
+    unless an edit already ends it there.
     """
     changed: dict[Path, str] = {}
+    stays: dict[Path, dict[int, Edit]] = {}
     for edit in edits:
         current = {
             path: changed.get(path, text) for path, text in texts.items()
@@ -1662,8 +1735,55 @@ def _apply_edits(
                 "An edit names a file that is not a source: " + edit.file
             )
 
-        changed[path] = apply_edit(current[path], edit)
+        positions = stays.setdefault(path, {}) if end_stays else {}
+        changed[path] = _apply_edit(current[path], edit, positions)
+
+    for path, positions in stays.items():
+        if positions:
+            changed[path] = _end_stays(path, changed[path], positions)
     return changed
+
+
+def _end_stays(path: Path, text: str, positions: Mapping[int, Edit]) -> str:
+    """Supply missing ends in the bodies where the edits opened stays."""
+    directives = {
+        text.count("\n", 0, pos) + 1: positions[pos]
+        for pos in sorted(positions)
+    }
+    holders = locate_directives(text, directives)
+    opened: dict[RoutineBody, list[Edit]] = {}
+    unmatched = None
+    for line, edit in directives.items():
+        body = holders.get(line)
+        if body is None:
+            raise ValueError(
+                f"{path}:{line}: {edit.lines[0]} is outside any routine"
+            )
+
+        stack = opened.setdefault(body, [])
+        if _STAY.match(edit.lines[0]):
+            stack.append(edit)
+        elif stack:
+            stack.pop()
+        else:
+            unmatched = f"{path}:{line}: unmatched end stay in {body.qualified}"
+
+    lines = text.splitlines(keepends=True)
+    for body, stack in opened.items():
+        for opening in stack:
+            if opening.procedure is None:
+                raise ValueError(
+                    f"{path}: {opening.lines[0]} requires an explicit end, but no edit ends it in {body.qualified}"
+                )
+
+            last = body.end - 1
+            lines[last] = (
+                read_indent(lines[last]) + "!$fort end stay\n" + lines[last]
+            )
+
+    if unmatched:
+        raise ValueError(unmatched)
+    return "".join(lines)
 
 
 def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
@@ -1673,7 +1793,7 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
     Raises ValueError where none has the place, or more than one.
     """
     names = [
-        re.compile(rf"(?i)\b{re.escape(name)}\b")
+        name
         for name in (
             edit.procedure,
             edit.procedure_end,
@@ -1682,29 +1802,27 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
         )
         if name
     ]
+    patterns = [re.compile(rf"(?i)\b{re.escape(name)}\b") for name in names]
     found: list[Path] = []
     for path, text in texts.items():
-        # Finding a procedure parses its source: only the sources that name what
+        # Finding a routine parses its source: only the sources that name what
         # the place names are tried.
-        if not all(name.search(text) for name in names):
+        if not all(pattern.search(text) for pattern in patterns):
             continue
 
         try:
             apply_edit(text, edit)
+        except AmbiguousAnchor:
+            if _edits_stay(edit):
+                raise
+            continue
         except ValueError:
             continue
 
         found.append(path)
 
     if len(found) != 1:
-        place = (
-            edit.procedure
-            or edit.procedure_end
-            or edit.module_end
-            or edit.call
-            or edit.at
-            or edit.between
-        )
+        place = names[0] if names else edit.at or edit.between
         raise ValueError(
             f"An edit that names no file finds its place ({place}) in {len(found)} sources"
             + (": " + ", ".join(path.name for path in found) if found else "")
@@ -1814,20 +1932,13 @@ def _unpack(
     name: str, archive: Path, spec: Input, target: Path
 ) -> list[dict[str, Identity]]:
     """
-    Check an archive input against its digest and copy out of it.
+    Unpack an archive input and copy out of it.
 
     What its ``copy`` list names is copied to ``target``. An archive whose
     members all lie in one directory is unpacked without that directory.
     Returns the records of ``_copy_tree``.
+    The archive's digest is not checked here: ``check_inputs`` checks it first.
     """
-    if (
-        not archive.is_file()
-        or hashlib.sha256(archive.read_bytes()).hexdigest() != spec.sha256
-    ):
-        raise ValueError(
-            f"Input {name} must be the archive with sha256 {spec.sha256}: {archive}"
-        )
-
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as unpacked:
         try:
@@ -1847,6 +1958,64 @@ def _unpack(
         return _copy_tree(root, spec, target, origin=archive)
 
 
+def _describe_input(spec: Input) -> str:
+    """
+    Say what the path of an input has to be.
+
+    For an input with a revision that need not be clean: ``a checkout of
+    ddb426f... or of a descendant, from https://...``.
+    """
+    if spec.sha256 is not None:
+        what = f"the archive with sha256 {spec.sha256}"
+    elif spec.revision is not None and spec.clean:
+        what = f"a clean checkout of {spec.revision}"
+    elif spec.revision is not None:
+        what = f"a checkout of {spec.revision} or of a descendant"
+    else:
+        what = "its source tree"
+    return what + (f", from {spec.url}" if spec.url else "")
+
+
+def check_inputs(
+    application: Application, given: Mapping[str, Path], names: Iterable[str]
+) -> dict[str, Path]:
+    """
+    Check the paths given for the named inputs against the description.
+
+    ``given`` are the paths that the command line gives for the inputs. An
+    input with a ``revision`` has to be a git checkout of it or of a
+    descendant, and exactly of it where it is ``clean``. An input with a
+    ``sha256`` has to be an archive of that digest. Returns the resolved path
+    of each input.
+    """
+    sources: dict[str, Path] = {}
+    for name in sorted(names):
+        spec = application.inputs[name]
+        if name not in given:
+            raise ValueError(
+                f"Missing --input {name}=PATH, the path of "
+                + _describe_input(spec)
+            )
+
+        source = given[name].resolve()
+        if not source.exists():
+            raise ValueError(f"Input {name} does not exist: {source}")
+
+        if spec.revision is not None:
+            _check_revision(name, source, spec.revision, spec.clean)
+
+        if spec.sha256 is not None and (
+            not source.is_file()
+            or hashlib.sha256(source.read_bytes()).hexdigest() != spec.sha256
+        ):
+            raise ValueError(
+                f"Input {name} must be {_describe_input(spec)}: {source}"
+            )
+
+        sources[name] = source
+    return sources
+
+
 def snapshot_inputs(
     application: Application,
     given: Mapping[str, Path],
@@ -1856,23 +2025,16 @@ def snapshot_inputs(
     """
     Copy the named inputs that have a ``copy`` list into ``directory``.
 
-    An input without one is used in place. An input with a ``revision`` is
-    checked against it first. An input with a ``sha256`` is an archive of that
-    digest, unpacked into ``directory``. ``given`` are the paths that the
-    command line gives for the inputs. Returns the path at which each input
-    is used and, for each copied input, the records of its files.
+    An input without one is used in place. Each input is checked first (see
+    ``check_inputs``). An input with a ``sha256`` is an archive, unpacked into
+    ``directory``. ``given`` are the paths that the command line gives for
+    the inputs. Returns the path at which each input is used and, for each
+    copied input, the records of its files.
     """
     paths: dict[str, Path] = {}
     records: dict[str, list[dict[str, Identity]]] = {}
-    for name in sorted(names):
+    for name, source in check_inputs(application, given, names).items():
         spec = application.inputs[name]
-        if name not in given:
-            raise ValueError(f"Missing --input {name}=PATH")
-
-        source = given[name].resolve(strict=True)
-        if spec.revision is not None:
-            _check_revision(name, source, spec.revision, spec.clean)
-
         if spec.sha256 is not None:
             records[name] = _unpack(name, source, spec, directory / name)
         elif spec.copy is None:
@@ -1940,53 +2102,6 @@ class _SourceNames:
         return found[0]
 
 
-def _read_earlier_yield(earlier: Path) -> Yield:
-    """Read what the preparation in a directory yields, from its record."""
-    record = earlier / PREPARED
-    if not record.is_file():
-        raise ValueError(f"No preparation to compare with: {record} is missing")
-
-    before = json.loads(record.read_text()).get("yields")
-    if before is None:
-        raise ValueError(
-            f"{record} does not say what its preparation yields: prepare it again"
-        )
-    return before
-
-
-def _compare_yield(
-    found: Yield,
-    earlier: Path,
-    before: Yield,
-    reasons: Mapping[str, list[str]],
-    statements: Mapping[str, list[str]],
-) -> None:
-    """
-    Print what a preparation yields better than an earlier one.
-
-    Raises ValueError with what it yields worse. ``found`` is what the
-    preparation yields and ``before`` what the one in the directory
-    ``earlier`` does.
-    """
-    worse, better = compare(before, found, reasons, statements)
-    for line in better:
-        print(f"Better than in {earlier}:", line, flush=True)
-
-    if worse:
-        raise ValueError(
-            f"The preparation yields less than the one in {earlier}:\n"
-            + "".join(f"  {line}\n" for line in worse).rstrip("\n")
-        )
-
-    if not better:
-        print(
-            "The preparation yields what the one in",
-            earlier,
-            "does",
-            flush=True,
-        )
-
-
 def prepare(
     application: Application,
     given: Mapping[str, Path],
@@ -2014,8 +2129,17 @@ def prepare(
             + ", ".join(application.variants)
         )
 
-    # Before the work, not after it.
-    before = _read_earlier_yield(earlier) if earlier is not None else None
+    # Check the earlier record before trying to create the new directory.
+    before = None
+    if earlier is not None:
+        from compiler.resident.comparison import read_preparation
+
+        try:
+            before = read_preparation(earlier, earlier=True)
+        except ValueError as error:
+            raise ValueError(
+                f"No preparation to compare with: {error}"
+            ) from None
 
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -2061,7 +2185,7 @@ def prepare(
     packages = json.loads((directory / RESIDENT / PACKAGES).read_text())
     shutil.copyfile(directory / RESIDENT / PACKAGES, directory / PACKAGES)
 
-    # Where host statements of the selected procedures get arrays back from the
+    # Where host statements of the selected routines get arrays back from the
     # device, for reading.
     write_record(
         directory / HOST_ACCESSES,
@@ -2074,6 +2198,7 @@ def prepare(
         ],
     )
 
+    entries = collect_entry_sequential(packages)
     result: PreparedApplication
     result = {
         "version": 3,
@@ -2088,7 +2213,7 @@ def prepare(
         "entry_directories": prepared["entries"],
         "packages": str(directory / PACKAGES),
         "yields": compute_yield(
-            packages, prepared["selection"], prepared["audit"]
+            entries, prepared["selection"], prepared["audit"]
         ),
     }
     write_record(directory / PREPARED, result)
@@ -2102,13 +2227,33 @@ def prepare(
     )
 
     if earlier is not None and before is not None:
-        _compare_yield(
-            result["yields"],
-            earlier,
-            before,
-            collect_reasons(prepared["selection"]),
-            collect_statements(prepared["audit"]),
+        from compiler.resident.comparison import (
+            collect_preparation,
+            print_comparison,
         )
+
+        found = collect_preparation(
+            result["yields"], entries, prepared["selection"], prepared["audit"]
+        )
+        comparison = print_comparison(
+            f"the one in {earlier}",
+            before,
+            "The preparation",
+            found,
+            raise_on_worse=True,
+        )
+        if (
+            not comparison.better
+            and not comparison.gather_costs
+            and (
+                before.entry_sequential is None
+                or before.entries == found.entries
+            )
+        ):
+            print(
+                f"The preparation yields what the one in {earlier} does",
+                flush=True,
+            )
     return result
 
 
@@ -2182,7 +2327,9 @@ def _build_project(
 
         The compiler calls it once the entry calls are in place.
         """
-        return _apply_edits(texts, application.edits, names.locate)
+        return _apply_edits(
+            texts, application.edits, names.locate, end_stays=True
+        )
 
     places = names.places
     return ResidentProject(
@@ -2216,12 +2363,10 @@ def build(
     given: Mapping[str, Path],
     directory: Path,
     *,
-    fortran: str,
-    cxx: str,
-    nvcc: str,
-    architecture: str,
+    toolchain: Toolchain,
     jobs: int,
     strict_fp: bool = True,
+    cache: Path | None = None,
 ) -> Built:
     """
     Compile the libraries and the executables of a prepared application.
@@ -2229,23 +2374,21 @@ def build(
     The native and the resident object library and each ``[[executable]]`` are
     built in ``directory``, where ``prepare`` wrote ``prepared``. ``given``
     are the paths that the command line gives for the inputs, of which the
-    ones that the preparation did not need are snapshotted now. ``fortran``,
-    ``cxx`` and ``nvcc`` are the compilers, and ``architecture`` is the CUDA
-    architecture, such as ``80``. A build that is not ``strict_fp`` compiles
-    the native library with the options of ``[build.native]``. Returns the
-    record, which is also written as ``built.json``.
+    ones that the preparation did not need are snapshotted now.
+    With ``strict_fp=False``, the native library uses the options of
+    ``[build.native]``. The **Runtime library** comes from the **Build cache**
+    ``cache``, where given. Returns the record also written as ``built.json``.
     """
     from compiler.resident.build import Executable as CMakeExecutable
     from compiler.resident.build import (
-        ObjectLibrary,
-        configure_and_compile,
+        Library,
+        build_project,
         list_resident_sources,
         snapshot_directory,
-        write_cmake_lists,
         write_cmake_path,
     )
 
-    if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", architecture):
+    if not re.fullmatch(r"[1-9][0-9]{1,2}[af]?", toolchain.architecture):
         raise ValueError("An explicit CUDA architecture is required")
 
     check_buildable_in(application, directory)
@@ -2264,9 +2407,6 @@ def build(
         set(application.inputs) - set(paths),
     )
     paths.update(more)
-    runtime = snapshot_directory(
-        Path(__file__).resolve().parents[1] / RUNTIME, directory / RUNTIME
-    )
 
     # The application's own files, as the build compiles them.
     places = _Places(
@@ -2283,20 +2423,18 @@ def build(
         )
 
     if application.clocked:
-        extra.append(runtime / PHASE_CLOCK)
+        extra.append(directory / RUNTIME_FOLDER / PHASE_CLOCK)
 
     # The sources of each object library: the main program is in neither.
     native = [
         Path(row["original"])
         for row in prepared["sources"]
-        if row["original"] is not None and Path(row["original"]) != program
+        if Path(row["original"]) != program
     ] + extra
     compiled: PreparedProject = json.loads(
         (directory / RESIDENT / PREPARED).read_text()
     )
-    resident = (
-        list_resident_sources(compiled, runtime, programs=(program,)) + extra
-    )
+    resident = list_resident_sources(compiled, programs=(program,)) + extra
     resident += places.resolve_names(application.build.gpu.extra_sources)
     mains = _write_mains(application, prepared, directory)
     include = places.resolve_names(application.build.include)
@@ -2306,19 +2444,18 @@ def build(
     if program.parent not in include:
         include.append(program.parent)
 
-    text = write_cmake_lists(
+    output = build_project(
+        directory,
         application.name,
         [
-            ObjectLibrary(
+            Library(
                 NATIVE,
                 tuple(native),
                 link=(NATIVE_LIBRARIES,),
                 **make_native_options(application.build, strict_fp),
             ),
-            ObjectLibrary(
-                RESIDENT_OBJECTS,
-                tuple(resident),
-                link=(NATIVE_LIBRARIES, *application.build.gpu.link),
+            Library(
+                RESIDENT_OBJECTS, tuple(resident), link=(NATIVE_LIBRARIES,)
             ),
         ],
         [
@@ -2327,33 +2464,17 @@ def build(
             )
             for index, (name, source) in enumerate(mains.items())
         ],
-        include_directories=(*include, runtime),
+        toolchain=toolchain,
+        jobs=jobs,
+        cache=cache,
+        include_directories=include,
         definitions=application.variants[prepared["variant"]],
         fortran_options=application.build.fortran_options,
+        gpu_link=application.build.gpu.link,
         prologue=_write_prologue(application, paths, write_cmake_path),
         source_options=_collect_source_options(application, prepared, places),
         strict_fp=strict_fp,
     )
-    (directory / "CMakeLists.txt").write_text(text)
-
-    # The digests of what is compiled, which must not change while it is.
-    inputs = {
-        str(path): read_identity(path)["sha256"]
-        for path in {*native, *resident, *mains.values()}
-    }
-    output = configure_and_compile(
-        directory,
-        fortran=fortran,
-        cxx=cxx,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=jobs,
-    )
-    if any(
-        read_identity(path)["sha256"] != digest
-        for path, digest in inputs.items()
-    ):
-        raise ValueError("Build source changed during compilation")
 
     result: Built
     result = {
@@ -2491,7 +2612,6 @@ def _collect_source_options(
     resident_by_original = {
         Path(row["original"]).resolve(): Path(row["resident"]).resolve()
         for row in prepared["sources"]
-        if row["original"] is not None
     }
     options: dict[Path, tuple[str, ...]] = {}
     for name, values in application.build.source_options.items():

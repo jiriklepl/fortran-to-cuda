@@ -1,15 +1,18 @@
-"""Procedures outside modules are selected under prefixes of their own."""
+"""Routines outside modules are selected under prefixes of their own."""
+
+from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.resident.reductions import lower_reductions
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
+    RELAX,
+    RELAX_SELECTION,
     find_fortran_compiler,
-    make_relax_project,
-    require_fortran,
+    prepare_sources,
 )
+from compiler.tests.source_paths import RESIDENT
 
 pytestmark = pytest.mark.skipif(
     find_fortran_compiler() is None,
@@ -17,38 +20,35 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_an_external_procedure_is_prepared_like_a_module_procedure(tmp_path):
-    source = tmp_path / "legacy.f90"
-    source.write_text("""subroutine relax(a, b, n, total)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(n)
-real(8), intent(in) :: b(n)
-real(8), intent(out) :: total
-integer :: i
-!$omp parallel do
-do i = 2, n - 1
-  a(i) = 0.5d0 * (b(i-1) + b(i+1))
-end do
-!$omp end parallel do
-total = 0
-!$omp parallel do reduction(+: total)
-do i = 1, n
-  total = total + a(i)
-end do
-!$omp end parallel do
-end subroutine
-""")
-    project = ResidentProject(
-        (source,), Selection(("$external::relax",), minimum_nests=4)
-    )
-    prepared = prepare(
-        project, tmp_path / "prepared", fortran=require_fortran()
+def test_external_routine_is_prepared_like_module_routine(tmp_path):
+    text = dedent("""\
+            subroutine relax(a, b, n, total)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(n)
+            real(8), intent(in) :: b(n)
+            real(8), intent(out) :: total
+            integer :: i
+            !$omp parallel do
+            do i = 2, n - 1
+              a(i) = 0.5d0 * (b(i-1) + b(i+1))
+            end do
+            !$omp end parallel do
+            total = 0
+            !$omp parallel do reduction(+: total)
+            do i = 1, n
+              total = total + a(i)
+            end do
+            !$omp end parallel do
+            end subroutine
+            """)
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"legacy.f90": text}, ("$external::relax",), minimum_nests=4
     )
 
     # The stencil, and the three nests of the sum; the directives are gone as in
     # a module procedure.
     assert prepared["selection"] == {"entries": 3, "nests": 4, "rejected": []}
-    text = (tmp_path / "prepared/sources/legacy.f90").read_text()
+    text = prepared_texts["legacy.f90"]
     assert "!$omp" not in text
     assert text.count("call resident_require(fort_device_run(") == 3
     assert [
@@ -56,35 +56,8 @@ end subroutine
     ] == [("$external::relax", True)]
 
 
-def test_the_passes_find_external_procedures_and_named_main_programs():
-    source = """program drive
-  implicit none
-  real(8) :: a(10), total
-  integer :: i
-  a = 1
-  total = 0
-  !$fort reduction(+: total)
-  do i = 1, 10
-    total = total + a(i)
-  end do
-  print *, total
-contains
-  subroutine inside()
-    do i = 1, 10
-      total = max(total, a(i))
-    end do
-  end subroutine
-end program
-subroutine apart(a, n, top)
-  integer, intent(in) :: n
-  real(8), intent(in) :: a(n)
-  real(8), intent(inout) :: top
-  integer :: i
-  do i = 1, n
-    top = max(top, a(i))
-  end do
-end subroutine
-"""
+def test_passes_find_external_routines_and_named_main_programs():
+    source = (RESIDENT / "program_units/named_main.f90").read_text()
 
     def list_procedures_found(*patterns):
         return [
@@ -100,13 +73,11 @@ end subroutine
     assert list_procedures_found("drive", "apart", "other::apart") == []
 
 
-def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
-    prepared = prepare(
-        make_relax_project(), tmp_path / "prepared", fortran=require_fortran()
-    )
+def test_main_program_with_its_time_loop_is_prepared(tmp_path):
+    prepared, texts = prepare_sources(tmp_path, (RELAX,), RELAX_SELECTION)
 
     # Three initial assignments in one entry, the sweep, the three nests of each
-    # maximum (in the program and in the external procedure), the copy and the
+    # maximum (in the program and in the external routine), the copy and the
     # scaling.
     assert prepared["selection"] == {"entries": 8, "nests": 12, "rejected": []}
     assert [
@@ -131,7 +102,7 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
         (item["text"], item["arrays"], item["access"])
         for item in prepared["audit"]
     ] == [("u(n, n) = 0.5_rp * (u(n, n) + v(n - 1, n))", ["u", "v"], "arrays")]
-    text = (tmp_path / "prepared/sources/relax.f90").read_text()
+    text = texts["relax.f90"]
     sweeps = text[
         text.index("do sweep = 1, sweeps") : text.index("open(newunit=unit")
     ]
@@ -150,42 +121,16 @@ def test_a_main_program_with_its_time_loop_is_prepared(tmp_path):
     )
     assert "call damp(u, n, top)" in sweeps
 
-    # An external procedure's dummies get no TARGET: its callers have no
+    # An external routine's dummies get no TARGET: its callers have no
     # interface to learn it from.
     damp = text[text.index("subroutine damp") :]
     assert "TARGET" not in damp.split("integer :: i, j")[0]
     assert "ALLOCATABLE, TARGET :: u" in text
 
 
-def test_a_call_in_a_main_program_finds_its_procedure(tmp_path):
-    source = tmp_path / "drive.f90"
-    source.write_text("""module helpers
-contains
-subroutine show(a, n)
-integer, intent(in) :: n
-real(8), intent(in) :: a(n)
-print *, sum(a)
-end subroutine
-end module
-program drive
-use helpers
-implicit none
-integer, parameter :: n = 100
-real(8) :: a(n), b(n)
-integer :: i, step
-a = 1
-b = 0
-do step = 1, 3
-  do i = 2, n - 1
-    b(i) = 0.5d0 * (a(i-1) + a(i+1))
-  end do
-  call show(b, n)
-  do i = 2, n - 1
-    a(i) = b(i)
-  end do
-end do
-end program
-""")
+def test_call_in_main_program_finds_its_routine(tmp_path):
+    source = RESIDENT / "program_units/drive.f90"
+
     exported = export_resident_entries(
         [source], ["$program::drive"], tmp_path / "exported"
     )
@@ -195,38 +140,39 @@ end program
         if item["kind"] == "Call_Stmt"
     )
 
-    # The procedure only reads its array, so the call needs no more of it than a
-    # call in a procedure would.
+    # The routine only reads its array, so the call needs no more of it than a
+    # call in a routine would.
     assert call["calls"] == ["helpers::show"]
     assert [(row["name"], row["access"]) for row in call["arrays"]] == [
         ("b", "read")
     ]
 
 
-def test_an_accumulation_inside_a_loop_is_rewritten_only_where_its_order_is_stated():
-    source = """module sums
-contains
-subroutine rows(a, b, n, total)
-real(8), intent(in) :: a(:,:)
-real(8), intent(inout) :: b(:)
-integer, intent(in) :: n
-integer, intent(out) :: total
-integer :: i, j, count
-total = 0
-do j = 1, n
-  count = 0
-  do i = 1, n
-    if (a(i,j) > 0) count = count + 1
-  end do
-  b(j) = count
-  {marker}
-  do i = 1, n
-    if (a(i,j) < 0) total = total + 1
-  end do
-end do
-end subroutine
-end module
-"""
+def test_accumulation_inside_loop_is_rewritten_only_where_its_order_is_stated():
+    source = dedent("""\
+        module sums
+        contains
+        subroutine rows(a, b, n, total)
+        real(8), intent(in) :: a(:,:)
+        real(8), intent(inout) :: b(:)
+        integer, intent(in) :: n
+        integer, intent(out) :: total
+        integer :: i, j, count
+        total = 0
+        do j = 1, n
+          count = 0
+          do i = 1, n
+            if (a(i,j) > 0) count = count + 1
+          end do
+          b(j) = count
+          {marker}
+          do i = 1, n
+            if (a(i,j) < 0) total = total + 1
+          end do
+        end do
+        end subroutine
+        end module
+        """)
 
     # Without a word from the source the outer loop may be a nest whose
     # iterations each count for themselves.

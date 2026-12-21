@@ -22,7 +22,13 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import find_component_access
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import (
+    find_do_counter,
+    find_parent_begun_by,
+    get_reference_name,
+    kind_of,
+    list_children,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts
@@ -36,8 +42,8 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     SUBSCRIPTS,
     collect_inquired_arguments,
+    find_do_variable,
     list_subscripts_of,
-    read_counted_loop,
     write_text_of,
 )
 from compiler.scopes.segments import list_loop_body, read_directive
@@ -57,14 +63,14 @@ def _carries(loop: Base) -> bool:
 
     The iterations of a loop are apart when every assigned array is addressed
     through the loop's variable (directly or through scalars and inner loop
-    bounds computed from it), and wherever the body names that array it has
-    the same subscripts in those places. They may depend on each other when
-    an assigned array is not addressed through the variable at all, as under
-    the steps of an iteration or of time, or when it is named with other
-    subscripts there, as in a sweep through planes that each use the one
-    before. A body that calls procedures is not looked into.
+    bounds computed from it), and wherever the body names that array it has the
+    same subscripts in those places. They may depend on each other when an
+    assigned array is not addressed through the variable at all, as under the
+    steps of an iteration or of time, or when it is named with other subscripts
+    there, as in a sweep through planes that each use the one before. A body
+    that calls routines is not looked into.
     """
-    variable, _bounds = read_counted_loop(loop)
+    variable = find_do_variable(loop)
     if variable is None or walk(loop, Call_Stmt):
         return False
 
@@ -74,7 +80,7 @@ def _carries(loop: Base) -> bool:
 
     assignments = list(walk(loop, Assignment_Stmt))
     inner = [
-        read_counted_loop(item)
+        find_do_counter(item)
         for item in walk(loop)
         if kind_of(item) == DO_CONSTRUCT and item is not loop
     ]
@@ -94,13 +100,15 @@ def _carries(loop: Base) -> bool:
                 depends.add(str(target).lower())
                 grown = True
 
-        for name, bounds in inner:
+        for counter in inner:
             if (
-                name is not None
-                and name not in depends
-                and any(collect_names(bound) & depends for bound in bounds)
+                counter is not None
+                and counter.name not in depends
+                and any(
+                    collect_names(bound) & depends for bound in counter.limits
+                )
             ):
-                depends.add(name)
+                depends.add(counter.name)
                 grown = True
 
     # The subscripts of every reference to an array, by the array's name.
@@ -140,7 +148,7 @@ def is_around_nests(
     Tell whether a loop may be one that the host runs around nests, and not the
     outer loop of a nest.
 
-    Either its body is more than one nest (a loop nest beside other statements
+    Either its body is more than one nest (a nest beside other statements
     or nests), or its body is one nest and its iterations may depend on each
     other (see ``_carries``). With ``conditional``, a nest also counts where
     it stands under the conditions of the body.
@@ -182,6 +190,29 @@ def is_host_stated(loop: Base) -> bool:
     )
 
 
+def _may_call_function(
+    analysis: SourceEffects, routine: Routine, node: Base
+) -> bool:
+    """Tell whether a loop bound could call a function at this node."""
+    scope = routine.scope
+    match kind_of(node):
+        case "Function_Reference":
+            return True
+        case "Part_Ref":
+            # A typed external function also has a scalar binding.
+            binding = analysis._find_binding(scope, get_reference_name(node))
+            return binding is None or not binding.rank
+        case "Structure_Constructor":
+            # pick() parses like box().
+            # Even a known type may share its name with a generic function.
+            name = get_reference_name(node)
+            return analysis.derived_types.resolve(scope, name) is None or bool(
+                analysis._list_candidates(scope, name)
+            )
+        case _:
+            return False
+
+
 def write_runs_condition(
     analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
 ) -> str | None:
@@ -206,11 +237,11 @@ def write_runs_condition(
         if kind_of(loop) != DO_CONSTRUCT:
             return None
 
-        variable, bounds = read_counted_loop(loop)
-        if variable is None or len(bounds) != 2:
+        counter = find_do_counter(loop)
+        if counter is None or counter.step is not None:
             return None
 
-        for bound in bounds:
+        for bound in counter.limits:
             inquired = collect_inquired_arguments(bound)
 
             # The list of a table's element that is asked for its size: no value
@@ -235,12 +266,9 @@ def write_runs_condition(
                 ):
                     return None
 
-            # Nor are bounds that call a procedure of the sources, which asking
-            # would call once more.
+            # The loop itself must be the only call to a bound's function.
             if any(
-                kind_of(item) == "Function_Reference"
-                or kind_of(item) == "Part_Ref"
-                and analysis._find_binding(routine.scope, item.items[0]) is None
+                _may_call_function(analysis, routine, item)
                 for item in walk(bound)
             ):
                 return None
@@ -264,7 +292,10 @@ def write_runs_condition(
                 if access is not None and access.binding.rank:
                     return None
 
-        lower, upper = write_text_of(bounds[0]), write_text_of(bounds[1])
+        lower, upper = (
+            write_text_of(counter.lower),
+            write_text_of(counter.upper),
+        )
         if lower.isdigit() and upper.isdigit() and int(upper) >= int(lower):
             # A loop that always runs: there is nothing to ask.
             return None
@@ -302,15 +333,15 @@ def is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     """
     Tell whether a loop works on the elements of arrays.
 
-    It does when its variable is a subscript of an array somewhere in it. A
-    loop that is none, such as one over the three directions that calls a
-    procedure for each, is a loop the host runs around what it calls. So is
-    one whose variable:
+    It does when its variable is a subscript of an array somewhere in it. A loop
+    that is none, such as one over the three directions that calls a routine for
+    each, is a loop the host runs around what it calls. So is one whose
+    variable:
 
     - only picks from tables (see ``_is_table``): the stages of a time step,
       each with its coefficients;
-    - picks the section of an array that a procedure is handed, such as one
-      of several fields: the points are the called procedure's;
+    - picks the section of an array that a routine is handed, such as one
+      of several fields: the points are the called routine's;
     - picks the objects whose bound procedures it calls, such as the frames
       that a step saves (see ``_is_bound_object``): it runs as often as the
       program made them.
@@ -326,7 +357,7 @@ def is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
 
 def _is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     analysis = facts.analysis
-    variable = read_counted_loop(loop)[0]
+    variable = find_do_variable(loop)
     if is_over_parts(facts, routine, loop):
         return False
 
@@ -363,12 +394,9 @@ def _is_bound_object(reference: Base) -> bool:
     ``call frames(i) % output % save(u)``.
     """
     node = reference
-    while kind_of(node.parent) == "Data_Ref" and node.parent.items[0] is node:
-        node = node.parent
-    return (
-        kind_of(node.parent) == "Procedure_Designator"
-        and node.parent.items[0] is node
-    )
+    while (above := find_parent_begun_by(node, "Data_Ref")) is not None:
+        node = above
+    return find_parent_begun_by(node, "Procedure_Designator") is not None
 
 
 def is_over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
@@ -377,15 +405,14 @@ def is_over_parts(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
     hands on part by part.
 
     ``do s = 1, count`` around ``call advance(tracer(:, :, s))`` does, and so
-    does one around nests that name ``tracer(i, j, s)`` and no other element
-    of ``tracer``, in a procedure that hands parts of ``tracer`` on (see
-    ``find_fixed_sections``). The procedures that are handed a part keep it on
-    the device as the array they are given. So the host runs such a loop, and
-    what stands in it binds the part of each iteration: a nest that took the
-    loop in would bind the whole array, and the domain would forget the
-    parts.
+    does one around nests that name ``tracer(i, j, s)`` and no other element of
+    ``tracer``, in a routine that hands parts of ``tracer`` on (see
+    ``find_fixed_sections``). The routines that are handed a part keep it on the
+    device as the array they are given. So the host runs such a loop, and what
+    stands in it binds the part of each iteration: a nest that took the loop in
+    would bind the whole array, and the domain would forget the parts.
     """
-    variable = read_counted_loop(loop)[0]
+    variable = find_do_variable(loop)
     if variable is None:
         return False
     return facts.answers(
@@ -457,7 +484,7 @@ def holds_entries(
     that its statements are looked at.
 
     Such a loop works on no points, and a call in it comes to an entry (see
-    ``find_launching_procedures``). With ``nests``, in a selected procedure, the
+    ``find_launching_procedures``). With ``nests``, in a selected routine, the
     nests of the loop are entries themselves (see ``is_around_nests``). Any
     other loop is one piece of host code: it gets its arrays once, around all
     its iterations, and no statement in it, or in what it calls, asks again.

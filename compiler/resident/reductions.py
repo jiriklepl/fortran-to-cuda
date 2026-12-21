@@ -1,5 +1,5 @@
 """
-Rewrite loop nests that only accumulate scalars so that the device can run them.
+Rewrite nests that only accumulate scalars so that the device can run them.
 
 A nest such as
 
@@ -45,7 +45,7 @@ turns into the directive below) or with the directive itself:
 
     !$fort reduction(+: total) [private(p, q)]
 
-or in a procedure whose sums the description leaves in any order (its
+or in a routine whose sums the description leaves in any order (its
 ``reorder_sums``, the ``unordered`` of the passes here).
 
 The device order is fixed, so a run repeats its sums exactly, but they differ
@@ -53,8 +53,8 @@ in rounding from a serial host sum. A nest in the body of another loop is
 rewritten only with the directive, whatever it accumulates: without it the
 outer loop may be a nest whose every iteration accumulates for itself.
 ``private`` names scalars the nest assigns that carry no value out of it;
-without it, such a scalar must be declared in the procedure and not be named
-again after the nest.
+without it, such a scalar must be declared in the routine and not be named again
+after the nest.
 
 A nest may also sum into elements of an array that its outer loops choose,
 beside whatever else it does:
@@ -70,15 +70,13 @@ Each element is the sum of what one iteration of the loop over ``k`` adds, one
 term after another: as an entry, the nest would run the two inner loops inside
 each of ``nz`` device threads. Where the directive (or the OpenMP clause) says
 the order is free, ``lower_element_sums`` sums per iteration of all the loops
-but the innermost first, into an array the procedure keeps, and a nest after it
-adds those sums to the elements: the device runs one short loop in each of
-many threads, twice. The order is fixed, and it is the same on the host.
+but the innermost first, into an array the routine keeps, and a nest after it
+adds those sums to the elements: the device runs one short loop in each of many
+threads, twice. The order is fixed, and it is the same on the host.
 """
 
 from __future__ import annotations
 
-import copy
-import functools
 import math
 import re
 from collections import Counter
@@ -91,37 +89,51 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import product
+from functools import cached_property
 from textwrap import dedent
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
+from compiler.frontend.openmp import is_ordinary_comment
+from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
+    find_header,
     find_index_of,
+    find_parent_of_kind,
     find_part,
-    get_result_name,
+    get_assignment_target,
+    get_assignment_value,
+    get_reference_name,
     is_inside,
     kind_of,
     list_children,
+    list_constructor_values,
     parse_alone,
     parse_fortran_once,
-    read_assignment_target,
-    read_assignment_value,
-    read_reference_name,
     require_part,
     walk_ancestors,
+    walk_parent_pairs,
+    widen_to_one_line_if,
+)
+from compiler.frontend.uses import read_use_statement
+from compiler.resident.associations import Scopes
+from compiler.resident.change_summaries import (
+    FunctionSummaries,
+    list_explicit_calls,
+    list_own_statements,
+    may_access_exposed_storage,
 )
 from compiler.resident.editing import (
     INDENT,
+    Code,
     Edit,
     Numbered,
     Prefix,
     apply_edits,
     compile_name_pattern,
     find_closing_parenthesis,
-    find_top_level_parts,
     make_margin,
     read_code,
     read_comment,
@@ -129,12 +141,19 @@ from compiler.resident.editing import (
     rename_in_lines,
     split_comment,
 )
+from compiler.resident.element_versions import OPENMP_ONLY_LINE
+from compiler.resident.elements import (
+    ELEMENT_OPERATIONS,
+    list_element_places,
+    rewrite_element,
+)
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
     Entity,
     Modules,
     Names,
+    compute_once,
     list_subscripts,
 )
 from compiler.resident.procedures import (
@@ -142,28 +161,34 @@ from compiler.resident.procedures import (
     NEST_STATEMENTS,
     SMALL_ARRAY_ELEMENTS,
     Counting,
+    Declaration,
     Kept,
     Loop,
     Place,
     Procedure,
     Rewrite,
+    RoutinePatterns,
     Selected,
     collect_escaping_names,
-    declare,
     find_declarations_end,
     find_do_variable,
     list_names_in,
     list_procedures,
+    list_referenced_names,
     list_type_declarations,
     normalize,
     read_constant_bounds,
-    read_declarations,
     read_entity_name,
-    read_heading,
+    read_header,
     read_line_span,
 )
-from compiler.resident.result_functions import ResultFunctions
 from compiler.resident.switches import write_switch, write_switch_test
+from compiler.scopes.resident_syntax import (
+    DO_CONSTRUCT,
+    DO_STATEMENT,
+    collect_assigned_names,
+    find_target_base,
+)
 from compiler.scopes.segments import (
     ALONE,
     REDUCTION_LINE,
@@ -257,6 +282,12 @@ class _Tag:
     def __str__(self) -> str:
         return self.prefix
 
+    def write_on_test(self) -> str:
+        """Use slots only where a default integer can count all iterations."""
+        return (
+            f"{self}on = {self}wide > 0 .and. {self}wide <= huge({self}total)"
+        )
+
     def name_low(self, axis: int) -> str:
         """Name the lower bound of the ``axis``-th loop."""
         return f"{self}l{axis}"
@@ -295,74 +326,6 @@ class _Tag:
         starts from.
         """
         return f"{self}i{index}"
-
-
-class _Declared(NamedTuple):
-    """
-    What a scope declares of a variable: its type spec, its attribute text, and
-    whether it is an array.
-    """
-
-    dtype: str
-    attributes: str
-    array: bool
-
-
-def _find_declaration(name: str, scope: Base) -> _Declared | None:
-    """
-    Find what one scope itself declares of a variable.
-
-    None where the scope does not declare it.
-    """
-    statement = find_part(scope, "Function_Stmt")
-    if statement is not None:
-        prefix = statement.items[0]
-        typed = next(
-            (
-                item
-                for item in getattr(prefix, "items", ())
-                if kind_of(item) == "Intrinsic_Type_Spec"
-            ),
-            None,
-        )
-        if typed is None and kind_of(prefix) == "Intrinsic_Type_Spec":
-            typed = prefix
-        if get_result_name(statement) == name and typed is not None:
-            return _Declared(str(typed), "", False)
-
-    for declaration in list_type_declarations(scope):
-        for entity in declaration.entities:
-            if read_entity_name(entity) == name:
-                attrs = ", ".join(declaration.attributes).lower()
-                return _Declared(
-                    declaration.dtype,
-                    attrs,
-                    entity.items[1] is not None or "dimension" in attrs,
-                )
-    return None
-
-
-def _find_innermost_declaration(
-    name: str, scope: Procedure
-) -> tuple[_Declared | None, int | None]:
-    """
-    Find the declaration of a variable in the innermost scope that declares it.
-
-    The scopes are the procedure and its hosts, from the inside out.
-    Returns the declaration and how far out its scope is, 0 for the procedure
-    itself; ``(None, None)`` where no scope declares the variable.
-    """
-    return next(
-        (
-            (found, index)
-            for index, found in enumerate(
-                _find_declaration(name, item)
-                for item in (scope.node, *scope.hosts)
-            )
-            if found is not None
-        ),
-        (None, None),
-    )
 
 
 def _classify_type(dtype: str) -> str | None:
@@ -579,9 +542,9 @@ class _Scan(NamedTuple):
         The names the nest gives values: its loop variables, and the variable of
         each assignment's target.
         """
-        return self.loop_variables | {
-            list_names_in(node.items[0])[0] for node in self.assignments
-        }
+        return self.loop_variables | collect_assigned_names(
+            self.assignments, target=find_target_base
+        )
 
 
 def _scan(nest: Base, names_only: bool = False) -> _Scan:
@@ -626,20 +589,19 @@ def _scan(nest: Base, names_only: bool = False) -> _Scan:
 
 def _analyse(
     nest: Base,
-    scope: Procedure,
+    routine: _Routine,
     operators: Mapping[str, str],
     private: Collection[str],
     lines: Sequence[str],
     last_line: int,
-    unordered: bool,
 ) -> _Nest | str | None:
     """
     Describe ``nest`` when it only accumulates scalars the rewrite can handle;
     otherwise say why not.
 
     None for a nest that accumulates no scalar.
-    A sum of reals needs a stated order, or a procedure whose sums the
-    description leaves in any order (``unordered``).
+    A sum of reals needs a stated order, or a routine whose sums the description
+    leaves in any order (``unordered``).
     """
     scan = _scan(nest, names_only=True)
     assigned: dict[str, list[Base]] = {}
@@ -650,11 +612,8 @@ def _analyse(
     reductions: dict[str, str] = {}
     for name, statements in assigned.items():
         found = {_read_operator(statement, name) for statement in statements}
-        operator = (
-            _OPERATORS.get(next(iter(found)))
-            if len(found) == 1 and None not in found
-            else None
-        )
+        written = next(iter(found)) if len(found) == 1 else None
+        operator = _OPERATORS.get(written) if written is not None else None
 
         # Every mention of the variable is its own accumulation: the target, and
         # itself once on the right.
@@ -671,15 +630,14 @@ def _analyse(
     if scan.reason is not None:
         return scan.reason
 
+    names = routine.names
     described: dict[str, _Reduction] = {}
     for name, operator in reductions.items():
-        (declaration, _), stated = (
-            _find_innermost_declaration(name, scope),
-            operators.get(name),
-        )
+        declaration = names.find_host_declaration(name, nest)
+        stated = operators.get(name)
         if (
             declaration is None
-            or declaration.array
+            or declaration.bounds is not None
             or re.search(
                 r"\b(parameter|pointer|allocatable)\b", declaration.attributes
             )
@@ -699,7 +657,7 @@ def _analyse(
             operator == "+"
             and category == "real"
             and stated is None
-            and not unordered
+            and not routine.unordered
         ):
             return (
                 f"the sum {name} depends on the order of its terms; a reduction(+: {name}) directive, an "
@@ -721,7 +679,7 @@ def _analyse(
 
     temporaries = _collect_private_scalars(
         nest,
-        scope,
+        names,
         assigned,
         (innermost, loops[-1].variable),
         private,
@@ -736,7 +694,7 @@ def _analyse(
 
 def _collect_private_scalars(
     nest: Base,
-    scope: Procedure,
+    names: Names,
     assigned: Collection[str],
     innermost: tuple[Base, str],
     private: Collection[str],
@@ -753,25 +711,25 @@ def _collect_private_scalars(
 
     They are the scalars the nest ``assigned`` and the variables of the
     loops in the innermost prefix loop, which ``innermost`` gives with its own
-    variable, except the ``accumulated`` ones. Each is the procedure's own and
-    not read after the nest, or a ``private`` clause names it, and no
-    iteration reads what one before it left.
+    variable, except the ``accumulated`` ones. Each is the routine's own and not
+    read after the nest, or a ``private`` clause names it, and no iteration
+    reads what one before it left.
     """
     loop, variable = innermost
     inner_variables = _scan(loop).loop_variables - {variable}
-    escaping = collect_escaping_names(scope.node)
+    escaping = collect_escaping_names(names.node)
     temporaries: dict[str, str] = {}
     after = "".join(
         read_code(line) + "\n"
         for line in lines[read_line_span(nest)[1] : last_line]
     )
-    following = _list_following_statements(nest, scope.node)
+    following = _list_following_statements(nest, names.node)
 
     for name in sorted((set(assigned) | inner_variables) - set(accumulated)):
-        declaration, depth = _find_innermost_declaration(name, scope)
+        declaration = names.find_host_declaration(name, nest)
         if (
             declaration is None
-            or declaration.array
+            or declaration.bounds is not None
             or _classify_type(declaration.dtype) is None
         ):
             return f"no scalar declaration of {name} in the procedure, its host or its module"
@@ -780,7 +738,7 @@ def _collect_private_scalars(
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
             if (
-                depth != 0
+                not names.declares(name)
                 or "save" in declaration.attributes
                 or name in escaping
             ):
@@ -825,7 +783,7 @@ def _list_following_statements(
 ) -> list[Base] | None:
     """
     List the statements that run after a nest, in their order, to the end of the
-    procedure.
+    routine.
 
     None where that is not known: the nest stands in a loop, whose next
     iteration runs what stands before it, or a jump may go back.
@@ -834,14 +792,8 @@ def _list_following_statements(
         return None
 
     found: list[Base] = []
-    node = nest
-    while True:
-        parent = getattr(node, "parent", None)
-        if (
-            parent is None
-            or Loop.match(parent) is not None
-            or not hasattr(parent, "content")
-        ):
+    for node, parent in walk_parent_pairs(nest):
+        if Loop.match(parent) is not None or not hasattr(parent, "content"):
             return None
 
         index = find_index_of(parent.content, node)
@@ -852,7 +804,7 @@ def _list_following_statements(
             if kind_of(item) in _PART_ENDS:
                 break
             found.append(item)
-        node = parent
+    return None
 
 
 def _find_first_read(
@@ -879,16 +831,10 @@ def _find_first_read(
     for node in statements:
         kind = kind_of(node)
         if kind == "Assignment_Stmt":
-            target = node.items[0]
+            target = get_assignment_target(node)
             found = find_first(
-                [
-                    *list_names_in(node.items[2]),
-                    *(
-                        list_names_in(target.items[1:])
-                        if kind_of(target) != "Name"
-                        else []
-                    ),
-                ]
+                list_names_in(get_assignment_value(node))
+                + list_names_in(target)[1:]
             )
             if found is not None:
                 return found
@@ -1143,6 +1089,113 @@ def _build_folds(
     return folds
 
 
+def _put(indent: str, depth: int, items: Iterable[str]) -> list[str]:
+    """Indent generated lines relative to the original nest."""
+    return [indent + INDENT * depth + item + "\n" for item in items]
+
+
+@dataclass(frozen=True)
+class _Slots:
+    """Divide the iterations of counted loops among slots in source order."""
+
+    tag: _Tag
+    loops: Sequence[Counting]
+    temporaries: Mapping[str, str]
+
+    def name_copies(self) -> dict[str, str]:
+        """Name each slot's loop variables and private scalars."""
+        return {
+            name: self.tag.name_copy(name)
+            for name in (
+                *self.temporaries,
+                *(loop.variable for loop in self.loops),
+            )
+        }
+
+    def write_declarations(self) -> Iterator[str]:
+        """Declare loop bounds, loop variables and private scalars."""
+        tag = self.tag
+        for axis, loop in enumerate(self.loops, 1):
+            yield f"integer :: {tag.name_low(axis)}, {tag.name_stride(axis)}, {tag.name_trips(axis)}, {tag.name_copy(loop.variable)}"
+        for name, dtype in self.temporaries.items():
+            yield f"{dtype} :: {tag.name_copy(name)}"
+
+    def write_bounds(self) -> list[str]:
+        """Save each loop's lower bound, stride and iteration count."""
+        tag = self.tag
+        return [
+            item
+            for axis, loop in enumerate(self.loops, 1)
+            for item in (
+                f"{tag.name_low(axis)} = {loop.lower}",
+                f"{tag.name_stride(axis)} = {loop.step}",
+                f"{tag.name_trips(axis)} = max(0, (({loop.upper}) - {tag.name_low(axis)} + {tag.name_stride(axis)}) / {tag.name_stride(axis)})",
+            )
+        ]
+
+    def write_count(self) -> str:
+        """Count iterations with a wide integer from the first product."""
+        tag = self.tag
+        factors = [
+            f"int({tag}n1, kind({tag}wide))",
+            *(tag.name_trips(axis) for axis in range(2, len(self.loops) + 1)),
+        ]
+        return f"{tag}wide = " + " * ".join(factors)
+
+    def write_final_variables(self) -> list[str]:
+        """Leave each DO variable one step past its last iteration."""
+        tag = self.tag
+        return [
+            f"  {loop.variable} = {tag.name_low(axis)} + {tag.name_trips(axis)} * {tag.name_stride(axis)}"
+            for axis, loop in enumerate(self.loops, 1)
+        ]
+
+    def write_loop(
+        self,
+        indent: str,
+        limit: str,
+        stride: int,
+        body: Sequence[str],
+        start: Sequence[str] = (),
+        store: Iterable[list[str]] = (),
+    ) -> list[str]:
+        """Give each slot every ``stride``-th iteration and store its sums."""
+        tag = self.tag
+        lines = _put(
+            indent,
+            0,
+            [
+                f"do {tag}slot = 1, {limit}",
+                *("  " + item for item in start),
+                f"  do {tag}t = {tag}slot, {tag}total, {stride}",
+            ],
+        )
+
+        # Recover loop variables from the innermost out.
+        offset = f"({tag}t - 1)"
+        if len(self.loops) > 1:
+            offset = f"{tag}o"
+            lines += _put(indent, 2, [f"{offset} = {tag}t - 1"])
+            for axis in range(len(self.loops), 1, -1):
+                variable = tag.name_copy(self.loops[axis - 1].variable)
+                lines += _put(
+                    indent,
+                    2,
+                    [
+                        f"{variable} = {tag.name_low(axis)} + mod({offset}, {tag.name_trips(axis)}) * {tag.name_stride(axis)}",
+                        f"{offset} = {offset} / {tag.name_trips(axis)}",
+                    ],
+                )
+
+        outer = tag.name_copy(self.loops[0].variable)
+        lines += _put(indent, 2, [f"{outer} = {tag}l1 + {offset} * {tag}s1"])
+        lines += body
+        lines += _put(indent, 1, ["end do"])
+        for items in store:
+            lines += _put(indent, 1, items)
+        return lines + _put(indent, 0, ["end do"])
+
+
 def _lower_nest(
     nest: Base,
     info: _Nest,
@@ -1167,10 +1220,7 @@ def _lower_nest(
     first, last = read_line_span(nest)
     original = lines[first - 1 : last]
     indent = read_indent(original[0])
-    copies = {
-        name: tag.name_copy(name)
-        for name in (*info.temporaries, *(loop.variable for loop in info.loops))
-    }
+    slots = _Slots(tag, info.loops, info.temporaries)
     accumulators = {
         name: tag.name_accumulator(index)
         for index, name in enumerate(info.reductions, 1)
@@ -1190,14 +1240,7 @@ def _lower_nest(
         f"logical :: {tag}on, {tag}now",
         f"{_WIDE} :: {tag}wide",
         f"integer :: {tag}slot, {tag}t, {tag}o, {tag}total, {tag}used, {tag}last",
-        *(
-            f"integer :: {tag.name_low(axis)}, {tag.name_stride(axis)}, {tag.name_trips(axis)}, {copies[loop.variable]}"
-            for axis, loop in enumerate(info.loops, 1)
-        ),
-        *(
-            f"{dtype} :: {copies[name]}"
-            for name, dtype in info.temporaries.items()
-        ),
+        *slots.write_declarations(),
     ]
     if listed:
         declarations += [
@@ -1206,61 +1249,15 @@ def _lower_nest(
         ]
     declarations += folds.declarations
 
-    def put(depth: int, items: Iterable[str]) -> list[str]:
-        return [indent + INDENT * depth + item + "\n" for item in items]
-
-    def write_partial_results(
-        depth: int, limit: str, stride: int, store: Iterable[list[str]]
-    ) -> list[str]:
-        """
-        Write the nest that gives each of ``limit`` slots every ``stride``-th
-        iteration and stores what it accumulates.
-        """
-        nest_text = put(
-            depth,
-            [
-                f"do {tag}slot = 1, {limit}",
-                *("  " + item for item in folds.start),
-                f"  do {tag}t = {tag}slot, {tag}total, {stride}",
-            ],
-        )
-
-        if len(info.loops) == 1:
-            nest_text += put(
-                depth + 2,
-                [
-                    f"{copies[info.loops[0].variable]} = {tag}l1 + ({tag}t - 1) * {tag}s1"
-                ],
-            )
-        else:
-            nest_text += put(depth + 2, [f"{tag}o = {tag}t - 1"])
-            for axis in range(len(info.loops), 1, -1):
-                nest_text += put(
-                    depth + 2,
-                    [
-                        f"{copies[info.loops[axis - 1].variable]} = "
-                        f"{tag.name_low(axis)} + mod({tag}o, {tag.name_trips(axis)}) * {tag.name_stride(axis)}",
-                        f"{tag}o = {tag}o / {tag.name_trips(axis)}",
-                    ],
-                )
-            nest_text += put(
-                depth + 2,
-                [
-                    f"{copies[info.loops[0].variable]} = {tag}l1 + {tag}o * {tag}s1"
-                ],
-            )
-
-        nest_text += rename_in_lines(
-            lines[info.body[0] - 1 : info.body[1]], {**copies, **accumulators}
-        )
-        nest_text += put(depth + 1, ["end do"])
-        for items in store:
-            nest_text += put(depth + 1, items)
-        return nest_text + put(depth, ["end do"])
+    body = rename_in_lines(
+        lines[info.body[0] - 1 : info.body[1]],
+        {**slots.name_copies(), **accumulators},
+    )
 
     # The directive is all this text says about the domain, so the nests read as
     # plain Fortran.
-    setup = put(
+    setup = _put(
+        indent,
         0,
         dedent(f"""\
             {tag}wide = -1
@@ -1271,45 +1268,23 @@ def _lower_nest(
             """).splitlines(),
     )
 
-    bounds = [
-        item
-        for axis, loop in enumerate(info.loops, 1)
-        for item in (
-            f"{tag.name_low(axis)} = {loop.lower}",
-            f"{tag.name_stride(axis)} = {loop.step}",
-            f"{tag.name_trips(axis)} = max(0, (({loop.upper}) - {tag.name_low(axis)} + {tag.name_stride(axis)}) / {tag.name_stride(axis)})",
-        )
-    ]
-    setup += put(2, bounds)
+    bounds = slots.write_bounds()
+    setup += _put(indent, 2, [*bounds, slots.write_count()])
 
-    setup += put(
-        2,
-        [
-            f"{tag}wide = "
-            + " * ".join(
-                [
-                    f"int({tag}n1, kind({tag}wide))",
-                    *(
-                        tag.name_trips(axis)
-                        for axis in range(2, len(info.loops) + 1)
-                    ),
-                ]
-            )
-        ],
-    )
-
-    setup += put(
+    setup += _put(
+        indent,
         0,
         [
             "  end if",
             "end if",
             # One default integer counts the iterations: a nest with more of
             # them stays on the host.
-            f"{tag}on = {tag}wide > 0 .and. {tag}wide <= huge({tag}total)",
+            tag.write_on_test(),
         ],
     )
 
-    device = put(
+    device = _put(
+        indent,
         0,
         [
             f"if ({tag}on) then",
@@ -1322,13 +1297,30 @@ def _lower_nest(
 
     # A short nest gives FINAL slots every FINAL-th iteration; the host folds
     # what they store.
-    device += write_partial_results(2, f"{tag}last", FINAL, folds.store_final)
+    device += slots.write_loop(
+        indent + INDENT * 2,
+        f"{tag}last",
+        FINAL,
+        body,
+        folds.start,
+        folds.store_final,
+    )
 
     # A long one gives SLOTS slots every SLOTS-th iteration, and a second nest
     # folds their results.
-    device += put(1, ["else", f"  {tag}used = min({SLOTS}, {tag}total)"])
-    device += write_partial_results(2, f"{tag}used", SLOTS, folds.store_partial)
-    device += put(
+    device += _put(
+        indent, 1, ["else", f"  {tag}used = min({SLOTS}, {tag}total)"]
+    )
+    device += slots.write_loop(
+        indent + INDENT * 2,
+        f"{tag}used",
+        SLOTS,
+        body,
+        folds.start,
+        folds.store_partial,
+    )
+    device += _put(
+        indent,
         2,
         [
             f"do {tag}slot = 1, {tag}last",
@@ -1339,10 +1331,11 @@ def _lower_nest(
         ],
     )
     for items in folds.store_final:
-        device += put(3, items)
-    device += put(0, ["    end do", "  end if", "end if"])
+        device += _put(indent, 3, items)
+    device += _put(indent, 0, ["    end do", "  end if", "end if"])
 
-    host = put(
+    host = _put(
+        indent,
         0,
         [
             f"if ({tag}on) then",
@@ -1369,17 +1362,12 @@ def _lower_nest(
                 if folds.merge
                 else []
             ),
-            # A completed DO leaves its variable one step past the last
-            # iteration.
-            *(
-                f"  {loop.variable} = {tag.name_low(axis)} + {tag.name_trips(axis)} * {tag.name_stride(axis)}"
-                for axis, loop in enumerate(info.loops, 1)
-            ),
+            *slots.write_final_variables(),
             "else",
             # The nest of one array among others is the host's, which needs all
             # values back.
             # Any other is host code like a nest that does not compile, and gets
-            # the access it needs.
+            # the **Host access** it needs.
             *([f"  !$fort publish if({tag}wide /= 0)"] if listed else []),
         ],
     )
@@ -1393,7 +1381,7 @@ def _lower_nest(
         + "\n",
         *original[header:],
     ]
-    host += put(0, ["end if"])
+    host += _put(indent, 0, ["end if"])
 
     if folds.stay:
         declarations.append(f"integer :: {tag}one")
@@ -1434,12 +1422,12 @@ def find_marker_before(
 ) -> ReductionMarker | None:
     """
     Find the ``!$fort reduction`` line that stands before line ``first``, blank
-    lines apart.
+    lines and ordinary comments apart.
 
     None where no such line stands there.
     """
     stated = first - 2
-    while stated >= 0 and not lines[stated].strip():
+    while stated >= 0 and is_ordinary_comment(lines[stated]):
         stated -= 1
     marker = REDUCTION_LINE.match(lines[stated]) if stated >= 0 else None
     return None if marker is None else ReductionMarker(stated, marker)
@@ -1447,10 +1435,156 @@ def find_marker_before(
 
 def _find_margin(scope: Procedure, lines: Sequence[str]) -> str:
     """
-    Find what the declarations of a procedure are indented by, from the first
-    line of its heading.
+    Find what the declarations of a routine are indented by, from the first line
+    of its header.
     """
-    return make_margin(lines[read_line_span(read_heading(scope.node))[0] - 1])
+    return make_margin(lines[read_line_span(read_header(scope.node))[0] - 1])
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """One nest and the directive, if any, that applies to it."""
+
+    nest: Base
+    first: int
+    last: int
+    stated: ReductionMarker | None
+    operators: dict[str, str]
+    private: set[str]
+    in_loop: bool
+
+    @property
+    def start(self) -> int:
+        """First line to replace when consuming the directive."""
+        return self.first if self.stated is None else self.stated.position + 1
+
+    def is_plain(self, lines: Sequence[str], inner: Base | None = None) -> bool:
+        """Both ends are ordinary DO lines without a label or name."""
+        first, last = (
+            read_line_span(inner)
+            if inner is not None
+            else (self.first, self.last)
+        )
+        return bool(
+            _DO_LINE.match(lines[first - 1])
+            and _END_DO_LINE.match(lines[last - 1])
+        )
+
+
+@dataclass
+class _Routine:
+    """Candidates and new declarations shared by a routine's nests."""
+
+    scope: Procedure
+    execution: Base
+    rewrite: Rewrite
+    modules: Modules
+    unordered: bool
+    declarations: list[str] = field(default_factory=list)
+    infinity: bool = False
+
+    @cached_property
+    def names(self) -> Names:
+        return Names(self.scope, self.modules)
+
+    def read_candidate(self, nest: Base, in_loop: bool) -> _Candidate:
+        """Read the nest's original lines, operators and private names."""
+        first, last = read_line_span(nest)
+        stated = find_marker_before(self.rewrite.lines, first)
+        operators, private = (
+            parse_license(stated.match.group(0)) if stated else ({}, set())
+        )
+        return _Candidate(
+            nest, first, last, stated, operators, private, in_loop
+        )
+
+    def walk_nests(
+        self, *, iteration_sums: bool = False
+    ) -> Iterator[_Candidate]:
+        """Visit nests outside prior edits in source order."""
+        for nest in walk(
+            self.execution, Fortran2003.Block_Nonlabel_Do_Construct
+        ):
+            candidate = self.read_candidate(
+                nest, is_inside(nest, {LOOP}, self.execution)
+            )
+            if any(
+                start <= candidate.first <= end
+                for start, end, _ in self.rewrite.edits
+            ):
+                continue
+
+            if iteration_sums:
+                if candidate.stated is None:
+                    yield candidate
+            elif candidate.stated or (self.unordered and not candidate.in_loop):
+                yield candidate
+
+    def list_runs(self) -> Iterator[list[_Candidate]]:
+        """Keep adjacent nests together, including ones a pass must skip."""
+        for run, in_loop in _find_runs(self.execution):
+            yield [self.read_candidate(nest, in_loop) for nest in run]
+
+    def read_place(self, first: int) -> Place:
+        """Identify the nest in a rewrite record."""
+        return {"procedure": self.scope.qualified, "line": first}
+
+    def replace(self, candidate: _Candidate, summed: _Summed) -> None:
+        """Replace the nest and its directive and collect its declarations."""
+        self.declarations.extend(summed.declarations)
+        self.rewrite.edits.append(
+            Edit(candidate.start, candidate.last, summed.lines)
+        )
+
+    def declare(self) -> None:
+        """Insert USE lines before declarations after a continued header."""
+        scope, lines = self.scope, self.rewrite.lines
+        margin = _find_margin(scope, lines)
+        declarations = self.declarations
+        if self.infinity:
+            uses = [
+                f"use, intrinsic :: ieee_arithmetic, only: {_IEEE_VALUE} => ieee_value, &",
+                f"  {_NEGATIVE_INFINITY} => ieee_negative_inf, {_POSITIVE_INFINITY} => ieee_positive_inf",
+            ]
+            last = read_line_span(read_header(scope.node))[1]
+            if find_declarations_end(scope.node) == last:
+                uses += declarations
+                declarations = []
+            self.rewrite.edits.append(
+                Edit.insert_after(last, _put(margin, 0, uses))
+            )
+        self.rewrite.declare(scope.node, declarations, margin)
+
+
+def _list_routines(
+    rewrite: Rewrite,
+    sources: Sequence[str],
+    unordered: RoutinePatterns = (),
+    *,
+    split_sources: SplitSources | None = None,
+    need_order: bool = False,
+) -> Iterator[_Routine]:
+    """Visit selected routines and declare the names each pass introduces."""
+    free = Selected.make(unordered)
+    if (
+        need_order
+        and not free
+        and not any(REDUCTION_LINE.match(line) for line in rewrite.lines)
+    ):
+        return
+
+    modules = (
+        split_sources.modules
+        if split_sources is not None
+        else Modules.read(rewrite.text, sources)
+    )
+    for scope, execution in rewrite.list_procedures():
+        routine = _Routine(
+            scope, execution, rewrite, modules, scope.qualified in free
+        )
+        yield routine
+        if routine.declarations:
+            routine.declare()
 
 
 class ElementSums(Place):
@@ -1499,7 +1633,7 @@ class _Summand(NamedTuple):
 
 def _find_element_sums(
     nest: Base,
-    scope: Procedure,
+    names: Names,
     summed: Collection[str] | None,
     first_line: str,
 ) -> tuple[list[Counting], dict[str, _Summand]]:
@@ -1541,11 +1675,11 @@ def _find_element_sums(
     found: dict[str, _Summand] = {}
     for name, statements in sums.items():
         elements = {normalize(statement.items[0]) for statement in statements}
-        declaration, _depth = _find_innermost_declaration(name, scope)
+        declaration = names.find_host_declaration(name, nest)
         if (
             len(elements) != 1
             or declaration is None
-            or not declaration.array
+            or declaration.bounds is None
             or _classify_type(declaration.dtype) not in {"real", "integer"}
             or "pointer" in declaration.attributes
         ):
@@ -1585,29 +1719,24 @@ def _rewrite_references(
     replaced = 0
     result: list[str] = []
     for line in lines:
-        code, comment = split_comment(line)
-        cursor, parts = 0, []
-        for match in pattern.finditer(code):
-            if match.start() < cursor:
+        code = Code([line])
+        cursor = 0
+        for match, opening, closing in code.list_references(
+            pattern, text=code.text
+        ):
+            if match.start() < cursor or closing is None:
                 continue
 
-            closing = find_closing_parenthesis(code, match.end() - 1)
-            new = (
-                None
-                if closing is None
-                else written(
-                    code[match.start() : closing + 1],
-                    code[match.end() : closing],
-                )
+            new = written(
+                code.text[match.start() : closing + 1],
+                code.text[opening + 1 : closing],
             )
-            if closing is None or new is None:
-                continue
+            if new is not None:
+                code.change(match.start(), closing + 1, new)
+                cursor = closing + 1
+                replaced += 1
 
-            parts += [code[cursor : match.start()], new]
-            cursor = closing + 1
-            replaced += 1
-
-        result.append("".join(parts) + code[cursor:] + comment + "\n")
+        result.extend(code.write_lines())
     return result, replaced
 
 
@@ -1736,11 +1865,15 @@ def _sum_in_parts(
 
 
 def lower_element_sums(
-    text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+    text: str,
+    procedures: RoutinePatterns,
+    *,
+    unordered: RoutinePatterns = (),
+    sources: Sequence[str] = (),
 ) -> tuple[str, list[ElementSums]]:
     """
-    Let the nests of the selected procedures that sum into array elements sum
-    one outer iteration at a time.
+    Let the nests of the selected routines that sum into array elements sum one
+    outer iteration at a time.
 
     A nest under ``!$fort reduction(+: a)`` that mentions the array ``a`` only
     as ``a(s) = a(s) + term``, where ``s`` is the same everywhere and names
@@ -1769,59 +1902,46 @@ def lower_element_sums(
         end do
 
     so that only the innermost loop has to run its iterations one after
-    another. The partial sums are an allocatable array that the procedure
-    saves; it is allocated anew only when the loops leave its bounds. The
-    directive stays before the nest for what else it names. In the
-    procedures ``unordered`` names, whose sums the description leaves in
-    any order, a nest that no loop holds sums so without a directive, where
-    some outer loop does not choose the element. ``procedures`` and
-    ``unordered`` are ``module::name`` values or globs, as in a selection.
-    Returns the new text and a record per rewritten nest.
+    another. The partial sums are an allocatable array that the routine saves;
+    it is allocated anew only when the loops leave its bounds. The directive
+    stays before the nest for what else it names. In the routines ``unordered``
+    names, whose sums the description leaves in any order, a nest that no loop
+    holds sums so without a directive, where some outer loop does not choose the
+    element. ``procedures`` and ``unordered`` are ``module::name`` values or
+    globs, as in a selection. ``sources`` are the other sources whose modules
+    the routines may use. Returns the new text and a record per rewritten nest.
     """
-    rewrite, unordered = (
-        Rewrite.begin(text, procedures),
-        Selected.make(unordered),
-    )
-    if rewrite is None or not (
-        unordered or any(REDUCTION_LINE.match(line) for line in rewrite.lines)
-    ):
+    rewrite = Rewrite.begin(text, procedures)
+    if rewrite is None:
         return text, []
 
-    lines, edits = rewrite.lines, rewrite.edits
+    lines = rewrite.lines
     records: list[ElementSums] = []
     numbers = Numbered(Prefix.ELEMENT_SUMS)
-    for scope, execution in rewrite.list_procedures():
-        declarations: list[str] = []
-        free = scope.qualified in unordered
-        for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
-            first, last = read_line_span(nest)
-            stated = find_marker_before(lines, first)
-            if (
-                any(start <= first <= end for start, end, _ in edits)
-                or stated is None
-                and (not free or is_inside(nest, {LOOP}, execution))
-            ):
-                continue
-
+    for routine in _list_routines(rewrite, sources, unordered, need_order=True):
+        for candidate in routine.walk_nests():
+            first, last, stated = (
+                candidate.first,
+                candidate.last,
+                candidate.stated,
+            )
             named = (
                 None
                 if stated is None
                 else {
                     name
-                    for name, operator in parse_license(stated.match.group(0))[
-                        0
-                    ].items()
+                    for name, operator in candidate.operators.items()
                     if operator == "+"
                 }
             )
             loops, found = _find_element_sums(
-                nest, scope, named, lines[first - 1]
+                candidate.nest, routine.names, named, lines[first - 1]
             )
             if not found:
                 continue
 
             summed = _sum_in_parts(
-                nest,
+                candidate.nest,
                 loops,
                 found,
                 numbers.next,
@@ -1832,23 +1952,10 @@ def lower_element_sums(
                 continue
 
             numbers.take()
-            declarations += summed.declarations
-            edits.append(
-                Edit(
-                    first if stated is None else stated.position + 1,
-                    last,
-                    summed.lines,
-                )
-            )
+            routine.replace(candidate, summed)
             records.append(
-                {
-                    "procedure": scope.qualified,
-                    "line": first,
-                    "arrays": sorted(found),
-                }
+                {**routine.read_place(first), "arrays": sorted(found)}
             )
-
-        rewrite.declare(scope.node, declarations, _find_margin(scope, lines))
     return rewrite.write_result(), records
 
 
@@ -1858,11 +1965,6 @@ def lower_element_sums(
 # reals of eight bytes).
 SCATTER_SLOTS = 256
 SCATTER_ELEMENTS = 4096
-
-# The words of a type spec that name no constant.
-_TYPE_WORDS = frozenset(
-    {"real", "integer", "double", "precision", "kind", "len"}
-)
 
 
 class _Target(NamedTuple):
@@ -1917,43 +2019,192 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
     )
 
 
-def _is_same_type_here(dtype: str, names: Names, module: str | None) -> bool:
-    """
-    Tell whether the type spec of a declaration in ``module`` means the same in
-    the procedure.
-
-    It does where every name in it is a constant that the procedure sees as
-    the module does. ``module`` is None for a declaration of the procedure or
-    of its hosts.
-    """
-    for word in re.findall(r"[a-z_]\w*", dtype.lower()):
-        if word in _TYPE_WORDS:
-            continue
-
-        here = names.locate(word)
-        there = (
-            here
-            if module is None
-            else names.modules.locate_within(module, word)
-        )
-        if (
-            here is None
-            or here != there
-            or "parameter" not in here.declaration.attributes
-        ):
-            return False
-    return True
-
-
 # What lets an array, or the object that holds it, be reached by another name or
 # be absent.
 _NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
 
 
+def _list_declaration_parts(scope: Base) -> Iterator[Base]:
+    """Include lines that could define a routine after CONTAINS."""
+    yield from list_children(find_part(scope, "Specification_Part"))
+
+    # fparser puts comments between routines either in the surrounding
+    # part or before the next routine's header.
+    # Statements inside a routine matter only when a call reaches it.
+    for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part"):
+        for item in list_children(find_part(scope, part)):
+            if kind_of(item) == "Comment":
+                yield item
+            else:
+                for leading in list_children(item):
+                    if kind_of(leading) != "Comment":
+                        break
+                    yield leading
+
+
+class SplitSources:
+    """Declarations and call summaries for both passes over the same texts."""
+
+    def __init__(self, texts: Sequence[str], outside_code: Sequence[str] = ()):
+        self._texts = tuple(texts)
+        self._outside_code = tuple(outside_code)
+
+        # A missing module may bring any name for declaration lookups.
+        self.modules = Modules(Resolver.read(self._texts))
+        self._conditional_modules: dict[int, frozenset[str] | None] = {}
+
+    @cached_property
+    def summaries(self) -> FunctionSummaries:
+        return FunctionSummaries(self._texts, self._outside_code)
+
+    def has_conditional_lines(self, scopes: Scopes) -> bool:
+        """
+        Check the routine, its hosts and imports for OpenMP changes to calls.
+
+        A line compiled only with OpenMP may add an effect or change a name.
+        """
+        routine = scopes.routine
+        parts = [
+            part
+            for scope in routine.chain
+            for part in _list_declaration_parts(scope)
+        ]
+        parts.extend(list_own_statements(routine))
+        parts.extend(
+            header
+            for scope in routine.chain
+            if (header := find_header(scope)) is not None
+        )
+        return self._collect_conditional_names(parts) is None
+
+    def _collect_conditional_names(
+        self, parts: Sequence[Base]
+    ) -> frozenset[str] | None:
+        """
+        Return names that may change with OpenMP, or None for an unsafe scope.
+
+        An ONLY list of ordinary names limits what a conditional module
+        can add. Refuse renames, operators, assignments and any use of
+        those names, including in declarations. Carry unused names on to
+        scopes that might see them through another USE.
+        """
+        names: set[str] = set()
+        for part in parts:
+            if kind_of(part) != "Use_Stmt":
+                if any(
+                    OPENMP_ONLY_LINE.match(str(comment))
+                    for comment in walk(part, Fortran2003.Comment)
+                ):
+                    return None
+                continue
+
+            used = read_use_statement(part)
+            module = self.modules.resolver.find_used(used)
+            if module is None:
+                continue
+            imported = self._read_conditional_names(module)
+            if imported == frozenset():
+                continue
+            if any(
+                item.renamed or not item.local.isidentifier()
+                for item in used.items
+            ):
+                return None
+            if used.only:
+                names.update(item.local for item in used.items)
+            elif imported is None:
+                return None
+            else:
+                names.update(imported)
+
+        if names:
+            for part in parts:
+                if kind_of(part) != "Use_Stmt" and not names.isdisjoint(
+                    list_referenced_names(part)
+                ):
+                    return None
+        return frozenset(names)
+
+    def _read_conditional_names(self, module: Base) -> frozenset[str] | None:
+        return compute_once(
+            self._conditional_modules,
+            id(module),
+            provisional=None,
+            compute=lambda: self._collect_conditional_names(
+                list(_list_declaration_parts(module))
+            ),
+        )
+
+    def read_calls(self, routine: _Routine) -> _SplitCalls:
+        """Read calls only once a pass finds a candidate routine."""
+        return _SplitCalls(Scopes(routine.scope, routine.names), self)
+
+
+@dataclass(frozen=True)
+class _SplitCalls:
+    """What a split may call and what those calls can see."""
+
+    scopes: Scopes
+    sources: SplitSources
+
+    @cached_property
+    def _can_resolve(self) -> bool:
+        return not (
+            self.scopes.names.modules.may_redefine(self.scopes.routine)
+            or self.sources.has_conditional_lines(self.scopes)
+        )
+
+    def can_repeat(
+        self, statement: Base, hidden: Collection[str], unseen: Collection[str]
+    ) -> bool:
+        """
+        A call may read an unseen name passed at the call, never a hidden
+        one. Neither may be visible through host or module association.
+        """
+        names = self.scopes.names
+        if not self._can_resolve:
+            return False
+
+        functions = self.sources.summaries.list_repeatable_functions(
+            statement, self.scopes
+        )
+        if functions is None or may_access_exposed_storage(
+            statement, self.scopes
+        ):
+            return False
+        if not functions:
+            return True
+
+        protected = set(hidden) | set(unseen)
+        host = self.scopes.routine.qualified
+        return (
+            all(
+                name in names.own and names.locate(name) is not None
+                for name in protected
+            )
+            and all(
+                set(hidden).isdisjoint(list_referenced_names(call))
+                for call in list_explicit_calls(statement, self.scopes)
+            )
+            and all(
+                not self.sources.has_conditional_lines(called)
+                and (
+                    not called.routine.qualified.startswith(host + "::")
+                    or protected.isdisjoint(
+                        list_referenced_names(called.routine.node)
+                    )
+                )
+                for called in self.sources.summaries.walk_called_scopes(
+                    functions
+                )
+            )
+        )
+
+
 def _loops_count_alike(
     chain: Sequence[Loop],
     statements: Sequence[Base],
-    result_functions: ResultFunctions,
+    calls: _SplitCalls,
 ) -> bool:
     """
     Tell whether copies of a nest's loops count as its loops do.
@@ -1963,33 +2214,16 @@ def _loops_count_alike(
     The copies count alike where the bounds and steps name nothing that the nest
     assigns, neither a loop's own variable nor an inner loop's, and where every
     function they call only computes its result and sees none of that
-    (``ResultFunctions``): each copy calls it again.
+    (``_SplitCalls.can_repeat``): each copy calls it again.
     """
-    assigned = {
-        list_names_in(read_assignment_target(item))[0]
-        for item in statements
-        if kind_of(item) == "Assignment_Stmt"
-    }
+    assigned = collect_assigned_names(statements, target=find_target_base)
     variables = [str(loop.variable) for loop in chain]
     return all(
         not (assigned | set(variables[index:])) & set(list_names_in(limit))
-        and result_functions.calls_only_results(limit, assigned, variables)
+        and calls.can_repeat(limit, assigned, variables)
         for index, loop in enumerate(chain)
         for limit in loop.limits
     )
-
-
-def _collect_computed_scalars(statements: Iterable[Base]) -> set[str]:
-    """
-    Collect the lower-case names of the scalars that assignments compute.
-
-    ``t`` for ``t = abs(b(i))``; none for ``r(i) = t``.
-    """
-    return {
-        str(read_assignment_target(item)).lower()
-        for item in statements
-        if kind_of(read_assignment_target(item)) == "Name"
-    }
 
 
 def _carries_scalars(
@@ -2002,13 +2236,13 @@ def _carries_scalars(
     """
     unassigned = set(scalars)
     for item in statements:
-        target = list_names_in(read_assignment_target(item))
+        target = list_names_in(get_assignment_target(item))
         if (
-            set(target[1:]) | set(list_names_in(read_assignment_value(item)))
+            set(target[1:]) | set(list_names_in(get_assignment_value(item)))
         ) & unassigned:
             return True
 
-        if kind_of(read_assignment_target(item)) == "Name":
+        if kind_of(get_assignment_target(item)) == "Name":
             unassigned.discard(target[0])
     return False
 
@@ -2032,8 +2266,8 @@ def _is_plain_element(names: Names, target: Base) -> bool:
     """
     return (
         kind_of(target) == "Part_Ref"
-        and names.is_array(read_reference_name(target))
-        and _is_unaliased(names, read_reference_name(target))
+        and names.is_array(get_reference_name(target))
+        and _is_unaliased(names, get_reference_name(target))
     )
 
 
@@ -2081,17 +2315,9 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
     ``use sizes, only: p => nx`` beside ``use sizes, only: nx``: a write to
     ``p`` changes the bound ``nx`` of a loop (see ``Names.find_entity``).
     """
-    written = {
-        list_names_in(read_assignment_target(item))[0]
-        for item in walk(nest)
-        if kind_of(item) == "Assignment_Stmt"
-    } | {
-        variable
-        for item in walk(nest)
-        if kind_of(item) == "Nonlabel_Do_Stmt"
-        for variable in [find_do_variable(item)]
-        if variable is not None
-    }
+    written = collect_assigned_names(
+        [nest], target=find_target_base, loops=DO_STATEMENT
+    )
     named: dict[Entity, set[str]] = {}
     for name in set(list_names_in(nest)):
         entity = names.find_entity(name)
@@ -2104,12 +2330,12 @@ def _has_one_name_per_written_variable(nest: Base, names: Names) -> bool:
 
 def _is_data_only(nest: Base, names: Names) -> bool:
     """
-    Tell whether ``nest`` calls no procedure but intrinsic ones, so that nothing
+    Tell whether ``nest`` calls no routine but intrinsic ones, so that nothing
     it calls reaches what it sums into.
 
     It calls none where each of its references with subscripts or components
-    is to an element or a component of a variable that the procedure sees, and
-    it has no defined operation.
+    is to an element or a component of a variable that the routine sees, and it
+    has no defined operation.
     """
     for node in walk(nest):
         kind = kind_of(node)
@@ -2125,8 +2351,7 @@ def _is_data_only(nest: Base, names: Names) -> bool:
 
 def _find_scattered_sums(
     nest: Base,
-    scope: Procedure,
-    modules: Modules,
+    names: Names,
     operators: Mapping[str, str],
     private: Collection[str],
     lines: Sequence[str],
@@ -2137,20 +2362,20 @@ def _find_scattered_sums(
 
     None for any other nest.
 
-    The nest holds assignments, IF and DO alone, calls no procedure but
-    intrinsic ones (see ``_is_data_only``), and its prefix loops count with
-    default integers. Each array that it assigns elements of is a variable,
-    or an array component of one object that is neither an array nor
-    allocatable, of rank one, of a size that it knows (no assumed size), and
-    of REAL or default INTEGER elements. Neither the array nor the object is
-    a pointer, a target, volatile, asynchronous or optional, and the nest
-    names them only as ``a(s) = a(s) + x``, ``a(s) = x + a(s)`` or
-    ``a(s) = a(s) - x``; the subscript of at least one of them is a value of
-    the nest's: it names a scalar the nest computes (``k = points(l)%zk``)
-    or reads an element (``a(idx(i))``). Every other scalar the nest assigns
-    is its own for one iteration (see ``_collect_private_scalars``). The
-    directive names each array with ``+`` (``operators``), unless
-    ``unordered`` says that the order of the procedure's sums is free.
+    The nest holds assignments, IF and DO alone, calls no routine but intrinsic
+    ones (see ``_is_data_only``), and its prefix loops count with default
+    integers. Each array that it assigns elements of is a variable, or an array
+    component of one object that is neither an array nor allocatable, of rank
+    one, of a size that it knows (no assumed size), and of REAL or default
+    INTEGER elements. Neither the array nor the object is a pointer, a target,
+    volatile, asynchronous or optional, and the nest names them only as
+    ``a(s) = a(s) + x``, ``a(s) = x + a(s)`` or ``a(s) = a(s) - x``; the
+    subscript of at least one of them is a value of the nest's: it names a
+    scalar the nest computes (``k = points(l)%zk``) or reads an element
+    (``a(idx(i))``). Every other scalar the nest assigns is its own for one
+    iteration (see ``_collect_private_scalars``). The directive names each array
+    with ``+`` (``operators``), unless ``unordered`` says that the order of the
+    routine's sums is free.
     """
     scan = _scan(nest)
     if scan.reason is not None:
@@ -2210,11 +2435,10 @@ def _find_scattered_sums(
 
     for variable in variables:
         # The rewrite counts with default integers, as the loops do.
-        declared = _find_innermost_declaration(variable, scope)[0]
+        declared = names.find_host_declaration(variable, nest)
         if declared is None or _classify_type(declared.dtype) != "integer":
             return None
 
-    names = Names(scope, modules)
     arrays: dict[str, _Target] = {}
     for array, statements in sums.items():
         path = array.split("%")
@@ -2224,7 +2448,7 @@ def _find_scattered_sums(
             or holder is None
             or located.declaration.bounds is None
             or "*" in located.declaration.bounds
-            or len(find_top_level_parts(located.declaration.bounds, ",")) != 1
+            or located.declaration.rank != 1
             or _NOT_PLAIN.search(
                 f"{located.declaration.attributes} "
                 f"{holder.declaration.attributes}"
@@ -2240,7 +2464,12 @@ def _find_scattered_sums(
         module, declaration = located
         if (
             _classify_type(declaration.dtype) not in {"real", "integer"}
-            or not _is_same_type_here(declaration.dtype, names, module)
+            or names.find_changed_kind(
+                Fortran2003.Intrinsic_Type_Spec(declaration.dtype),
+                module,
+                variable=path[0] if len(path) == 1 else None,
+            )
+            is not None
             or not unordered
             and not (len(path) == 1 and operators.get(array) == "+")
         ):
@@ -2257,12 +2486,12 @@ def _find_scattered_sums(
 
     temporaries = _collect_private_scalars(
         nest,
-        scope,
+        names,
         scalars,
         (innermost, loops[-1].variable),
         private,
         lines,
-        read_line_span(scope.node.content[-1])[1],
+        read_line_span(names.node.content[-1])[1],
     )
     if isinstance(temporaries, str):
         return None
@@ -2294,7 +2523,7 @@ def _rewrite_with_slot(
 
 
 def _sum_in_copies(
-    nest: Base, found: _Scattered, tag: str, lines: Sequence[str]
+    nest: Base, found: _Scattered, tag: _Tag, lines: Sequence[str]
 ) -> _Summed | None:
     """
     Write the lines that take the place of a nest that sums into elements its
@@ -2306,71 +2535,42 @@ def _sum_in_copies(
     first, last = read_line_span(nest)
     original = lines[first - 1 : last]
     indent = read_indent(original[0])
-    loops = found.loops
-    copies = {
-        name: f"{tag}v_{name}"
-        for name in (*found.temporaries, *(loop.variable for loop in loops))
-    }
+    slots = _Slots(tag, found.loops, found.temporaries)
     partials = {
-        array: f"{tag}p{index}" for index, array in enumerate(found.arrays, 1)
+        array: tag.name_partial(index)
+        for index, array in enumerate(found.arrays, 1)
     }
 
-    body = rename_in_lines(lines[found.body[0] - 1 : found.body[1]], copies)
+    body = rename_in_lines(
+        lines[found.body[0] - 1 : found.body[1]], slots.name_copies()
+    )
     for array, partial in partials.items():
         body, replaced = _rewrite_with_slot(body, array, partial, f"{tag}slot")
         if replaced != 2 * found.arrays[array].sums:
             return None
 
-    def put(depth: int, items: Iterable[str]) -> list[str]:
-        return [indent + INDENT * depth + item + "\n" for item in items]
-
-    axes = list(enumerate(loops, 1))
     declarations = [
         f"logical :: {tag}on",
         f"{_WIDE} :: {tag}wide",
         f"integer :: {tag}slot, {tag}t, {tag}o, {tag}e, {tag}total, {tag}used",
-        *(
-            f"integer :: {tag}l{axis}, {tag}s{axis}, {tag}n{axis}, {copies[loop.variable]}"
-            for axis, loop in axes
-        ),
-        *(
-            f"{dtype} :: {copies[name]}"
-            for name, dtype in found.temporaries.items()
-        ),
+        *slots.write_declarations(),
         *(
             f"{found.arrays[array].dtype}, allocatable, save :: {partial}(:, :)"
             for array, partial in partials.items()
         ),
     ]
 
-    text = put(
+    text = _put(
+        indent,
         0,
         [
-            item
-            for axis, loop in axes
-            for item in (
-                f"{tag}l{axis} = {loop.lower}",
-                f"{tag}s{axis} = {loop.step}",
-                f"{tag}n{axis} = max(0, (({loop.upper}) - {tag}l{axis} + {tag}s{axis}) / {tag}s{axis})",
-            )
-        ],
-    )
-
-    text += put(
-        0,
-        [
-            f"{tag}wide = "
-            + " * ".join(
-                [
-                    f"int({tag}n1, kind({tag}wide))",
-                    *(f"{tag}n{axis}" for axis, _loop in axes[1:]),
-                ]
-            ),
+            *slots.write_bounds(),
+            slots.write_count(),
             # One default integer counts the iterations, and the copies of an
             # array are a few MiB at most.
             # The bounds of an array are asked for only where the nest runs and
             # the array is allocated.
-            f"{tag}on = {tag}wide > 0 .and. {tag}wide <= huge({tag}total)",
+            tag.write_on_test(),
             *(
                 f"if ({tag}on) {tag}on = allocated({array})"
                 for array in partials
@@ -2387,7 +2587,8 @@ def _sum_in_copies(
     )
 
     for array, partial in partials.items():
-        text += put(
+        text += _put(
+            indent,
             1,
             write_allocation_lines(
                 partial,
@@ -2395,7 +2596,8 @@ def _sum_in_copies(
                 f"lbound({array}, 1):ubound({array}, 1), {SCATTER_SLOTS}",
             ),
         )
-        text += put(
+        text += _put(
+            indent,
             1,
             dedent(f"""\
                 do {tag}slot = 1, {tag}used
@@ -2408,37 +2610,11 @@ def _sum_in_copies(
 
     # Each slot takes every SCATTER_SLOTS-th iteration of all the loops, in
     # their order.
-    text += put(
-        1,
-        [
-            f"do {tag}slot = 1, {tag}used",
-            f"  do {tag}t = {tag}slot, {tag}total, {SCATTER_SLOTS}",
-        ],
-    )
-    if len(loops) == 1:
-        text += put(
-            3,
-            [f"{copies[loops[0].variable]} = {tag}l1 + ({tag}t - 1) * {tag}s1"],
-        )
-    else:
-        text += put(3, [f"{tag}o = {tag}t - 1"])
-        for axis in range(len(loops), 1, -1):
-            variable = copies[loops[axis - 1].variable]
-            text += put(
-                3,
-                [
-                    f"{variable} = {tag}l{axis} + mod({tag}o, {tag}n{axis}) * {tag}s{axis}",
-                    f"{tag}o = {tag}o / {tag}n{axis}",
-                ],
-            )
-        text += put(
-            3, [f"{copies[loops[0].variable]} = {tag}l1 + {tag}o * {tag}s1"]
-        )
-    text += body
-    text += put(1, ["  end do", "end do"])
+    text += slots.write_loop(indent + INDENT, f"{tag}used", SCATTER_SLOTS, body)
 
     for array, partial in partials.items():
-        text += put(
+        text += _put(
+            indent,
             1,
             dedent(f"""\
                 do {tag}e = lbound({array}, 1), ubound({array}, 1)
@@ -2449,17 +2625,123 @@ def _sum_in_copies(
                 """).splitlines(),
         )
 
-    # A completed DO leaves its variable one step past the last iteration.
-    text += put(
-        1,
-        [
-            f"{loop.variable} = {tag}l{axis} + {tag}n{axis} * {tag}s{axis}"
-            for axis, loop in axes
-        ],
+    text += _put(indent, 0, slots.write_final_variables())
+    text += [
+        *_put(indent, 0, ["else"]),
+        *original,
+        *_put(indent, 0, ["end if"]),
+    ]
+    return _Summed(text, declarations)
+
+
+class _SplitBody(NamedTuple):
+    """Assignments under counted loops, with comments for the first copy."""
+
+    chain: list[Loop]
+    body: list[Base]
+    statements: list[Base]
+    computed: set[str]
+    elements: list[Base]
+    arrays: set[str]
+
+    def can_split(
+        self,
+        nest: Base,
+        calls: _SplitCalls,
+        accumulating: Collection[str] = (),
+    ) -> bool:
+        """Copies must count alike and only accumulations may carry values."""
+        names = calls.scopes.names
+        return (
+            _loops_count_alike(self.chain, self.statements, calls)
+            and not _carries_scalars(
+                self.statements, self.computed.difference(accumulating)
+            )
+            and _has_unaliased_names(nest, self.chain, self.computed, names)
+            and all(
+                _is_plain_element(names, get_assignment_target(item))
+                for item in self.elements
+            )
+        )
+
+    def can_copy(
+        self,
+        calls: _SplitCalls,
+        statements: Sequence[Base],
+        hidden: Collection[str],
+    ) -> bool:
+        """Rule out calls that see values left by an earlier nest."""
+        return all(
+            calls.can_repeat(item, hidden, self.computed)
+            for item in statements
+            if kind_of(item) != "Comment"
+        )
+
+
+def _read_split_body(nest: Base) -> _SplitBody | None:
+    """Read a chain of counted loops around assignments alone."""
+    loop = Loop.match(nest)
+    if loop is None:
+        return None
+
+    chain = loop.list_chain()
+    if any(item.read_counting() is None for item in chain):
+        return None
+
+    body = chain[-1].list_body(comments=True)
+    statements = [item for item in body if kind_of(item) != "Comment"]
+    if any(kind_of(item) != "Assignment_Stmt" for item in statements):
+        return None
+
+    elements = [
+        item
+        for item in statements
+        if kind_of(get_assignment_target(item)) != "Name"
+    ]
+    arrays = collect_assigned_names(elements, target=find_target_base)
+    return _SplitBody(
+        chain,
+        body,
+        statements,
+        collect_assigned_names(statements),
+        elements,
+        arrays,
     )
 
-    text += [*put(0, ["else"]), *original, *put(0, ["end if"])]
-    return _Summed(text, declarations)
+
+class _Copy(NamedTuple):
+    """One copy's statements, DO comment and preceding directive."""
+
+    statements: Sequence[Base]
+    comment: str = ""
+    marker: str = ""
+
+
+def _write_split_nests(
+    chain: Sequence[Loop], parts: Iterable[_Copy], lines: Sequence[str]
+) -> list[str]:
+    """Copy the counted loops around each group of assignments."""
+
+    def copy(node: Base) -> Sequence[str]:
+        first, last = read_line_span(node)
+        return lines[first - 1 : last]
+
+    heads = [line for loop in chain for line in copy(loop.statement)]
+    ends = [line for loop in reversed(chain) for line in copy(loop.end)]
+    result: list[str] = []
+    for part in parts:
+        if part.marker:
+            result.append(part.marker)
+        if part.comment:
+            result.append(heads[0].rstrip("\n") + "  " + part.comment + "\n")
+            result.extend(heads[1:])
+        else:
+            result.extend(heads)
+
+        for item in part.statements:
+            result.extend(copy(item))
+        result.extend(ends)
+    return result
 
 
 class _Addition(NamedTuple):
@@ -2477,7 +2759,7 @@ class _Addition(NamedTuple):
 
 
 def _divide_scattered_additions(
-    nest: Base, result_functions: ResultFunctions
+    nest: Base, calls: _SplitCalls
 ) -> list[_Addition] | None:
     """
     Divide a nest that adds to array elements through several subscript
@@ -2499,76 +2781,54 @@ def _divide_scattered_additions(
     - writes or counts with a variable that another name may reach, or lies in
       a construct with names of its own (``_has_unaliased_names``);
     - calls a function that does more than compute its result, or that may see
-      the arrays or the scalars the nest computes (``ResultFunctions``).
+      the arrays or the scalars the nest computes (``_SplitCalls.can_repeat``).
     """
-    loop = Loop.match(nest)
-    if loop is None:
+    split = _read_split_body(nest)
+    if split is None:
         return None
 
-    chain = loop.list_chain()
-    if any(item.read_counting() is None for item in chain):
-        return None
-
-    body = chain[-1].list_body()
-    if any(kind_of(item) != "Assignment_Stmt" for item in body):
-        return None
-
-    additions = [
-        item for item in body if kind_of(read_assignment_target(item)) != "Name"
-    ]
-    arrays = {
-        list_names_in(read_assignment_target(item))[0] for item in additions
-    }
+    body, additions, arrays = split.statements, split.elements, split.arrays
     tuples: dict[str, list[Base]] = {}
     for item in additions:
-        tuples.setdefault(normalize(read_assignment_target(item)), []).append(
+        tuples.setdefault(normalize(get_assignment_target(item)), []).append(
             item
         )
-    names = result_functions.names
-    computed = _collect_computed_scalars(body)
     if (
         len(tuples) < 2
         or not all(
-            any(_is_chosen(subscript, computed) for subscript in subscripts)
+            any(
+                _is_chosen(subscript, split.computed)
+                for subscript in subscripts
+            )
             for subscripts in (
-                list_subscripts(read_assignment_target(item))
+                list_subscripts(get_assignment_target(item))
                 for item in additions
             )
         )
-        or not _loops_count_alike(chain, body, result_functions)
-        or _carries_scalars(body, computed)
-        or not _has_unaliased_names(nest, chain, computed, names)
+        or not split.can_split(nest, calls)
     ):
         return None
 
     for item in body:
-        target = list_names_in(read_assignment_target(item))
-        read = set(target[1:]) | set(list_names_in(read_assignment_value(item)))
-        if kind_of(read_assignment_target(item)) == "Name":
+        target = list_names_in(get_assignment_target(item))
+        read = set(target[1:]) | set(list_names_in(get_assignment_value(item)))
+        if kind_of(get_assignment_target(item)) == "Name":
             if read & arrays:
                 return None
         elif not _adds_to(item, target[0]) or read & arrays - {target[0]}:
             return None
 
-    # A function that reads a scalar that the nest computes would read, in the
-    # first iteration of a later nest, what the earlier nest left.
-    if not all(
-        _is_plain_element(names, read_assignment_target(item))
-        for item in additions
-    ) or not all(
-        result_functions.calls_only_results(item, arrays, computed)
-        for item in body
-    ):
+    if not split.can_copy(calls, body, arrays):
         return None
 
     return [
         _Addition(
-            list_names_in(read_assignment_target(group[0]))[0],
+            list_names_in(get_assignment_target(group[0]))[0],
             [
                 item
                 for item in body
                 if any(item is addition for addition in group)
-                or kind_of(read_assignment_target(item)) == "Name"
+                or kind_of(get_assignment_target(item)) == "Name"
             ],
         )
         for group in tuples.values()
@@ -2610,34 +2870,23 @@ def _split_scattered_additions(
     tuple to be distinct.
     """
 
-    def copy(node: Base) -> list[str]:
-        first, last = read_line_span(node)
-        return list(lines[first - 1 : last])
-
-    chain = Loop(nest).list_chain()
-    heads = [line for loop in chain for line in copy(loop.statement)]
-    heads[0] = heads[0].rstrip("\n") + "  " + ALONE + "\n"
-    ends = [line for loop in reversed(chain) for line in copy(loop.end)]
-    return [
-        line
-        for part in parts
-        for line in (
-            *heads,
-            *(line for item in part.statements for line in copy(item)),
-            *ends,
-        )
-    ]
+    return _write_split_nests(
+        Loop(nest).list_chain(),
+        (_Copy(part.statements, ALONE) for part in parts),
+        lines,
+    )
 
 
 def lower_scattered_sums(
     text: str,
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     *,
-    unordered: Iterable[str] = (),
+    unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
+    split_sources: SplitSources | None = None,
 ) -> tuple[str, list[ElementSums]]:
     """
-    Let the nests of the selected procedures that sum into elements that their
+    Let the nests of the selected routines that sum into elements that their
     values choose sum into copies.
 
     A nest such as::
@@ -2669,16 +2918,16 @@ def lower_scattered_sums(
         end do
 
     whose nests run their outer loops at once. The copies are an
-    allocatable array that the procedure saves, allocated anew only when
-    the array leaves its bounds. The order of each sum is fixed, the same on
-    the host and on the device: by slot, and within a slot in the order of
-    the source. It is not the source's order, so a sum is taken only where
-    a ``!$fort reduction(+: profile)`` directive (or an OpenMP clause) says
-    the order is free, or in the procedures ``unordered`` names, whose sums
-    the description leaves in any order, for a nest in no loop. An array
-    that is not allocated, or has more than ``SCATTER_ELEMENTS`` elements,
-    keeps the nest as it is, which runs then; so does a nest of no
-    iterations. See ``_find_scattered_sums`` for the nests taken.
+    allocatable array that the routine saves, allocated anew only when the array
+    leaves its bounds. The order of each sum is fixed, the same on the host and
+    on the device: by slot, and within a slot in the order of the source. It is
+    not the source's order, so a sum is taken only where a
+    ``!$fort reduction(+: profile)`` directive (or an OpenMP clause) says the
+    order is free, or in the routines ``unordered`` names, whose sums the
+    description leaves in any order, for a nest in no loop. An array that is not
+    allocated, or has more than ``SCATTER_ELEMENTS`` elements, keeps the nest as
+    it is, which runs then; so does a nest of no iterations. See
+    ``_find_scattered_sums`` for the nests taken.
 
     A nest that this does not take, and that adds to elements through several
     subscript tuples where the order of its sums is free in the same way, is
@@ -2686,77 +2935,72 @@ def lower_scattered_sums(
     ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
     what the names of a module stand for.
+    Both passes that split nests share ``split_sources`` during preparation.
     No nest of a routine is split where the routine or its hosts use a module
     that neither ``text`` nor ``sources`` holds, directly or through the
     modules they use.
     Intrinsic modules, such as ``iso_fortran_env``, do not count.
     Returns the new text and a record per nest.
     """
-    rewrite, unordered = (
-        Rewrite.begin(text, procedures),
-        Selected.make(unordered),
-    )
-    if rewrite is None or not (
-        unordered or any(REDUCTION_LINE.match(line) for line in rewrite.lines)
-    ):
+    rewrite = Rewrite.begin(text, procedures)
+    if rewrite is None:
         return text, []
 
-    lines, edits = rewrite.lines, rewrite.edits
+    lines = rewrite.lines
     records: list[ElementSums] = []
     numbers = Numbered(Prefix.SCATTERED_SUMS)
-    modules = Modules(text, sources)
-    for scope, execution in rewrite.list_procedures():
-        declarations: list[str] = []
-        free = scope.qualified in unordered
-        result_functions = ResultFunctions(scope, modules)
-        for nest in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
-            first, last = read_line_span(nest)
-            stated = find_marker_before(lines, first)
-            if (
-                any(start <= first <= end for start, end, _ in edits)
-                or not _DO_LINE.match(lines[first - 1])
-                or not _END_DO_LINE.match(lines[last - 1])
-                or stated is None
-                and (not free or is_inside(nest, {LOOP}, execution))
-            ):
+    if split_sources is None:
+        split_sources = SplitSources([text, *sources])
+    for routine in _list_routines(
+        rewrite,
+        sources,
+        unordered,
+        need_order=True,
+        split_sources=split_sources,
+    ):
+        calls = split_sources.read_calls(routine)
+        for candidate in routine.walk_nests():
+            if not candidate.is_plain(lines):
                 continue
 
-            operators, private = (
-                parse_license(stated.match.group(0))
-                if stated is not None
-                else ({}, set())
-            )
+            nest = candidate.nest
             found = _find_scattered_sums(
-                nest, scope, modules, operators, private, lines, free
+                nest,
+                routine.names,
+                candidate.operators,
+                candidate.private,
+                lines,
+                routine.unordered,
             )
             written = (
                 _sum_in_copies(
                     nest,
                     found,
-                    f"{Prefix.SCATTERED_SUMS}{numbers.next}_",
+                    _Tag(f"{Prefix.SCATTERED_SUMS}{numbers.next}_"),
                     lines,
                 )
                 if found is not None
                 else None
             )
             if found is None or written is None:
-                parts = _divide_scattered_additions(nest, result_functions)
+                parts = _divide_scattered_additions(nest, calls)
                 if parts is None or not all(
-                    free or operators.get(part.array) == "+" for part in parts
+                    routine.unordered
+                    or candidate.operators.get(part.array) == "+"
+                    for part in parts
                 ):
                     continue
 
-                edits.append(
+                rewrite.edits.append(
                     Edit(
-                        first,
-                        last,
+                        candidate.first,
+                        candidate.last,
                         _split_scattered_additions(nest, parts, lines),
                     )
                 )
                 records.append(
                     {
-                        "procedure": scope.qualified,
-                        "line": first,
+                        **routine.read_place(candidate.first),
                         "arrays": sorted({part.array for part in parts}),
                         "split": len(parts),
                     }
@@ -2764,23 +3008,13 @@ def lower_scattered_sums(
                 continue
 
             numbers.take()
-            declarations += written.declarations
-            edits.append(
-                Edit(
-                    first if stated is None else stated.position + 1,
-                    last,
-                    written.lines,
-                )
-            )
+            routine.replace(candidate, written)
             records.append(
                 {
-                    "procedure": scope.qualified,
-                    "line": first,
+                    **routine.read_place(candidate.first),
                     "arrays": sorted(found.arrays),
                 }
             )
-
-        rewrite.declare(scope.node, declarations, _find_margin(scope, lines))
     return rewrite.write_result(), records
 
 
@@ -2801,26 +3035,13 @@ _PROBE = f"{Prefix.ELEMENT_VALUE}_probe"
 
 # What an expression of one value is made of besides names, elements and
 # intrinsic functions.
-_ONE_VALUE = frozenset(
-    {
-        "Level_2_Expr",
-        "Level_2_Unary_Expr",
-        "Add_Operand",
-        "Mult_Operand",
-        "Parenthesis",
-        "Level_3_Expr",
-        "Level_4_Expr",
-        "And_Operand",
-        "Or_Operand",
-        "Equiv_Operand",
-        "Actual_Arg_Spec_List",
-        "Real_Literal_Constant",
-        "Int_Literal_Constant",
-        "Logical_Literal_Constant",
-        "Signed_Real_Literal_Constant",
-        "Signed_Int_Literal_Constant",
-    }
-)
+_ONE_VALUE = ELEMENT_OPERATIONS | {
+    "Level_4_Expr",
+    "And_Operand",
+    "Or_Operand",
+    "Equiv_Operand",
+    "Logical_Literal_Constant",
+}
 
 
 class _Accumulated(NamedTuple):
@@ -2864,7 +3085,7 @@ def _is_one_value(node: object, names: Names) -> bool:
         return (
             found is not None
             and found.bounds is not None
-            and len(find_top_level_parts(found.bounds, ",")) == len(subscripts)
+            and found.rank == len(subscripts)
             and all(
                 kind_of(item) != "Subscript_Triplet"
                 and _is_one_value(item, names)
@@ -2895,46 +3116,30 @@ def _rewrite_at_place(
     ``s(2) + (y)``.
     Raises ``_NotElementwise`` for any other expression.
     """
-    if isinstance(value, (tuple, list)):
-        return type(value)(
-            _rewrite_at_place(item, name, place, index, extent, names)
-            for item in value
-        )
-    if not isinstance(value, Base):
-        return value
 
-    kind = kind_of(value)
-    if kind == "Name" and str(value).lower() == name:
-        return parse_alone(Fortran2003.Part_Ref, f"{name}({place})")
+    def read_term(term: Base) -> str | Base | None:
+        kind = kind_of(term)
+        if kind == "Name" and str(term).lower() == name:
+            return name
 
-    if kind == "Array_Constructor":
-        listed = value.items[1]
-        values = (
-            list_children(listed)
-            if kind_of(listed) == "Ac_Value_List"
-            else (listed,)
-        )
-        if len(values) != extent or not all(
-            _is_one_value(item, names) for item in values
+        if kind == "Array_Constructor":
+            values = list_constructor_values(term)
+            if len(values) != extent or not all(
+                _is_one_value(item, names) for item in values
+            ):
+                raise _NotElementwise
+            return parse_alone(Fortran2003.Parenthesis, f"({values[index]})")
+
+        if _is_one_value(term, names):
+            return term
+        if kind in _ONE_VALUE or (
+            kind == "Intrinsic_Function_Reference"
+            and get_reference_name(term) in ELEMENTAL
         ):
-            raise _NotElementwise
-        return parse_alone(Fortran2003.Parenthesis, f"({values[index]})")
+            return None
+        raise _NotElementwise
 
-    if _is_one_value(value, names):
-        return value
-
-    if (
-        kind in _ONE_VALUE
-        or kind == "Intrinsic_Function_Reference"
-        and str(value.items[0]).lower() in ELEMENTAL
-    ):
-        result = copy.copy(value)
-        result.items = _rewrite_at_place(
-            value.items, name, place, index, extent, names
-        )
-        return result
-
-    raise _NotElementwise
+    return rewrite_element(value, place, read_term)
 
 
 def _read_condition(statement: Base, lines: Sequence[str]) -> str:
@@ -2979,9 +3184,9 @@ def _accumulates(statement: str, name: str, element: str) -> bool:
 
 def _find_small_array(
     name: str,
+    declared: Declaration,
     assignments: Sequence[Base],
     mentions: int,
-    scope: Procedure,
     names: Names,
     lines: Sequence[str],
 ) -> _Accumulated | None:
@@ -2997,10 +3202,7 @@ def _find_small_array(
     accumulation of itself (``s = s + [x, y]``, ``s = max(s, x)``), and
     names the array nowhere else: ``mentions`` is how often it names it.
     """
-    declared = read_declarations(scope.node).get(name)
-    bounds = (
-        read_constant_bounds(declared.bounds) if declared is not None else None
-    )
+    bounds = read_constant_bounds(declared)
     if (
         bounds is None
         or not 1
@@ -3011,14 +3213,7 @@ def _find_small_array(
     ):
         return None
 
-    # The elements in array element order: the first subscript runs fastest.
-    places = [
-        ",".join(map(str, reversed(item)))
-        for item in product(
-            *(range(lower, upper + 1) for lower, upper in reversed(bounds))
-        )
-    ]
-
+    places = list(list_element_places(bounds))
     used: set[str] = set()
     whole: list[Edit] = []
     for node in assignments:
@@ -3034,7 +3229,7 @@ def _find_small_array(
             used.add(place)
             continue
 
-        statement = node.parent if kind_of(node.parent) == "If_Stmt" else node
+        statement = widen_to_one_line_if(node)
         first, last = read_line_span(statement)
         margin = read_indent(lines[first - 1])
         if any(";" in read_code(line) for line in lines[first - 1 : last]):
@@ -3074,8 +3269,7 @@ def _find_small_array(
 
 def _find_accumulated_elements(
     nest: Base,
-    scope: Procedure,
-    names: Callable[[], Names],
+    names: Names,
     lines: Sequence[str],
 ) -> dict[str, _Accumulated] | None:
     """
@@ -3085,14 +3279,13 @@ def _find_accumulated_elements(
     comes to name them alone; None where the nest holds anything else that a
     nest of scalars would not.
 
-    The array is the procedure's own, a local or a dummy argument, so that
-    nothing the nest calls can reach it, and it is a plain one (no pointer,
-    target, volatile or asynchronous one). The nest assigns one element of
-    it, whose subscripts name variables and constants that the nest does not
-    assign; or it is a small array of constant bounds
-    (``SMALL_ARRAY_ELEMENTS`` elements at most) that the nest accumulates into
-    element by element, each element at integer constants, or whole (see
-    ``_find_small_array``).
+    The array is the routine's own, a local or a dummy argument, so that nothing
+    the nest calls can reach it, and it is a plain one (no pointer, target,
+    volatile or asynchronous one). The nest assigns one element of it, whose
+    subscripts name variables and constants that the nest does not assign; or it
+    is a small array of constant bounds (``SMALL_ARRAY_ELEMENTS`` elements at
+    most) that the nest accumulates into element by element, each element at
+    integer constants, or whole (see ``_find_small_array``).
     """
     scan = _scan(nest)
     if scan.reason is not None or any(
@@ -3108,28 +3301,25 @@ def _find_accumulated_elements(
         name = str(
             target.items[0] if kind_of(target) == "Part_Ref" else target
         ).lower()
-        declaration = _find_innermost_declaration(name, scope)[0]
-        if (
-            kind_of(target) == "Part_Ref"
-            or declaration is not None
-            and declaration.array
-        ):
-            written.setdefault(name, []).append(node)
+        written.setdefault(name, []).append(node)
 
     counts = Counter(list_names_in(nest))
     found: dict[str, _Accumulated] = {}
     for name, nodes in written.items():
-        declaration, depth = _find_innermost_declaration(name, scope)
+        targets = [get_assignment_target(node) for node in nodes]
+        declaration = names.find_host_declaration(name, nest)
+        if declaration is None or declaration.bounds is None:
+            if all(kind_of(target) == "Name" for target in targets):
+                continue
+            return None
+
         if (
-            declaration is None
-            or depth != 0
-            or not declaration.array
+            name not in names.own
             or _NO_PLAIN_ARRAY.search(declaration.attributes)
             or _classify_type(declaration.dtype) is None
         ):
             return None
 
-        targets = [node.items[0] for node in nodes]
         listed = (
             targets[0].items[1] if kind_of(targets[0]) == "Part_Ref" else None
         )
@@ -3146,7 +3336,7 @@ def _find_accumulated_elements(
             continue
 
         small = _find_small_array(
-            name, nodes, counts[name], scope, names(), lines
+            name, declaration, nodes, counts[name], names, lines
         )
         if small is None:
             return None
@@ -3155,10 +3345,10 @@ def _find_accumulated_elements(
 
 
 def lower_element_accumulators(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ElementAccumulators]]:
     """
-    Let the nests of the selected procedures that accumulate into elements
+    Let the nests of the selected routines that accumulate into elements
     accumulate in scalars instead.
 
     A nest such as::
@@ -3201,26 +3391,19 @@ def lower_element_accumulators(
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ElementAccumulators] = []
     numbers = Numbered(Prefix.ELEMENT_VALUE)
-    modules = Modules(text, sources)
-    for scope, execution in rewrite.list_procedures():
-        declarations: list[str] = []
-
-        # What the names of the procedure stand for is read when a nest first
-        # has a small array to ask of.
-        names = functools.cache(functools.partial(Names, scope, modules))
-
-        for run, in_loop in _find_runs(execution):
-            for nest in run:
-                first, last = read_line_span(nest)
-                stated = find_marker_before(lines, first)
+    for routine in _list_routines(rewrite, sources):
+        for run in routine.list_runs():
+            for candidate in run:
+                stated = candidate.stated
                 if (
-                    (in_loop and stated is None)
-                    or not _DO_LINE.match(lines[first - 1])
-                    or not _END_DO_LINE.match(lines[last - 1])
-                ):
+                    candidate.in_loop and stated is None
+                ) or not candidate.is_plain(lines):
                     continue
 
-                found = _find_accumulated_elements(nest, scope, names, lines)
+                first, last = candidate.first, candidate.last
+                found = _find_accumulated_elements(
+                    candidate.nest, routine.names, lines
+                )
                 if not found:
                     continue
 
@@ -3269,22 +3452,20 @@ def lower_element_accumulators(
                         for name in sorted(found)
                         for element in found[name].elements
                     ]
-                    declarations += [
+                    routine.declarations += [
                         f"{found[name].dtype} :: {scalars[element]}"
                         for name, element in elements
                     ]
 
-                    start = first
                     if stated is not None:
                         # The directive stands right before the nest, and says
                         # of each scalar what it says of the array.
-                        operators = parse_license(stated.match.group(0))[0]
+                        operators = candidate.operators
                         clauses = "".join(
                             f" reduction({operators[name]}: {scalars[element]})"
                             for name, element in elements
                             if name in operators
                         )
-                        start = stated.position + 1
                         body = [
                             lines[stated.position].rstrip("\n")
                             + clauses
@@ -3293,18 +3474,18 @@ def lower_element_accumulators(
                             *body,
                         ]
 
-                    edits.append(Edit(start, last, [*loaded, *body, *stored]))
+                    edits.append(
+                        Edit(candidate.start, last, [*loaded, *body, *stored])
+                    )
                     records.append(
                         {
-                            "procedure": scope.qualified,
-                            "line": first,
+                            **routine.read_place(first),
                             "elements": [
                                 element for _name, element in elements
                             ],
                         }
                     )
 
-        rewrite.declare(scope.node, declarations, _find_margin(scope, lines))
     return rewrite.write_result(), records
 
 
@@ -3342,7 +3523,10 @@ class _IterationSum(NamedTuple):
 
 
 def _find_iteration_sums(
-    loop: Base, scope: Procedure, lines: Sequence[str], unordered: bool
+    loop: Base,
+    names: Names,
+    lines: Sequence[str],
+    unordered: bool,
 ) -> _IterationSum | None:
     """
     Find what makes a loop one whose iterations each sum a nest's terms into
@@ -3392,7 +3576,7 @@ def _find_iteration_sums(
             else None
         )
         declaration = (
-            _find_innermost_declaration(name, scope)[0]
+            names.find_host_declaration(name, loop)
             if name is not None
             else None
         )
@@ -3401,7 +3585,7 @@ def _find_iteration_sums(
             or name not in sums
             or name in found
             or declaration is None
-            or declaration.array
+            or declaration.bounds is not None
             or _classify_type(declaration.dtype)
             not in ({"real", "integer"} if unordered else {"integer"})
             or declaration.attributes
@@ -3543,11 +3727,15 @@ def _sum_by_iteration(
 
 
 def lower_iteration_sums(
-    text: str, procedures: Iterable[str], *, unordered: Iterable[str] = ()
+    text: str,
+    procedures: RoutinePatterns,
+    *,
+    unordered: RoutinePatterns = (),
+    sources: Sequence[str] = (),
 ) -> tuple[str, list[IterationSums]]:
     """
     Let the device sum in parts what each iteration of a loop sums into a
-    scalar, in the selected procedures.
+    scalar, in the selected routines.
 
     A profile of a field is a sum over each of its planes::
 
@@ -3564,7 +3752,7 @@ def lower_iteration_sums(
     The source adds the terms of a plane in the order of its loops, which
     one thread of the device would have to do for each plane. The loop
     becomes three, with the sums of all iterations in an array that the
-    procedure saves::
+    routine saves::
 
         do k = 1, nz
           sums(k) = 0
@@ -3587,54 +3775,45 @@ def lower_iteration_sums(
     loop first, then those sums. That is not the order of the source: the
     last bits of a sum of reals can differ from those of the host's, as they
     do between two orders of any sum, so such a sum is taken only in the
-    procedures ``unordered`` names (patterns as in a selection), those whose
-    sums the description leaves in any order. It is done for a loop that
-    holds, in this order, the first values of the sums, one nest of at least
-    two loops that only adds to them (under conditions or not), and whatever
-    uses them. Returns the new text and a record per loop.
+    routines ``unordered`` names (patterns as in a selection), those whose sums
+    the description leaves in any order. It is done for a loop that holds, in
+    this order, the first values of the sums, one nest of at least two loops
+    that only adds to them (under conditions or not), and whatever uses them.
+    ``sources`` are the other sources whose modules the routines may use.
+    Returns the new text and a record per loop.
     """
-    rewrite, unordered = (
-        Rewrite.begin(text, procedures),
-        Selected.make(unordered),
-    )
+    rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
         return text, []
 
-    lines, edits = rewrite.lines, rewrite.edits
+    lines = rewrite.lines
     records: list[IterationSums] = []
     numbers = Numbered(Prefix.ITERATION_SUMS)
-    for scope, execution in rewrite.list_procedures():
-        declarations: list[str] = []
-        for loop in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
-            first, last = read_line_span(loop)
-            if (
-                any(start <= first <= end for start, end, _ in edits)
-                or find_marker_before(lines, first) is not None
-                or not _DO_LINE.match(lines[first - 1])
-                or not _END_DO_LINE.match(lines[last - 1])
-            ):
+    for routine in _list_routines(rewrite, sources, unordered):
+        for candidate in routine.walk_nests(iteration_sums=True):
+            if not candidate.is_plain(lines):
                 continue
 
             found = _find_iteration_sums(
-                loop, scope, lines, scope.qualified in unordered
+                candidate.nest, routine.names, lines, routine.unordered
             )
             if found is None:
                 continue
 
             summed = _sum_by_iteration(
-                found, numbers.take(len(found.sums)), lines, first, last
+                found,
+                numbers.take(len(found.sums)),
+                lines,
+                candidate.first,
+                candidate.last,
             )
-            declarations += summed.declarations
-            edits.append(Edit(first, last, summed.lines))
+            routine.replace(candidate, summed)
             records.append(
                 {
-                    "procedure": scope.qualified,
-                    "line": first,
+                    **routine.read_place(candidate.first),
                     "sums": sorted(found.sums),
                 }
             )
-
-        rewrite.declare(scope.node, declarations, _find_margin(scope, lines))
     return rewrite.write_result(), records
 
 
@@ -3705,19 +3884,18 @@ def _find_kept_values(
     taken: int,
 ) -> dict[str, _Cell]:
     """
-    Find the variables of a procedure whose accumulated value stays on the
-    device.
+    Find the variables of a routine whose accumulated value stays on the device.
 
     Returns each with where it stays.
 
-    Such a variable is the procedure's own and plain: a scalar it declares
-    on one line with no attribute and no first value, that is no dummy
-    argument, no function result and no loop variable, and that no directive
-    and no internal procedure names. Kept as the one element of an array, it
-    is to host statements what any array is: they ask for it where they name
-    it. So the rewrite is right whatever uses the variable; it is made where
-    a nest reads it, which is where it saves the way to the host and back.
-    ``taken`` is the number of the variables kept before in the source.
+    Such a variable is the routine's own and plain: a scalar it declares on one
+    line with no attribute and no first value, that is no dummy argument, no
+    function result and no loop variable, and that no directive and no internal
+    routine names. Kept as the one element of an array, it is to host statements
+    what any array is: they ask for it where they name it. So the rewrite is
+    right whatever uses the variable; it is made where a nest reads it, which is
+    where it saves the way to the host and back. ``taken`` is the number of the
+    variables kept before in the source.
     """
     execution = require_part(scope.node, "Execution_Part")
     internal = find_part(scope.node, "Internal_Subprogram_Part")
@@ -3835,7 +4013,7 @@ def _find_decided_nests(
     None where ``construct`` is no such construct.
 
     The construct has one branch, a condition of kept values and constants
-    on one line, and nothing but loop nests in it. Its loops then run
+    on one line, and nothing but nests in it. Its loops then run
     whatever the value is: their bounds must be safe to ask for, nothing in
     them may change the value, and nothing after the construct may ask
     where a loop variable was left.
@@ -3943,7 +4121,7 @@ def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, _Cell]]) -> str:
     * an assignment to the variable from scalars, which becomes a loop of one
       iteration: ``mean = mean / count``;
     * an IF construct of one branch that the variable decides and that holds
-      nothing but loop nests: the condition goes into each nest.
+      nothing but nests: the condition goes into each nest.
 
     Any other statement that names the variable is host code that names an
     array, and gets its value where it stands.
@@ -4007,7 +4185,7 @@ def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, _Cell]]) -> str:
                 kind_of(statement.items[0]) != "Name"
                 or str(statement.items[0]).lower() not in cells
                 or not _is_plain(statement.items[2])
-                or kind_of(statement.parent) == "If_Stmt"
+                or find_parent_of_kind(statement, "If_Stmt") is not None
                 or is_inside(statement, {LOOP}, execution)
             ):
                 continue
@@ -4042,8 +4220,8 @@ def _find_runs(
     node: Base, in_loop: bool = False
 ) -> Iterator[tuple[list[Base], bool]]:
     """
-    Find the loop nests that directly follow each other, in every statement
-    sequence of a procedure.
+    Find the nests that directly follow each other, in every statement
+    sequence of a routine.
 
     Each run comes with whether it stands in the body of a loop. A loop
     whose body holds a nest beside other statements may run around
@@ -4090,97 +4268,66 @@ def _list_own_scalars(nest: Base, info: _Nest) -> set[str]:
     List the scalars a nest gives values of its own: its loop variables and its
     temporaries.
     """
-    return {
-        counting.variable
-        for node in walk(nest)
-        if (loop := Loop.match(node)) is not None
-        and (counting := loop.read_counting()) is not None
-    } | set(info.temporaries)
+    return collect_assigned_names(
+        [nest], target=None, loops=DO_CONSTRUCT
+    ) | set(info.temporaries)
+
+
+class _Analysed(NamedTuple):
+    """The nest over one array inside the candidate, and its reductions."""
+
+    outer: Base
+    nest: Base
+    info: _Nest | str | None
 
 
 class _ProcedureReductions:
     """
-    The nests of one procedure that only accumulate scalars: what they are, and
+    The nests of one routine that only accumulate scalars: what they are, and
     the edits that rewrite them.
     """
 
-    def __init__(
-        self,
-        scope: Procedure,
-        execution: Base,
-        lines: Sequence[str],
-        unordered: bool,
-    ) -> None:
-        self.scope, self.execution, self.lines, self.unordered = (
-            scope,
-            execution,
-            lines,
-            unordered,
-        )
-        self.last_line = read_line_span(scope.node.content[-1])[1]
-        self.edits: list[Edit] = []
+    def __init__(self, routine: _Routine) -> None:
+        self.routine = routine
+        self.lines = routine.rewrite.lines
+        self.edits = routine.rewrite.edits
         self.records: list[ReductionRecord] = []
-        self.declarations: list[str] = []
-        self.infinity = False
-        self._analysed: dict[int, tuple[Base, _Nest | str | None]] = {}
+        self.last_line = read_line_span(routine.scope.node.content[-1])[1]
+        self.runs = [
+            [self._analyse(candidate) for candidate in run]
+            for run in routine.list_runs()
+        ]
 
-    def analyse_once(
-        self, outer: Base, in_loop: bool
-    ) -> tuple[Base, _Nest | str | None]:
-        """
-        Analyse the nest of ``outer`` that accumulates; later calls get the
-        first answer.
-
-        Returns the nest, and what it accumulates or why it stays as it is.
-        The second is None for a nest that accumulates no scalar, or that the
-        rewrite does not look at.
-        """
-        if id(outer) not in self._analysed:
-            self._analysed[id(outer)] = self._analyse(outer, in_loop)
-        return self._analysed[id(outer)]
-
-    def _analyse(
-        self, outer: Base, in_loop: bool
-    ) -> tuple[Base, _Nest | str | None]:
-        stated = find_marker_before(self.lines, read_line_span(outer)[0])
-        operators: Mapping[str, str]
-        private: Collection[str]
-        operators, private = (
-            parse_license(stated.match.group(0)) if stated else ({}, set())
-        )
-
+    def _analyse(self, candidate: _Candidate) -> _Analysed:
         # What is said of the loops that choose an array is said of the nest
         # over each array.
+        outer = candidate.nest
         nest = _find_nest_over_one_array(outer)
-
-        first, last = read_line_span(nest)
-        if (
-            _DO_LINE.match(self.lines[first - 1])
-            and _END_DO_LINE.match(self.lines[last - 1])
-            and (stated is not None or not in_loop)
+        info = None
+        if candidate.is_plain(self.lines, nest) and (
+            candidate.stated is not None or not candidate.in_loop
         ):
-            return nest, _analyse(
+            info = _analyse(
                 nest,
-                self.scope,
-                operators,
-                private,
+                self.routine,
+                candidate.operators,
+                candidate.private,
                 self.lines,
                 self.last_line,
-                self.unordered,
             )
-        return nest, None
+        return _Analysed(outer, nest, info)
 
     def list_accumulating(self) -> list[tuple[Base, _Nest]]:
         """
         List the nests that only accumulate scalars the rewrite can handle, each
         with what it accumulates.
         """
-        found = [
-            self.analyse_once(outer, in_loop)
-            for run, in_loop in _find_runs(self.execution)
-            for outer in run
+        return [
+            (nest, info)
+            for run in self.runs
+            for _, nest, info in run
+            if isinstance(info, _Nest)
         ]
-        return [(nest, info) for nest, info in found if isinstance(info, _Nest)]
 
     def rewrite(self, cells: Mapping[str, _Cell], numbers: Numbered) -> None:
         """
@@ -4188,15 +4335,12 @@ class _ProcedureReductions:
 
         ``cells`` are the variables whose values stay on the device.
         """
-        for run, in_loop in _find_runs(self.execution):
+        for analysed in self.runs:
+            run = [item.outer for item in analysed]
             group: list[_Part] = []
             accumulated: set[str] = set()
-            for outer in run:
-                nest, info = self.analyse_once(outer, in_loop)
-                record: Place = {
-                    "procedure": self.scope.qualified,
-                    "line": read_line_span(nest)[0],
-                }
+            for outer, nest, info in analysed:
+                record = self.routine.read_place(read_line_span(nest)[0])
                 if isinstance(info, str):
                     self.records.append({**record, "reason": info})
                 if info is None or isinstance(info, str):
@@ -4240,8 +4384,8 @@ class _ProcedureReductions:
                     listed=repeated is not None,
                     kept=staying,
                 )
-                self.declarations += part["declarations"]
-                self.infinity |= part["infinity"]
+                self.routine.declarations += part["declarations"]
+                self.routine.infinity |= part["infinity"]
 
                 rewritten: RewrittenReduction = {
                     **record,
@@ -4268,9 +4412,6 @@ class _ProcedureReductions:
                 accumulated |= set(info.reductions) | own
 
             self._emit(group)
-
-        if self.declarations:
-            self._declare()
 
     def _emit(self, group: Sequence[_Part]) -> None:
         """
@@ -4372,37 +4513,37 @@ class _ProcedureReductions:
         indent = part["indent"]
         margin = read_indent(self.lines[first - 1])
 
-        def put(items: Iterable[str], nested: bool = True) -> list[str]:
-            return [
-                (indent if nested else margin) + item + "\n" for item in items
-            ]
-
         def write_loops(
             body: Sequence[str], first: Sequence[str] = ()
         ) -> list[str]:
             return [
                 *head,
-                *put([*first, f"{tag}list = {tag}list + 1"]),
+                *_put(indent, 0, [*first, f"{tag}list = {tag}list + 1"]),
                 *body,
                 *tail,
             ]
 
         # Counting the arrays is the host's: no nest to try.
-        replacement = put(
-            [f"{tag}lists = 0", f"{tag}list = 0"], False
-        ) + write_loops(put([f"{tag}lists = {tag}list"]), ["!$fort host"])
+        replacement = _put(
+            margin, 0, [f"{tag}lists = 0", f"{tag}list = 0"]
+        ) + write_loops(
+            _put(indent, 0, [f"{tag}lists = {tag}list"]), ["!$fort host"]
+        )
 
         for final in part["finals"]:
-            replacement += put(
+            replacement += _put(
+                margin,
+                0,
                 write_allocation_lines(
                     final,
                     f"size({final}) < {FINAL} * {tag}lists",
                     f"max(1, {FINAL} * {tag}lists)",
                 ),
-                False,
             )
 
-        replacement += put(
+        replacement += _put(
+            margin,
+            0,
             dedent(f"""\
                 if (allocated({tag}wides)) then
                   if (size({tag}wides) < {tag}lists) deallocate({tag}wides)
@@ -4411,22 +4552,25 @@ class _ProcedureReductions:
                 {tag}list = 0
                 {tag}base = 0
                 """).splitlines(),
-            False,
         )
 
         # The values of one array stand behind those of the arrays before it, so
         # that what the device wrote of the array of final values is one piece.
-        advance = put([f"if ({tag}on) {tag}base = {tag}base + {tag}last"])
+        advance = _put(
+            indent, 0, [f"if ({tag}on) {tag}base = {tag}base + {tag}last"]
+        )
         replacement += write_loops(
             [
                 *part["setup"],
-                *put([f"{tag}wides({tag}list) = {tag}wide"]),
+                *_put(indent, 0, [f"{tag}wides({tag}list) = {tag}wide"]),
                 *part["device"],
                 *advance,
             ]
         )
 
-        replacement += put(
+        replacement += _put(
+            margin,
+            0,
             [
                 *(
                     [
@@ -4438,21 +4582,22 @@ class _ProcedureReductions:
                 f"{tag}list = 0",
                 f"{tag}base = 0",
             ],
-            False,
         )
 
         replacement += write_loops(
             [
-                *put(
+                *_put(
+                    indent,
+                    0,
                     [
                         f"{tag}wide = {tag}wides({tag}list)",
-                        f"{tag}on = {tag}wide > 0 .and. {tag}wide <= huge({tag}total)",
+                        tag.write_on_test(),
                         f"if ({tag}on) then",
                         *("  " + item for item in part["bounds"]),
                         f"  {tag}total = int({tag}wide)",
                         f"  {tag}last = min({FINAL}, {tag}total)",
                         "end if",
-                    ]
+                    ],
                 ),
                 *part["host"],
                 *advance,
@@ -4460,36 +4605,6 @@ class _ProcedureReductions:
         )
 
         self.edits.append(Edit(first, last, replacement))
-
-    def _declare(self) -> None:
-        """
-        Declare what the rewritten nests use: what they take from a module, then
-        their variables.
-        """
-        margin = _find_margin(self.scope, self.lines)
-        uses: list[str] = []
-        if self.infinity:
-            uses += [
-                f"use, intrinsic :: ieee_arithmetic, only: {_IEEE_VALUE} => ieee_value, &",
-                f"  {_NEGATIVE_INFINITY} => ieee_negative_inf, {_POSITIVE_INFINITY} => ieee_positive_inf",
-            ]
-
-        heading = read_line_span(read_heading(self.scope.node))[1]
-        declarations = self.declarations
-        if find_declarations_end(self.scope.node) == heading:
-            uses, declarations = uses + declarations, []
-
-        if uses:
-            self.edits.append(
-                Edit.insert_after(
-                    heading, [margin + item + "\n" for item in uses]
-                )
-            )
-
-        if declarations:
-            self.edits.append(
-                declare(self.scope.node, self.lines, declarations, margin)
-            )
 
 
 class _Division(NamedTuple):
@@ -4510,7 +4625,7 @@ class _Division(NamedTuple):
 def _divide_accumulations(
     nest: Base,
     operators: Mapping[str, str],
-    result_functions: ResultFunctions,
+    calls: _SplitCalls,
 ) -> _Division | None:
     """
     Divide the statements of a nest between the accumulations of the scalars
@@ -4530,20 +4645,13 @@ def _divide_accumulations(
     - would have its second nest read an array that the first one writes;
     - calls a function that does more than compute its result, or that may see
       what the other nest writes or a scalar the nest computes
-      (``ResultFunctions``).
+      (``_SplitCalls.can_repeat``).
     """
-    loop = Loop.match(nest)
-    if loop is None:
+    split = _read_split_body(nest)
+    if split is None:
         return None
 
-    chain = loop.list_chain()
-    if any(item.read_counting() is None for item in chain):
-        return None
-
-    body = chain[-1].list_body(comments=True)
-    statements = [item for item in body if kind_of(item) != "Comment"]
-    if any(kind_of(item) != "Assignment_Stmt" for item in statements):
-        return None
+    statements = split.statements
 
     # A stated scalar is accumulated where every mention of it is one of its
     # accumulations: the target, and itself once on the right.
@@ -4571,17 +4679,11 @@ def _divide_accumulations(
 
     accumulations = [item for items in accumulating.values() for item in items]
     others = [
-        item for item in body if all(item is not s for s in accumulations)
+        item for item in split.body if all(item is not s for s in accumulations)
     ]
-    names = result_functions.names
-    computed = _collect_computed_scalars(statements)
-    if (
-        all(kind_of(item) == "Comment" for item in others)
-        or not _loops_count_alike(chain, statements, result_functions)
-        # An accumulation reads its last value by design.
-        or _carries_scalars(statements, computed - set(accumulating))
-        or not _has_unaliased_names(nest, chain, computed, names)
-    ):
+    if all(
+        kind_of(item) == "Comment" for item in others
+    ) or not split.can_split(nest, calls, accumulating):
         return None
 
     # The scalars the accumulations read come with their assignments, and so
@@ -4590,16 +4692,16 @@ def _divide_accumulations(
     for statement in others:
         if (
             kind_of(statement) != "Comment"
-            and kind_of(read_assignment_target(statement)) == "Name"
+            and kind_of(get_assignment_target(statement)) == "Name"
         ):
             scalars.setdefault(
-                str(read_assignment_target(statement)).lower(), []
+                str(get_assignment_target(statement)).lower(), []
             ).append(statement)
     taken = list(accumulations)
     wanted = [
         name
         for item in accumulations
-        for name in list_names_in(read_assignment_value(item))
+        for name in list_names_in(get_assignment_value(item))
         if name in scalars
     ]
     while wanted:
@@ -4608,38 +4710,18 @@ def _divide_accumulations(
             taken.append(statement)
             wanted += [
                 read
-                for read in list_names_in(read_assignment_value(statement))
+                for read in list_names_in(get_assignment_value(statement))
                 if read in scalars
             ]
 
-    elements = [
-        read_assignment_target(item)
-        for item in others
-        if kind_of(item) != "Comment"
-        and kind_of(read_assignment_target(item)) != "Name"
-    ]
-    written = {list_names_in(target)[0] for target in elements}
-    # A function that reads a scalar that the nest computes would read one
-    # that the second nest does not compute, or, in its first iteration, what
-    # the first nest left.
     if (
         any(
-            name in written
+            name in split.arrays
             for statement in taken
-            for name in list_names_in(read_assignment_value(statement))
+            for name in list_names_in(get_assignment_value(statement))
         )
-        or not all(_is_plain_element(names, target) for target in elements)
-        or not all(
-            result_functions.calls_only_results(statement, written, computed)
-            for statement in taken
-        )
-        or not all(
-            result_functions.calls_only_results(
-                statement, set(accumulating), computed
-            )
-            for statement in others
-            if kind_of(statement) != "Comment"
-        )
+        or not split.can_copy(calls, taken, split.arrays)
+        or not split.can_copy(calls, others, set(accumulating))
     ):
         return None
 
@@ -4650,7 +4732,7 @@ def _divide_accumulations(
     )
 
 
-def _write_split_nests(
+def _write_accumulations(
     chain: Sequence[Loop],
     division: _Division,
     marker: str,
@@ -4665,41 +4747,29 @@ def _write_split_nests(
     assigns, as the directive of the one nest did.
     """
 
-    def copy(node: Base) -> list[str]:
-        first, last = read_line_span(node)
-        return list(lines[first - 1 : last])
-
-    heads = [line for loop in chain for line in copy(loop.statement)]
-    ends = [line for loop in reversed(chain) for line in copy(loop.end)]
-    assigned = {
-        list_names_in(item.items[0])[0]
-        for item in division.others
-        if kind_of(item) == "Assignment_Stmt"
-    } | {loop.variable for loop in chain}
+    assigned = collect_assigned_names(
+        division.others, target=find_target_base
+    ) | {loop.variable for loop in chain}
     own = sorted(name for name in private if name in assigned)
-    opening = (
-        [heads[0].rstrip("\n") + "  " + write_private_marker(own) + "\n"]
-        if own
-        else heads[:1]
+    return _write_split_nests(
+        chain,
+        [
+            _Copy(division.others, write_private_marker(own) if own else ""),
+            _Copy(division.accumulating, marker=marker),
+        ],
+        lines,
     )
-    return [
-        *opening,
-        *heads[1:],
-        *(line for item in division.others for line in copy(item)),
-        *ends,
-        marker,
-        *heads,
-        *(line for item in division.accumulating for line in copy(item)),
-        *ends,
-    ]
 
 
 def _split_accumulations(
-    text: str, procedures: Selected, sources: Sequence[str]
+    text: str,
+    procedures: Selected,
+    sources: Sequence[str],
+    split_sources: SplitSources,
 ) -> tuple[str, list[SplitNest]]:
     """
-    Split each nest of the selected procedures that accumulates the scalars of
-    its ``!$fort reduction`` line beside other assignments in two.
+    Split each nest of the selected routines that accumulates the scalars of its
+    ``!$fort reduction`` line beside other assignments in two.
 
     A nest such as::
 
@@ -4742,42 +4812,41 @@ def _split_accumulations(
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
-    lines, records = rewrite.lines, []
-    modules = Modules(text, sources)
-    for scope, execution in rewrite.list_procedures():
-        result_functions = ResultFunctions(scope, modules)
-        for run, _ in _find_runs(execution):
-            for nest in run:
-                first, last = read_line_span(nest)
-                stated = find_marker_before(lines, first)
-                if stated is None:
+    lines = rewrite.lines
+    records: list[SplitNest] = []
+    for routine in _list_routines(
+        rewrite, sources, split_sources=split_sources
+    ):
+        calls = split_sources.read_calls(routine)
+        for run in routine.list_runs():
+            for candidate in run:
+                if candidate.stated is None:
                     continue
 
-                operators, private = parse_license(stated.match.group(0))
                 division = _divide_accumulations(
-                    nest, operators, result_functions
+                    candidate.nest,
+                    candidate.operators,
+                    calls,
                 )
                 if division is None:
                     continue
 
-                chain = Loop(nest).list_chain()
                 rewrite.edits.append(
                     Edit(
-                        stated.position + 1,
-                        last,
-                        _write_split_nests(
-                            chain,
+                        candidate.start,
+                        candidate.last,
+                        _write_accumulations(
+                            Loop(candidate.nest).list_chain(),
                             division,
-                            lines[stated.position],
-                            private,
+                            lines[candidate.stated.position],
+                            candidate.private,
                             lines,
                         ),
                     )
                 )
                 records.append(
                     {
-                        "procedure": scope.qualified,
-                        "line": first,
+                        **routine.read_place(candidate.first),
                         "split": division.accumulated,
                     }
                 )
@@ -4786,14 +4855,14 @@ def _split_accumulations(
 
 def lower_reductions(
     text: str,
-    procedures: Iterable[str],
+    procedures: RoutinePatterns,
     *,
-    unordered: Iterable[str] = (),
+    unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
+    split_sources: SplitSources | None = None,
 ) -> tuple[str, list[ReductionRecord]]:
     """
-    Rewrite the accumulating loop nests of the selected procedures in one
-    source.
+    Rewrite the accumulating nests of the selected routines in one source.
 
     ``procedures`` are ``module::name`` values or globs, as in a selection;
     in those ``unordered`` names, a sum of reals needs no stated order.
@@ -4808,17 +4877,17 @@ def lower_reductions(
     the second nest accumulates (``split``).
     ``sources`` are the texts of the project's other sources, which the split
     reads.
+    Both passes that split nests share ``split_sources`` during preparation.
     No nest of a routine is split where the routine or its hosts use a module
     that neither ``text`` nor ``sources`` holds, directly or through the
     modules they use.
     Intrinsic modules, such as ``iso_fortran_env``, do not count.
     """
     procedures = Selected.make(procedures)
-    text, split = _split_accumulations(text, procedures, sources)
-    rewrite, unordered = (
-        Rewrite.begin(text, procedures),
-        Selected.make(unordered),
-    )
+    if split_sources is None:
+        split_sources = SplitSources([text, *sources])
+    text, split = _split_accumulations(text, procedures, sources, split_sources)
+    rewrite = Rewrite.begin(text, procedures)
     if rewrite is None:
         return text, list(split)
 
@@ -4826,10 +4895,11 @@ def lower_reductions(
     records: list[ReductionRecord] = [*split]
     kept_values: dict[str, dict[str, _Cell]] = {}
     numbers = Numbered(Prefix.REDUCTION)
-    for scope, execution in rewrite.list_procedures():
-        procedure = _ProcedureReductions(
-            scope, execution, lines, scope.qualified in unordered
-        )
+    for routine in _list_routines(
+        rewrite, sources, unordered, split_sources=split_sources
+    ):
+        scope = routine.scope
+        procedure = _ProcedureReductions(routine)
 
         # A value that only nests use after the nest that accumulates it stays
         # on the device.
@@ -4843,7 +4913,6 @@ def lower_reductions(
             kept_values[scope.qualified] = cells
 
         procedure.rewrite(cells, numbers)
-        edits += procedure.edits
         records += procedure.records
 
     # A stated order is used or not; either way the line has done its work.

@@ -52,7 +52,7 @@ def test_complete_field_metadata_cannot_hide_shape_or_precision_mismatch(tmp_pat
         fields(dump(tmp_path, metadata), DRIVER)
 
 
-def test_same_shape_different_logical_bounds_is_a_mismatch(tmp_path):
+def test_same_shape_different_logical_bounds_is_mismatch(tmp_path):
     reference = fields(dump(tmp_path / "native"), DRIVER)
     candidate = fields(dump(tmp_path / "candidate", "64 2 3 1 1 2 3"), DRIVER)
     with pytest.raises(ValueError, match="original bounds"):

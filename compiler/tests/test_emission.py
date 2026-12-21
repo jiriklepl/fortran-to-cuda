@@ -1,14 +1,47 @@
-"""Validate emitter options through the CLI and native compiler frontends."""
+"""Validate Entry emission, CLI output and native compilation."""
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-FILL = Path(__file__).parent / "fixtures" / "fill_array.f90"
+from compiler.driver.kernel_entry import emit_entry
+from compiler.driver.options import CompilerOptions
+from compiler.offload.config import OffloadConfig
+from compiler.tests.cli_support import run_compiler
+from compiler.tests.source_paths import NATIVE
+
+FILL = NATIVE / "fill_array.f90"
+
+
+def test_emitted_entry_describes_files_written_without_runtime(
+    tmp_path: Path,
+) -> None:
+    emitted = emit_entry(
+        FILL,
+        "fill_array_module::fill_array",
+        tmp_path / "out" / ".." / "entry",
+        options=CompilerOptions(),
+        offload_config=OffloadConfig(),
+        common_header="runtime.hpp",
+        runtime=False,
+    )
+
+    assert emitted.directory == tmp_path / "entry"
+    assert emitted.compiled.function.name == "fill_array"
+    assert len(emitted.compiled.plan.regions) == 1
+    assert emitted.report["parallel_regions"] == 1
+    assert emitted.report["outputs"] == [
+        "runtime.hpp",
+        "shared_entry.cu",
+        "shared_interface.f90",
+    ]
+    assert list(emitted.outputs) == emitted.report["outputs"]
+    assert emitted.outputs == {
+        path.name: path.read_text() for path in emitted.directory.iterdir()
+    }
 
 
 def _compile_fortran_runtime(executable: str, output: Path) -> None:
@@ -33,24 +66,15 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
         pytest.skip(
             f"Native capability unavailable: {compiler} is not installed"
         )
-    generation = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(FILL),
-            "--kernel",
-            "fill_array",
-            "--output-dir",
-            str(tmp_path),
-            "--common-header",
-            "custom_support.cuh",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    generation = run_compiler(
+        "--input",
+        FILL,
+        "--kernel",
+        "fill_array",
+        "--output-dir",
+        tmp_path,
+        "--common-header",
+        "custom_support.cuh",
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr
@@ -69,23 +93,24 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
 
 
 def _write_entry_source(name: str) -> str:
-    return f"""! kernels
-module emission_names
-  implicit none
-  integer, parameter :: element_kind = kind(1.0d0)
-contains
-  ! kernel
-  subroutine {name}(arr, fort_internal_bridge, fort_internal_c_integer)
-    real(element_kind), contiguous, intent(out) :: arr(:)
-    integer, intent(in) :: fort_internal_bridge
-    real(element_kind), intent(in) :: fort_internal_c_integer
-    integer :: i
-    do i = 1, fort_internal_bridge
-      arr(i) = fort_internal_c_integer
-    end do
-  end subroutine {name}
-end module emission_names
-"""
+    return dedent(f"""\
+        ! kernels
+        module emission_names
+          implicit none
+          integer, parameter :: element_kind = kind(1.0d0)
+        contains
+          ! kernel
+          subroutine {name}(arr, fort_internal_bridge, fort_internal_c_integer)
+            real(element_kind), contiguous, intent(out) :: arr(:)
+            integer, intent(in) :: fort_internal_bridge
+            real(element_kind), intent(in) :: fort_internal_c_integer
+            integer :: i
+            do i = 1, fort_internal_bridge
+              arr(i) = fort_internal_c_integer
+            end do
+          end subroutine {name}
+        end module emission_names
+        """)
 
 
 def _generate_entry(
@@ -94,23 +119,8 @@ def _generate_entry(
     source = tmp_path / "input.f90"
     source.write_text(_write_entry_source(name))
     output = tmp_path / "generated"
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            name,
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
+    result = run_compiler(
+        "--input", source, "--kernel", name, "--output-dir", output, timeout=30
     )
     return result, output
 
@@ -156,30 +166,31 @@ def test_removed_session_names_do_not_conflict_with_shared_entries(
     assert not (output / "generated_interface.f90").exists()
 
 
-_TYPED_ARRAY_SOURCE = """! kernels
-module typed_arrays
-  implicit none
-  integer, parameter :: knd = kind(1.0d0)
-contains
-  ! kernel
-  subroutine typed_fill(indices, values, factor)
-    integer, intent(out) :: indices(:,:,:,:)
-    real, intent(out) :: values(:,:,:,:)
-    real, intent(in) :: factor
-    integer :: i,j,k,l
-    do l = 1, size(indices, 4)
-      do k = 1, size(indices, 3)
-        do j = 1, size(indices, 2)
-          do i = 1, size(indices, 1)
-            indices(i,j,k,l) = i + 10*j + 100*k + 1000*l
-            values(i,j,k,l) = factor + 0.25*i
+_TYPED_ARRAY_SOURCE = dedent("""\
+    ! kernels
+    module typed_arrays
+      implicit none
+      integer, parameter :: knd = kind(1.0d0)
+    contains
+      ! kernel
+      subroutine typed_fill(indices, values, factor)
+        integer, intent(out) :: indices(:,:,:,:)
+        real, intent(out) :: values(:,:,:,:)
+        real, intent(in) :: factor
+        integer :: i,j,k,l
+        do l = 1, size(indices, 4)
+          do k = 1, size(indices, 3)
+            do j = 1, size(indices, 2)
+              do i = 1, size(indices, 1)
+                indices(i,j,k,l) = i + 10*j + 100*k + 1000*l
+                values(i,j,k,l) = factor + 0.25*i
+              end do
+            end do
           end do
         end do
-      end do
-    end do
-  end subroutine typed_fill
-end module typed_arrays
-"""
+      end subroutine typed_fill
+    end module typed_arrays
+    """)
 
 
 @pytest.mark.native
@@ -195,22 +206,13 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
     source = tmp_path / "typed_arrays.f90"
     source.write_text(_TYPED_ARRAY_SOURCE)
     output = tmp_path / "generated"
-    generation = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            "typed_fill",
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    generation = run_compiler(
+        "--input",
+        source,
+        "--kernel",
+        "typed_fill",
+        "--output-dir",
+        output,
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr
@@ -242,39 +244,31 @@ def test_maximum_fortran_rank_with_long_public_name_compiles(
     indices = ",".join(["i", *("1" for _ in range(14))])
     source = tmp_path / "long_rank.f90"
     source.write_text(
-        f"""! kernels
-module long_rank
-contains
-  ! kernel
-  subroutine rank_fifteen( &
-      {name})
-    integer, intent(out) :: &
-      {name}({shape})
-    integer :: i
-    do i = 1, size({name}, 1)
-      {name}({indices}) = i
-    end do
-  end subroutine rank_fifteen
-end module long_rank
-"""
+        dedent(f"""\
+            ! kernels
+            module long_rank
+            contains
+              ! kernel
+              subroutine rank_fifteen( &
+                  {name})
+                integer, intent(out) :: &
+                  {name}({shape})
+                integer :: i
+                do i = 1, size({name}, 1)
+                  {name}({indices}) = i
+                end do
+              end subroutine rank_fifteen
+            end module long_rank
+            """)
     )
     output = tmp_path / "generated"
-    generation = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(source),
-            "--kernel",
-            "rank_fifteen",
-            "--output-dir",
-            str(output),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    generation = run_compiler(
+        "--input",
+        source,
+        "--kernel",
+        "rank_fifteen",
+        "--output-dir",
+        output,
         timeout=30,
     )
     assert generation.returncode == 0, generation.stdout + generation.stderr

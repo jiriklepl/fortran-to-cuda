@@ -10,8 +10,8 @@ from textwrap import dedent
 import pytest
 
 from compiler.resident.anchors import (
+    AmbiguousAnchor,
     find_all_calls,
-    find_call_span,
     find_routine_span,
     find_unique_span,
     parse_fortran,
@@ -22,28 +22,38 @@ from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
 )
+from compiler.scopes.resident_syntax import (
+    DO_STATEMENT,
+    collect_assigned_names,
+    collect_assigned_scalars,
+    find_target_base,
+)
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+)
 
-STEP = """module stepping
-  implicit none
-contains
-  subroutine run_step(a, b, c)
-    integer :: a, b, c
-    call compute_flux( &
-      a, &
-      b, c)   ! fluxes first
-    if (a > 0) then
-      call finish(a)
-    end if
-  end subroutine run_step
-  subroutine finish(a)
-    integer :: a
-    a = 0
-  end subroutine finish
-end module stepping
-"""
+STEP = dedent("""\
+    module stepping
+      implicit none
+    contains
+      subroutine run_step(a, b, c)
+        integer :: a, b, c
+        call compute_flux( &
+          a, &
+          b, c)   ! fluxes first
+        if (a > 0) then
+          call finish(a)
+        end if
+      end subroutine run_step
+      subroutine finish(a)
+        integer :: a
+        a = 0
+      end subroutine finish
+    end module stepping
+    """)
 
 
-def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
+def test_anchor_survives_reformatting_and_comments_but_must_be_unique():
     exact = "    if (a > 0) then\n"
     assert STEP[slice(*find_unique_span(STEP, exact))] == exact
 
@@ -83,18 +93,53 @@ def test_an_anchor_survives_reformatting_and_comments_but_must_be_unique():
     ) == (2, 8)
 
 
-def test_procedures_and_calls_are_located_through_the_parse():
+def test_only_exact_anchor_distinguishes_statements_by_comment():
+    text = dedent("""\
+        x = 1 ! first
+        x = 1 ! second
+        """)
+    assert find_unique_span(text, "x = 1 ! second") == (14, 28)
+    with pytest.raises(AmbiguousAnchor, match="which assignment"):
+        find_unique_span(text, "X=1 ! second\n", message="which assignment")
+
+
+def test_layout_changes_keep_directive_continuation_and_unnamed_end():
+    source = dedent("""\
+        !$OMP parallel do
+        do i = 1, n
+          call log(0., & ! first
+            & 'can''t!')
+        end do
+        end subroutine
+        """)
+    anchor = dedent("""\
+        !$omp parallel   do
+        DO i=1,n
+        CALL log(0.,'can''t!')
+        ENDDO
+        """)
+    start, end = find_unique_span(source, anchor)
+    assert source[start:end] == source.removesuffix("end subroutine\n")
+    start, end = find_unique_span(source, "ENDSUBROUTINE run\n")
+    assert source[start:end] == "end subroutine\n"
+
+
+def test_overlapping_anchors_are_ambiguous_even_after_reformatting():
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span("a + a + a", "A+A")
+
+
+def test_parse_locates_routines_and_calls():
     start, end = find_routine_span(STEP, "run_step")
     assert STEP[start:end].lstrip().startswith("subroutine run_step(a, b, c)")
     assert STEP[start:end].endswith("end subroutine run_step")
-    call = find_call_span(STEP, "compute_flux")
+    (call,) = find_all_calls(STEP, "compute_flux")
     assert STEP[call.start : call.end] == call.text
-    assert call.arguments == ["a", "b", "c"]
     assert len(find_all_calls(STEP, "finish")) == 1
 
     # A call without arguments ends with its name, whatever follows on the line;
-    # a call of a procedure bound to an object of the name is none of the
-    # procedure.
+    # a call of a routine bound to an object of the name is none of the
+    # routine.
     text = """\
   call start ! now
   call start%run(1)
@@ -104,7 +149,7 @@ def test_procedures_and_calls_are_located_through_the_parse():
         "  call start"
     ]
 
-    # A procedure that an element of an array binds is no call of the array.
+    # A routine that an element of an array binds is no call of the array.
     bound = dedent("""\
         call cells(i)%update(x)
         call cells(n)
@@ -113,24 +158,44 @@ def test_procedures_and_calls_are_located_through_the_parse():
         "call cells(n)"
     ]
 
-    assert find_call_span(text, "stop").text == "  call stop"
+    (stop,) = find_all_calls(text, "stop")
+    assert stop.text == "  call stop"
     with pytest.raises(ValueError, match="one complete original"):
         find_routine_span(STEP, "absent")
 
 
-def test_a_procedure_is_found_in_text_that_still_has_preprocessor_lines():
-    source = """module exchange
-contains
-  subroutine halo(a)
-    real :: a(:)
-#ifdef DISTRIBUTED
-    call exchange_with_neighbours(a)
-#else
-    a(1) = a(size(a))
-#endif
-  end subroutine halo
-end module exchange
-"""
+def test_calls_skip_comments_and_quoted_text_and_keep_continued_literals():
+    text = dedent("""\
+        ! call log(0)
+        print *, ') call log(1)'
+        call log('a&
+        &)!b', n)
+        if (ok) call log & ! )
+          & ("x""!)", & ! )
+             f(g(i), 'a'')!')) ! end
+        """)
+    continued, nested = find_all_calls(text, "log")
+    assert text[continued.start : continued.end] == "call log('a&\n&)!b', n)"
+    assert (
+        text[nested.start : nested.end]
+        == text[text.index(" call log &") : text.index(" ! end")]
+    )
+
+
+def test_routine_is_found_among_preprocessor_lines():
+    source = dedent("""\
+        module exchange
+        contains
+          subroutine halo(a)
+            real :: a(:)
+        #ifdef DISTRIBUTED
+            call exchange_with_neighbours(a)
+        #else
+            a(1) = a(size(a))
+        #endif
+          end subroutine halo
+        end module exchange
+        """)
 
     # The preprocessor's lines are blanked, and the statements of every branch
     # stay.
@@ -140,7 +205,7 @@ end module exchange
     start, end = find_routine_span(source, "halo")
     assert source[start:end].lstrip().startswith("subroutine halo(a)")
 
-    # Where the branches do not parse together, the procedure is found by its
+    # Where the branches do not parse together, the routine is found by its
     # first and last lines.
     unbalanced = source.replace(
         "exchange_with_neighbours(a)", "exchange_with_neighbours(a"
@@ -150,7 +215,7 @@ end module exchange
     assert unbalanced[start:end].endswith("end subroutine halo")
 
 
-def test_a_text_holds_a_selected_procedure_only_where_it_declares_one_of_its_name():
+def test_source_must_declare_selected_routine_by_name():
     text = """module walls
 contains
 subroutine stress(a)
@@ -165,13 +230,13 @@ end program
     assert Selected.make(["$program::driver"]).may_hold(text)
 
     # A pattern for whichever module does not hold in a text without the
-    # procedure, nor one for another module.
+    # routine, nor one for another module.
     assert not Selected.make(["*::viscosity"]).may_hold(text)
     assert not Selected.make(["flow::stress", "walls::viscosity"]).may_hold(
         text
     )
 
-    # The procedures themselves, by their qualified names in whatever case the
+    # The routines themselves, by their qualified names in whatever case the
     # patterns were written.
     selected = Selected.make(["Walls::*", "$program::driver"])
     assert "walls::stress" in selected
@@ -182,32 +247,33 @@ end program
     assert "flow::stress" in selected.extend_with(["flow::*"])
 
 
-CONFIGURED = """module numerics
-contains
-  subroutine selected(a)
-    real(KIND_OF_REAL) :: a(:)
-    integer :: i
-    !$omp parallel do
-    do i = 1, size(a)
-      a(i) = a(i) + SHIFT
-    end do
-    !$omp end parallel do
-  end subroutine selected
-  subroutine other(a)
-    real(KIND_OF_REAL) :: a(:)
-    integer :: i
-    !$omp parallel do
-    do i = 1, size(a)
-#include "body.inc"
-    end do
-    !$omp end parallel do
-    a(1) = 0; a(2) = 0   ! ends
-  end subroutine other
-end module numerics
-"""
+CONFIGURED = dedent("""\
+    module numerics
+    contains
+      subroutine selected(a)
+        real(KIND_OF_REAL) :: a(:)
+        integer :: i
+        !$omp parallel do
+        do i = 1, size(a)
+          a(i) = a(i) + SHIFT
+        end do
+        !$omp end parallel do
+      end subroutine selected
+      subroutine other(a)
+        real(KIND_OF_REAL) :: a(:)
+        integer :: i
+        !$omp parallel do
+        do i = 1, size(a)
+    #include "body.inc"
+        end do
+        !$omp end parallel do
+        a(1) = 0; a(2) = 0   ! ends
+      end subroutine other
+    end module numerics
+    """)
 
 
-def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_directives(
+def test_only_selected_routines_lose_directives_after_preprocessing(
     tmp_path,
 ):
     fortran = shutil.which("gfortran")
@@ -246,7 +312,7 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
         in text
     )
 
-    # Line numbers of the selected procedure are kept: its directives become
+    # Line numbers of the selected routine are kept: its directives become
     # empty lines.
     selected, other = text.split("subroutine other", 1)
     assert "!$omp" not in selected
@@ -262,21 +328,22 @@ def test_sources_are_preprocessed_and_only_selected_procedures_lose_their_direct
         )
 
 
-HALO = """module halo
-integer :: nx
-contains
-subroutine wrap(a)
-real(8),intent(inout)::a(-1:)
-integer::i
-do i=1,2
-a(nx+i)=a(i)
-enddo
-end subroutine
-end module
-"""
+HALO = dedent("""\
+    module halo
+    integer :: nx
+    contains
+    subroutine wrap(a)
+    real(8),intent(inout)::a(-1:)
+    integer::i
+    do i=1,2
+    a(nx+i)=a(i)
+    enddo
+    end subroutine
+    end module
+    """)
 
 
-def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
+def test_entry_checks_what_loop_bounds_do_not_show(tmp_path):
     source = tmp_path / "halo.f90"
     source.write_text(HALO)
     exported = export_resident_entries(
@@ -301,22 +368,23 @@ def test_an_entry_checks_what_the_loop_bounds_do_not_show(tmp_path):
     assert f"if (!{condition}) return FORT_SCOPE_DECLINED;" in text
 
 
-GUARDED_SECTION = """module columns
-contains
-subroutine clear(a, b, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(:, :)
-real(8), intent(in) :: b(:)
-integer :: j
-do j = 1, n
-  if (b(j) > 0) a(:, j) = 0
-end do
-end subroutine
-end module
-"""
+GUARDED_SECTION = dedent("""\
+    module columns
+    contains
+    subroutine clear(a, b, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: a(:, :)
+    real(8), intent(in) :: b(:)
+    integer :: j
+    do j = 1, n
+      if (b(j) > 0) a(:, j) = 0
+    end do
+    end subroutine
+    end module
+    """)
 
 
-def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_if_construct(
+def test_whole_section_that_if_statement_assigns_becomes_loop_inside_if_construct(
     tmp_path,
 ):
     # An IF statement takes one action; the loop the section becomes is none.
@@ -340,28 +408,56 @@ def test_a_whole_section_that_an_if_statement_assigns_becomes_a_loop_inside_an_i
     )
 
 
-RENAMED = """module fields
-real(8) :: u(10)
-end module
-module other
-real(8) :: u(10)
-end module
-module step
-contains
-subroutine copy(n)
-use fields, only: u
-use other, only: v => u
-integer, intent(in) :: n
-integer :: i
-do i = 1, n
-  u(i) = v(i) + 1
-end do
-end subroutine
-end module
-"""
+@pytest.mark.parametrize(
+    ("operand", "whole"),
+    [("a", True), ("a(:)", True), ("a(1:)", False), ("a(::1)", False)],
+)
+def test_whole_section_matches_omitted_subscripts(tmp_path, operand, whole):
+    source = tmp_path / "columns.f90"
+    source.write_text(
+        GUARDED_SECTION.replace("a(:, :)", "a(:)").replace(
+            "a(:, j) = 0", f"a(:) = {operand} + 1"
+        )
+    )
+    exported = export_resident_entries(
+        [source], ["columns::clear"], tmp_path / "exported"
+    )
+    if whole:
+        (entry,) = exported["entries"]
+        assert (
+            "DO fort_section_index_1 =" in Path(entry["input_path"]).read_text()
+        )
+    else:
+        (kept,) = exported["rejected"]
+        assert (
+            kept["reason"]
+            == "nested array operation requires full section axes"
+        )
 
 
-def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_names_of_their_own(
+RENAMED = dedent("""\
+    module fields
+    real(8) :: u(10)
+    end module
+    module other
+    real(8) :: u(10)
+    end module
+    module step
+    contains
+    subroutine copy(n)
+    use fields, only: u
+    use other, only: v => u
+    integer, intent(in) :: n
+    integer :: i
+    do i = 1, n
+      u(i) = v(i) + 1
+    end do
+    end subroutine
+    end module
+    """)
+
+
+def test_two_arrays_that_their_modules_name_alike_are_given_to_entry_under_names_of_their_own(
     tmp_path,
 ):
     source = tmp_path / "step.f90"
@@ -372,7 +468,7 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     (entry,) = exported["entries"]
     text = Path(entry["input_path"]).read_text()
 
-    # The array that the procedure calls v is other's u: it gets a name of its
+    # The array that the routine calls v is other's u: it gets a name of its
     # own, and the nest reads it.
     assert "real(8), intent(in) :: fort_region_capture_2(:)\n" in text
     assert "u((i) - fort_region_lb_u_1 + 1) = fort_region_capture_2(" in text
@@ -385,27 +481,28 @@ def test_two_arrays_that_their_modules_name_alike_are_given_to_an_entry_under_na
     )
 
 
-TIME_LOOP = """module march
-contains
-subroutine run(a, b, n, steps)
-integer, intent(in) :: n, steps
-real(8), intent(inout) :: a(:), b(:)
-integer :: i, step
-do step = 1, steps
-  print *, step
-  do i = 1, n
-    a(i) = a(i) + 1
-  end do
-  do i = 1, n
-    b(i) = a(i) * 2
-  end do
-end do
-end subroutine
-end module
-"""
+TIME_LOOP = dedent("""\
+    module march
+    contains
+    subroutine run(a, b, n, steps)
+    integer, intent(in) :: n, steps
+    real(8), intent(inout) :: a(:), b(:)
+    integer :: i, step
+    do step = 1, steps
+      print *, step
+      do i = 1, n
+        a(i) = a(i) + 1
+      end do
+      do i = 1, n
+        b(i) = a(i) * 2
+      end do
+    end do
+    end subroutine
+    end module
+    """)
 
 
-def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_by_one_again(
+def test_nests_that_share_entry_inside_loop_host_runs_are_exported_one_by_one_again(
     tmp_path,
 ):
     # Where the shared entry does not compile, each nest is tried on its own,
@@ -427,34 +524,30 @@ def test_nests_that_share_an_entry_inside_a_loop_the_host_runs_are_exported_one_
     ] == [(9, 11), (12, 14)]
 
 
-def test_a_form_feed_ends_no_line_of_a_prepared_source(tmp_path):
-    from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import require_fortran
+def test_form_feed_ends_no_line_of_prepared_source(tmp_path):
 
     # Python takes a form feed for the end of a line and the parser does not:
     # the lines a pass edits must be the lines of the tree's statements.
-    source = tmp_path / "paged.f90"
-    source.write_text("""module paged
-\x0c
-contains
-subroutine s(a, n)
-integer, intent(in) :: n
-real(8), intent(inout) :: a(:)
-integer :: i
-\x0c
-do i = 1, n
-  a(i) = 2 * a(i)
-end do
-end subroutine
-end module
-""")
-    prepared = prepare(
-        ResidentProject((source,), Selection(("paged::s",))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    text = dedent("""\
+            module paged
+            {page_break}
+            contains
+            subroutine s(a, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(:)
+            integer :: i
+            {page_break}
+            do i = 1, n
+              a(i) = 2 * a(i)
+            end do
+            end subroutine
+            end module
+            """).format(page_break="\f")
+    prepared, prepared_texts = prepare_sources(
+        tmp_path, {"paged.f90": text}, ("paged::s",)
     )
     assert prepared["selection"]["entries"] == 1
-    text = (tmp_path / "prepared/sources/paged.f90").read_text()
+    text = prepared_texts["paged.f90"]
     assert "\x0c" not in text
     assert text.index("call resident_require(fort_device_run(") < text.index(
         dedent("""\
@@ -462,3 +555,137 @@ end module
               a(i) = 2 * a(i)
             end do""")
     )
+
+
+def test_assignments_count_loop_variables_and_optionally_call_arguments():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step(y)
+          integer :: i, x, y
+          do i = 1, 4
+            x = i
+            call visit(y)
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {"x", "i"}
+    assert collect_assigned_scalars([tree], passed=True) == {"x", "i", "y"}
+
+
+def test_uncounted_loop_has_no_variable_and_component_write_names_base():
+    tree = parse_fortran(
+        dedent("""\
+        subroutine step
+          do while (ready)
+            points(i)%x = 0
+          end do
+        end subroutine
+        """)
+    )
+    assert collect_assigned_scalars([tree]) == {None}
+    assert collect_assigned_names(
+        [tree], target=find_target_base, loops=DO_STATEMENT
+    ) == {"points"}
+
+
+def test_named_end_across_continuation_precedes_unnamed_end():
+    source = dedent("""\
+        subroutine task()
+        end subroutine &
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert source[start:end] == "end subroutine &\n  & task\n"
+
+
+def test_named_end_skips_blank_and_comment_lines_before_continuation():
+    source = dedent("""\
+        subroutine task()
+        end subroutine & ! note
+
+          ! continued name
+          & task
+        subroutine other()
+        end subroutine
+        """)
+    start, end = find_unique_span(source, "END SUBROUTINE task\n")
+    assert start == source.index("end subroutine")
+    assert end == source.index("subroutine other")
+
+
+def test_reformatted_anchor_keeps_continued_literal():
+    source = dedent("""\
+        call log('a&
+        &)!b', n)
+        """)
+    assert find_unique_span(source, source.replace("call", "CALL")) == (
+        0,
+        len(source),
+    )
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_comment_between_literal_lines_keeps_both_calls_visible(quote):
+    source = dedent(f"""\
+        call update()
+        call log({quote}a&
+          ! don't edit "this
+        &b{quote})
+        call update()
+        """)
+    assert [call.text for call in find_all_calls(source, "update")] == [
+        "call update()",
+        "call update()",
+    ]
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span(source, "call update()\n")
+
+
+def test_apostrophe_in_preprocessor_message_keeps_both_calls_visible():
+    source = dedent("""\
+        call update()
+        #ifdef INVALID
+        #error don't compile
+        #endif
+        call update()
+        """)
+    with pytest.raises(AmbiguousAnchor):
+        find_unique_span(source, "call update()\n")
+    assert len(find_all_calls(source, "update")) == 2
+
+
+@pytest.mark.parametrize("remark", [")", "isn't a directive"])
+def test_inline_omp_comment_does_not_change_call_span(remark):
+    source = dedent(f"""\
+        call log(1,& !$omp {remark}
+         & 2)""")
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        dedent("""\
+            call log('a&
+            #define MSG 3
+            &)!b', 1)"""),
+        dedent("""\
+            call log('a&
+            #define MSG \\
+              42
+            &)b', 1)"""),
+        dedent("""\
+            call log('a&
+            #ifdef DEBUG
+            &debug&
+            #endif
+            &)!b', 1)"""),
+    ],
+)
+def test_preprocessor_lines_inside_continued_literal_keep_full_call(source):
+    (call,) = find_all_calls(source, "log")
+    assert call.text == source

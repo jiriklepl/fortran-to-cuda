@@ -4,75 +4,28 @@ array: what is kept of it goes with it, and what the receiving component held
 before is released first.
 """
 
-import os
-import subprocess
-
 import pytest
 
-from compiler.resident.build import build
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    require_cuda_toolchain,
-    require_fortran,
+    build_programs,
+    count_launches,
+    prepare_sources,
+    run_twins,
 )
+from compiler.tests.source_paths import RESIDENT
 
-FACES = """module faces
-implicit none
-type :: face
-  real(8), allocatable :: flux(:), next(:)
-end type
-type(face) :: f
-contains
-subroutine smooth()
-integer :: i
-do i = 2, size(f % flux) - 1
-  f % next(i) = 0.5d0 * (f % flux(i-1) + f % flux(i+1))
-end do
-end subroutine
-subroutine swap()
-real(8), allocatable :: tmp(:)
-call move_alloc(f % flux, tmp)
-call move_alloc(f % next, f % flux)
-call move_alloc(from=tmp, to=f % next)
-end subroutine
-subroutine step()
-call smooth()
-call swap()
-end subroutine
-end module
-"""
+FACES = RESIDENT / "moved_components/faces.f90"
 
-MAIN = """program main
-use faces
-implicit none
-integer :: k, i
-allocate(f % flux(48), f % next(48))
-do i = 1, 48
-  f % flux(i) = sin(0.3d0 * i)
-end do
-f % next = f % flux
-!$fort enter
-do k = 1, 5
-  call step()
-end do
-!$fort leave
-print '(2es25.17)', sum(f % flux), sum(f % next)
-!$fort close
-end program
-"""
+MAIN = RESIDENT / "moved_components/main.f90"
 
 
-def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_one_held(
+def test_moving_allocation_of_component_releases_only_what_receiving_one_held(
     tmp_path,
 ):
-    source = tmp_path / "faces.f90"
-    source.write_text(FACES)
-    result = prepare(
-        ResidentProject((source,), Selection(("faces::smooth", "faces::step"))),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    result, prepared_texts = prepare_sources(
+        tmp_path, (FACES,), ("faces::smooth", "faces::step")
     )
-    text = (tmp_path / "prepared/sources/faces.f90").read_text()
+    text = prepared_texts["faces.f90"]
     assert result["followed"] == ["faces::swap"]
     swap = text[text.index("subroutine swap") :]
 
@@ -97,59 +50,20 @@ def test_moving_the_allocation_of_a_component_releases_only_what_the_receiving_o
 
 
 @pytest.mark.cuda
-def test_moved_components_keep_their_values_on_the_device(tmp_path):
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, source = tmp_path / "faces.f90", tmp_path / "main.f90"
-    module.write_text(FACES)
-    source.write_text(MAIN)
-    project = ResidentProject(
-        (module, source),
-        Selection(("faces::smooth", "faces::step"), minimum_nests=1),
-    )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-    binaries = build(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
+def test_moved_components_keep_their_values_on_device(
+    tmp_path, resident_builder
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (FACES,),
+        {"main": MAIN},
+        ("faces::smooth", "faces::step"),
+        minimum_nests=1,
     )
 
-    def run(name, **variables):
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FORT_")
-        }
-        environment.update(
-            OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE", **variables
-        )
-        result = subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr[-4000:]
-        return result.stdout, result.stderr
-
-    output, trace = run("main", FORT_RUNTIME_TRACE="1")
-    assert output == run("main-native")[0]
+    device, native = run_twins(binaries, "main", tmp_path)
+    assert device.output == native.output
 
     # Every step runs on the device: the swap hands nothing back.
-    assert (
-        sum(
-            line.startswith(
-                ("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel ")
-            )
-            for line in trace.splitlines()
-        )
-        == 5
-    )
+    assert count_launches(device.trace) == 5

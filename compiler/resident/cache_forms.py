@@ -1,5 +1,5 @@
 """
-Take back two things a loop nest does for the cache of a CPU.
+Take back two things a nest does for the cache of a CPU.
 
 A nest that is written for a cache works through its points strip by strip,
 and keeps what one strip needs twice in a scratch array that fits the cache:
@@ -59,10 +59,16 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    DoCounter,
+    find_do_counter,
     find_index_of,
+    find_parent_begun_by,
+    find_parent_of_kind,
     find_statement_of,
+    get_parent,
     kind_of,
     walk_ancestors,
+    walk_parent_pairs,
 )
 from compiler.resident.editing import (
     Edit,
@@ -77,9 +83,14 @@ from compiler.resident.procedures import (
     Place,
     Procedure,
     Rewrite,
+    RoutinePatterns,
     list_names_in,
     normalize,
     read_line_span,
+)
+from compiler.scopes.resident_syntax import (
+    collect_assigned_names,
+    find_target_base,
 )
 from compiler.scopes.segments import (
     PRIVATE_MARKER,
@@ -88,9 +99,11 @@ from compiler.scopes.segments import (
     write_private_marker,
 )
 
+from .associations import Scopes
 from .forms import (
     Form,
     are_equal,
+    counts_by_one,
     is_never_above,
     make_choice,
     parse_expression,
@@ -125,54 +138,12 @@ class StripRecord(Place):
     loops: int
 
 
-class _Counted(NamedTuple):
-    """
-    How a DO construct counts: its variable in lower case, its bounds and its
-    step, None where it has none.
-    """
-
-    variable: str
-    lower: Base
-    upper: Base
-    step: Base | None
-
-
-def _read_counting(node: Base) -> _Counted:
-    """
-    Read how a DO construct counts.
-
-    For ``do i = 1, n, 2``: the variable ``i``, the bounds ``1`` and ``n`` and
-    the step ``2``. Raises ``Unchanged`` for a loop that does not count, such
-    as a DO WHILE.
-    """
-    loop = Loop(node)
-    limits = loop.limits
-    if loop.variable is None or len(limits) not in {2, 3}:
+def _require_counter(loop: Loop) -> DoCounter:
+    """Reject loops without a counter before using their bounds."""
+    if loop.counter is None:
         raise Unchanged("a loop does not count")
 
-    return _Counted(
-        loop.variable,
-        limits[0],
-        limits[1],
-        limits[2] if len(limits) == 3 else None,
-    )
-
-
-def _collect_assigned_names(nodes: Iterable[Base]) -> set[str]:
-    """
-    Collect the names that statements give a value.
-
-    These are the scalars and arrays they assign, and the variables of their
-    loops, in lower case.
-    """
-    found: set[str] = set()
-    for node in nodes:
-        for item in walk(node):
-            if kind_of(item) == "Assignment_Stmt":
-                found.update(list_names_in(item.items[0])[:1])
-            elif kind_of(item) == "Loop_Control" and item.items[1]:
-                found.add(str(item.items[1][0]).lower())
-    return found
+    return loop.counter
 
 
 # The statements that open a part of a construct: what stands before one is not
@@ -198,20 +169,16 @@ def _list_statements_before(node: Base, top: Base) -> Iterator[Base]:
     The pass is the one through the loops and branches that ``node`` stands
     in, up to ``top``. The nearest statement comes first.
     """
-    while node is not top and node.parent is not None:
-        siblings = (
-            node.parent.content if hasattr(node.parent, "content") else ()
-        )
+    for below, above in walk_parent_pairs(node, top):
+        siblings = above.content if hasattr(above, "content") else ()
         place = next(
-            (index for index, item in enumerate(siblings) if item is node), 0
+            (index for index, item in enumerate(siblings) if item is below), 0
         )
         for item in reversed(siblings[:place]):
             if kind_of(item) in _PARTS:
                 break
 
             yield item
-
-        node = node.parent
 
 
 def _has_value(reference: Base, top: Base) -> bool:
@@ -231,16 +198,16 @@ def _has_value(reference: Base, top: Base) -> bool:
 
     if (
         kind_of(statement) == "Nonlabel_Do_Stmt"
-        and kind_of(statement.items[1]) == "Loop_Control"
-        and statement.items[1].items[1]
-        and statement.items[1].items[1][0] is reference
+        and (counter := find_do_counter(statement)) is not None
+        and counter.variable is reference
     ):
         return True
 
-    node = statement
-    while node is not top and node.parent is not None:
-        node = node.parent
-        if kind_of(node) == LOOP and _read_counting(node).variable == name:
+    for _, above in walk_parent_pairs(statement, top):
+        if (
+            kind_of(above) == LOOP
+            and _require_counter(Loop(above)).name == name
+        ):
             return True
 
     return any(
@@ -306,24 +273,28 @@ class _Producer:
     defines them.
     """
 
-    def __init__(self, nest: Base, names: Names, block: Sequence[Base]) -> None:
+    def __init__(
+        self, nest: Base, scopes: Scopes, block: Sequence[Base]
+    ) -> None:
         self.nest = nest
+        self.scopes = scopes
+        names = scopes.names
 
         # The loops of the nest, the outermost first.
         self.loops: list[_Range] = []
         chain = Loop(nest).list_chain()
         for loop in chain:
-            counted = _read_counting(loop.node)
-            if counted.step is not None:
+            counter = _require_counter(loop)
+            if not counts_by_one(loop, scopes):
                 raise Unchanged(
                     "the nest that assigns it does not count by one"
                 )
 
             self.loops.append(
                 _Range(
-                    counted.variable,
-                    read_form(counted.lower),
-                    read_form(counted.upper),
+                    counter.name,
+                    read_form(counter.lower),
+                    read_form(counter.upper),
                 )
             )
 
@@ -334,7 +305,9 @@ class _Producer:
             )
 
         self.variables = [variable for variable, _lower, _upper in self.loops]
-        changed = _collect_assigned_names(block)
+        changed = collect_assigned_names(
+            block, target=find_target_base, loops="Loop_Control"
+        )
         for _variable, lower, upper in self.loops:
             if (lower.list_names() | upper.list_names()) & changed:
                 raise Unchanged(
@@ -472,20 +445,23 @@ def _write_defining_expression(
     loops: dict[str, tuple[Form, Form]] = {}
     node = statement
     while node is not top:
-        node = node.parent
+        node = get_parent(node)
         if kind_of(node) == LOOP:
-            counted = _read_counting(node)
-            if counted.step is not None:
+            loop = Loop(node)
+            counter = _require_counter(loop)
+            if not counts_by_one(loop, producer.scopes):
                 raise Unchanged(
                     f"a loop that reads {array} does not count by one"
                 )
 
-            loops[counted.variable] = (
-                read_form(counted.lower),
-                read_form(counted.upper),
+            loops[counter.name] = (
+                read_form(counter.lower),
+                read_form(counter.upper),
             )
 
-    changed = _collect_assigned_names(block)
+    changed = collect_assigned_names(
+        block, target=find_target_base, loops="Loop_Control"
+    )
 
     def substitute_scalars(form: Form, place: Base, depth: int = 0) -> Form:
         """
@@ -571,8 +547,11 @@ def _find_loop_of(node: Base, variable: str, top: Base) -> Base:
     Raises ``Unchanged`` where there is none.
     """
     while node is not top:
-        node = node.parent
-        if kind_of(node) == LOOP and _read_counting(node).variable == variable:
+        node = get_parent(node)
+        if (
+            kind_of(node) == LOOP
+            and _require_counter(Loop(node)).name == variable
+        ):
             return node
 
     raise Unchanged("a loop is not found")
@@ -582,12 +561,11 @@ def _find_scratch_arrays(
     scope: Procedure, lines: Sequence[str], names: Names
 ) -> dict[str, int]:
     """
-    Find the scratch arrays of a procedure, each with the line of its loop.
+    Find the scratch arrays of a routine, each with the line of its loop.
 
-    They are the arrays of run-time size, of the procedure's own, that the
-    ``!$fort private`` comment of a loop names: the procedure holds them as
-    it declares them. The line is that of the first loop that names the
-    array.
+    They are the arrays of run-time size, of the routine's own, that the
+    ``!$fort private`` comment of a loop names: the routine holds them as it
+    declares them. The line is that of the first loop that names the array.
     """
     found: dict[str, int] = {}
     for node in walk(scope.node, Fortran2003.Block_Nonlabel_Do_Construct):
@@ -614,7 +592,7 @@ def _read_block(nest: Base) -> tuple[list[Base], list[Base]]:
     # A loop's own statement is none of them.
     block = [
         item
-        for item in nest.parent.content
+        for item in get_parent(nest).content
         if kind_of(item) not in {"Nonlabel_Do_Stmt", "End_Do_Stmt"}
     ]
     return block, block[find_index_of(block, nest) + 1 :]
@@ -651,20 +629,21 @@ class _Plan:
 
 class _Forwarding:
     """
-    The scratch arrays of a procedure, the nests that assign them, and why an
+    The scratch arrays of a routine, the nests that assign them, and why an
     array stays as it is.
     """
 
     def __init__(
-        self, execution: Base, scratch: Collection[str], names: Names
+        self, execution: Base, scratch: Collection[str], scopes: Scopes
     ) -> None:
-        self.execution, self.names = execution, names
+        self.execution, self.names = execution, scopes.names
+        self.scopes = scopes
 
         # Why an array stays as it is, by the array.
         self.reasons: dict[str, str] = {}
 
         # The nests that assign each array.
-        # A procedure may use one scratch array in several blocks, each of which
+        # A routine may use one scratch array in several blocks, each of which
         # assigns it before it reads it.
         self.assigning: dict[str, list[Base]] = {}
 
@@ -675,18 +654,17 @@ class _Forwarding:
                 if list_names_in(statement.items[0])[:1] != [array]:
                     continue
 
-                if kind_of(statement.parent) != LOOP:
+                if find_parent_of_kind(statement, LOOP) is None:
                     self.reasons[array] = (
                         "a statement outside the loops assigns it"
                     )
                     continue
 
-                nest = statement.parent
+                nest = get_parent(statement)
                 while (
-                    kind_of(nest.parent) == LOOP
-                    and len(Loop(nest.parent).list_body()) == 1
-                ):
-                    nest = nest.parent
+                    outer := find_parent_of_kind(nest, LOOP)
+                ) is not None and len(Loop(outer).list_body()) == 1:
+                    nest = outer
 
                 arrays = self.nests.setdefault(
                     id(nest), _Assigning(nest, [])
@@ -730,7 +708,7 @@ class _Forwarding:
                 "the nest that assigns it stands in a branch that others follow"
             )
 
-        producer = _Producer(nest, self.names, block)
+        producer = _Producer(nest, self.scopes, block)
         if sorted(producer.elements) != sorted(arrays):
             raise Unchanged("the nest that assigns it assigns other arrays too")
 
@@ -770,9 +748,10 @@ class _Forwarding:
                 continue
 
             if any(part is nest for part in walk_ancestors(name)):
+                reference = find_parent_of_kind(name, "Part_Ref")
                 if (
-                    kind_of(name.parent) == "Part_Ref"
-                    and find_statement_of(name).items[0] is name.parent
+                    reference is not None
+                    and find_statement_of(name).items[0] is reference
                 ):
                     continue
 
@@ -783,10 +762,8 @@ class _Forwarding:
                 for item in later
                 if any(part is item for part in (*walk_ancestors(name), name))
             )
-            if (
-                kind_of(name.parent) != "Part_Ref"
-                or name.parent.items[0] is not name
-            ):
+            reference = find_parent_begun_by(name, "Part_Ref")
+            if reference is None:
                 raise Unchanged(
                     f"{array} is used beyond the elements that the block reads after assigning them"
                 )
@@ -799,19 +776,19 @@ class _Forwarding:
                 raise Unchanged(f"{array} is assigned again")
 
             expression = _write_defining_expression(
-                producer, array, name.parent, top, block
+                producer, array, reference, top, block
             )
-            if (id(statement), str(name.parent)) in done:
+            if (id(statement), str(reference)) in done:
                 # The same element, read a second time by the statement.
                 continue
 
-            done.add((id(statement), str(name.parent)))
+            done.add((id(statement), str(reference)))
             text = (
                 rewritten[id(statement)].text
                 if id(statement) in rewritten
                 else str(statement)
             )
-            found = re.compile(r"(?<![\w%])" + re.escape(str(name.parent)))
+            found = re.compile(r"(?<![\w%])" + re.escape(str(reference)))
             if not found.search(text):
                 raise Unchanged(
                     f"a read of {array} is not found in its statement"
@@ -874,7 +851,7 @@ class _Forwarding:
 
 class _Forwarded(NamedTuple):
     """
-    What forwarding did in one procedure: its edits, a record for each scratch
+    What forwarding did in one routine: its edits, a record for each scratch
     array, and the names of the arrays that were forwarded.
     """
 
@@ -887,14 +864,14 @@ def _forward(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> _Forwarded:
     """
-    Forward the scratch arrays of a procedure.
+    Forward the scratch arrays of a routine.
 
     Each read of an array becomes the expression that defined the element,
     and the nest that assigned the array goes.
     """
     changes: list[Edit] = []
     scratch = _find_scratch_arrays(scope, lines, names)
-    forwarding = _Forwarding(execution, scratch, names)
+    forwarding = _Forwarding(execution, scratch, Scopes(scope, names))
     forwarded: set[str] = set()
     for plan in forwarding.build_plans():
         changes.append(Edit(*read_line_span(plan.nest), []))
@@ -929,16 +906,15 @@ def _forward(
 
 
 def forward_scratch_arrays(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ScratchRecord]]:
     """
-    Read the scratch arrays of the selected procedures as what defines them.
+    Read the scratch arrays of the selected routines as what defines them.
 
-    ``text`` is one source. ``procedures`` are ``module::name`` values or
-    globs, as in a selection; ``sources`` are the texts of the project's
-    other sources, where names that reach a procedure through USE statements
-    are declared. Returns the new text and a record for each array (see the
-    module).
+    ``text`` is one source. ``procedures`` are ``module::name`` values or globs,
+    as in a selection; ``sources`` are the texts of the project's other sources,
+    where names that reach a routine through USE statements are declared.
+    Returns the new text and a record for each array (see the module).
 
     Where a nest assigned ``line(li) = u(i) * u(i)``, the statement
 
@@ -953,7 +929,7 @@ def forward_scratch_arrays(
         return text, []
 
     modules, lines, changes = (
-        Modules(text, sources),
+        Modules.read(text, sources),
         rewrite.lines,
         rewrite.edits,
     )
@@ -997,6 +973,7 @@ class _Strip(NamedTuple):
     """
 
     node: Base
+    variable: str
     lower: Form
     upper: Form
     step: Form
@@ -1028,7 +1005,9 @@ class _StripNest(NamedTuple):
     condition: str
 
 
-def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
+def _find_strips(
+    top: Base, lines: Sequence[str], scopes: Scopes
+) -> _StripNest | None:
     """
     Find the nest over strips that starts at the loop ``top``.
 
@@ -1045,17 +1024,19 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
     strips: list[_Strip] = []
     node = top
     while len(strips) < allowed:
-        counted = _read_counting(node)
-        inner = Loop(node).list_body()
-        if counted.step is None or len(inner) != 1 or kind_of(inner[0]) != LOOP:
+        loop = Loop(node)
+        counter = _require_counter(loop)
+        inner = loop.list_body()
+        if counter.step is None or len(inner) != 1 or kind_of(inner[0]) != LOOP:
             break
 
         strips.append(
             _Strip(
                 node,
-                read_form(counted.lower),
-                read_form(counted.upper),
-                read_form(counted.step),
+                counter.name,
+                read_form(counter.lower),
+                read_form(counter.upper),
+                read_form(counter.step),
             )
         )
         node = inner[0]
@@ -1064,17 +1045,16 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
         return None
 
     points: list[Base] = []
-    open_strips = {
-        _read_counting(strip.node).variable: strip for strip in strips
-    }
+    open_strips = {strip.variable: strip for strip in strips}
     while open_strips:
         if kind_of(node) != LOOP:
             return None
 
-        counted = _read_counting(node)
-        begin = read_form(counted.lower)
+        loop = Loop(node)
+        counter = _require_counter(loop)
+        begin = read_form(counter.lower)
         if (
-            counted.step is not None
+            not counts_by_one(loop, scopes)
             or len(begin.terms) != 1
             or begin.constant
             or next(iter(begin.terms)) not in open_strips
@@ -1088,12 +1068,12 @@ def _find_strips(top: Base, lines: Sequence[str]) -> _StripNest | None:
         # all).
         end = begin.add(strip.step).add(Form(constant=1), -1)
         if not are_equal(
-            read_form(counted.upper), make_choice("min", [end, strip.upper])
+            read_form(counter.upper), make_choice("min", [end, strip.upper])
         ):
             return None
 
         points.append(node)
-        inner = Loop(node).list_body()
+        inner = loop.list_body()
         if open_strips and len(inner) != 1:
             return None
 
@@ -1113,10 +1093,9 @@ def _list_unread_assignments(
     """
     List the statements of a nest that give a scalar a value nothing reads.
 
-    The scalar is one of ``private``, the names that the directive of the
-    nest ``top`` made private: ``li = i - bi + 1``, say, once nothing in the
-    procedure reads ``li``. A statement whose value may call a function
-    stays.
+    The scalar is one of ``private``, the names that the directive of the nest
+    ``top`` made private: ``li = i - bi + 1``, say, once nothing in the routine
+    reads ``li``. A statement whose value may call a function stays.
     """
     read = {
         str(name).lower()
@@ -1151,7 +1130,7 @@ def _join(
     scope: Procedure, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[StripRecord]]:
     """
-    Join the loops over strips of a procedure with the loops over their points.
+    Join the loops over strips of a routine with the loops over their points.
 
     Returns the edits, and a record for each nest that was joined.
     """
@@ -1163,14 +1142,12 @@ def _join(
     opened: _GuardedNest | None = None
     for top in walk(execution, Fortran2003.Block_Nonlabel_Do_Construct):
         try:
-            found = _find_strips(top, lines)
+            found = _find_strips(top, lines, Scopes(scope, names))
             if found is None:
                 continue
 
             strips, points, condition = found
-            variables = {
-                _read_counting(strip.node).variable for strip in strips
-            }
+            variables = {strip.variable for strip in strips}
             fixed = set().union(
                 *(
                     strip.lower.list_names()
@@ -1179,7 +1156,9 @@ def _join(
                     for strip in strips
                 )
             )
-            if fixed & _collect_assigned_names([top]):
+            if fixed & collect_assigned_names(
+                [top], target=find_target_base, loops="Loop_Control"
+            ):
                 continue
 
             opening = read_line_span(Loop(top).statement)[1]
@@ -1221,19 +1200,21 @@ def _join(
         ]
         indent = read_indent(lines[first - 1])
         private = read_private_names(lines[opening - 1]) - variables
+        block = get_parent(top).content
         before = [
             item
-            for item in top.parent.content[
-                : find_index_of(top.parent.content, top)
-            ]
+            for item in block[: find_index_of(block, top)]
             if kind_of(item) != "Comment"
         ]
-        joins = (
-            opened is not None
+        # The nest before, where this one goes on in its IF construct.
+        joined = (
+            opened.nest
+            if opened is not None
             and condition
             and opened.condition == condition
             and before
             and before[-1] is opened.nest
+            else None
         )
 
         # The DO and END DO statements of the strips go.
@@ -1248,16 +1229,16 @@ def _join(
                 Edit(
                     *start,
                     [f"{indent}if ({condition}) then\n"]
-                    if guarded and not joins
+                    if guarded and joined is None
                     else [],
                 )
             )
             changes.append(Edit(*end, [f"{indent}end if\n"] if guarded else []))
 
-        if joins:
+        if joined is not None:
             # The IF construct of the nest before goes on to the end of this
             # one.
-            closing = read_line_span(Loop(opened.nest).end)
+            closing = read_line_span(Loop(joined).end)
             changes[:] = [change for change in changes if change[:2] != closing]
             changes.append(Edit(*closing, []))
 
@@ -1266,14 +1247,11 @@ def _join(
         # Each loop over the points of a strip runs over the points of all
         # strips.
         for place, node in enumerate(points):
-            counted = _read_counting(node)
+            loop = Loop(node)
+            counter = _require_counter(loop)
+            lower = read_form(counter.lower)
             strip = next(
-                item
-                for item in strips
-                if read_form(counted.lower).terms.get(
-                    _read_counting(item.node).variable
-                )
-                == 1
+                item for item in strips if lower.terms.get(item.variable) == 1
             )
             marker = (
                 "  " + write_private_marker(private, len(points))
@@ -1284,7 +1262,7 @@ def _join(
                 Edit(
                     *read_line_span(Loop(node).statement),
                     [
-                        f"{indent}do {counted.variable} = {strip.lower.write_expression()}, {strip.upper.write_expression()}{marker}\n"
+                        f"{indent}do {counter.name} = {strip.lower.write_expression()}, {strip.upper.write_expression()}{marker}\n"
                     ],
                 )
             )
@@ -1297,15 +1275,15 @@ def _join(
 
 
 def join_strips(
-    text: str, procedures: Iterable[str], sources: Sequence[str] = ()
+    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[StripRecord]]:
     """
     Join each loop over strips with the loop over the points of a strip.
 
-    This is done in the selected procedures of the source ``text``. A
-    statement of such a nest goes with the strips where it gives a scalar
-    that the directive made private a value which nothing reads. ``sources``
-    are the project's other sources, as for ``forward_scratch_arrays``.
+    This is done in the selected routines of the source ``text``. A statement of
+    such a nest goes with the strips where it gives a scalar that the directive
+    made private a value which nothing reads. ``sources`` are the project's
+    other sources, as for ``forward_scratch_arrays``.
     Returns the new text and a record for each nest that was joined (see the
     module).
 
@@ -1330,7 +1308,7 @@ def join_strips(
     if rewrite is None:
         return text, []
 
-    modules = Modules(text, sources)
+    modules = Modules.read(text, sources)
     records: list[StripRecord] = []
     for scope, execution in rewrite.list_procedures():
         found, noted = _join(

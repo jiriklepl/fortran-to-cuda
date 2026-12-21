@@ -3,7 +3,6 @@ Values of the environment variables that the runtime reads, over its reference
 backend, which needs no GPU.
 """
 
-# ruff: noqa: F811 - imported pytest fixture.
 from __future__ import annotations
 
 import ctypes as c
@@ -11,16 +10,12 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.tests.test_resident_domain_reference import (  # noqa: F401
+from compiler.tests.scoped_runtime_support import TOKEN, Scope, Status
+from compiler.tests.source_paths import RESIDENT
+from compiler.tests.test_resident_domain_reference import (
+    build_reference_domain,  # noqa: F401 - fixture
     compile_program,
-    reference_domain,
     run_executable,
-)
-from compiler.tests.test_scoped_runtime import (  # noqa: F401
-    TOKEN,
-    Scope,
-    Status,
-    runtime,
 )
 
 pytestmark = pytest.mark.native
@@ -93,23 +88,13 @@ VARIABLES = [
 
 
 # Without a budget of its own, the epoch reads all the variables.
-PROGRAM = """\
-program epoch
-  use iso_c_binding
-  use fort_resident_domain
-  implicit none
-  type(resident_domain) :: owner
-  call owner%begin_epoch(0_c_int)
-  print '(i0)', owner%unclaimed()
-  call owner%close()
-end program
-"""
+EPOCH = RESIDENT / "domain_reference/epoch.f90"
 
 
 @pytest.fixture(scope="module")
 def epoch_program(reference_domain, tmp_path_factory):
     directory = tmp_path_factory.mktemp("epoch_program")
-    return compile_program(reference_domain, directory, PROGRAM)
+    return compile_program(reference_domain, directory, EPOCH)
 
 
 @pytest.mark.parametrize(

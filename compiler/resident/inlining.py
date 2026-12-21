@@ -1,18 +1,18 @@
 """
-Replace calls to a small procedure by its statements, so that its loop nests
-join the caller's.
+Replace calls to a small routine by its statements, so that its nests join
+the caller's.
 
-A procedure that is called several times in a row with different arrays, such
-as a halo update per field, gives one group of entries per call. Its nests
-touch different arrays in each call and could run in the same launches, but
-entries are formed per procedure. With the calls replaced by the procedure's
-statements the nests stand next to each other in the caller, where the usual
-grouping and the dependence proof decide what runs together.
+A routine that is called several times in a row with different arrays, such as a
+halo update per field, gives one group of entries per call. Its nests touch
+different arrays in each call and could run in the same launches, but entries
+are formed per routine. With the calls replaced by the routine's statements the
+nests stand next to each other in the caller, where the usual grouping and the
+dependence proof decide what runs together.
 
-The calls replaced are those to the procedures a description names and,
-named or not, those that keep their nest on the host: a call in a counted
-loop to an internal procedure of the caller, or of its host, with an argument
-that an entry cannot pass on, as its calls pass whole arrays only:
+The calls replaced are those to the routines a description names and, named or
+not, those that keep their nest on the host: a call in a counted loop to an
+internal routine of the caller, or of its host, with an argument that an entry
+cannot pass on, as its calls pass whole arrays only:
 
 * a section of an array, such as ``u(:,j,k)``, for a dummy that takes its
   shape from it;
@@ -21,16 +21,16 @@ that an entry cannot pass on, as its calls pass whole arrays only:
   elements for each iteration (see ``compiler.resident.private_arrays``), the
   array is a section of the larger one.
 
-With the procedure's statements in place of the call, the arrays are read and
-written element by element. Any other call stays a call, which an entry takes
-in as it stands.
+With the routine's statements in place of the call, the arrays are read and
+written element by element. Any other call stays a call, which an entry takes in
+as it stands.
 
 The replacement is exact text substitution, so it is made only where that is
 the whole story of the call:
 
-* caller and callee are procedures of the same module, or the callee is an
-  internal procedure of the caller, and the callee has no USE statements,
-  internal procedures, RETURN or labelled statements;
+* caller and callee are routines of the same module, or the callee is an
+  internal routine of the caller, and the callee has no USE statements, internal
+  routines, RETURN or labelled statements;
 * the callee declares only its dummies and scalar locals without attributes;
 * each array dummy gets a whole array whose declared bounds in the caller are
   those of the dummy, so every subscript means the same element; or, where
@@ -54,8 +54,8 @@ separates the nests. Other locals get names of their own in the caller.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -66,7 +66,6 @@ from compiler.frontend.syntax import (
     find_statement_of,
     kind_of,
     list_children,
-    read_literal_kind,
     require_part,
     walk_ancestors,
 )
@@ -92,18 +91,22 @@ from compiler.resident.procedures import (
     Rewrite,
     Selected,
     collapse_blanks,
-    find_called,
     find_do_variable,
+    find_local_candidate,
     list_dummy_names,
     list_names_in,
     list_procedures,
+    list_referenced_names,
     normalize,
+    read_called_name,
+    read_constant_bounds,
     read_declarations,
     read_line_span,
-    read_visible_declarations,
 )
+from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.segments import read_private_names
 
+from .calls import find_reason_in_caller
 from .configure import serialize_openmp
 from .names import Modules, Names, Unchanged, list_subscripts
 from .specialize import Conditions, Folder
@@ -114,7 +117,7 @@ _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
 
 
 class _CallPlace(TypedDict):
-    """A call to a callee: the procedures and the line of the call."""
+    """A call to a callee: the routines and the line of the call."""
 
     caller: str
     callee: str
@@ -138,8 +141,8 @@ InlineRecord = KeptCall | InlinedCall
 
 class _Callee:
     """
-    What a procedure looks like to a caller that takes its statements;
-    ``reason`` says why it cannot.
+    What a routine looks like to a caller that takes its statements; ``reason``
+    says why it cannot.
     """
 
     scope: Procedure
@@ -148,7 +151,7 @@ class _Callee:
     # The names of the dummy arguments, in their order.
     dummies: list[str]
 
-    # What the procedure itself declares, by name.
+    # What the routine itself declares, by name.
     declared: dict[str, Declaration]
 
     # The names its statements may change: the variables they assign to as a
@@ -171,8 +174,8 @@ class _Callee:
     def __init__(self, scope: Procedure):
         self.scope, self.reason = scope, None
 
-        # What a procedure that cannot be taken in has: no dummies,
-        # declarations, changes or locals.
+        # What a routine that cannot be taken in has: no dummies, declarations,
+        # changes or locals.
         (
             self.dummies,
             self.declared,
@@ -303,30 +306,12 @@ class _Callee:
 
         self.free = (
             {
-                *list_names_in(self.execution),
-                *_list_unnamed_names(self.execution),
+                *list_referenced_names(self.execution),
                 *declaration_names,
             }
             - set(self.dummies)
             - set(self.locals)
         )
-
-
-def _list_unnamed_names(node: Base) -> Iterator[str]:
-    """
-    List the lower-case names in statements that the parser holds in no
-    ``Name`` node, which a scope may give a meaning all the same.
-
-    ``size`` of the intrinsic function reference ``size(v)``, ``f`` of the
-    reference without arguments ``f()``, and ``rk`` of the literal ``1.0_rk``.
-    """
-    for item in walk(node):
-        if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
-            yield str(item).lower()
-
-        kind = read_literal_kind(item)
-        if kind is not None and not kind.isdigit():
-            yield kind.lower()
 
 
 def _list_selector_names(type_spec: str) -> list[str]:
@@ -378,29 +363,19 @@ def _read_lower_bounds(
     its actual argument, such as ``a(:,0:)``: None is returned unless every
     extent is the actual's.
     """
-    attributes, bounds = declaration.attributes, declaration.bounds
-    if bounds is None:
+    axes = declaration.axes
+    if not axes:
         return None
 
     lowers: list[str] = []
-    for axis, (first, last) in enumerate(find_top_level_parts(bounds, ","), 1):
-        colons = find_top_level_parts(bounds[first:last], ":")
-        if len(colons) > 2 or (
-            assumed
-            and (len(colons) != 2 or bounds[colons[1][0] + first : last])
-        ):
+    for axis, (lower, upper) in enumerate(axes, 1):
+        if assumed and upper:
             return None
 
-        lower = (
-            bounds[first:last][colons[0][0] : colons[0][1]]
-            if len(colons) == 2
-            else ""
-        )
         if (
             not lower
-            and len(colons) == 2
             and not assumed
-            and re.search(r"\b(allocatable|pointer)\b", attributes)
+            and re.search(r"\b(allocatable|pointer)\b", declaration.attributes)
         ):
             lower = f"lbound({name},{axis})"
         lowers.append(lower or "1")
@@ -453,7 +428,7 @@ def _place_dummy(
 
         for axis, item in enumerate(given):
             if kind_of(item) == "Subscript_Triplet":
-                if any(part is not None for part in item.items):
+                if not is_whole_axis(item):
                     raise Unchanged(
                         f"{value} is less than whole lines of {base}"
                     )
@@ -711,6 +686,37 @@ def _parenthesize_argument(value: str) -> str:
     return value if re.fullmatch(r"[\w.+-]+", value) else f"({value})"
 
 
+def _read_argument_declarations(
+    arguments: Sequence[Base], chain: Sequence[Base], modules: Modules
+) -> dict[str, Declaration]:
+    """Find declarations of the caller's arrays and their subscripts."""
+    declared: dict[str, Declaration] = {}
+    for name in set(list_names_in(arguments)):
+        found = modules.resolver.find_declared(chain, name)
+        if found is None:
+            continue
+
+        scope = modules.read_declaring(found)
+        declaration = scope.variables.get(found.name)
+        if declaration is None:
+            continue
+
+        # A bound from another module or BLOCK may name something else here.
+        # Deferred bounds are known only at run time.
+        if (
+            (
+                found.module is not None
+                or kind_of(found.node) == "Block_Construct"
+            )
+            and declaration.bounds is not None
+            and read_constant_bounds(declaration) is None
+        ):
+            raise Unchanged(f"the bounds of {name} are not literals")
+
+        declared[name] = declaration
+    return declared
+
+
 def _bind_arguments(
     arguments: Sequence[Base],
     callee: _Callee,
@@ -735,10 +741,11 @@ def _bind_arguments(
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
-            declaration = declaration._replace(
+            declaration = replace(
+                declaration,
                 bounds=rename_in_lines([declaration.bounds], scalars)[0].rstrip(
                     "\n"
-                )
+                ),
             )
         bounds = declaration.bounds
         value = collapse_blanks(actual)
@@ -813,8 +820,8 @@ def _write_statements(
         start, stop = read_line_span(execution)
         body_lines = list(lines[start - 1 : stop])
 
-    # The caller is a selected procedure: what it takes in runs serially like
-    # its own statements.
+    # The caller is a selected routine: what it takes in runs serially like its
+    # own statements.
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
@@ -856,13 +863,13 @@ def _keeps_nest_on_host(
     Check whether a call of ``scope`` keeps its nest on the host, so that it is
     replaced unasked.
 
-    It does where it stands in a counted loop, calls an internal procedure of
-    ``scope`` or of its host, and passes a section of an array for a dummy
-    that takes its shape from it, or an array of ``scope``'s whose size the
-    run decides and which a loop around the call makes private.
+    It does where it stands in a counted loop, calls an internal routine of
+    ``scope`` or of its host, and passes a section of an array for a dummy that
+    takes its shape from it, or an array of ``scope``'s whose size the run
+    decides and which a loop around the call makes private.
 
-    ``target`` is the procedure called and ``arguments`` are the actual
-    arguments of the call.
+    ``target`` is the routine called and ``arguments`` are the actual arguments
+    of the call.
     """
     if not target.is_internal() or target.node is scope.node:
         return False
@@ -958,16 +965,10 @@ def _check_names_keep_meaning(
     ``flag`` in ``run`` is the constant of ``unrelated``, not that of
     ``config`` that ``step`` means.
     """
-    blocks = [
-        node
-        for node in walk_ancestors(call)
-        if kind_of(node) == "Block_Construct"
-    ]
-
     # The callee's hosts are its module, or a host routine and its module.
     around = [
         node
-        for node in (*blocks, *caller.chain)
+        for node in caller.list_scopes_at(call)
         if all(node is not host for host in callee.scope.hosts)
     ]
 
@@ -989,7 +990,7 @@ def _check_names_keep_meaning(
             )
         if found.node is caller.node:
             raise Unchanged(f"the caller names {name} itself")
-        if any(found.node is block for block in blocks):
+        if found.node is not None and kind_of(found.node) == "Block_Construct":
             raise Unchanged(f"a BLOCK construct around the call names {name}")
         if found.module is None:
             raise Unchanged(f"the caller's host names {name} itself")
@@ -1005,7 +1006,7 @@ def inline_calls(
     others: Sequence[str] = (),
 ) -> tuple[str, list[InlineRecord]]:
     """
-    Replace calls to ``callees`` in the procedures matching ``callers`` by the
+    Replace calls to ``callees`` in the routines matching ``callers`` by the
     callees' statements.
 
     Both are ``module::name`` values or globs of them. A call that keeps its
@@ -1025,7 +1026,7 @@ def inline_calls(
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
-    modules = Modules(text, others)
+    modules = Modules.read(text, others)
     procedures = {
         scope.qualified: scope for scope in list_procedures(rewrite.tree)
     }
@@ -1036,17 +1037,17 @@ def inline_calls(
         if scope.qualified in inlined:
             continue
 
-        # A module's own arrays are whole arrays too; the caller's declarations
-        # come first.
-        declared = read_visible_declarations(scope)
-
         added: list[str] = []
         for call in walk(execution):
-            target = (
-                find_called(scope, str(call.items[0]).lower(), procedures)
-                if kind_of(call) == "Call_Stmt"
-                else None
-            )
+            if kind_of(call) != "Call_Stmt":
+                continue
+
+            written = read_called_name(call)
+            if written is None:
+                continue
+
+            name = written.lower()
+            target = find_local_candidate(scope, name, procedures)
             if target is None:
                 continue
 
@@ -1072,6 +1073,12 @@ def inline_calls(
                 "line": first,
             }
             try:
+                refusal = find_reason_in_caller(
+                    scope, call, name, target, modules.resolver
+                )
+                if refusal is not None:
+                    raise Unchanged(refusal)
+
                 if callee.reason is not None:
                     raise Unchanged(callee.reason)
 
@@ -1088,6 +1095,9 @@ def inline_calls(
                         "the arguments are not all given, by position"
                     )
 
+                declared = _read_argument_declarations(
+                    arguments, scope.list_scopes_at(call), modules
+                )
                 given = _bind_arguments(arguments, callee, declared)
 
                 _check_names_keep_meaning(callee, call, scope, modules.resolver)

@@ -20,7 +20,6 @@ from compiler.ir import (
     Block,
     CompilationError,
     FileLine,
-    FunctionIR,
     If,
     Literal,
     Loop,
@@ -29,6 +28,7 @@ from compiler.ir import (
     SourceLocation,
     Symbol,
 )
+from compiler.tests.ir_support import make_function, narrow
 
 LOCATION = SourceLocation(FileLine("proof_fixture.f90", 12), ())
 A = Symbol(0, "a", ScalarType.INTEGER, rank=1, intent="inout", parameter=True)
@@ -43,6 +43,12 @@ ITERATOR = Symbol(4, "i", ScalarType.INTEGER)
 TEMP = Symbol(5, "temp", ScalarType.INTEGER)
 ONE = Literal("1", ScalarType.INTEGER)
 POINT = ArrayAccess(A, (Reference(ITERATOR),))
+THREE = Literal("3", ScalarType.INTEGER)
+HALO_COPY = Assignment(
+    ArrayAccess(A, (Binary("+", Reference(N), Reference(ITERATOR)),)),
+    POINT,
+    LOCATION,
+)
 
 
 def build_function_with_assignment(target, value):
@@ -51,13 +57,12 @@ def build_function_with_assignment(target, value):
     """
     assignment = Assignment(target, value, LOCATION)
     loop = Loop(ITERATOR, ONE, Reference(N), Block((assignment,)), LOCATION)
-    return FunctionIR(
-        "entry",
-        "proof_case",
-        (A, SOURCE, INDICES, N),
+    return make_function(
+        (loop,),
         (A, SOURCE, INDICES, N, ITERATOR, TEMP),
-        Block((loop,)),
-        LOCATION.file_line.path,
+        (A, SOURCE, INDICES, N),
+        name="entry",
+        module="proof_case",
     )
 
 
@@ -81,24 +86,17 @@ def prove_loop(function):
 def test_integer_guard_proves_periodic_halo_copy_only_on_disjoint_domain(
     guarded,
 ):
-    three = Literal("3", ScalarType.INTEGER)
-    target = ArrayAccess(A, (Binary("+", Reference(N), Reference(ITERATOR)),))
-    assignment = Assignment(target, POINT, LOCATION)
     body = (
         If(
-            Binary(">=", Reference(N), three),
-            Block((assignment,)),
+            Binary(">=", Reference(N), THREE),
+            Block((HALO_COPY,)),
             Block(()),
             LOCATION,
         )
         if guarded
-        else assignment
+        else HALO_COPY
     )
-    loop = Loop(ITERATOR, ONE, three, Block((body,)), LOCATION)
-    function = replace(
-        build_function_with_assignment(POINT, ONE), body=Block((loop,))
-    )
-    region = prove_loop(function)
+    region = prove_loop(build_halo_copy(body))
     assert not region.report.conservative
 
     # Without the guard in the source the region is independent only where the
@@ -107,59 +105,34 @@ def test_integer_guard_proves_periodic_halo_copy_only_on_disjoint_domain(
 
 
 def test_integer_guard_does_not_hide_conflicts_in_else_arm():
-    three = Literal("3", ScalarType.INTEGER)
-    safe = Assignment(
-        ArrayAccess(A, (Binary("+", Reference(N), Reference(ITERATOR)),)),
-        POINT,
-        LOCATION,
-    )
     unsafe = Assignment(
         POINT,
         ArrayAccess(A, (Binary("-", Reference(ITERATOR), ONE),)),
         LOCATION,
     )
     branch = If(
-        Binary(">=", Reference(N), three),
-        Block((safe,)),
+        Binary(">=", Reference(N), THREE),
+        Block((HALO_COPY,)),
         Block((unsafe,)),
         LOCATION,
     )
-    loop = Loop(ITERATOR, ONE, three, Block((branch,)), LOCATION)
-    region = prove_loop(
-        replace(build_function_with_assignment(POINT, ONE), body=Block((loop,)))
-    )
+    region = prove_loop(build_halo_copy(branch))
 
     # The other arm carries a value from iteration to iteration: the region is
     # independent only for values that never reach it.
     assert region.assumptions
 
 
-def build_halo_copy(*before):
-    """
-    Build the function whose loop copies ``a(i)`` to ``a(n + i)``.
-
-    The loop runs over three points, and the statements ``before`` stand in
-    it ahead of the copy:
-
-        do i = 1, 3
-            before
-            a(n + i) = a(i)
-        end do
-    """
-    three = Literal("3", ScalarType.INTEGER)
-    copy = Assignment(
-        ArrayAccess(A, (Binary("+", Reference(N), Reference(ITERATOR)),)),
-        POINT,
-        LOCATION,
-    )
-    loop = Loop(ITERATOR, ONE, three, Block((*before, copy)), LOCATION)
+def build_halo_copy(*body):
+    """Run the given halo-copy statements over i = 1, 3."""
+    loop = Loop(ITERATOR, ONE, THREE, Block(body), LOCATION)
     return replace(
         build_function_with_assignment(POINT, ONE), body=Block((loop,))
     )
 
 
-def test_region_independent_only_under_a_condition_reports_its_relations_under_it():
-    region = prove_loop(build_halo_copy())
+def test_region_independent_only_under_condition_reports_its_relations_under_it():
+    region = prove_loop(build_halo_copy(HALO_COPY))
     assert region.assumptions
 
     # The copies meet where n is 1 or 2 away from 0: the region runs for no such
@@ -184,7 +157,7 @@ def test_region_independent_only_under_a_condition_reports_its_relations_under_i
         ).is_empty()
 
 
-def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
+def test_scalar_failure_stands_where_condition_would_separate_copies():
     # Without the carried scalar the region is independent under a condition on
     # n, as above.
     carried = Assignment(
@@ -193,33 +166,8 @@ def test_scalar_failure_stands_where_a_condition_would_separate_the_copies():
     with pytest.raises(
         ParallelizationError, match="before its per-iteration definition"
     ) as error:
-        prove_loop(build_halo_copy(carried))
+        prove_loop(build_halo_copy(carried, HALO_COPY))
     assert "conflict" not in error.value.message
-
-
-def test_comment_before_if_keeps_original_branch_header(tmp_path):
-    from compiler.frontend import lower_file
-
-    source = """module comment_case
-contains
-subroutine step(a,n)
-real(8),intent(inout)::a(:)
-integer,intent(in)::n
-integer::i
-do i=1,n
-! Original branch explanation.
-if (a(i)>0) then
-  a(i)=a(i)*2
-else
-  a(i)=0
-endif
-enddo
-end subroutine
-end module
-"""
-    (tmp_path / "comment_case.f90").write_text(source)
-    function = lower_file(tmp_path / "comment_case.f90", "comment_case::step")
-    assert isinstance(function.body.statements[0].body.statements[0], If)
 
 
 @pytest.mark.parametrize(
@@ -275,15 +223,18 @@ def test_conflicts_return_evidence_and_strict_compilation_still_rejects(
         prove_loop(function)
     failure = proof.value
     assert kind in failure.message
+    if not conservative:
+        assert "involving a;" in failure.message
     assert failure.location == LOCATION
     assert failure.witness
-    assert failure.witness in failure.message
+    assert f"witness {failure.witness}" in failure.message
     assert failure.conservative is conservative
     with pytest.raises(ParallelizationError) as error:
         build_execution_plan(function)
     assert isinstance(error.value, CompilationError)
     assert vars(error.value) == vars(failure)
-    assert str(LOCATION) in str(error.value)
+    assert str(error.value).startswith("proof_fixture.f90:12:")
+    assert failure.message in str(error.value)
 
 
 @pytest.mark.parametrize(
@@ -321,7 +272,7 @@ def build_conditional_function(target, *, predicate=None):
     The condition is ``predicate``, or ``i == 1`` when none is given.
     """
     function = build_function_with_assignment(target, ONE)
-    loop = function.body.statements[0]
+    loop = narrow(function.body.statements[0], Loop)
     condition = predicate or Binary("==", Reference(ITERATOR), ONE)
     branch = If(condition, loop.body, Block(()), LOCATION)
     return replace(
@@ -329,19 +280,26 @@ def build_conditional_function(target, *, predicate=None):
     )
 
 
-def test_affine_branch_success_reports_exact_dependence_model():
-    function = build_conditional_function(POINT)
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param(
+            POINT, id="affine_branch_success_reports_exact_dependence_model"
+        ),
+        # Only i=1 writes.
+        # The exact predicate eliminates the spurious WAW witness.
+        pytest.param(
+            ArrayAccess(A, (ONE,)),
+            id="affine_branch_excludes_conflict_that_cannot_execute",
+        ),
+    ],
+)
+def test_affine_branch_proves_exact_dependence_model(target):
+    function = build_conditional_function(target)
     assert not prove_loop(function).report.conservative
     assert "dependence model: exact" in format_plan(
         build_execution_plan(function)
     )
-
-
-def test_affine_branch_excludes_a_conflict_that_cannot_execute():
-    # Only i=1 writes.
-    # The exact predicate eliminates the spurious WAW witness.
-    function = build_conditional_function(ArrayAccess(A, (ONE,)))
-    assert not prove_loop(function).report.conservative
 
 
 def test_branch_predicate_reads_remain_in_conservative_dependence_model():

@@ -1,10 +1,10 @@
 """
-Public source-extraction packages for independently normalized procedures.
+Public source-extraction packages for independently normalized routines.
 
 Extraction owns normalization/capture/OpenMP facts. The compiler checks their
 source identity, bindings and coordinate contract, then proves numerical
-legality using its ordinary frontend. Original procedure definition events stay
-in clones.
+legality using its ordinary frontend. Original routine definition events stay in
+clones.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from compiler.frontend.source_effects import (
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 from compiler.ir.integers import fits_integer, write_integer
-from compiler.scopes.reach import compute_closure
 
 # The types an entry takes as arrays and scalar values: REAL of either kind and
 # default INTEGER.
@@ -41,16 +40,17 @@ LOGICAL_TYPES = frozenset({("logical", 1), ("logical", 4)})
 DEFAULT_INTEGER = ("integer", 4)
 DEFAULT_LOGICAL = ("logical", 4)
 
-# The next three are attributes of a variable that decide whether a region may
-# take it for its own, or be given it.
+# The next three are attributes of a variable that decide whether entry nests
+# may take it for their own, or be given it.
 
 # Storage that something else may reach or that an allocation decides.
 REACHABLE = frozenset({"allocatable", "pointer", "target"})
 
-# That, or storage a procedure keeps from call to call.
+# That, or storage a routine keeps from call to call.
 LASTING = REACHABLE | {"save"}
 
-# An association that may not be there, or may change, while the region runs.
+# An association that may not be there, or may change, while the entry nests
+# run.
 UNCERTAIN = frozenset({"optional", "volatile", "asynchronous"})
 
 # The inquiries about an array that an entry answers from the bounds and extents
@@ -75,7 +75,7 @@ class DummyArgument:
     name: str
 
     # The root of the variable that the caller passes, such as ``argument::u``
-    # for a dummy argument ``u`` of the calling procedure.
+    # for a dummy argument ``u`` of the calling routine.
     # For a lower bound, the root of the array.
     resource: str
 
@@ -106,44 +106,21 @@ def resolve_resource_binding(
     analysis: SourceEffects, routine: Routine, resource: str
 ) -> Binding:
     """
-    Find the binding by which a procedure sees a variable or a constant.
+    Find the binding by which a routine sees a variable or a constant.
 
-    The procedure may see it under whatever name a USE gives it. The resource
-    is neither a component nor a dummy argument: those a procedure sees under
-    their own names. Raises where the procedure sees the resource under no
-    name.
+    The routine may see it under whatever name a USE gives it. The resource is
+    neither a component nor a dummy argument: those a routine sees under their
+    own names. Raises where the routine sees the resource under no name.
     """
-    scopes: list[Scope] = []
+    candidates = {resource.rsplit("::", 1)[-1]}
     current: Scope | None = routine.scope
     while current:
-        scopes.append(current)
+        imports = analysis.resolver.find_scope_names(current.node).imports
+        candidates.update(current.bindings)
+        candidates.update(list_listed_names(imports))
+        for module in list_whole_uses(imports):
+            candidates.update(analysis.resolver.list_offered(module))
         current = current.parent
-
-    # The modules that the scopes use whole, and those that these use whole in
-    # turn.
-    modules = compute_closure(
-        [
-            module
-            for scope in scopes
-            for module in list_whole_uses(scope.imports)
-        ],
-        lambda module: (
-            list_whole_uses(analysis.modules[module].imports)
-            if module in analysis.modules
-            else ()
-        ),
-    )
-    candidates = {resource.rsplit("::", 1)[-1]}
-    for scope in (
-        *scopes,
-        *(
-            analysis.modules[module]
-            for module in modules
-            if module in analysis.modules
-        ),
-    ):
-        candidates.update(scope.bindings)
-        candidates.update(list_listed_names(scope.imports))
 
     for name in sorted(candidates):
         binding = analysis._find_binding(routine.scope, name)

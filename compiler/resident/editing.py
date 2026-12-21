@@ -13,13 +13,18 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import NamedTuple
 
-from compiler.resident.anchors import strip_inline_comment
-
-# What a statement is indented by inside the construct or the procedure that
-# holds it.
+# What a statement is indented by inside the construct or the routine that holds
+# it.
 INDENT = "  "
 
 # The width past which a generated statement is continued on the next line.
@@ -29,15 +34,31 @@ _WIDTH = 110
 # is written.
 INTEGER_LITERAL = re.compile(r"[+-]?\d+\Z")
 
-# A character literal, to the end of the line where it is continued on the next.
+# A character literal continues between two ampersands.
+# Skip blank lines, comments and preprocessor directives between them.
+_LITERAL_BREAK = (
+    r"&[ \t]*\r?\n"
+    r"(?:[ \t]*(?:![^\n]*|#(?:[^\n]*\\[ \t]*\r?\n)*+[^\n]*)?\r?\n)*+"
+    r"[ \t]*&"
+)
 CHARACTER_LITERAL = re.compile(
-    r"'(?:[^']|'')*(?:'|$)|\"(?:[^\"]|\"\")*(?:\"|$)"
+    rf"'(?:{_LITERAL_BREAK}|[^'\n]|'')*(?:'|$)"
+    rf'|"(?:{_LITERAL_BREAK}|[^"\n]|"")*(?:"|$)'
+)
+
+# Read literals and ordinary comments together.
+# A quote in a comment cannot open a literal, nor can an exclamation mark
+# in a literal start a comment.
+LITERAL_OR_COMMENT = re.compile(
+    CHARACTER_LITERAL.pattern
+    + r"|(?P<directive>^[ \t]*!\$omp\b)|(?P<comment>![^\n]*)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # What code is read as when names are replaced: a dotted operator or logical
 # constant (.and., .eq., .true.), a number (1, 1.5, 1.e3, .5d0, 2_8; the dot of
 # 1.eq.n is the operator's), or a name.
-_TOKENS = re.compile(
+NAME_NUMBER_OR_OPERATOR = re.compile(
     r"\.[a-z]+\.|(?:\d+(?:\.(?![a-z]+\.)\d*)?|\.\d+)(?:[edq][+-]?\d+)?(?:_\w+)?|[a-z_]\w*",
     re.IGNORECASE,
 )
@@ -68,7 +89,7 @@ class Prefix:
     # The variable that takes a bound of a private array at the start of a call.
     PRIVATE_BOUND = "fort_prvb"
 
-    # The locals of a procedure whose statements stand in place of a call.
+    # The locals of a routine whose statements stand in place of a call.
     INLINED = "fort_inl"
 
     # All that the rewrite of a nest that only accumulates scalars declares.
@@ -95,6 +116,11 @@ class Prefix:
     # and the copies it gathers them into.
     GATHER = "fort_gath"
 
+    # The temporary and the contiguous pointer that a call hands instead of
+    # an array that may need copying.
+    COPY = "fort_copy"
+    CONTIGUOUS = "fort_contig"
+
     # The flag that says a loop goes on, the one that says the rest of an
     # iteration runs, the counter of a loop without control, and the flag that
     # says a RETURN was reached.
@@ -116,6 +142,19 @@ class Numbered:
 
     def __init__(self, prefix: str) -> None:
         self.prefix, self.taken = prefix, 0
+
+    @classmethod
+    def start_after(cls, prefix: str, text: str, *shared: str) -> Numbered:
+        """
+        Start after the highest suffix of this prefix or any sharing its count.
+
+        After ``fort_go_1`` and ``fort_trip_3``, take ``fort_go_4``.
+        """
+        prefixes = "|".join(map(re.escape, (prefix, *shared)))
+        suffixes = re.findall(rf"(?i)\b(?:{prefixes})(\d+)\b", text)
+        numbers = cls(prefix)
+        numbers.taken = max(map(int, suffixes), default=0)
+        return numbers
 
     @property
     def next(self) -> int:
@@ -358,8 +397,8 @@ def read_indent(line: str) -> str:
 
 def make_margin(heading: str) -> str:
     """
-    Make the blanks that the declarations of a procedure are indented by, from
-    the line its heading stands on.
+    Make the blanks that the declarations of a routine are indented by, from the
+    line its header stands on.
     """
     return " " * (len(read_indent(heading)) + len(INDENT))
 
@@ -369,7 +408,27 @@ def split_comment(line: str) -> tuple[str, str]:
     Split a line into its code and the comment after it, without the end of the
     line.
     """
-    return strip_inline_comment(line.rstrip("\n"))
+    line = line.rstrip("\n")
+    for found in LITERAL_OR_COMMENT.finditer(line):
+        if found.lastgroup == "comment":
+            return line[: found.start()], found.group()
+    return line, ""
+
+
+def mask_source(text: str) -> str:
+    """
+    Blank literals and comments after their opening character.
+
+    Search the whole text so a continued literal stays open. Keeping its
+    opening quote lets an anchor begin there, but not inside the literal.
+    """
+
+    def mask(found: re.Match[str]) -> str:
+        if found.lastgroup == "directive":
+            return found.group()
+        return text[found.start()] + " " * (len(found.group()) - 1)
+
+    return LITERAL_OR_COMMENT.sub(mask, text)
 
 
 def read_code(line: str) -> str:
@@ -400,6 +459,19 @@ def compile_name_pattern(
     )
 
 
+def find_free_name(
+    candidates: Iterable[str], texts: Collection[str], taken: Collection[str]
+) -> str:
+    """Take the first name absent from the source texts and earlier edits."""
+    for name in candidates:
+        if name in taken:
+            continue
+        pattern = compile_name_pattern(name)
+        if not any(pattern.search(text) for text in texts):
+            return name
+    raise ValueError("No free name among candidates")
+
+
 def find_called_before(code: str, place: int) -> str | None:
     """
     Find the function whose argument list opens right before ``place``.
@@ -428,14 +500,14 @@ def find_closing_parenthesis(text: str, opening: int) -> int | None:
 def find_top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
     """
     Find the parts of ``text`` that ``separator`` divides outside parentheses
-    and brackets.
+    and brackets, ignoring character literals.
 
     A part is given by the place it begins at and the place after its end:
     a comma divides ``f(a, b), c`` into ``(0, 7)`` and ``(8, 10)``.
     """
     parts: list[tuple[int, int]] = []
     depth = start = 0
-    for place, character in enumerate(text):
+    for place, character in enumerate(mask_literals(text)):
         depth += (character in "([") - (character in ")]")
         if character == separator and depth == 0:
             parts.append((start, place))
@@ -484,7 +556,9 @@ def rename_in_lines(
         return replacement
 
     def rename_in_code(code: str) -> str:
-        return _TOKENS.sub(lambda match: rename(match, code), code)
+        return NAME_NUMBER_OR_OPERATOR.sub(
+            lambda match: rename(match, code), code
+        )
 
     return [change_outside_literals(line, rename_in_code) for line in lines]
 
@@ -501,6 +575,22 @@ class _Change(NamedTuple):
     text: str
 
 
+def mask_literals(code: str) -> str:
+    """
+    Write code with each character constant blanked, so that a place found in
+    it is that of the code: ``f('(x)', y)`` becomes ``f(     , y)``.
+    """
+    return CHARACTER_LITERAL.sub(lambda found: " " * len(found.group(0)), code)
+
+
+class _Reference(NamedTuple):
+    """Match and parentheses, or next nonblank and None for a bare name."""
+
+    match: re.Match[str]
+    opening: int
+    closing: int | None
+
+
 class Code:
     """
     The code of some lines without their comments, as one text in which places
@@ -514,11 +604,53 @@ class Code:
 
         # Character constants hold no names: found places are those of the code
         # around them.
-        self.masked = "\n".join(
-            CHARACTER_LITERAL.sub(lambda match: " " * len(match.group(0)), code)
-            for code, _comment in parts
-        )
+        self.masked = "\n".join(mask_literals(code) for code, _comment in parts)
         self.edits: list[_Change] = []
+
+    def read_plain(self) -> str:
+        """
+        Read the code as one text, with each character constant and each
+        ``&`` blanked.
+
+        Outside character constants, an ``&`` only says that a line goes on: as
+        a blank, a statement reads the same on one line as over several, where
+        it splits no token over lines.
+        """
+        return self.masked.replace("&", " ")
+
+    def list_references(
+        self,
+        pattern: re.Pattern[str],
+        *,
+        text: str | None = None,
+        skip_components: bool = False,
+    ) -> Iterator[_Reference]:
+        """
+        List references including nested matches, so callers can skip an
+        outer reference and still change an inner one.
+
+        Match through the opening parenthesis or just the name. For a bare
+        name, look for subscripts on the same line. A missing closing
+        parenthesis gives None. With skip_components, also skip names
+        separated from a percent sign by blanks.
+        """
+        if text is None:
+            text = self.masked
+
+        for match in pattern.finditer(text):
+            if skip_components and text[: match.start()].rstrip().endswith("%"):
+                continue
+
+            opening = match.end() - 1
+            if text[opening] != "(":
+                opening = self.skip_blanks(match.end())
+
+            closing = (
+                find_closing_parenthesis(text, opening)
+                if text[opening : opening + 1] == "("
+                else None
+            )
+            yield _Reference(match, opening, closing)
 
     def find_closing(self, opening: int) -> int:
         """
@@ -526,7 +658,13 @@ class Code:
 
         Raises ``ValueError`` where the lines end before it.
         """
-        place = find_closing_parenthesis(self.masked, opening)
+        return self.require_closing(
+            find_closing_parenthesis(self.masked, opening)
+        )
+
+    @staticmethod
+    def require_closing(place: int | None) -> int:
+        """Reject a missing closing parenthesis in a complete statement."""
         if place is None:
             raise ValueError(
                 "A parenthesis is not closed in the lines of one statement"

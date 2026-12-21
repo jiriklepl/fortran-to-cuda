@@ -107,17 +107,19 @@ def truncate_quotient(left: int, right: int) -> int:
     return -quotient if (left < 0) != (right < 0) else quotient
 
 
-class LinearTerms(NamedTuple):
+class LinearTerms[Term: Hashable](NamedTuple):
     """
     An INTEGER expression as a constant and integer multiples of terms, each a
     part whose value is not known.
     """
 
-    terms: dict[Hashable, int]
+    terms: dict[Term, int]
     constant: int
 
 
-def _scale(value: LinearTerms, factor: int) -> LinearTerms:
+def _scale[Term: Hashable](
+    value: LinearTerms[Term], factor: int
+) -> LinearTerms[Term]:
     return LinearTerms(
         {
             term: coefficient * factor
@@ -128,7 +130,9 @@ def _scale(value: LinearTerms, factor: int) -> LinearTerms:
     )
 
 
-def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
+def _sum[Term: Hashable](
+    left: LinearTerms[Term], right: LinearTerms[Term]
+) -> LinearTerms[Term]:
     terms = dict(left.terms)
     for term, coefficient in right.terms.items():
         terms[term] = terms.get(term, 0) + coefficient
@@ -142,9 +146,11 @@ def _sum(left: LinearTerms, right: LinearTerms) -> LinearTerms:
     )
 
 
-def collect_linear_terms(
-    expression: Expr, leaf: Callable[[Expr], LinearTerms | None]
-) -> LinearTerms | None:
+def collect_linear_terms[Term: Hashable](
+    expression: Expr,
+    leaf: Callable[[Expr], LinearTerms[Term] | None],
+    binary_operators: frozenset[str] = ARITHMETIC_OPERATORS,
+) -> LinearTerms[Term] | None:
     """
     Collect the linear terms of an INTEGER expression, to compare and cancel.
 
@@ -156,9 +162,14 @@ def collect_linear_terms(
     constants combine the terms of their operands; ``leaf`` gives those of every
     other part. This only reasons about values: nothing that runs is
     reassociated.
+
+    Omit an operator from ``binary_operators`` to let ``leaf`` handle it
+    before cancellation in its operands.
     """
     if isinstance(expression, Unary) and expression.operator in {"+", "-"}:
-        operand = collect_linear_terms(expression.operand, leaf)
+        operand = collect_linear_terms(
+            expression.operand, leaf, binary_operators
+        )
         return (
             None
             if operand is None
@@ -167,13 +178,13 @@ def collect_linear_terms(
 
     if (
         isinstance(expression, Binary)
-        and expression.operator in ARITHMETIC_OPERATORS
+        and expression.operator in binary_operators
     ):
-        left = collect_linear_terms(expression.left, leaf)
+        left = collect_linear_terms(expression.left, leaf, binary_operators)
         right = (
             None
             if left is None
-            else collect_linear_terms(expression.right, leaf)
+            else collect_linear_terms(expression.right, leaf, binary_operators)
         )
         if left is not None and right is not None:
             if expression.operator in {"+", "-"}:

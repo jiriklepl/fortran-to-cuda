@@ -1,10 +1,10 @@
 """
-The export of one procedure: its loop nests as entries, and the statements that
+The export of one routine: its nests as entries, and the statements that
 stay host code.
 
-A selected procedure gives its nests as entries. A followed one keeps its
-nests on the host, and only its statements are looked at. A split export
-gives the nests of one span again, each on its own.
+A selected routine gives its nests as entries. A followed one keeps its nests on
+the host, and only its statements are looked at. A split export gives the nests
+of one span again, each on its own.
 """
 
 from __future__ import annotations
@@ -31,8 +31,12 @@ from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.region_context import collect_original_region_context
-from compiler.scopes.regions import extract_region, list_do_line_comments
+from compiler.scopes.region_context import collect_entry_nests_context
+from compiler.scopes.regions import (
+    ListChosenByHelper,
+    extract_entry_nests,
+    list_do_line_comments,
+)
 from compiler.scopes.resident_calls import list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
@@ -51,16 +55,19 @@ from compiler.scopes.resident_parts import (
 )
 from compiler.scopes.resident_records import (
     ArrayItem,
-    EntryRegion,
+    CheckedTuple,
+    EntryNests,
+    EntryNestsRecord,
     HostCode,
     HostStatement,
     HostUses,
-    LineSpans,
+    ListChoiceReason,
     ModuleImport,
-    RegionRecord,
     Rejection,
     ResourceRecord,
     Structure,
+    make_rejection,
+    mark_as_alternative,
 )
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
@@ -68,6 +75,7 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     EXISTS,
     OPAQUE,
+    REENTRANT,
     make_module_alias,
     make_short_id,
     read_do_statement,
@@ -108,7 +116,7 @@ from compiler.scopes.segments import (
 )
 
 if TYPE_CHECKING:
-    from compiler.scopes.regions import RegionExtraction
+    from compiler.scopes.regions import EntryNestsExtraction
 
 # The most characters of host statements that their record quotes.
 _QUOTED_LENGTH = 240
@@ -131,7 +139,7 @@ def group_entry_nests(
     sequence: Sequence[Base], acknowledged: set[int]
 ) -> Iterator[Group]:
     """
-    Group adjacent serial nests of one control region to share an entry.
+    Group adjacent serial nests of one statement sequence to share an entry.
 
     Calls, assignments, branch boundaries, OpenMP constructs and residency
     directives end the group; a nest with a directive inside it stays native.
@@ -192,26 +200,12 @@ def group_entry_nests(
 
 def make_host_statement_id(procedure: str, text: str) -> str:
     """
-    Make the id of statements of a procedure that stay host code.
+    Make the id of statements of a routine that stay host code.
 
-    The id stays the same while the procedure keeps its name and the
-    statements keep their text.
+    The id stays the same while the routine keeps its name and the statements
+    keep their text.
     """
     return make_short_id(procedure + "\n" + text)
-
-
-def mark_as_alternative(
-    outer: Sequence[tuple[int, int]],
-) -> dict[str, LineSpans]:
-    """
-    Make the mark of what is used only where given loops are no entries.
-
-    ``outer`` holds the spans of the loops: what carries the mark is used
-    only where they did not compile as entries. For the spans (12, 40) and
-    (14, 20) the mark is ``{"alternative_of": [[12, 40], [14, 20]]}``, and
-    for no span it is ``{}``.
-    """
-    return {"alternative_of": [list(span) for span in outer]} if outer else {}
 
 
 def _split_into_runs(
@@ -243,10 +237,10 @@ class _Mark(NamedTuple):
 @dataclass
 class Exported:
     """
-    What one procedure holds: its entries, rejected nests and host statements.
+    What one routine holds: its entries, rejected nests and host statements.
     """
 
-    entries: list[EntryRegion] = field(default_factory=list)
+    entries: list[EntryNests] = field(default_factory=list)
     rejected: list[Rejection] = field(default_factory=list)
     host_statements: list[HostStatement] = field(default_factory=list)
 
@@ -263,7 +257,7 @@ class Exported:
 
 
 class _GroupKey(NamedTuple):
-    """What identifies a group of nests: its procedure and its source lines."""
+    """What identifies a group of nests: its routine and its source lines."""
 
     procedure: str
     first_line: int
@@ -272,28 +266,32 @@ class _GroupKey(NamedTuple):
 
 @dataclass(frozen=True)
 class ExportSetting:
-    """What the exports of all procedures of one export share."""
+    """What the exports of all routines of one export share."""
 
     facts: ExportFacts
 
     # Where the sources of the entries go.
     directory: Path
 
-    # What a procedure outside the selection does with arrays (see
+    # What a routine outside the selection does with arrays (see
     # ``build_host_procedure_records``).
     host_procedure: Callable[[str], HostRecord | None]
 
-    # The procedures in whose calls an entry may run (see
+    # The routines in whose calls an entry may run (see
     # ``find_launching_procedures``).
     launching: Collection[str]
 
-    # The procedures whose statements ask the domain where they stand: the
+    # The routines whose statements ask the domain where they stand: the
     # selected and the followed ones.
     asking: Collection[str]
 
-    # The groups of nests that were tried as one entry, by procedure and span,
-    # so that their nests can be tried one by one where the entry does not
-    # compile (see ``export_split``).
+    # The routines that a selected or followed routine calls inside a DO loop,
+    # directly or through other calls.
+    called_in_loops: Collection[str] = ()
+
+    # The groups of nests that were tried as one entry, by routine and span, so
+    # that their nests can be tried one by one where the entry does not compile
+    # (see ``export_split``).
     groups: dict[_GroupKey, _Group] = field(default_factory=lambda: {})
 
 
@@ -338,15 +336,15 @@ class _Group:
 
 @dataclass
 class _Extract:
-    """Nests extracted as a region, with what the export says of it."""
+    """Nests extracted as entry nests, with what the export says of them."""
 
-    extracted: RegionExtraction
+    extracted: EntryNestsExtraction
 
     # Where the source of the entry was written.
     path: Path
 
-    # The record of the region, as the export gives it.
-    public: RegionRecord
+    # The record of the entry nests, as the export gives it.
+    public: EntryNestsRecord
 
     # The module variables that the block which calls the entry has to import
     # (see ``list_unnamed_imports``).
@@ -358,8 +356,8 @@ class _Extract:
 
 class _ProcedureScan:
     """
-    The walk through the statements of one procedure, and the record of those
-    that stay host code.
+    The walk through the statements of one routine, and the record of those that
+    stay host code.
     """
 
     def __init__(self, setting: ExportSetting, procedure: str) -> None:
@@ -387,7 +385,7 @@ class _ProcedureScan:
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
     ) -> None:
         """
-        Record what becomes of loop nests that stand next to each other among
+        Record what becomes of nests that stand next to each other among
         the statements ``sequence``.
         """
         raise NotImplementedError
@@ -428,21 +426,15 @@ class _ProcedureScan:
         self.scan(tuple(list_loop_body(loop, comments=True)), outer)
 
     def _collect_reached_arrays(
-        self, calls: Iterable[str]
+        self, records: Iterable[HostRecord]
     ) -> dict[str, Binding]:
         """
-        Collect the arrays that the host procedures behind ``calls`` reach.
+        Collect the arrays that the called host routines reach.
 
-        That is every array that such a procedure, or one it calls, touches
+        That is every array that such a routine, or one it calls, touches
         without being handed it, by its resource.
         """
-        records = [
-            record
-            for name in compute_closure(sorted(calls), self._list_host_calls)
-            if (record := self.setting.host_procedure(name)) is not None
-        ]
-
-        # A variable of another procedure is that procedure's business.
+        # A variable of another routine is that routine's business.
         return {
             root: item["binding"]
             for record in records
@@ -451,19 +443,8 @@ class _ProcedureScan:
             or (self.procedure + "::").startswith(item["host"] + "::")
         }
 
-    def _reaches_unknown(self, calls: Iterable[str]) -> bool:
-        """
-        Tell whether a host routine behind ``calls``, or one it calls, may
-        reach what is not known (``HostRecord.opaque``).
-        """
-        return any(
-            record["opaque"]
-            for name in compute_closure(sorted(calls), self._list_host_calls)
-            if (record := self.setting.host_procedure(name)) is not None
-        )
-
     def _list_host_calls(self, name: str) -> list[str]:
-        """List what a host procedure calls; nothing for any other."""
+        """List what a host routine calls; nothing for any other."""
         record = self.setting.host_procedure(name)
         return record["calls"] if record is not None else []
 
@@ -471,7 +452,7 @@ class _ProcedureScan:
         self, root: str, binding: Binding, arrays: Mapping[str, Binding]
     ) -> ArrayItem:
         """
-        Build the record of an array that called host procedures reach.
+        Build the record of an array that called host routines reach.
 
         The record gives the name the array has in this routine.
         A component of an object of a module, or an element field of an array
@@ -503,12 +484,11 @@ class _ProcedureScan:
             "exists": sorted(
                 EXISTS[name] for name in owner.attributes if name in EXISTS
             ),
-            **(
-                {"pointer": True}
-                if is_askable_pointer(owner, self.facts.assigned_pointers)
-                else {}
-            ),
         }
+        if element and binding.component_object.rank > 1:
+            item["object_rank"] = binding.component_object.rank
+        if is_askable_pointer(owner, self.facts.assigned_pointers):
+            item["pointer"] = True
 
         if root in arrays:
             item["name"] = arrays[root].name
@@ -520,7 +500,7 @@ class _ProcedureScan:
             module in self.analysis.modules
             and root.count("::") == 1
             and not self.procedure.startswith(module + "::")
-            and self.analysis._exported(self.analysis.modules[module], variable)
+            and self.analysis.resolver.is_exported(module, variable)
         ):
             alias = make_module_alias(module, variable, root.split("%", 1)[0])
             item.update(
@@ -541,40 +521,55 @@ class _ProcedureScan:
         Collect what host code uses.
 
         That is the arrays it touches, its calls, and the arrays the host
-        procedures it calls may reach.
+        routines it calls may reach.
 
-        ``reached`` lists every array that such a procedure, or one it
-        calls, touches without being handed it: a module array, or a
-        variable of this procedure seen by its internal procedures. Each
-        comes with the name it has here, with the USE that gives it a
-        name here, or as ``unnameable``. Which of them count is decided
-        where the selected and the kept arrays are known.
+        ``reached`` lists every array that such a routine, or one it calls,
+        touches without being handed it: a module array, or a variable of this
+        routine seen by its internal routines. Each comes with the name it has
+        here, with the USE that gives it a name here, or as ``unnameable``.
+        Which of them count is decided where the selected and the kept arrays
+        are known.
         """
         uses = self._collect_array_uses(nodes)
+        records = [
+            record
+            for name in compute_closure(
+                sorted(uses.calls), self._list_host_calls
+            )
+            if (record := self.setting.host_procedure(name)) is not None
+        ]
+
         reached = [
             self._build_reached_item(root, binding, uses.arrays)
             for root, binding in sorted(
-                self._collect_reached_arrays(uses.calls).items()
+                self._collect_reached_arrays(records).items()
             )
         ]
         through = find_table_uses(self.analysis, self.routine, nodes)
         inside = list_fields_inside(
             self.analysis, self.routine, nodes, through.references
         )
-        return {
+        found: HostUses = {
             "arrays": list_touched_arrays(uses),
-            "calls": sorted(uses.calls - {OPAQUE}),
-            **({"reached": reached} if reached else {}),
-            **({"through": through.fields} if through.fields else {}),
-            **({"inside": inside} if inside else {}),
-            **(
-                {"opaque": True}
-                if OPAQUE in uses.calls
-                or through.assigned
-                or self._reaches_unknown(uses.calls)
-                else {}
-            ),
+            "calls": sorted(uses.calls - {OPAQUE, REENTRANT}),
         }
+        if reached:
+            found["reached"] = reached
+        if through.fields:
+            found["through"] = through.fields
+        if inside:
+            found["inside"] = inside
+        if REENTRANT in uses.calls or any(
+            record["reentrant"] for record in records
+        ):
+            found["reentrant"] = True
+        if (
+            OPAQUE in uses.calls
+            or through.assigned
+            or any(record["opaque"] for record in records)
+        ):
+            found["opaque"] = True
+        return found
 
     def describe_host_code(
         self, nodes: Sequence[Base]
@@ -610,6 +605,7 @@ class _ProcedureScan:
             used["arrays"]
             or used.get("reached")
             or used.get("opaque")
+            or used.get("reentrant")
             or used.get("through")
             or used.get("inside")
         ):
@@ -617,39 +613,34 @@ class _ProcedureScan:
             last = max(self.spans(node)[1] for node in nodes)
             text = " ".join(write_text_of(node) for node in nodes)
 
-            self.found.host_statements.append(
-                {
-                    "procedure": self.procedure,
-                    "source": str(self.routine.scope.path),
-                    "first_line": first,
-                    "last_line": last,
-                    "text": text
-                    if len(text) <= _QUOTED_LENGTH
-                    else text[: _QUOTED_LENGTH - len(_CUT)] + _CUT,
-                    "id": make_host_statement_id(self.procedure, text),
-                    **used,
-                    **build_statement_form(nodes),
-                    "acknowledged": acknowledged,
-                    # The statements that open the parts of a construct take
-                    # their access before the first of them: what stands between
-                    # them is not theirs.
-                    **(
-                        {"opens": self.spans(nodes[0])[1]}
-                        if len(nodes) > 1
-                        and all(
-                            kind_of(node) in CONSTRUCT_HEADERS for node in nodes
-                        )
-                        else {}
-                    ),
-                    # Loops that do not run need nothing.
-                    **(
-                        {"runs": runs}
-                        if (runs := self._write_runs_condition(nodes))
-                        else {}
-                    ),
-                    **mark_as_alternative(outer),
-                }
-            )
+            statement: HostStatement = {
+                "procedure": self.procedure,
+                "source": str(self.routine.scope.path),
+                "first_line": first,
+                "last_line": last,
+                "text": text
+                if len(text) <= _QUOTED_LENGTH
+                else text[: _QUOTED_LENGTH - len(_CUT)] + _CUT,
+                "id": make_host_statement_id(self.procedure, text),
+                **used,
+                **build_statement_form(nodes),
+                "acknowledged": acknowledged,
+            }
+
+            # The statements that open the parts of a construct take their
+            # access before the first of them: what stands between them is not
+            # theirs.
+            if len(nodes) > 1 and all(
+                kind_of(node) in CONSTRUCT_HEADERS for node in nodes
+            ):
+                statement["opens"] = self.spans(nodes[0])[1]
+
+            # Loops that do not run need nothing.
+            if runs := self._write_runs_condition(nodes):
+                statement["runs"] = runs
+
+            mark_as_alternative(statement, outer)
+            self.found.host_statements.append(statement)
 
     def scan(self, sequence: Sequence[Base], outer: Outer = ()) -> None:
         """
@@ -708,7 +699,7 @@ class _ProcedureScan:
 
 class _FollowedProcedure(_ProcedureScan):
     """
-    A procedure that is followed, not selected: its nests are host code, no
+    A routine that is followed, not selected: its nests are host code, no
     entries.
     """
 
@@ -735,8 +726,8 @@ class _FollowedProcedure(_ProcedureScan):
 
 class _SelectedProcedure(_ProcedureScan):
     """
-    A selected procedure: its nests become entries, or are recorded with why
-    they stay with the host.
+    A selected routine: its nests become entries, or are recorded with why they
+    stay with the host.
     """
 
     def __init__(self, setting: ExportSetting, procedure: str) -> None:
@@ -917,8 +908,8 @@ class _SelectedProcedure(_ProcedureScan):
         try:
             extract = self._extract(group, sectioned, sections)
             if extract is None:
-                # A procedure that the nests call names the whole array: the
-                # entry binds it once, as that.
+                # A routine that the nests call names the whole array: the entry
+                # binds it once, as that.
                 edits.undo()
                 self._attempt(group, False, without)
                 return
@@ -955,14 +946,14 @@ class _SelectedProcedure(_ProcedureScan):
         Extract the nests of the group, as the tree has them, and write their
         source.
 
-        None where a procedure that the nests call names the whole of an
-        array of which the entry was to bind a part (``sectioned``).
+        None where a routine that the nests call names the whole of an array of
+        which the entry was to bind a part (``sectioned``).
         """
         selected = group.selected
-        surroundings = collect_original_region_context(
+        surroundings = collect_entry_nests_context(
             self.routine, selected, self.spans
         )
-        extracted = extract_region(
+        extracted = extract_entry_nests(
             self.analysis,
             self.routine,
             selected,
@@ -1048,6 +1039,16 @@ class _SelectedProcedure(_ProcedureScan):
             # What the field is a field of, for host code that reaches it in
             # ways of its own.
             records[resource]["of"] = typename[1] + "%" + "%".join(access.path)
+            schema = self.analysis.derived_types.resolve(
+                access.root_binding.declaring_scope or self.routine.scope,
+                typename[1],
+            )
+            if schema is not None:
+                records[resource]["field_origin"] = (
+                    f"{schema.scope.module}::{schema.name}%"
+                    + "%".join(access.path)
+                )
+
             if "list" in access.root_binding.attributes:
                 records[resource]["may_be"] = list_same_fields(
                     self.analysis, access
@@ -1113,16 +1114,22 @@ class _SelectedProcedure(_ProcedureScan):
             # stands in its body is looked at in its own right.
             return
 
+        reason = str(error)
+        if isinstance(error, (ListChosenInside, ListChosenByHelper)):
+            reason = ListChoiceReason(reason)
+
         self.found.rejected.append(
-            {
-                "procedure": self.procedure,
-                "source": str(self.routine.scope.path),
-                "first_line": group.first,
-                "last_line": group.last,
-                "reason": str(error),
-                **mark_as_alternative(outer),
-                **self.describe_host_code(nodes),
-            }
+            make_rejection(
+                {
+                    "procedure": self.procedure,
+                    "source": str(self.routine.scope.path),
+                    "first_line": group.first,
+                    "last_line": group.last,
+                    "reason": reason,
+                },
+                outer,
+                self.describe_host_code(nodes),
+            )
         )
 
     def _list_structures(
@@ -1164,14 +1171,12 @@ class _SelectedProcedure(_ProcedureScan):
                 for flag in ("pointer", "allocatable", "optional")
                 if flag in binding.attributes
             ]
-            structures.append(
-                {
-                    "name": name,
-                    "resource": root,
-                    **({"exists": there[0]} if there else {}),
-                    **({} if binding.contiguous else {"apart": True}),
-                }
-            )
+            structure: Structure = {"name": name, "resource": root}
+            if there:
+                structure["exists"] = there[0]
+            if not binding.contiguous:
+                structure["apart"] = True
+            structures.append(structure)
         return structures
 
     def _build_entry_record(
@@ -1181,7 +1186,7 @@ class _SelectedProcedure(_ProcedureScan):
         values: Mapping[str, str],
         sections: Mapping[str, PartRecord],
         unless: list[str],
-    ) -> EntryRegion:
+    ) -> EntryNests:
         """Build the record of nests that were exported as an entry."""
         nodes, loops, fixed = (
             group.nodes,
@@ -1222,64 +1227,67 @@ class _SelectedProcedure(_ProcedureScan):
             section["resource"]: resource
             for resource, section in sections.items()
         }
-        injective = [
-            {
-                **requirement,
-                "resource": standing.get(
-                    requirement["resource"], requirement["resource"]
-                ),
-            }
-            for requirement in list_indirect_writes(
-                self.analysis, self.routine, loops
+        checked_tuples: list[CheckedTuple] = []
+        for checked_tuple in list_indirect_writes(
+            self.analysis,
+            self.routine,
+            loops,
+            extract.public,
+            called_in_loop=self.procedure in self.setting.called_in_loops,
+            spelled=spelled,
+        ):
+            updated = checked_tuple.copy()
+            updated["resource"] = standing.get(
+                updated["resource"], updated["resource"]
             )
-        ]
-        return {
+            checked_tuples.append(updated)
+        record: EntryNests = {
             "procedure": self.procedure,
             "source": str(self.routine.scope.path),
             "input_path": str(extract.path.resolve()),
             **extract.public,
             "source_loop_spans": [list(self.spans(node)) for node in loops],
             "structures": structures,
-            "injective": injective,
+            "checked_tuples": checked_tuples,
             # For the case that the entry does not compile and the nests stay
             # host code.
             "host_code": self.describe_host_code(nodes),
-            # Where no nest has an iteration, there is nothing to bind and
-            # nothing to launch.
-            **({"runs": runs} if runs else {}),
-            # The conditions of the branches that were left to the host: the
-            # entry is not for them.
-            **({"unless": unless} if unless else {}),
-            **({"spelled": spelled} if spelled else {}),
-            **({"imports": imports} if imports else {}),
-            # Arrays whose elements the call reads on the host: their values
-            # must be there.
-            **(
-                {
-                    "observed": sorted(
-                        {
-                            *(arrays_named[root] for root in fixed),
-                            *extracted.valued,
-                        }
-                    )
-                }
-                if fixed or extracted.valued
-                else {}
-            ),
-            **mark_as_alternative(group.outer),
         }
+
+        # Where no nest has an iteration, there is nothing to bind and nothing
+        # to launch.
+        if runs:
+            record["runs"] = runs
+
+        # The conditions of the branches that were left to the host: the entry
+        # is not for them.
+        if unless:
+            record["unless"] = unless
+        if spelled:
+            record["spelled"] = spelled
+        if imports:
+            record["imports"] = imports
+
+        # Arrays whose elements the call reads on the host: their values must be
+        # there.
+        if fixed or extracted.valued:
+            record["observed"] = sorted(
+                {*(arrays_named[root] for root in fixed), *extracted.valued}
+            )
+
+        mark_as_alternative(record, group.outer)
+        return record
 
     def descend(self, loop: Base, outer: Outer) -> bool:
         """
         Look at what stands in a loop in its own right, where that is worth the
         host's running the loop.
 
-        It is where a nest in the loop becomes an entry, or where the loop
-        calls a procedure whose statements ask the domain where they stand
-        (a selected or a followed one). A loop with neither would only ask
-        the domain for its arrays in every iteration, down to every point:
-        it is one piece of host code. Returns False for it, with nothing
-        recorded.
+        It is where a nest in the loop becomes an entry, or where the loop calls
+        a routine whose statements ask the domain where they stand (a selected
+        or a followed one). A loop with neither would only ask the domain for
+        its arrays in every iteration, down to every point: it is one piece of
+        host code. Returns False for it, with nothing recorded.
         """
         mark = self.found.mark()
         self.scan_within(loop, outer)
@@ -1298,14 +1306,13 @@ class _SelectedProcedure(_ProcedureScan):
     ) -> list[ModuleImport]:
         """
         List the module variables among an entry's resources that have no name
-        in the procedure of its nests.
+        in the routine of its nests.
 
-        A procedure that the nests call names the variables of its own
-        module, which the calling procedure need not see. Each comes as
-        (module, name, a name for it here) for the USE of the block that
-        calls the entry. One that its module keeps private, or that another
-        name hides here, cannot be handed to an entry from here: that raises
-        a ``CompilationError``.
+        A routine that the nests call names the variables of its own module,
+        which the calling routine need not see. Each comes as (module, name, a
+        name for it here) for the USE of the block that calls the entry. One
+        that its module keeps private, or that another name hides here, cannot
+        be handed to an entry from here: that raises a ``CompilationError``.
         """
         found: dict[str, ModuleImport] = {}
         for resource in resources:
@@ -1333,9 +1340,7 @@ class _SelectedProcedure(_ProcedureScan):
 
             if self.procedure.startswith(
                 module + "::"
-            ) or not self.analysis._exported(
-                self.analysis.modules[module], entity
-            ):
+            ) or not self.analysis.resolver.is_exported(module, entity):
                 raise CompilationError(
                     "a variable of a procedure the nest calls has no name here: "
                     + root
@@ -1351,8 +1356,8 @@ class _SelectedProcedure(_ProcedureScan):
 
 class _SplitProcedure(_SelectedProcedure):
     """
-    A selected procedure of which only the nests of some spans are exported
-    again, each on its own.
+    A selected routine of which only the nests of some spans are exported again,
+    each on its own.
     """
 
     def __init__(
@@ -1366,13 +1371,16 @@ class _SplitProcedure(_SelectedProcedure):
 
     def run(self) -> Exported:
         # Each nest of a group that was tried as one entry, where the group
-        # stands: at the top of the procedure, in a loop that the host runs or
-        # in the body of one that is an entry in its own right.
+        # stands: at the top of the routine, in a loop that the host runs or in
+        # the body of one that is an entry in its own right.
         for first, last in sorted(self.splitting):
             group = self.setting.groups.get(
                 _GroupKey(self.procedure, first, last)
             )
-            for node in group.loops if group is not None else ():
+            if group is None:
+                continue
+
+            for node in group.loops:
                 self.record_nests(
                     (node,), group.sequence, (*group.outer, (first, last))
                 )
@@ -1381,16 +1389,15 @@ class _SplitProcedure(_SelectedProcedure):
 
 def export_selected(setting: ExportSetting, procedure: str) -> Exported:
     """
-    Export a selected procedure: its entries, rejected nests and host
-    statements.
+    Export a selected routine: its entries, rejected nests and host statements.
     """
     return _SelectedProcedure(setting, procedure).run()
 
 
 def export_followed(setting: ExportSetting, procedure: str) -> Exported:
     """
-    Export a procedure that selected code calls: its host statements, its loop
-    nests among them.
+    Export a routine that selected code calls: its host statements, its nests
+    among them.
     """
     return _FollowedProcedure(setting, procedure).run()
 
@@ -1399,7 +1406,7 @@ def export_split(
     setting: ExportSetting, procedure: str, spans: Collection[tuple[int, int]]
 ) -> Exported:
     """
-    Export the nests of the given spans of a selected procedure, each as an
-    entry of its own.
+    Export the nests of the given spans of a selected routine, each as an entry
+    of its own.
     """
     return _SplitProcedure(setting, procedure, spans).run()

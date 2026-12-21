@@ -421,7 +421,7 @@ class EntryBody:
         access or floating-point effect to publish. In particular,
         loop-header snapshots must not open empty host transactions.
         """
-        if not self.arrays or touched.intersection(self.arrays):
+        if not self.arrays or not touched.isdisjoint(self.arrays):
             return False
 
         for assignment in step.assignments:

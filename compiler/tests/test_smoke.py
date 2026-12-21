@@ -1,33 +1,22 @@
 """Minimal CLI scaffolding; generated code is not compiled or executed."""
 
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
+from compiler.tests.cli_support import run_compiler
+from compiler.tests.source_paths import NATIVE
 
 
 @pytest.mark.parametrize("entry", ["fill_array", "scale_array"])
 def test_generate_trivial_entry(entry: str, tmp_path: Path) -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
-            "--input",
-            str(FIXTURES / f"{entry}.f90"),
-            "--kernel",
-            entry,
-            "--output-dir",
-            str(tmp_path),
-        ],
-        cwd=REPOSITORY_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = run_compiler(
+        "--input",
+        NATIVE / f"{entry}.f90",
+        "--kernel",
+        entry,
+        "--output-dir",
+        tmp_path,
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr

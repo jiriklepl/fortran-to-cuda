@@ -56,10 +56,10 @@ Submit a fresh resident comparison; no local fallback or headnode setup.
   --work-dir DIR                   Writable work (default: OUTPUT/work)
   --runtime auto|apptainer|native  Default: auto
   --sif FILE                      Or SIF_FILE; auto uses it when available
-  -p, --partition NAME            Presets: hopper01=gpu-ffa-gpulab, bw01=ffa-gpulab
-  -A, --account NAME              Optional SLURM account
+  -p, --partition NAME            Presets: hopper01=gpu-ffa-gpulab, bw01=gpu-short
+  -A, --account NAME              Slurm account (default on bw01: kdss)
   -c, --cpus N|all --mem SIZE      Defaults: 8 CPUs, 32G; CPUs cover jobs/threads; all: every CPU of the node
-  -t, --time HH:MM:SS --gpus N     Defaults: 01:30:00 (natural channel: 02:00:00), 1 GPU
+  -t, --time HH:MM:SS --gpus N     Defaults: 01:30:00 (bw01 or natural channel: 02:00:00), 1 GPU
   --no-wait                       Submit without sbatch --wait
   --interactive                   Run on the allocated node via srun
   --dry-run                       Create/print the quoted job script only
@@ -127,6 +127,11 @@ for argument in "${extra[@]}"; do
     esac
 done
 [[ -n "$node" && "$node" =~ ^[A-Za-z0-9_.-]+$ ]] || fail "one valid SLURM node is required"
+if [[ "$node" == bw01 ]]; then
+    partition="${partition:-gpu-short}"
+    account="${account:-kdss}"
+    time_limit="${time_limit:-02:00:00}"
+fi
 if [[ -z "$time_limit" ]]; then
     time_limit=01:30:00
     if [[ "$case_name" == channel && -z "$steps" && -z "$config" && \
@@ -190,7 +195,6 @@ done
 [[ "$arch" =~ ^(auto|native|(sm_)?[0-9]+[af]?)$ ]] || fail "invalid CUDA architecture"
 [[ -n "$partition" ]] || case "$node" in
     hopper01) partition=gpu-ffa-gpulab ;;
-    bw01) partition=ffa-gpulab ;;
     *) fail "--partition is required for node $node" ;;
 esac
 workspace="$(cd -- "$workspace" && pwd -P)"

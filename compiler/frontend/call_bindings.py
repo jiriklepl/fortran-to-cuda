@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 from fparser.two.utils import Base
 
 from compiler.frontend.arguments import (
-    Misplaced,
     MisplacedArgument,
     match_actuals_to_dummies,
 )
@@ -36,10 +35,12 @@ from compiler.frontend.source_scopes import (
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    get_header_binding,
+    get_intrinsic_type_spec,
+    get_keyword,
     kind_of,
     list_children,
-    read_intrinsic_type_spec,
-    read_keyword,
+    list_prefix_specs,
     require_part,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
@@ -88,14 +89,6 @@ _DESCRIPTOR_ATTRIBUTES = frozenset(
     }
 )
 
-# What is wrong with a source call whose actual argument is not in its place.
-_MISPLACED = {
-    Misplaced.UNKNOWN_KEYWORD: "unknown source-call keyword: ",
-    Misplaced.POSITIONAL_AFTER_KEYWORD: "positional source-call argument follows a keyword",
-    Misplaced.TOO_MANY: "too many source-call arguments",
-    Misplaced.DUPLICATE: "duplicate source-call argument: ",
-}
-
 
 def _arrange(
     callee: Routine, original: Sequence[Any]
@@ -114,7 +107,7 @@ def _arrange(
     try:
         values = match_actuals_to_dummies(callee.arguments, original)
     except MisplacedArgument as error:
-        raise CompilationError(_MISPLACED[error.reason] + error.name) from error
+        raise CompilationError(error.describe(callee.qualified)) from error
 
     for dummy in callee.arguments:
         binding = callee.scope.bindings.get(dummy)
@@ -196,8 +189,8 @@ def _match_signature(
 
 def _find_external_interface_reason(routine: Routine) -> str | None:
     """
-    Find why an external procedure's implicit interface is not known well
-    enough to call.
+    Find why an external routine's implicit interface is not known well enough
+    to call.
 
     Returns None where it is known well enough.
 
@@ -206,11 +199,10 @@ def _find_external_interface_reason(routine: Routine) -> str | None:
     conventions must wait for a proof of that original interface.
     """
     statement = require_part(routine.scope.node, "Subroutine_Stmt")
-    prefix, _name, _arguments, suffix = statement.items
     reason: str | None = None
-    if suffix is not None or any(
-        str(item).lower() == "elemental" for item in list_children(prefix)
-    ):
+    if get_header_binding(
+        statement
+    ) is not None or "elemental" in list_prefix_specs(statement):
         reason = (
             "external calling convention requires a proven explicit interface"
         )
@@ -273,7 +265,7 @@ def _resolve_candidates(
     associate: Callable[[Routine, tuple[Base | None, ...]], None],
 ) -> Routine:
     """
-    Resolve a CALL to the one procedure it can mean whose dummy arguments its
+    Resolve a CALL to the one routine it can mean whose dummy arguments its
     actual arguments associate with.
 
     ``associate`` checks one candidate with the actual arguments in the order
@@ -309,7 +301,7 @@ def _resolve_candidates(
                 if reason is not None:
                     raise CompilationError(reason + ": " + procedure)
 
-                if any(read_keyword(item) is not None for item in original):
+                if any(get_keyword(item) is not None for item in original):
                     raise CompilationError(
                         "external keyword arguments require a proven explicit interface: "
                         + procedure
@@ -543,7 +535,7 @@ class _OriginalTypes:
                 )
 
             if kind_of(spec) == "Intrinsic_Type_Spec":
-                dtype, width = read_intrinsic_type_spec(
+                dtype, width = get_intrinsic_type_spec(
                     spec,
                     schema.scope.kinds,
                     SourceLocation(FileLine(str(scope.path)), ()),
@@ -714,13 +706,13 @@ def find_called_procedure(
     analysis: SourceEffects, scope: Scope, call_node: Base
 ) -> Routine:
     """
-    Find the procedure that a CALL statement calls, for what it may reach rather
+    Find the routine that a CALL statement calls, for what it may reach rather
     than how its arguments associate.
 
     As ``resolve_original_call``, or, where the type of an actual argument
-    cannot be told (an expression of an intrinsic function), the one
-    procedure of a generic name that the other arguments leave: the call
-    calls one of them, and no other fits.
+    cannot be told (an expression of an intrinsic function), the one routine of
+    a generic name that the other arguments leave: the call calls one of them,
+    and no other fits.
     """
     try:
         return resolve_original_call(analysis, scope, call_node)
@@ -737,12 +729,12 @@ def resolve_original_call(
     analysis: SourceEffects, scope: Scope, call_node: Base
 ) -> Routine:
     """
-    Resolve a CALL statement of a procedure to the procedure it calls, a
-    ``Routine`` of the analysis.
+    Resolve a CALL statement of a routine to the routine it calls, a ``Routine``
+    of the analysis.
 
     ``scope`` is the scope the statement stands in. The answer is kept per
-    statement. Raises ``CompilationError`` where no one procedure fits the
-    actual arguments.
+    statement. Raises ``CompilationError`` where no one routine fits the actual
+    arguments.
     """
     if kind_of(call_node) != "Call_Stmt":
         raise CompilationError(

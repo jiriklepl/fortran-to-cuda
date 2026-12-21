@@ -1,7 +1,8 @@
 # Fortran on the GPU
 
-A source-to-source compiler that moves the nests of loops of a Fortran application to a GPU. These are the words it
-uses for what it reads and what it makes of it.
+[Routines](#routines) · [Fortran source](#fortran-source) · [Arrays of constant size](#arrays-of-constant-size) ·
+[Nests](#nests) · [Index arrays](#index-arrays) · [Host and GPU](#the-host-and-the-gpu) ·
+[Lent storage](#lent-storage) · [Builds](#builds)
 
 ## Routines
 
@@ -25,6 +26,11 @@ A **Routine** in which the compiler looks for **Nests** and tries to turn them i
 The application's TOML description selects it for a resident build.
 _Avoid_: selected procedure, marked routine
 
+**Followed routine**:
+A **Routine** that a **Selected routine** reaches by calls and that names arrays it does not own, or reaches one that
+does. Its statements get **Host access** of their own where they stand, as those of a **Selected routine** do; a call
+into a **Routine** that is not followed gets one **Host access** at the call, for all that the routine may do.
+
 **Helper**:
 A **Routine** that an **Entry** calls, directly or through other **Helpers**. It may belong to another module.
 **Inlining** puts its body in the **Entry**, so the generated code has no call to it.
@@ -40,11 +46,28 @@ A **Version** without some of the original **Routine**'s optional **Dummy argume
 Calls that leave those arguments out can use the pruned copy.
 _Avoid_: routine version, helper version
 
+**Outside code**:
+A **Routine** that the application's sources do not hold and that cannot name the application's variables: one of a
+module that no source holds, such as `mpi`, one with a BIND(C) interface and no body in the sources, or one that the
+application's description lists, such as an MPI routine that a source declares by an interface of its own. It
+changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
+call, as `MPI_Wait` completes an `MPI_Irecv`. A module that no source holds is taken to bring only names that the
+description's routine names and patterns match, such as `MPI_*`, and no name where the description lists none.
+_Avoid_: external routine (a routine outside any module, which the sources may hold), library (a static or shared
+library that the linker takes)
+
+**Opaque call**:
+A call for which the compiler cannot rule out reaching other **Routines** in the application, even if it knows
+some possible targets. Such a call may change arrays that none of its **Actual arguments** name.
+
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
 apart from a routine `scale` written directly in the module.
 Fortran allows only one such nesting level (e.g. `(flow, outer::scale)`).
+A routine of a submodule has the module's and the submodule's names in place of the module's, such as
+`settings:impl` and `helper` for `submodule (settings) impl`; the body of a separate module procedure has the key of
+the interface that it implements, such as `settings` and `set`.
 _Avoid_: routine name (the name alone, which two routines can share), routine ID
 
 **Header**:
@@ -95,11 +118,12 @@ _Avoid_: version (a **Version** is a copy beside the routine)
 **Type spec**:
 A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `double precision`. Several type specs
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
-_Avoid_: spelling
+_Avoid_: spelling (two names can have the same spelling and name different objects)
 
 **Initializer**:
 The expression after `=` that gives a **Named constant** its value, such as `0.5d0` in `real(8), parameter :: h = 0.5d0`.
-_Avoid_: initial value, initialization (Fortran's name for `= 0.5d0`), constant expression
+_Avoid_: initial value (a loop iterator has one too), initialization (Fortran's name for `= 0.5d0`),
+constant expression (a bound or a kind can be one too)
 
 **Named constant**:
 A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
@@ -140,7 +164,7 @@ An array of derived type whose elements hold **Lists**, such as `points` in `poi
 An array of constant bounds that an **Entry** or a **Helper** declares locally. A **Dummy argument** of a **Helper**
 with constant bounds is one too: the caller gives it a **Private array**, or an array expression that the compiler first
 copies into a new one. The compiler keeps it as one scalar variable per element, so each GPU thread has its own copy.
-_Avoid_: local array, fixed array
+_Avoid_: local array (a routine can also declare an allocatable array), fixed array
 
 **Constant array**:
 A **Named constant** that is a one-dimensional array of constant bounds, declared in an **Entry** or a **Helper**,
@@ -152,7 +176,7 @@ The value of an array expression whose length is known when the compiler runs, s
 or `w + 1.0` for a **Private array** `w`. It is one scalar expression per element and has no storage of its own:
 each element is a variable, an array element or a computed value. It exists only while the compiler reads one
 statement.
-_Avoid_: array value, short array
+_Avoid_: array value (the contents of a stored array), short array (a small module array has storage of its own)
 
 **Scalarization**:
 Writing a **Private array** or a **Fixed vector** as separate scalars, and writing a loop that indexes a **Private
@@ -196,7 +220,7 @@ _Avoid_: fission
 Running loops of a nest outside loops that enclose them in the source, such as `do i` outside `do j` where the source
 has `do j` around `do i`. The loops moved outward run their iterations in parallel, and the others run inside each of
 those iterations, in the source's order.
-_Avoid_: axis order (the order in which the schedule runs the parallel loops of a nest over the GPU's threads)
+_Avoid_: axis order (the order in which the schedule runs the **Mapped loops** of a **Nest** over the GPU's threads)
 
 ## Index arrays
 
@@ -208,9 +232,9 @@ An array or **Element field** that a subscript reads, such as `idx` in `a(idx(i)
 The subscripts of one reference of an array, such as `(idx(i))` in `a(idx(i))`.
 
 **Checked tuple**:
-A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and condition around it, that
-the **Index check** covers.
-_Avoid_: requirement, injective (reads are no injectivity condition)
+A **Subscript tuple** through which a **Nest** writes or reads an array, with the loops and conditions around it, that
+the **Index check** covers in the iterations that reach it.
+_Avoid_: requirement (a condition on numerical results), injective (reads are no injectivity condition)
 
 **Index check**:
 The test that the call of an **Entry** makes before it runs: that the **Checked tuples** of its **Nests** let their
@@ -223,6 +247,13 @@ _Avoid_: distinct check, injectivity check
 What the generated Fortran announces to the resident runtime before a host statement that reads or changes data that
 **Entries** keep on the GPU, so that the host and device copies stay in step.
 
+**Write version**:
+A number that the resident runtime keeps for each array it holds, and moves whenever it accepts a write to the array: a
+**Host access** that may change it, an **Entry** that writes it, queued or run at once, or a write through the runtime's
+device access. It moves when the write is accepted, before it runs. The **Index check** keeps its answer while the write
+versions of the arrays it reads stay.
+_Avoid_: stamp (the domain's count of host accesses and publications)
+
 ## Lent storage
 
 **Lent storage**:
@@ -234,9 +265,25 @@ _Avoid_: loan
 **Site**:
 A statement of the generated code that borrows **Lent storage**, where a **Selected routine** allocated a temporary
 array. Each site keeps **Slots** of its own.
-_Avoid_: place
+_Avoid_: place (where an edit goes in the source)
 
 **Slot**:
 One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
 DEALLOCATE; a slot that no call has is idle.
-_Avoid_: piece, loan
+_Avoid_: piece (part of an expression or a line of source), loan
+
+## Builds
+
+**Toolchain**:
+The Fortran, C++ and CUDA compilers by path and the CUDA architecture that a build uses.
+
+**Runtime library**:
+The resident runtime's sources (`compiler/runtime/`) compiled into a static library and its Fortran modules, which the
+resident build of an application links. It is compiled with the application's Fortran options, numerical options and
+definitions.
+
+**Build cache**:
+A directory that builds share, where each **Runtime library** is compiled once for its sources, **Toolchain** and options,
+and an empty project is configured once for each **Toolchain**. A configure starts from the compiler checks of one
+already configured, so CMake does not identify the compilers again.
+_Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)

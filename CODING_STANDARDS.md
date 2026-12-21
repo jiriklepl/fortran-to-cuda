@@ -1,19 +1,19 @@
 # Coding standards
 
-How the Python code of the compiler, under `compiler/`, is written. These rules are for a reviewer and for whoever
-writes the code.
+Apply these rules to Python under `compiler/` and `scripts/`, including tests.
+The [test name rule](#leave-out-words-that-carry-nothing) also applies to `containers/tests/`.
+See [Markdown](#markdown) for repository docs.
+[READMEs](#readmes) and [Comments](#comments) also apply to repository READMEs and workflows under `.github/`.
 
-Write for a reader who knows Python, is new to this compiler, and has `GLOSSARY.md` at hand: a glossary term takes the
-place of an explanation.
+Write for a Python reader new to FTC. Use [glossary terms](GLOSSARY.md) in place of repeated explanations.
 
 ## Formatting and lint
 
-`pyproject.toml` holds the formatting and lint rules, under `[tool.ruff]`. Code passes them when
-`python -m ruff check compiler` and `python -m ruff format --check compiler`, run from the repository root, both pass.
-The pre-commit hook `scripts/pre-commit` runs them.
-The rules ruff checks are not repeated here.
+Wrap comments and docstrings at 80 columns, including trailing comments.
+Follow [Ruff settings](pyproject.toml). From the repository root, run `scripts/pre-commit`
+for lint, formatting, glossary and staged standards checks.
 
-Comments and docstrings wrap at 80 columns, which ruff does not check.
+See [verification](docs/verification.md#coding-standards) for check scope, commands and exit codes.
 
 ## Names over positions
 
@@ -22,6 +22,11 @@ Give a value a name where the reader would have to know what its position means:
 - Use a `NamedTuple` or a frozen `@dataclass` where a tuple, or a dict of tuples of functions, would hold values whose
   meaning depends on their position.
 - Read a part of an fparser node through a getter instead of indexing into its `items`.
+- Read an fparser node's parent through a syntax parent reader (`get_parent`, `find_parent_of_kind`, `find_parent_past`,
+  `find_parent_begun_by`, `walk_ancestors`, `walk_parent_pairs`) instead of `.parent` or `getattr(..., "parent", ...)`
+  outside `compiler/frontend/syntax.py`.
+  [Pyright](docs/verification.md#types) checks typed reads of `.parent`.
+  Use these readers for dynamic or untyped access too, where Pyright can miss a read.
 
 Why: a name says what a value is, while a position has to be looked up every time the value is read.
 
@@ -51,15 +56,23 @@ suffix = statement.items[3]
 suffix = get_header_suffix(statement)
 ```
 
+```python
+# Not this: open-codes parent narrowing.
+parent = node.parent
+if parent is not None and kind_of(parent) == "If_Stmt":
+    ...
+
+# This:
+parent = find_parent_of_kind(node, "If_Stmt")
+if parent is not None:
+    ...
+```
+
 ## Docstrings: a brief description and an example
 
-A function's docstring opens with one short sentence that describes it. Then, where it helps, it shows a small
-concrete example, such as what a construct lowers to or the Fortran a function writes.
-
-A docstring covers what the caller needs. How other code works is documented at that code. Each fact appears once, in
-the docstring or in a comment.
-
-Why: the sentence says what the function is for, and the example shows what it does faster than more prose would.
+Start with one short sentence for the caller. Add a concrete example when useful,
+such as the Fortran the function writes. Explain other code where it lives.
+State each fact once, in the docstring or a comment.
 
 ```python
 def write_declaration_source(type_spec: str) -> Source:
@@ -75,6 +88,18 @@ def write_declaration_source(type_spec: str) -> Source:
     end subroutine entry
     """
 ```
+
+## Base compiler decisions on Fortran rules
+
+Name the fact that justifies the decision. Check whether the compiler already establishes it. Keep the rule in
+one place and let each use decide what to do when the fact is unknown.
+
+When reviewing a special case, ask which change to the example should change the decision. Test an equivalent
+form and a nearby case where the rule no longer applies.
+
+For example, a rewrite that requires a loop to count by one can use the same proof for `do i = 1, n` and
+`do i = 1, n, 1`. The proof fails for `do i = 1, n, 2`. If the step is unknown, the rewrite needs a check
+or must leave the loop alone.
 
 ## The plain expression over the special case
 
@@ -137,6 +162,18 @@ A function does something, so its name starts with or contains a verb that says 
 
 Why: a verb tells the reader what calling the function does, where a noun such as `assignment` could name a value.
 
+## Compiler test sources
+
+- Put standalone programs and substantial static inputs in `compiler/tests/sources/<feature>/`.
+  Name files after their cases. When a case has several files, keep them together,
+  as in `resident/workspace/main.f90` and `resident/workspace/worker.cu`.
+- Share the same input across native and CUDA tests. Keep complete applications in `compiler/tests/apps/`.
+- Keep short examples beside their assertions and generate parameterized inputs in Python.
+  Choose the form that makes the case easiest to read.
+- Resolve paths through [source_paths.py](compiler/tests/source_paths.py). Compile checked-in files directly.
+  Use a private copy for edits or a required layout. Keep generated files, modules, objects, executables
+  and logs in the test's temporary directory.
+
 ## Fortran built in Python reads like the file
 
 Code that builds Fortran source writes it as a multi-line `dedent(f"""...""")` string whose lines are the lines of
@@ -172,6 +209,13 @@ routines = dedent(f"""\
 Docstrings, comments and names use the terms of `GLOSSARY.md`, for example **Entry** and **Helper**, and not the
 words it lists under _Avoid_. If no term fits, introduce one in `GLOSSARY.md`.
 
+The standards check reads the glossary from the same revision as the Python code.
+It matches whole words and phrases without regard to case, including regular plurals and words joined by underscores.
+It leaves ordinary strings, including Fortran source, alone.
+A preferred term such as **Runtime library** can contain a word on an _Avoid_ list.
+If any entry gives a word or phrase a note in parentheses, a reviewer decides whether it fits.
+This exception applies to the whole phrase. For example, `version` needs review but `helper_versions` fails the check.
+
 Why: one word for one idea lets a reader trust that two places with the same word mean the same thing.
 
 For example, a Fortran type as written is a **Type spec**, so a variable that holds one is `type_spec`, not
@@ -181,6 +225,7 @@ For example, a Fortran type as written is a **Type spec**, so a variable that ho
 
 Names, comments and docstrings leave out words the meaning does not need, such as most articles ("a", "the") and
 phrases like "Check that". Keep a word where the meaning would change without it.
+A test's name leaves out every article: "a", "an" and "the".
 
 Why: the fact comes first and takes fewer words to read.
 
@@ -205,6 +250,24 @@ A loop setting `f`'s result cannot become an entry.
 """
 ```
 
+## Markdown
+
+When describing several items, prefer a list or table over a paragraph.
+Aim to lead each item or row with what readers will look for, such as a command or option,
+then describe it briefly.
+
+### READMEs
+
+A README explains what the tool does and how to run it. Put implementation details in code comments.
+
+```markdown
+Not this:
+GitHub runs it on every pull request, against the pull request's merge base with its base branch.
+
+This:
+GitHub runs it on every pull request.
+```
+
 ## Comments
 
 ### Put comments above code
@@ -226,11 +289,9 @@ NOT_A_RESULT_TYPE = Rejected("unsupported function result type")
 
 ### Comment a field when it helps the reader
 
-A field gets a comment when its name and type leave out something the reader needs: the form of its values, such as
-`("flow", "outer::scale")` for a **Routine key**, when it is None, or what it is used for. A field whose name and type
-say it all gets none.
-
-Why: a comment that repeats the name is one more line to read, and it hides the comments that say something.
+Comment on a field only when its name and type leave out something useful.
+For example, show the form of a **Routine key** (`("flow", "outer::scale")`),
+explain when a value is `None` or describe how callers use it.
 
 ```python
 # Not this:
@@ -248,11 +309,8 @@ intent: str | None
 
 ### Comment format
 
-Each line in a comment block is at most one sentence.
-A line in comment block can be empty (vertical visual separator).
-A long sentence may continue on the next line.
-
-Why: the reader takes in one fact per line, and a changed sentence does not rewrap the sentences around it.
+Use at most one sentence per comment line. Wrap long sentences and leave blank
+comment lines between groups. This keeps edits local to the changed sentence.
 
 ```python
 # Not this:

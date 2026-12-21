@@ -1,6 +1,6 @@
 """
-The procedures of a source, and what the passes read of their trees and write
-into their text.
+The routines of a source, and what the passes read of their trees and write into
+their text.
 
 Each function takes a parsed tree (see ``compiler.frontend.syntax``) or the
 lines of the text it was parsed from; none changes a tree.
@@ -13,42 +13,61 @@ from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
+from types import MappingProxyType
 from typing import Any, NamedTuple, TypedDict
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    DoCounter,
+    Module_Routine_Stmt,
+    Separate_Module_Subprogram,
+    find_dimension,
+    find_do_counter,
+    find_entity_shape,
+    find_header,
     find_part,
+    get_designator,
+    get_literal_kind,
+    get_module_name,
     get_result_name,
     get_routine_name,
-    has_result_clause,
+    get_submodule_names,
+    is_separate_module_procedure,
+    join_module_routine,
     kind_of,
-    list_actual_arguments,
     list_children,
     list_dummy_argument_names,
     list_written_in,
     parse_fortran,
-    read_designator,
-    read_keyword_argument,
-    read_module_name,
     require_part,
+    walk_ancestors,
+    walk_nodes,
+)
+from compiler.frontend.syntax import (
+    find_entity_bounds as find_entity_bounds,
+)
+from compiler.frontend.syntax import (
+    find_entity_initializer as find_entity_initializer,
+)
+from compiler.frontend.syntax import (
+    read_entity_name as read_entity_name,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Edit,
     apply_edits,
-    find_closing_parenthesis,
     find_top_level_parts,
     make_margin,
-    rename_in_lines,
     wrap_statement,
 )
+from compiler.scopes.resident_syntax import find_do_variable as find_do_variable
 
 
 class Place(TypedDict):
     """
     What the record of a pass is about: a statement or a construct of a
-    procedure, by its first line.
+    routine, by its first line.
     """
 
     procedure: str
@@ -66,20 +85,37 @@ class Kept(Place):
 SMALL_ARRAY_ELEMENTS = 16
 
 
+INPUT_OUTPUT_STATEMENTS = frozenset(
+    {
+        "Read_Stmt",
+        "Write_Stmt",
+        "Print_Stmt",
+        "Open_Stmt",
+        "Close_Stmt",
+        "Inquire_Stmt",
+        "Backspace_Stmt",
+        "Endfile_Stmt",
+        "Rewind_Stmt",
+        "Flush_Stmt",
+        "Wait_Stmt",
+    }
+)
+
+
 def read_constant_bounds(
-    text: str | None,
+    declaration: Declaration,
 ) -> tuple[tuple[int, int], ...] | None:
     """
-    Read the bounds of an array declared with integer literals, per axis.
+    Read integer literal bounds, such as ((1, 2), (0, 3)) for w(2,0:3).
 
-    ``text`` is what ``Declaration.bounds`` holds. For ``2,0:3`` the bounds are
-    ``((1, 2), (0, 3))``. Returns None for any other declaration, such as ``n``
-    or ``:``, and for a scalar.
+    Return None for other bounds and for scalars.
     """
+    axes = declaration.axes
+    if not axes:
+        return None
+
     bounds: list[tuple[int, int]] = []
-    for axis in (text or ":").split(","):
-        lower, colon, upper = axis.partition(":")
-        lower, upper = (lower, upper) if colon else ("1", lower)
+    for lower, upper in axes:
         if not INTEGER_LITERAL.match(
             lower.strip()
         ) or not INTEGER_LITERAL.match(upper.strip()):
@@ -89,7 +125,15 @@ def read_constant_bounds(
     return tuple(bounds)
 
 
-class Declaration(NamedTuple):
+class DeclaredAxis(NamedTuple):
+    """Lower and upper expressions, with empty text for omitted bounds."""
+
+    lower: str
+    upper: str
+
+
+@dataclass(frozen=True)
+class Declaration:
     """
     What a type declaration says of one entity.
 
@@ -106,6 +150,36 @@ class Declaration(NamedTuple):
     bounds: str | None
     initialized: bool
 
+    @cached_property
+    def axes(self) -> tuple[DeclaredAxis, ...] | None:
+        """
+        Read one pair per axis, () for a scalar and None for assumed rank.
+
+        In w(n,0:*) the pairs are ("1", "n") and ("0", "*").
+        In w(:,0:) they are ("", "") and ("0", "").
+        """
+        if self.bounds is None:
+            return ()
+        if self.bounds == "..":
+            return None
+
+        axes: list[DeclaredAxis] = []
+        for first, last in find_top_level_parts(self.bounds, ","):
+            text = self.bounds[first:last]
+            parts = find_top_level_parts(text, ":")
+            if len(parts) == 1:
+                axes.append(DeclaredAxis("1", text))
+            else:
+                _, colon = parts[0]
+                axes.append(DeclaredAxis(text[:colon], text[colon + 1 :]))
+        return tuple(axes)
+
+    @property
+    def rank(self) -> int | None:
+        """Read the rank, 0 for a scalar and None for assumed rank."""
+        axes = self.axes
+        return None if axes is None else len(axes)
+
 
 def is_derived_array_of_rank_one(declaration: Declaration) -> bool:
     """
@@ -117,8 +191,7 @@ def is_derived_array_of_rank_one(declaration: Declaration) -> bool:
     """
     return (
         normalize(declaration.dtype).startswith("type(")
-        and declaration.bounds is not None
-        and len(find_top_level_parts(declaration.bounds, ",")) == 1
+        and declaration.rank == 1
     )
 
 
@@ -211,9 +284,76 @@ def list_names_in(node: Any) -> list[str]:
     return [name for child in children for name in list_names_in(child)]
 
 
+def list_referenced_names(node: Base) -> Iterator[str]:
+    """
+    Yield the names of ``list_names_in`` and those without a ``Name`` node.
+
+    ``size`` of the intrinsic function reference ``size(v)``, ``f`` of the
+    reference without arguments ``f()``, and ``rk`` of the literal ``1.0_rk``.
+    """
+    yield from list_names_in(node)
+    for item in walk_nodes(node):
+        if kind_of(item) in {"Intrinsic_Name", "Type_Name"}:
+            yield str(item).lower()
+
+        kind = get_literal_kind(item)
+        if kind is not None and not kind.isdigit():
+            yield kind.lower()
+
+
+def is_unit(node: Base) -> bool:
+    """
+    Tell whether a node is a module or a submodule: a unit whose routines are
+    no internal routines, and which ``read_unit_name`` names.
+    """
+    return kind_of(node) in {"Module", "Submodule"}
+
+
+def read_unit_name(node: Base) -> str:
+    """
+    Read the name of a module, ``flow``, or of a submodule, ``flow:step`` for
+    ``submodule (flow:base) step``.
+    """
+    if kind_of(node) == "Module":
+        return get_module_name(node)
+
+    return get_submodule_names(node).write_unit_name()
+
+
+def map_units(trees: Iterable[Base]) -> dict[str, Base]:
+    """
+    Map the modules and submodules of parsed sources by their names (see
+    ``read_unit_name``).
+    """
+    return {
+        read_unit_name(node): node
+        for tree in trees
+        for node in tree.content
+        if is_unit(node)
+    }
+
+
+def read_chain_scope_name(
+    chain: Sequence[Base], qualified: str, place: int
+) -> str:
+    """
+    Read the name of the scope ``chain[place]`` of the routine ``qualified``
+    whose scopes ``chain`` are.
+
+    It is the name of a module or a submodule (see ``read_unit_name``), else
+    the qualified name of the routine or of a host: ``config::step`` at place
+    1 of ``config::step::inner``.
+    """
+    if is_unit(chain[place]):
+        return read_unit_name(chain[place])
+
+    # Each host routine drops one part of the qualified name.
+    return qualified.rsplit("::", place)[0]
+
+
 @dataclass
 class Procedure:
-    """A procedure with the scopes its names can come from, innermost first."""
+    """A routine with the scopes its names can come from, innermost first."""
 
     # Its name after its module's and its hosts', in lower case, such as
     # ``flow::scale::inner`` (see ``collect_unit_names``).
@@ -226,12 +366,24 @@ class Procedure:
         """The routine's node, then those of its hosts: its scopes."""
         return (self.node, *self.hosts)
 
+    def list_blocks_at(self, statement: Base) -> Iterator[Base]:
+        """List enclosing BLOCKs up to this routine, innermost first."""
+        for node in walk_ancestors(statement):
+            if node is self.node:
+                break
+            if kind_of(node) == "Block_Construct":
+                yield node
+
+    def list_scopes_at(self, statement: Base) -> tuple[Base, ...]:
+        """List the scopes at a statement, including enclosing BLOCKs."""
+        return (*self.list_blocks_at(statement), *self.chain)
+
     def is_internal(self) -> bool:
         """
         Tell whether the routine is written inside another routine or a main
         program, after its CONTAINS.
         """
-        return bool(self.hosts) and kind_of(self.hosts[0]) != "Module"
+        return bool(self.hosts) and not is_unit(self.hosts[0])
 
     def read_internal(self, node: Base) -> Procedure:
         """
@@ -244,64 +396,65 @@ class Procedure:
         )
 
 
-def read_heading(node: Base) -> Base:
+def read_header(node: Base) -> Base:
     """
-    Read the statement that opens a procedure or a main program.
+    Read the statement that opens a routine or a main program.
 
     Raises ``ValueError`` for a node that has none.
     """
-    heading = (
-        find_part(node, "Subroutine_Stmt")
-        or find_part(node, "Function_Stmt")
-        or find_part(node, "Program_Stmt")
-    )
-    if heading is None:
+    header = find_header(node) or find_part(node, "Program_Stmt")
+    if header is None:
         raise ValueError(
             f"A {kind_of(node)} has no SUBROUTINE, FUNCTION or PROGRAM statement"
         )
-    return heading
+    return header
 
 
 def read_routine_name(node: Base) -> str:
     """
     Read the lower-case name of a routine: ``step`` for ``subroutine step(a)``.
     """
-    return get_routine_name(read_heading(node))
+    return get_routine_name(read_header(node))
+
+
+def has_entry_statement(node: Base) -> bool:
+    """Tell whether a routine has an ENTRY statement."""
+    return any(kind_of(item) == "Entry_Stmt" for item in walk(node))
 
 
 def list_dummy_names(node: Base) -> tuple[str, ...]:
     """
-    List the lower-case names of the dummy arguments of a procedure.
+    List the lower-case names of the dummy arguments of a routine.
 
     For ``subroutine Scale(Arr, val, n)`` they are ``arr``, ``val`` and ``n``.
     A main program has none.
     """
-    heading = read_heading(node)
-    if kind_of(heading) not in {"Subroutine_Stmt", "Function_Stmt"}:
+    header = read_header(node)
+    if kind_of(header) not in {"Subroutine_Stmt", "Function_Stmt"}:
         return ()
-    return tuple(list_dummy_argument_names(heading))
+    return tuple(list_dummy_argument_names(header))
 
 
 def collect_escaping_names(node: Base) -> set[str]:
     """
-    Collect the lower-case names through which a procedure's values leave it.
+    Collect the lower-case names through which a routine's values leave it.
 
     They are its dummy arguments and, for a function, its result.
     """
     names = set(list_dummy_names(node))
-    heading = read_heading(node)
-    if kind_of(heading) == "Function_Stmt":
-        names.add(get_result_name(heading))
+    header = read_header(node)
+    if kind_of(header) == "Function_Stmt":
+        names.add(get_result_name(header))
     return names
 
 
 def collect_unit_names(text: str) -> set[str]:
     """
-    Collect the first parts of the names that select procedures of ``text``.
+    Collect the first parts of the names that select routines of ``text``.
 
-    A module's procedures are ``module::name``, an external procedure is
+    A module's routines are ``module::name``, an external routine is
     ``$external::name`` and a named main program ``$program::name``; internal
-    procedures add ``::name`` to their host's.
+    routines add ``::name`` to their host's.
     """
     return {
         "$external",
@@ -316,40 +469,75 @@ def collect_unit_names(text: str) -> set[str]:
 # The characters that make a pattern a glob.
 _GLOB = "*?["
 
-# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one.
+# The name after SUBROUTINE, FUNCTION or PROGRAM, wherever a text writes one,
+# also on a line that continues the keyword's, past comment and blank lines.
 _DECLARED = re.compile(
-    r"(?i)\b(?:subroutine|function|program)[ \t]+([a-z_]\w*)"
+    r"(?i)\b(?:subroutine|function|program)"
+    r"(?:[ \t]|&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&?)+"
+    r"([a-z_]\w*)"
 )
 
 
-@lru_cache(maxsize=1024)
-def _collect_declared(text: str) -> tuple[frozenset[str], frozenset[str]]:
-    """
-    Collect the units of a text and the names it declares.
+# A word that goes on on the next line, which begins with ``&``: ``func&``
+# then ``&tion``.
+_SPLIT_WORD = re.compile(
+    r"\w&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&\w"
+)
 
-    The units are those of ``collect_unit_names``; the names are those of its
-    procedures and programs, in lower case.
-    """
-    return frozenset(collect_unit_names(text)), frozenset(
-        name.lower() for name in _DECLARED.findall(text)
+
+class _Declared(NamedTuple):
+    """The units of a text and the names it declares."""
+
+    # The units, as ``collect_unit_names`` gives them.
+    units: frozenset[str]
+
+    # The names of its routines and programs, in lower case.
+    names: frozenset[str]
+
+    # Whether a word goes on on another line, which hides what it declares.
+    split: bool
+
+
+@lru_cache(maxsize=1024)
+def _collect_declared(text: str) -> _Declared:
+    """Collect the units of a text and the names it declares."""
+    return _Declared(
+        frozenset(collect_unit_names(text)),
+        frozenset(name.lower() for name in _DECLARED.findall(text)),
+        _SPLIT_WORD.search(text) is not None,
     )
+
+
+def may_declare_routine(text: str, name: str) -> bool:
+    """
+    Tell whether a text may declare a routine of the lower-case ``name``,
+    without parsing it.
+
+    It may wherever SUBROUTINE, FUNCTION or PROGRAM stands before the name,
+    whatever the **Header** names before them:
+    ``pure real(8) function weighted(p)`` and
+    ``real*8 pure function weighted(p)`` may declare ``weighted``.
+    A text that goes on with a word on another line may declare any name.
+    """
+    declared = _collect_declared(text)
+    return declared.split or name in declared.names
 
 
 @dataclass(frozen=True)
 class Selected:
     """
-    The procedures that patterns over qualified names stand for.
+    The routines that patterns over qualified names stand for.
 
     A pattern is ``module::name`` or a glob over such names (see
     ``collect_unit_names`` for what stands in place of the module), in lower
     case.
-    ``qualified in selected`` says whether a procedure is one of them.
+    ``qualified in selected`` says whether a routine is one of them.
     """
 
     patterns: tuple[str, ...]
 
     @classmethod
-    def make(cls, patterns: Selected | Iterable[str]) -> Selected:
+    def make(cls, patterns: RoutinePatterns) -> Selected:
         """Make the selection of ``patterns``, which may be one already."""
         return (
             patterns
@@ -387,50 +575,95 @@ class Selected:
 
     def may_hold(self, text: str) -> bool:
         """
-        Check whether ``text`` may hold a selected procedure, without parsing.
+        Check whether ``text`` may hold a selected routine, without parsing.
 
         A pattern's first part matches a unit of the text and, where a plain
-        name follows it, the text declares a procedure or program of that
-        name. That keeps a pattern for a procedure of whichever module,
-        ``*::name``, from holding in every text.
+        name follows it, the text may declare a routine or program of that
+        name (see ``may_declare_routine``).
+        That keeps a pattern for a routine of whichever module, ``*::name``,
+        from holding in every text.
         """
-        units, declared = _collect_declared(text)
+        declared = _collect_declared(text)
         return any(
-            (name is None or name in declared)
-            and any(fnmatchcase(item, unit) for item in units)
+            (name is None or may_declare_routine(text, name))
+            and any(fnmatchcase(item, unit) for item in declared.units)
             for unit, name in self._parts
         )
 
     def select_from(self, tree: Base) -> Iterator[Procedure]:
-        """List the selected procedures of a parsed source."""
+        """List the selected routines of a parsed source."""
         return (
             scope for scope in list_procedures(tree) if scope.qualified in self
         )
 
     def extend_with(self, patterns: Iterable[str]) -> Selected:
-        """Make a selection of these procedures and those of more patterns."""
+        """Make a selection of these routines and those of more patterns."""
         return Selected(
             (*self.patterns, *(pattern.lower() for pattern in patterns))
         )
 
 
-def list_procedures(tree: Base) -> Iterator[Procedure]:
+# No modules or submodules by name: ``list_procedures`` then lists no routine
+# of a submodule.
+_NO_UNITS: Mapping[str, Base] = MappingProxyType({})
+
+# Routines as a selection, or as the patterns that make one (see
+# ``Selected.make``).
+RoutinePatterns = Selected | Iterable[str]
+
+
+def list_procedures(
+    tree: Base, units: Mapping[str, Base] = _NO_UNITS
+) -> Iterator[Procedure]:
+    """
+    List the routines of a parsed source, each with its hosts.
+
+    A routine of a submodule has the submodule and its ancestors as hosts,
+    which ``units`` maps by name (see ``map_units``). By default it maps
+    none, so no submodule routine is listed: only the change summaries know
+    them (#200). Bodies that inherit their headers also require ``units``,
+    since rewrites need the header in the body itself.
+    A separate module procedure is the routine of the scope that declares its
+    interface, ``settings::set``; the submodule names its other routines,
+    ``settings:impl::helper``.
+    A submodule whose ancestors ``units`` leaves out lists no routines.
+    """
+
     def list_subprograms(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
     ) -> Iterator[Procedure]:
         for node in nodes:
-            statement = (
-                read_heading(node)
-                if kind_of(node)
-                in {"Subroutine_Subprogram", "Function_Subprogram"}
-                else None
-            )
-            if statement is None:
+            inherits_header = isinstance(node, Separate_Module_Subprogram)
+            if inherits_header and units:
+                statement = require_part(node, Module_Routine_Stmt.__name__)
+            elif kind_of(node) in {
+                "Subroutine_Subprogram",
+                "Function_Subprogram",
+            }:
+                statement = read_header(node)
+            else:
                 continue
 
-            scope = Procedure(
-                prefix + "::" + str(statement.items[1]).lower(), node, hosts
-            )
+            name = get_routine_name(statement)
+            owner = prefix
+            if inherits_header or (
+                hosts
+                and kind_of(hosts[0]) == "Submodule"
+                and is_separate_module_procedure(statement)
+            ):
+                interface = _find_separate_interface(name, hosts)
+                if interface is None:
+                    if inherits_header:
+                        continue
+
+                    # An explicit **Header** can stand alone.
+                    owner = read_unit_name(hosts[-1])
+                else:
+                    owner = interface.owner
+                    if inherits_header:
+                        node = join_module_routine(statement, interface.header)
+
+            scope = Procedure(f"{owner}::{name}", node, hosts)
             yield scope
             yield from list_internal(scope)
 
@@ -441,13 +674,23 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
             yield from list_internal(internal)
 
     for module in (node for node in tree.content if kind_of(node) == "Module"):
-        name = read_module_name(module)
+        name = get_module_name(module)
         container = find_part(module, "Module_Subprogram_Part")
         yield from list_subprograms(
             container.content if container is not None else (), name, (module,)
         )
 
-    # Program units of their own: external procedures and the main program.
+    for submodule in (
+        node for node in tree.content if kind_of(node) == "Submodule"
+    ):
+        hosts = list_unit_chain(submodule, units)
+        container = find_part(submodule, "Module_Subprogram_Part")
+        if hosts is not None and container is not None:
+            yield from list_subprograms(
+                container.content, read_unit_name(submodule), hosts
+            )
+
+    # Program units of their own: external routines and the main program.
     yield from list_subprograms(tree.content, "$external", ())
     for program in (
         node for node in tree.content if kind_of(node) == "Main_Program"
@@ -458,6 +701,81 @@ def list_procedures(tree: Base) -> Iterator[Procedure]:
             )
             yield scope
             yield from list_internal(scope)
+
+
+def list_unit_chain(
+    unit: Base, units: Mapping[str, Base]
+) -> tuple[Base, ...] | None:
+    """
+    List a module, or a submodule then its ancestors up to its module: the
+    scopes of its names, which host its routines.
+
+    ``units`` maps the ancestors by name (see ``map_units``); None where it
+    leaves out one of them.
+    """
+    if kind_of(unit) == "Module":
+        return (unit,)
+
+    names = get_submodule_names(unit)
+    hosts = [unit]
+    while names.parent is not None:
+        parent = units.get(names.write_parent_name())
+        if parent is None or parent in hosts:
+            return None
+        hosts.append(parent)
+        names = get_submodule_names(parent)
+
+    module = units.get(names.ancestor)
+    if module is None:
+        return None
+    return (*hosts, module)
+
+
+class _ModuleInterface(NamedTuple):
+    """The declaring scope and **Header** of a separate module routine."""
+
+    owner: str
+    header: Base
+
+
+def _find_separate_interface(
+    name: str, hosts: Sequence[Base]
+) -> _ModuleInterface | None:
+    """Find the nearest declaration of a separate module routine."""
+    for host in hosts:
+        for _, header in list_interface_bodies(host):
+            if not is_separate_module_procedure(header):
+                continue
+
+            if get_routine_name(header) == name:
+                return _ModuleInterface(read_unit_name(host), header)
+
+    return None
+
+
+def list_interface_bodies(
+    scope: Base, *, abstract: bool = True
+) -> Iterator[tuple[Base, Base]]:
+    """
+    List the interface bodies of the interface blocks of a scope, each with
+    its **Header**: ``subroutine set()`` of ``interface`` ... ``end
+    interface``.
+
+    ``abstract`` tells whether those of abstract interface blocks count.
+    """
+    for block in list_children(find_part(scope, "Specification_Part")):
+        if kind_of(block) != "Interface_Block" or (
+            not abstract
+            and normalize(require_part(block, "Interface_Stmt")).startswith(
+                "abstract"
+            )
+        ):
+            continue
+
+        for body in list_children(block):
+            header = find_header(body)
+            if header is not None:
+                yield body, header
 
 
 # The statements of a nest that holds nothing but loops, conditions and
@@ -525,18 +843,17 @@ class Loop:
         return require_part(self.node, "End_Do_Stmt")
 
     @cached_property
-    def counter(self) -> tuple[Base, list[Base]] | None:
+    def counter(self) -> DoCounter | None:
         """
         The variable the loop counts with and its bounds; None for a loop
         without control and for a DO WHILE.
         """
-        control = self.statement.items[1]
-        return control.items[1] if control is not None else None
+        return find_do_counter(self.statement)
 
     @property
     def variable(self) -> str | None:
         """The lower-case name of the variable the loop counts with, or None."""
-        return find_do_variable(self.statement)
+        return self.counter.name if self.counter is not None else None
 
     @property
     def limits(self) -> list[Base]:
@@ -544,7 +861,12 @@ class Loop:
         The lower and upper bound and, where the source gives one, the step;
         empty if the loop does not count.
         """
-        return list(self.counter[1]) if self.counter is not None else []
+        return list(self.counter.limits) if self.counter is not None else []
+
+    @property
+    def step(self) -> Base | None:
+        """The explicit step of a counted loop, or None if omitted."""
+        return self.counter.step if self.counter is not None else None
 
     def read_counting(self) -> Counting | None:
         """
@@ -556,11 +878,11 @@ class Loop:
         if self.counter is None:
             return None
 
-        limits = self.limits
         return Counting(
-            str(self.counter[0]).lower(),
-            *(str(limit) for limit in limits),
-            *(["1"] if len(limits) == 2 else []),
+            self.counter.name,
+            str(self.counter.lower),
+            str(self.counter.upper),
+            str(self.counter.step) if self.counter.step is not None else "1",
         )
 
     def list_body(self, comments: bool = False) -> list[Base]:
@@ -597,7 +919,7 @@ class Loop:
 
         With ``depth``, the list ends after that many loops.
         """
-        chain = [self]
+        chain: list[Loop] = [self]
         while (depth is None or len(chain) < depth) and (
             inner := chain[-1].find_inner()
         ) is not None:
@@ -605,69 +927,11 @@ class Loop:
         return chain
 
 
-def find_do_variable(statement: Base) -> str | None:
-    """
-    Find the lower-case name of the variable a DO statement counts with.
+class SplitEntities(NamedTuple):
+    """Entities outside and inside a set of names, each in source order."""
 
-    For ``do i = 1, n`` it is ``i``. Returns None for a DO without control and
-    for a DO WHILE.
-    """
-    control = statement.items[1]
-    return (
-        str(control.items[1][0]).lower()
-        if control is not None and control.items[1] is not None
-        else None
-    )
-
-
-def _extract_dimension(attrs: str) -> tuple[str | None, str]:
-    """
-    Split the DIMENSION attribute off the text of attributes ``attrs``.
-
-    Returns the text of its bounds, None where there is none, and the
-    attributes without it: ``allocatable, dimension(n, 0:m)`` gives ``n, 0:m``
-    and ``allocatable, ``. The bounds may hold parentheses of their own, as
-    in ``dimension(size(a))``.
-    """
-    match = re.search(r"dimension\s*\(", attrs)
-    closing = (
-        find_closing_parenthesis(attrs, match.end() - 1)
-        if match is not None
-        else None
-    )
-    if match is None or closing is None:
-        return None, attrs
-    return attrs[match.end() : closing], attrs[: match.start()] + attrs[
-        closing + 1 :
-    ]
-
-
-def read_entity_name(entity: Base) -> str:
-    """
-    Read the lower-case name that an entity of a type declaration declares.
-    """
-    return str(entity.items[0]).lower()
-
-
-def find_entity_bounds(entity: Base) -> Base | None:
-    """
-    Find the array bounds that an entity of a type declaration has of its own.
-
-    For ``w`` of ``real, dimension(2) :: v, w(3)`` they are ``3``. Returns None
-    for an entity without bounds of its own, such as ``v``.
-    """
-    return entity.items[1]
-
-
-def find_entity_initializer(entity: Base) -> Base | None:
-    """
-    Find the value that an entity of a type declaration starts with.
-
-    For ``east`` of ``integer, parameter :: east = west + 1`` it is
-    ``west + 1``. Returns None for an entity without one.
-    """
-    initialization = entity.items[3]
-    return None if initialization is None else initialization.items[1]
+    others: list[Base]
+    selected: list[Base]
 
 
 class TypeDeclaration(NamedTuple):
@@ -680,6 +944,7 @@ class TypeDeclaration(NamedTuple):
     dtype: str
     attributes: list[str]
     entities: list[Base]
+    dimension: Base | None
 
     @classmethod
     def read(cls, statement: Base) -> TypeDeclaration:
@@ -689,27 +954,18 @@ class TypeDeclaration(NamedTuple):
             str(dtype),
             [str(item) for item in list_children(attributes)],
             list(entities.items),
+            find_dimension(attributes),
         )
 
-    def split(self, names: Container[str]) -> tuple[list[Base], list[Base]]:
-        """
-        Split the entities by whether their names are among ``names``.
-
-        Returns those whose names are not, then those whose names are, each in
-        source order.
-        """
-        return (
-            [
-                entity
-                for entity in self.entities
-                if read_entity_name(entity) not in names
-            ],
-            [
-                entity
-                for entity in self.entities
-                if read_entity_name(entity) in names
-            ],
-        )
+    def split(self, names: Container[str]) -> SplitEntities:
+        """Split the entities by whether their names are among ``names``."""
+        groups = SplitEntities([], [])
+        for entity in self.entities:
+            if read_entity_name(entity) in names:
+                groups.selected.append(entity)
+            else:
+                groups.others.append(entity)
+        return groups
 
     def write_statement(
         self,
@@ -745,7 +1001,7 @@ class TypeDeclaration(NamedTuple):
 
 def list_type_declarations(node: Base) -> Iterator[TypeDeclaration]:
     """
-    List the type declaration statements that a procedure or a module specifies.
+    List the type declaration statements that a routine or a module specifies.
     """
     return (
         TypeDeclaration.read(statement)
@@ -775,20 +1031,21 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
     """
     Read what declarations say of each entity, by its lower-case name.
 
-    They are the type declarations of a procedure or a module, or the
-    component definitions of a derived type.
+    They are the type declarations of a routine or a module, or the component
+    definitions of a derived type.
     """
     found: dict[str, Declaration] = {}
     for declaration in (
         *list_type_declarations(node),
         *_list_component_definitions(node),
     ):
-        shared, stripped = _extract_dimension(
-            ", ".join(declaration.attributes).lower()
-        )
+        dimension = declaration.dimension
+        stripped = ", ".join(declaration.attributes).lower()
+        if dimension is not None:
+            stripped = stripped.replace(str(dimension).lower(), "", 1)
+
         for entity in declaration.entities:
-            own = find_entity_bounds(entity)
-            bounds = own if own is not None else shared
+            bounds = find_entity_shape(entity, dimension)
             found[read_entity_name(entity)] = Declaration(
                 declaration.dtype,
                 stripped,
@@ -798,22 +1055,9 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
     return found
 
 
-def read_visible_declarations(scope: Procedure) -> dict[str, Declaration]:
-    """
-    Read what type declarations say of the names a procedure sees.
-
-    A name is the procedure's own where it declares one, else that of the
-    innermost host that does.
-    """
-    declared: dict[str, Declaration] = {}
-    for host in (*reversed(scope.hosts), scope.node):
-        declared.update(read_declarations(host))
-    return declared
-
-
 def find_declarations_end(node: Base) -> int:
     """
-    Find the last line of a procedure's heading and specifications.
+    Find the last line of a routine's header and specifications.
 
     What is declared anew goes after it.
     """
@@ -823,17 +1067,17 @@ def find_declarations_end(node: Base) -> int:
         if kind_of(item) != "Comment"
         and (span := find_line_span(item)) is not None
     ]
-    return max([read_line_span(read_heading(node))[1], *ends])
+    return max([read_line_span(read_header(node))[1], *ends])
 
 
-def read_heading_margin(node: Base, lines: Sequence[str]) -> str:
+def read_header_margin(node: Base, lines: Sequence[str]) -> str:
     """
-    Read what the declarations of a procedure are indented by.
+    Read what the declarations of a routine are indented by.
 
-    It is taken from the last line of the procedure's heading (see
+    It is taken from the last line of the routine's header (see
     ``make_margin``).
     """
-    return make_margin(lines[read_line_span(read_heading(node))[1] - 1])
+    return make_margin(lines[read_line_span(read_header(node))[1] - 1])
 
 
 def declare(
@@ -844,13 +1088,13 @@ def declare(
     wrap: bool = False,
 ) -> Edit:
     """
-    Make the edit that puts ``declarations`` after a procedure's specifications.
+    Make the edit that puts ``declarations`` after a routine's specifications.
 
     Each goes on a line of its own, indented by ``margin`` or, without one,
-    as the procedure's declarations are. With ``wrap``, one that is long goes
-    on in the lines after it.
+    as the routine's declarations are. With ``wrap``, one that is long goes on
+    in the lines after it.
     """
-    margin = read_heading_margin(node, lines) if margin is None else margin
+    margin = read_header_margin(node, lines) if margin is None else margin
     written = (
         [line for item in declarations for line in wrap_statement(item, margin)]
         if wrap
@@ -862,7 +1106,7 @@ def declare(
 @dataclass
 class Rewrite:
     """
-    A pass over one source: the procedures it rewrites, and the edits it makes
+    A pass over one source: the routines it rewrites, and the edits it makes
     against the lines it parsed.
     """
 
@@ -878,13 +1122,13 @@ class Rewrite:
     def begin(
         cls,
         text: str,
-        procedures: Selected | Iterable[str],
+        procedures: RoutinePatterns,
         marker: re.Pattern[str] | None = None,
     ) -> Rewrite | None:
         """
         Begin the pass over ``text``.
 
-        Returns None where the text can hold no selected procedure, or has no
+        Returns None where the text can hold no selected routine, or has no
         ``marker`` where one is given.
         """
         selected = Selected.make(procedures)
@@ -900,8 +1144,8 @@ class Rewrite:
 
     def list_procedures(self) -> Iterator[tuple[Procedure, Base]]:
         """
-        List the selected procedures that have statements, each with its
-        execution part.
+        List the selected routines that have statements, each with its execution
+        part.
         """
         for scope in self.selected.select_from(self.tree):
             if (
@@ -918,7 +1162,7 @@ class Rewrite:
     ) -> None:
         """
         Declare ``declarations``, if there are any, after the specifications of
-        a procedure (see ``declare``).
+        a routine (see ``declare``).
         """
         if declarations:
             self.edits.append(
@@ -935,47 +1179,6 @@ class Rewrite:
         )
 
 
-def rename_in_copy(copy: Sequence[str], routine: Base, name: str) -> list[str]:
-    """
-    Write the lines of a copy of a routine with the copy's name ``name``
-    where the routine names itself.
-
-    ``copy`` holds the copy's header, which names the copy already, then its
-    other lines.
-    An END statement that names the routine names the copy, and the result of
-    a function that goes by the function's name goes by the copy's, where a
-    line names it outside its comment and its character constants:
-
-        function f_fort_1(x)
-          real(8), intent(in) :: x
-          real(8) :: f
-          f = 2 * x
-        end function f
-
-    becomes, for the function ``f``,
-
-        function f_fort_1(x)
-          real(8), intent(in) :: x
-          real(8) :: f_fort_1
-          f_fort_1 = 2 * x
-        end function f_fort_1
-    """
-    header = read_heading(routine)
-    original = get_routine_name(header)
-    ending = re.sub(
-        r"(?i)(\bend\s*(?:subroutine|function)\s+)"
-        + re.escape(original)
-        + r"\b",
-        lambda found: found.group(1) + name,
-        copy[-1],
-    )
-    renamed = [*copy[:-1], ending]
-    if kind_of(header) != "Function_Stmt" or has_result_clause(header):
-        return renamed
-
-    return [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
-
-
 # The nodes that may call a routine: a CALL statement, and the references with
 # arguments that may be function references.
 _CALLING = frozenset(
@@ -989,55 +1192,26 @@ def read_called_name(node: Base) -> str | None:
 
     ``Step`` for ``call Step(x)`` and for ``Step(x)``; None for
     ``call o%step(x)`` and for a node that calls nothing.
-    A reference with arguments may name an array too: ``find_called`` tells.
+    A reference with arguments may name an array too: the caller must check.
     """
     if kind_of(node) not in _CALLING:
         return None
 
-    designator = read_designator(node)
+    designator = get_designator(node)
     if kind_of(designator) not in {"Name", "Type_Name"}:
         return None
     return str(designator)
 
 
-def map_actual_arguments(
-    call: Base, dummies: Sequence[str]
-) -> dict[str, Base] | None:
-    """
-    Map each dummy argument to the actual argument a call gives it, if any.
-
-    ``dummies`` are those of the routine called, in order.
-    ``{"a": x, "c": z}`` for ``call s(x, c=z)`` and the dummies ``a``, ``b``
-    and ``c``.
-    None for an association that is not plain: an argument without a keyword
-    after one with a keyword, more arguments than dummies, or a keyword that is
-    no dummy.
-    """
-    actuals: dict[str, Base] = {}
-    keywords = False
-    for position, argument in enumerate(list_actual_arguments(call)):
-        keyword = read_keyword_argument(argument)
-        if keyword is not None:
-            keywords = True
-            actuals[keyword.name] = keyword.value
-        elif keywords or position >= len(dummies):
-            return None
-        else:
-            actuals[dummies[position]] = argument
-    return actuals if set(actuals) <= set(dummies) else None
-
-
-def find_called[Known](
+def find_local_candidate[Known](
     scope: Procedure, name: str, procedures: Mapping[str, Known]
 ) -> Known | None:
     """
-    Find what ``procedures`` holds for the procedure that ``scope`` calls by
-    ``name``.
+    Find the innermost routine of this name that a pass could handle.
 
-    ``procedures`` is keyed by qualified name; None is returned where it
-    holds nothing for the procedure. A name is that of the innermost
-    procedure that declares it: an internal procedure of the caller, one of a
-    host of the caller, or a procedure of the module.
+    The table holds routines by qualified name. A match is a candidate for
+    a rewrite or a refusal record. Before rewriting, check that the call
+    means it with ``calls.find_reason_in_caller``.
     """
     qualified = scope.qualified
     while qualified:

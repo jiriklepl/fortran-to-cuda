@@ -17,7 +17,13 @@ from fparser.two.Fortran2003 import Call_Stmt, Name, Part_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import find_index_of, kind_of
+from compiler.frontend.syntax import (
+    find_index_of,
+    get_parent,
+    kind_of,
+    walk_ancestors,
+    walk_parent_pairs,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import (
     NUMERIC_TYPES,
@@ -119,20 +125,24 @@ def find_fixed_elements(
             )
 
             # Whether the reference stands under a condition inside its nest.
-            above, conditional = reference.parent, False
-            while above is not None and id(above) not in tops:
-                conditional = conditional or kind_of(above) in CONDITIONAL
-                above = getattr(above, "parent", None)
+            conditional = False
+            reaches_nest = False
+            for above in walk_ancestors(reference):
+                if id(above) in tops:
+                    reaches_nest = True
+                    break
 
-            if fixed and above is not None and conditional:
+                conditional = conditional or kind_of(above) in CONDITIONAL
+
+            if not fixed or not reaches_nest:
+                refused.add(root)
+            elif conditional:
                 guarded.setdefault(root, []).append(reference)
-            elif fixed and above is not None:
+            else:
                 found.setdefault(root, []).append(reference)
                 reached.setdefault(root, set()).add(
                     normalize_text_of(reference)
                 )
-            else:
-                refused.add(root)
 
     for root, references in guarded.items():
         if all(
@@ -185,12 +195,12 @@ def replace_with_scalars(
     """
     Put a scalar in place of each of the ``elements`` in the parse tree.
 
-    The tree changes through ``edits``. The scalars are local to the procedure
-    for as long as they stand in the tree: an entry exported meanwhile takes
-    them as inputs. Returns the scalars: each maps, by resource, to the element
-    it stands for as the source writes it.
+    The tree changes through ``edits``. The scalars are local to the routine for
+    as long as they stand in the tree: an entry exported meanwhile takes them as
+    inputs. Returns the scalars: each maps, by resource, to the element it
+    stands for as the source writes it.
 
-    For the element ``v(2)`` in the procedure ``m::step``:
+    For the element ``v(2)`` in the routine ``m::step``:
     ``{"m::step::fort_fixed_1": "v(2)"}``.
     """
     values: dict[str, str] = {}
@@ -201,6 +211,11 @@ def replace_with_scalars(
                 normalize_text_of(reference), f"{FIXED_NAME}{len(texts) + 1}"
             )
             binding = analysis._find_binding(routine.scope, reference.items[0])
+            parent = get_parent(reference)
+
+            # ``find_fixed_elements`` finds elements of known arrays, inside
+            # the nests.
+            assert binding is not None
             edits.bind(
                 Binding(
                     name,
@@ -213,8 +228,8 @@ def replace_with_scalars(
 
             values[routine.qualified + "::" + name] = write_text_of(reference)
             new = Name(name)
-            new.parent = reference.parent
-            edits.put(reference.parent, reference, new)
+            new.parent = parent
+            edits.put(parent, reference, new)
     return values
 
 
@@ -287,7 +302,7 @@ class DecidedBranches:
         """
         Tell whether a condition reads only scalars that the nests leave alone.
 
-        They are scalars of the procedure. The stand-in of an element that the
+        They are scalars of the routine. The stand-in of an element that the
         entry is given as a value is no such scalar: the caller has no variable
         of that name to ask.
         """
@@ -317,14 +332,14 @@ class DecidedBranches:
         For the ELSE of ``if (flag) then``, ``else if (n > 3) then``, ``else``,
         the condition is ``.not. ((flag) .or. (n > 3))``.
         """
+        owner = get_parent(header)
         if kind_of(header) == "If_Stmt":
             return (
-                _Branch(header.parent, [header], write_text_of(header.items[0]))
+                _Branch(owner, [header], write_text_of(header.items[0]))
                 if self.is_fixed(header.items[0])
                 else None
             )
 
-        owner = header.parent
         places = [
             index
             for index, item in enumerate(owner.content)
@@ -365,8 +380,7 @@ class DecidedBranches:
         one which fixed scalars decide. The branches inside ``top`` are looked
         at. None where the statement stands in no such branch.
         """
-        below, above = statement, getattr(statement, "parent", None)
-        while above is not None and below is not top:
+        for below, above in walk_parent_pairs(statement, top):
             header = None
             if kind_of(above) == "If_Stmt" and below is above.items[1]:
                 header = above
@@ -384,8 +398,6 @@ class DecidedBranches:
 
             if header is not None and self.read_branch(header) is not None:
                 return header
-
-            below, above = above, getattr(above, "parent", None)
         return None
 
     def comes_to_entries(self, statements: Iterable[Base]) -> bool:
@@ -499,8 +511,8 @@ def find_arrays_under_conditions(
             if binding is None or not binding.rank:
                 continue
 
-            under, below, above = False, name, name.parent
-            while above is not None and below is not node:
+            under = False
+            for below, above in walk_parent_pairs(name, node):
                 kind = kind_of(above)
                 if kind == "If_Stmt":
                     under = under or below is not above.items[0]
@@ -509,7 +521,6 @@ def find_arrays_under_conditions(
                         "If_Then_Stmt",
                         "Else_If_Stmt",
                     }
-                below, above = above, getattr(above, "parent", None)
 
             guarded[binding.root] = guarded.get(binding.root, True) and under
     return {root for root, under in guarded.items() if under}
@@ -526,8 +537,8 @@ def is_readable_scalar(
     an undefined variable early is still only a load of a value nothing uses, as
     long as the variable is there. An allocatable scalar may not be; pointers
     and optional arguments are no inputs of a nest at all. A component is not
-    looked into. A variable of a module that the procedure does not name, which
-    a procedure it calls reads, is asked of that module.
+    looked into. A variable of a module that the routine does not name, which a
+    routine it calls reads, is asked of that module.
     """
     if (
         argument.rank

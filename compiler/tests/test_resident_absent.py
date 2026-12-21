@@ -3,26 +3,21 @@ One element stands for an array that nests read only under conditions and that
 is not there.
 """
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_absent_support import HEAT, PROCEDURES
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    read_routine_text,
+)
 
 
-def test_an_array_without_an_element_that_nests_read_under_conditions_gets_a_stand_in(
+def test_array_without_element_that_nests_read_under_conditions_gets_stand_in(
     tmp_path,
 ):
-    module = tmp_path / "heat.f90"
-    module.write_text(HEAT)
-    prepared = prepare(
-        ResidentProject((module,), Selection(PROCEDURES)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
-    )
+    prepared, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
     assert prepared["selection"]["rejected"] == []
-    text = (tmp_path / "prepared/sources/heat.f90").read_text()
+    text = prepared_texts["heat.f90"]
     step, spread, add = (
-        text[text.index("subroutine " + name) :].split("end subroutine", 1)[0]
-        for name in ("step", "spread", "add")
+        read_routine_text(text, name) for name in ("step", "spread", "add")
     )
 
     # The dummy argument is there, with or without elements, counted in 64

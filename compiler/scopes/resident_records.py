@@ -8,7 +8,8 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
-from typing import Any, NotRequired, TypedDict
+from collections.abc import Sequence
+from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
 
@@ -37,11 +38,14 @@ class DummyArgumentRecord(TypedDict):
 
 
 class ResourceRecord(BindingRecord):
-    """What an entry binds, as its region reports it and the export marks it."""
+    """What an entry binds, as its entry nests report it and export marks it."""
 
     # The nests name the array only where a condition decides whether the
     # statement runs.
     conditional: NotRequired[bool]
+
+    # The field under the type's defining name, even after a USE rename.
+    field_origin: NotRequired[str]
 
 
 class Structure(TypedDict):
@@ -58,11 +62,17 @@ class Structure(TypedDict):
     apart: NotRequired[bool]
 
 
-class IndexRequirement(TypedDict):
+class CheckedIterator(TypedDict):
+    """A loop variable declared by the **Index check** for a helper's loop."""
+
+    name: str
+    kind: NotRequired[int]
+
+
+class CheckedTuple(TypedDict):
     """
-    One subscript tuple of an array written through index values, for the check
-    the caller makes: one that the nest writes the array through, or one that
-    it only reads the array through.
+    A **Subscript tuple** through which a **Nest** writes or reads an array
+    via **Index arrays**, for the caller's **Index check**.
     """
 
     resource: str
@@ -71,28 +81,46 @@ class IndexRequirement(TypedDict):
     indices: list[str]
 
     # The arrays and fields that the check reads index values from: those of
-    # the subscripts and the fields that ``where`` compares, and for an array
-    # that is also read, all those of the loops and of ``where``.
+    # the subscripts, of the loops and of the conditions.
     index_resources: list[str]
 
-    # The integer scalars that the loops' bounds and the subscripts read, and
-    # for an array that is also read, those that ``where`` reads: the answer
-    # holds while they do.
+    # The integer scalars that the loops' bounds, the subscripts and the
+    # conditions read, what else the conditions read, such as
+    # ``merge(1_c_int64_t, 0_c_int64_t, on)`` for a LOGICAL scalar,
+    # ``cfg % limit`` or ``SIZE(jdx)``, and the elements that the entry is
+    # passed as values, such as ``counts(1)``: the answer holds while they do.
     values: list[str]
 
-    # The condition on the fields of the loop's element under which an iteration
-    # reaches the array at all.
-    where: NotRequired[str]
+    # The conditions of the IF statements and constructs that the nest tests
+    # on its way to the tuple, by the loop that they stand in.
+    # Those of ``loops[k]`` stand in front of ``loops[k + 1]``, each inside the
+    # one before, as ``.not. (c)`` where ``c`` has to fail.
+    # The nest reaches the tuple where all hold, and only there is it checked.
+    guards: NotRequired[list[list[str]]]
+
+    # Where the nest reaches the tuple on several ways: the conditions of each
+    # way past ``guards``, tested in the innermost loop, each inside the one
+    # before.
+    # The tuple is reached where those of one way hold.
+    ways: NotRequired[list[list[str]]]
 
     # Whether the nest only reads the array through the tuple: it may name no
     # element that another iteration writes.
     read_only: NotRequired[bool]
 
+    # The inquiries whether the arrays are there whose bounds ``values`` ask
+    # for, such as ``allocated(jdx)``, in the order in which they are asked.
+    # Where one is not, the nest runs on the host.
+    there: NotRequired[list[str]]
+
+    # Loop variables declared in the **Index check** for loops inside helpers.
+    iterators: NotRequired[list[CheckedIterator]]
+
 
 class StatementForm(TypedDict):
     """
-    The shape of host statements, as far as generated access around them depends
-    on it.
+    The shape of host statements, as far as generated **Host access** around
+    them depends on it.
     """
 
     kind: str
@@ -131,8 +159,11 @@ class ArrayItem(TypedDict):
     # array named by an associate name, the array the name stands for.
     object: NotRequired[str]
 
-    # ``read``, ``write`` or ``release``; an array that a called procedure
-    # reaches gets it from the audit.
+    # Rank of the array holding an element field, when greater than one.
+    object_rank: NotRequired[int]
+
+    # ``read``, ``write`` or ``release``; an array that a called routine reaches
+    # gets it from the audit.
     access: NotRequired[str]
 
     # The module and the name there of an array that the block names through a
@@ -158,8 +189,8 @@ class TableField(TypedDict):
 
 class HostUses(TypedDict):
     """
-    The arrays host code touches, its calls, and what the procedures it calls
-    may reach.
+    The arrays host code touches, its calls, and what the routines it calls may
+    reach.
     """
 
     arrays: list[ArrayItem]
@@ -168,20 +199,29 @@ class HostUses(TypedDict):
     through: NotRequired[list[TableField]]
     inside: NotRequired[list[str]]
     opaque: NotRequired[bool]
+    reentrant: NotRequired[bool]
 
 
 class HostCode(HostUses, StatementForm):
     """
-    How statements that stay on the host touch arrays, for the access they then
-    need.
+    How statements that stay on the host touch arrays, for the **Host access**
+    they then need.
     """
 
     runs: NotRequired[str]
 
 
+def is_described(host_code: HostCode | dict[str, Any]) -> TypeGuard[HostCode]:
+    """
+    Tell whether host code is described, rather than ``{}`` where how it
+    touches arrays is unknown.
+    """
+    return bool(host_code)
+
+
 class HostStatement(HostCode):
     """
-    Statements of an exported procedure that stay host code and touch arrays.
+    Statements of an exported routine that stay host code and touch arrays.
     """
 
     procedure: str
@@ -193,6 +233,14 @@ class HostStatement(HostCode):
     acknowledged: bool
     opens: NotRequired[int]
     alternative_of: NotRequired[LineSpans]
+
+
+class ListChoiceReason(str):
+    """
+    The reason for rejecting a List choice by the statements or a Helper.
+
+    The type distinguishes these reasons in memory. JSON keeps just the text.
+    """
 
 
 class Rejection(TypedDict, total=False):
@@ -214,12 +262,44 @@ class Rejection(TypedDict, total=False):
     reached: list[ArrayItem]
     through: list[TableField]
     opaque: bool
+    reentrant: bool
     kind: str
     leaves: bool
     condition: str
     action: str
     condition_names: list[str]
     runs: str
+
+
+def mark_as_alternative(
+    record: HostStatement | Rejection | EntryNests,
+    outer: Sequence[Sequence[int]],
+) -> None:
+    """
+    Mark a record as used only where given loops are no entries.
+
+    ``outer`` holds the spans of the loops: what carries the mark is used
+    only where they did not compile as entries. For the spans (12, 40) and
+    (14, 20) the mark is ``"alternative_of": [[12, 40], [14, 20]]``, and no
+    span leaves the record as it is.
+    """
+    if outer:
+        record["alternative_of"] = [list(span) for span in outer]
+
+
+def make_rejection(
+    fields: Rejection,
+    outer: Sequence[Sequence[int]],
+    host_code: HostCode | dict[str, Any],
+) -> Rejection:
+    """
+    Make a Rejection of its fields, marked as an alternative of the loops of
+    ``outer`` (see ``mark_as_alternative``), with the keys of its host code
+    after them where that is described.
+    """
+    rejection: Rejection = {**fields}
+    mark_as_alternative(rejection, outer)
+    return {**rejection, **host_code} if is_described(host_code) else rejection
 
 
 class IndependentRecord(TypedDict):
@@ -235,9 +315,10 @@ class IndependentRecord(TypedDict):
     private: list[str]
 
 
-class RegionRecord(TypedDict):
+class EntryNestsRecord(TypedDict):
     """
-    A region as its extraction reports it (``RegionExtraction.make_record``).
+    Entry nests as their extraction reports them
+    (``EntryNestsExtraction.make_record``).
     """
 
     source_identity: str
@@ -254,10 +335,10 @@ class RegionRecord(TypedDict):
     independent: NotRequired[list[IndependentRecord]]
 
 
-class EntryRegion(RegionRecord):
+class EntryNests(EntryNestsRecord):
     """
-    Nests exported as one entry: what ``RegionExtraction.make_record`` reports
-    and what the export adds.
+    Entry nests exported as one entry: what ``EntryNestsExtraction.make_record``
+    reports and what the export adds.
     """
 
     procedure: str
@@ -265,7 +346,7 @@ class EntryRegion(RegionRecord):
     input_path: str
     source_loop_spans: LineSpans
     structures: list[Structure]
-    injective: list[IndexRequirement]
+    checked_tuples: list[CheckedTuple]
 
     # For the case that the entry does not compile and the nests stay host code;
     # empty where it is not known.
@@ -279,7 +360,7 @@ class EntryRegion(RegionRecord):
     # not for them.
     unless: NotRequired[list[str]]
 
-    # By resource: what the procedure writes for it where that is not the
+    # By resource: what the routine writes for it where that is not the
     # resource's own name, such as the name a USE gives it.
     spelled: NotRequired[dict[str, str]]
 
@@ -298,7 +379,7 @@ class EntryRegion(RegionRecord):
 
 class Temporary(TypedDict):
     """
-    A temporary array of a procedure, with the lines of its ALLOCATE and
+    A temporary array of a routine, with the lines of its ALLOCATE and
     DEALLOCATE statements.
     """
 
@@ -318,17 +399,17 @@ class RetriedExport(TypedDict):
     """
 
     source_inputs: dict[str, str]
-    entries: list[EntryRegion]
+    entries: list[EntryNests]
     rejected: list[Rejection]
     host_statements: list[HostStatement]
 
 
 class CompiledEntry(TypedDict):
     """
-    An entry that compiled: its region, the directory of its sources and its
-    interface.
+    An entry that compiled: its entry nests, the directory of its sources and
+    its interface.
     """
 
-    region: EntryRegion
+    entry_nests: EntryNests
     directory: str
     entry: dict[str, Any]

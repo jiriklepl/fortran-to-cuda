@@ -13,6 +13,12 @@ from collections.abc import Iterable, Sequence
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.openmp import (
+    list_directives,
+    read_openmp_line,
+    read_parts,
+    skip_comments,
+)
 from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
 
@@ -25,9 +31,6 @@ _LINE_LENGTH = 112
 
 # The place in a line after which it may be broken.
 _UNBROKEN = 5
-
-# How an OpenMP directive line starts.
-_OPENMP = "!$omp"
 
 # The constructs whose statements the check that a selection takes OpenMP groups
 # whole goes into.
@@ -109,8 +112,8 @@ def read_directive(node: Group) -> str | None:
     if kind_of(node) != "Comment":
         return None
 
-    text = str(node).lstrip().lower()
-    return text[len(_OPENMP) :].strip() if text.startswith(_OPENMP) else None
+    text = read_openmp_line(str(node))
+    return None if text is None else text.strip().lower()
 
 
 # A ``!$fort`` line of the compiler's: a residency directive, or what the
@@ -123,9 +126,6 @@ FORT_LINE = re.compile(
 REDUCTION_LINE = re.compile(
     r"^[ \t]*!\$fort[ \t]+reduction\b(?P<body>.*?)[ \t]*$", re.IGNORECASE
 )
-
-# A REDUCTION or PRIVATE clause: its name and what its parentheses hold.
-_CLAUSE = re.compile(r"\b(reduction|private)\s*\(([^()]*)\)", re.IGNORECASE)
 
 # The ``!$fort private`` comment of a DO statement (see
 # ``write_private_marker``), with its names.
@@ -145,17 +145,21 @@ def parse_license(text: str) -> tuple[dict[str, str], set[str]]:
     """
     operators: dict[str, str] = {}
     private: set[str] = set()
-    for clause, body in _CLAUSE.findall(text):
-        if clause.lower() == "private":
-            private.update(
-                name.strip().lower() for name in body.split(",") if name.strip()
-            )
+    marker = FORT_LINE.match(text)
+    for part in read_parts(marker["body"] if marker else text) or ():
+        if not part.arguments or part.word not in {"reduction", "private"}:
             continue
 
-        operator, _, names = body.partition(":")
-        for name in names.split(","):
-            if name.strip():
-                operators[name.strip().lower()] = operator.strip().lower()
+        body = "".join(part.arguments).lower()
+        if "(" in body:
+            continue
+        if part.word == "private":
+            private.update(name for name in body.split(",") if name)
+        else:
+            operator, _, names = body.partition(":")
+            for name in names.split(","):
+                if name:
+                    operators[name] = operator
     return operators, private
 
 
@@ -192,8 +196,12 @@ def read_collapse(text: str) -> int:
 
     ``text`` is the text of the directive. Returns 1 without the clause.
     """
-    stated = _COLLAPSE.search(text)
-    return int(stated.group(1)) if stated else 1
+    for part in read_parts(text) or ():
+        if part.word == "collapse" and part.arguments:
+            value = "".join(part.arguments)
+            if value.isdigit():
+                return int(value)
+    return 1
 
 
 def write_private_marker(names: Iterable[str], collapse: int = 1) -> str:
@@ -294,21 +302,28 @@ def group_nodes(nodes: Sequence[Base]) -> list[Group]:
     analysis takes them out of the construct that fparser puts them in
     (``source_effects._attach_execution_directives``).
     """
+    comments = [
+        str(node) if kind_of(node) == "Comment" else None for node in nodes
+    ]
+    try:
+        directives = {
+            directive.lines[0]: directive
+            for directive in list_directives(comments)
+        }
+    except ValueError as error:
+        raise CompilationError(str(error)) from error
+
     result: list[Group] = []
     index = 0
     while index < len(nodes):
-        start = read_directive(nodes[index])
-        if start is not None and re.match(r"parallel(?:\s|$)", start):
-            combined = bool(re.match(r"parallel\s+do(?:\s|$)", start))
+        opening = directives.get(index)
+        if opening and opening.words.startswith("parallel"):
+            combined = opening.words.startswith("parallel do")
             ending = "end parallel do" if combined else "end parallel"
             if combined:
-                loop = index + 1
-                while (
-                    loop < len(nodes)
-                    and kind_of(nodes[loop]) == "Comment"
-                    and read_directive(nodes[loop]) is None
-                ):
-                    loop += 1
+                loop = skip_comments(
+                    comments, opening.lines[-1] + 1, len(nodes)
+                )
                 if (
                     loop >= len(nodes)
                     or kind_of(nodes[loop]) != "Block_Nonlabel_Do_Construct"
@@ -317,20 +332,14 @@ def group_nodes(nodes: Sequence[Base]) -> list[Group]:
                         "combined PARALLEL DO requires its original associated loop"
                     )
 
-                end = loop + 1
-                while (
-                    end < len(nodes)
-                    and kind_of(nodes[end]) == "Comment"
-                    and read_directive(nodes[end]) is None
-                ):
-                    end += 1
-                if end < len(nodes) and read_directive(nodes[end]) == ending:
-                    result.append(tuple(nodes[index : end + 1]))
-                    index = end + 1
+                end = skip_comments(comments, loop + 1, len(nodes))
+                closing = directives.get(end)
+                if closing and closing.words == ending:
+                    index_after = closing.lines[-1] + 1
+                    result.append(tuple(nodes[index:index_after]))
+                    index = index_after
                 else:
-                    if end < len(nodes) and (
-                        read_directive(nodes[end]) or ""
-                    ).startswith("end parallel"):
+                    if closing and closing.words.startswith("end parallel"):
                         raise CompilationError(
                             "combined PARALLEL DO has a mismatched original join"
                         )
@@ -342,14 +351,20 @@ def group_nodes(nodes: Sequence[Base]) -> list[Group]:
                     index = loop + 1
                 continue
 
-            end = index + 1
-            while end < len(nodes) and read_directive(nodes[end]) != ending:
-                end += 1
-            if end == len(nodes):
+            closing = next(
+                (
+                    item
+                    for place, item in directives.items()
+                    if place > index and item.words == ending
+                ),
+                None,
+            )
+            if closing is None:
                 raise CompilationError(
                     "native PARALLEL group has no proven join"
                 )
 
+            end = closing.lines[-1]
             result.append(tuple(nodes[index : end + 1]))
             index = end + 1
         else:
@@ -395,9 +410,7 @@ def read_loop_iterator(node: Base) -> tuple[str, tuple[Base, ...]]:
         else None
     )
     if not counted or len(counted) != 2 or kind_of(counted[0]) != "Name":
-        raise CompilationError(
-            "inline numerical regions require counted DO loops"
-        )
+        raise CompilationError("entry nests require counted DO loops")
     return str(counted[0]).lower(), tuple(counted[1])
 
 

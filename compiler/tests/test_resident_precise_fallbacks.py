@@ -16,77 +16,26 @@ from textwrap import dedent
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
 from compiler.tests.resident_application_support import (
-    find_fortran_compiler,
+    prepare_sources,
     require_fortran,
 )
+from compiler.tests.source_paths import RESIDENT
 
-pytestmark = pytest.mark.skipif(
-    find_fortran_compiler() is None,
-    reason="GNU Fortran is required for preprocessing",
-)
-
-OBJECTS = """module objects
-  implicit none
-  type point
-    real(8) :: x, w
-  end type
-  type(point), allocatable :: pts(:), saved(:)
-  integer, allocatable :: marks(:)
-  integer :: n
-contains
-  logical function bump(a)
-    real(8), intent(inout) :: a(:)
-    a(1) = a(1) + 1
-    bump = a(1) > 2
-  end function
-  subroutine step(a, v)
-    real(8), contiguous, intent(inout) :: a(:)
-    real(8), optional, allocatable, intent(inout) :: v(:)
-    integer :: i
-    do i = 1, size(pts)
-      pts(i)%x = pts(i)%x + pts(i)%w
-    end do
-    do i = 1, size(marks)
-      marks(i) = marks(i) + 1
-    end do
-    do i = 1, n
-      a(i) = a(i) * 2
-    end do
-    if (bump(a)) then
-      n = n + 1
-    end if
-    v(1) = 0
-    pts(2)%x = 0
-    pts = saved
-    deallocate(marks)
-    do i = 1, n
-      a(i) = a(i) + 1
-      if (a(i) > 9) stop 'too large'
-    end do
-  end subroutine
-end module
-"""
+OBJECTS = RESIDENT / "precise_fallbacks/objects.f90"
 
 
 @pytest.fixture(scope="module")
 def objects(tmp_path_factory):
     directory = tmp_path_factory.mktemp("objects")
-    (directory / "objects.f90").write_text(OBJECTS)
 
     # The function is called where it stands, as host code: what it changes is
     # the statement's.
-    prepared = prepare(
-        ResidentProject(
-            (directory / "objects.f90",),
-            Selection(("objects::step",)),
-            follow=False,
-        ),
-        directory / "prepared",
-        fortran=require_fortran(),
-    )
-    return prepared, (directory / "prepared/sources/objects.f90").read_text()
+    return prepare_sources(
+        directory,
+        (OBJECTS,),
+        ("objects::step",),
+    ).select_source("objects.f90")
 
 
 def find_access_before(text, statement):
@@ -99,7 +48,7 @@ def find_access_before(text, statement):
     return text[text.rindex("fort_host = resident%active", 0, end) : end]
 
 
-def test_nothing_publishes_where_what_the_code_reaches_is_known(objects):
+def test_nothing_publishes_where_what_code_reaches_is_known(objects):
     prepared, text = objects
     assert [(item["text"], item["access"]) for item in prepared["audit"]][
         :4
@@ -114,7 +63,7 @@ def test_nothing_publishes_where_what_the_code_reaches_is_known(objects):
     assert "host_done" not in text
 
 
-def test_an_entry_whose_statements_run_on_the_host_gives_them_its_arrays(
+def test_entry_whose_statements_run_on_host_gives_them_its_arrays(
     objects,
 ):
     _prepared, text = objects
@@ -140,7 +89,7 @@ def test_an_entry_whose_statements_run_on_the_host_gives_them_its_arrays(
     assert "call resident%host_objects(.true., c_loc(pts), &" in fields
 
 
-def test_the_opening_statement_of_a_construct_that_changes_an_array_takes_it_before_the_construct(
+def test_opening_statement_of_construct_that_changes_array_takes_it_before_construct(
     objects,
 ):
     _prepared, text = objects
@@ -155,7 +104,7 @@ def test_the_opening_statement_of_a_construct_that_changes_an_array_takes_it_bef
     )
 
 
-def test_a_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_present_first(
+def test_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_present_first(
     objects,
 ):
     _prepared, text = objects
@@ -169,7 +118,7 @@ def test_a_dummy_that_may_be_absent_and_unallocated_is_asked_whether_it_is_prese
     )
 
 
-def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgotten(
+def test_field_or_array_of_derived_type_that_changes_has_its_copies_forgotten(
     objects,
 ):
     _prepared, text = objects
@@ -188,14 +137,14 @@ def test_a_field_or_an_array_of_derived_type_that_changes_has_its_copies_forgott
         assert "call resident%host_objects(.true.)\n" in access
 
 
-def test_a_released_array_of_any_type_is_let_go_by_itself(objects):
+def test_released_array_of_any_type_is_let_go_by_itself(objects):
     _prepared, text = objects
     assert "if (fort_host1) call resident%release(marks)" in find_access_before(
         text, "    deallocate(marks)"
     )
 
 
-def test_a_write_in_a_loop_that_control_leaves_takes_its_array_before_the_loop(
+def test_write_in_loop_that_control_leaves_takes_its_array_before_loop(
     objects,
 ):
     _prepared, text = objects
@@ -211,49 +160,42 @@ def test_a_write_in_a_loop_that_control_leaves_takes_its_array_before_the_loop(
     )
 
 
-RENAMED = """module points
-  implicit none
-  type point
-    integer :: at
-  end type
-  type(point), allocatable :: all_points(:)
-end module
-module mover
-  implicit none
-contains
-  subroutine move(a, w)
-    use points, only: p => all_points
-    real(8), contiguous, intent(inout) :: a(:)
-    real(8), contiguous, intent(in) :: w(:)
-    integer :: i
-    do i = 1, size(p)
-      a(p(i)%at) = w(i)
-    end do
-  end subroutine
-end module
-"""
+RENAMED = dedent("""\
+    module points
+      implicit none
+      type point
+        integer :: at
+      end type
+      type(point), allocatable :: all_points(:)
+    end module
+    module mover
+      implicit none
+    contains
+      subroutine move(a, w)
+        use points, only: p => all_points
+        real(8), contiguous, intent(inout) :: a(:)
+        real(8), contiguous, intent(in) :: w(:)
+        integer :: i
+        do i = 1, size(p)
+          a(p(i)%at) = w(i)
+        end do
+      end subroutine
+    end module
+    """)
 
 
-def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
-    for name, text in (
-        ("points", RENAMED[: RENAMED.index("module mover")]),
-        ("mover", RENAMED[RENAMED.index("module mover") :]),
-    ):
-        (tmp_path / f"{name}.f90").write_text(text)
-    prepare(
-        ResidentProject(
-            (tmp_path / "points.f90", tmp_path / "mover.f90"),
-            Selection(("mover::move",)),
-            follow=False,
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+def test_field_keeps_array_name_used_by_routine(tmp_path):
+    split = RENAMED.index("module mover")
+    _, prepared_texts = prepare_sources(
+        tmp_path,
+        {"points.f90": RENAMED[:split], "mover.f90": RENAMED[split:]},
+        ("mover::move",),
     )
-    text = (tmp_path / "prepared/sources/mover.f90").read_text()
+    text = prepared_texts["mover.f90"]
 
     # The entry writes through index values: where they repeat, its statements
     # run on the host, and read the field under the name the USE gives the array
-    # in this procedure.
+    # in this routine.
     fallback = text[
         text.index("call resident_require(fort_device_run(") : text.index(
             "    do i = 1, size(p)"
@@ -266,7 +208,7 @@ def test_a_field_is_named_as_the_procedure_names_its_array(tmp_path):
     assert "all_points" not in fallback
 
 
-def test_the_prepared_source_compiles(objects, tmp_path):
+def test_prepared_source_compiles(objects, tmp_path):
     import subprocess
 
     prepared, text = objects

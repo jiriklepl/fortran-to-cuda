@@ -2,10 +2,10 @@
 Parts of arrays that the program hands on as arrays, and nests that use one part
 only.
 
-``call advance(scalar(:, :, :, sc))`` hands one field of several on as an
-array of its own. The procedures that are handed a part keep it on the device
-as the array they are given, so an entry whose nests use one part binds that
-part, under a name that stands for it while the nests are exported.
+``call advance(scalar(:, :, :, sc))`` hands one field of several on as an array
+of its own. The routines that are handed a part keep it on the device as the
+array they are given, so an entry whose nests use one part binds that part,
+under a name that stands for it while the nests are exported.
 """
 
 from __future__ import annotations
@@ -23,7 +23,15 @@ from compiler.frontend.source_effects import (
     Scope,
     SourceEffects,
 )
-from compiler.frontend.syntax import kind_of, list_children, walk_ancestors
+from compiler.frontend.syntax import (
+    find_parent_begun_by,
+    find_parent_of_kind,
+    find_parent_past,
+    get_parent,
+    kind_of,
+    list_children,
+    walk_ancestors,
+)
 from compiler.scopes.numerical import NUMERIC_TYPES
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import (
@@ -32,6 +40,7 @@ from compiler.scopes.resident_syntax import (
     SUBSCRIPTS,
     collect_assigned_scalars,
     collect_other_names,
+    is_whole_axis,
     list_subscripts_of,
     normalize_text_of,
     write_text_of,
@@ -54,9 +63,9 @@ def is_whole_part(
     array of its own.
 
     All of the leading dimensions and one index in each of the others, of an
-    array that is contiguous itself: one field of several, or one plane, such
-    as ``a(:, :, k)``. A procedure is handed such a part as it is handed an
-    array, with no copy made where the call stands. All of every dimension
+    array that is contiguous itself: one field of several, or one plane, such as
+    ``a(:, :, k)``. A routine is handed such a part as it is handed an array,
+    with no copy made where the call stands. All of every dimension
     (``a(:,:,:)``) is the array, contiguous or not. An index is one value:
     ``a(:, :, cells)`` with an array ``cells`` of the scope is a copy of the
     planes it names.
@@ -67,11 +76,7 @@ def is_whole_part(
     subscripts = list_subscripts_of(reference)
 
     # For each dimension, whether the section takes all of it.
-    whole = [
-        kind_of(item) == "Subscript_Triplet"
-        and all(part is None for part in item.items)
-        for item in subscripts
-    ]
+    whole = [is_whole_axis(item) for item in subscripts]
     if all(whole):
         return True
 
@@ -105,10 +110,7 @@ def is_one_index(
 
         if (
             kind == "Name"
-            and not (
-                kind_of(node.parent) == "Part_Ref"
-                and node.parent.items[0] is node
-            )
+            and find_parent_begun_by(node, "Part_Ref") is None
             and (binding := analysis._find_binding(scope, node)) is not None
             and binding.rank
         ):
@@ -123,19 +125,18 @@ def is_handed(
     Tell whether a reference stands as an actual argument of a CALL statement or
     of a function.
     """
-    above = reference.parent
-    if kind_of(above) == "Actual_Arg_Spec":
-        above = above.parent
+    above = find_parent_past(reference, {"Actual_Arg_Spec"})
 
     if kind_of(above) in {"Actual_Arg_Spec_List", "Call_Stmt"}:
         return True
 
-    if kind_of(above) == "Section_Subscript_List":
-        above = above.parent
+    if above is not None and kind_of(above) == "Section_Subscript_List":
+        above = find_parent_of_kind(above, "Part_Ref")
 
     # A function of the sources is written like an element of an array.
     return (
-        kind_of(above) == "Part_Ref"
+        above is not None
+        and kind_of(above) == "Part_Ref"
         and above.items[0] is not reference
         and kind_of(above.items[0]) == "Name"
         and analysis._find_binding(routine.scope, above.items[0]) is None
@@ -144,14 +145,13 @@ def is_handed(
 
 def find_handed_parts(facts: ExportFacts, routine: Routine) -> set[str]:
     """
-    Find the arrays of which a procedure hands parts on as arrays.
+    Find the arrays of which a routine hands parts on as arrays.
 
     ``call advance(scalar(:, :, :, sc))`` hands one field of several on as an
-    array of its own: all of every dimension but the last, and one index
-    there. So does a function that is given such a part. Each array comes as
-    its resource. Looked at are all the procedures that can name the same
-    arrays as ``routine`` does: the module procedure it belongs to and what
-    that contains.
+    array of its own: all of every dimension but the last, and one index there.
+    So does a function that is given such a part. Each array comes as its
+    resource. Looked at are all the routines that can name the same arrays as
+    ``routine`` does: the module routine it belongs to and what that contains.
     """
     analysis, known = facts.analysis, facts.handed_parts
     top = routine.qualified
@@ -213,7 +213,7 @@ def _stays(
     ``assigned``, and of the bounds and sizes of arrays in one dimension.
     """
     kind = kind_of(node)
-    if kind == "Name":
+    if isinstance(node, Base) and kind == "Name":
         scalar = analysis._find_binding(routine.scope, node)
         return (
             str(node).lower() not in assigned
@@ -222,7 +222,7 @@ def _stays(
             and scalar.dtype == "integer"
         )
 
-    if kind == "Intrinsic_Function_Reference":
+    if isinstance(node, Base) and kind == "Intrinsic_Function_Reference":
         return _read_inquiry(analysis, routine, node) is not None
 
     if kind not in PLAIN:
@@ -276,11 +276,11 @@ def find_fixed_sections(
 
     They are found where the program hands the parts of such an array on as
     arrays. ``scalar_adv(i, j, k, sc)``, in nests that do not change ``sc``,
-    names elements of ``scalar_adv(:, :, :, sc)``. Where the procedure, or
-    one that contains it or that it contains, passes parts of that form to
-    procedures (``handed``), they keep each on the device as the array they
-    are given, and an entry that bound all of ``scalar_adv`` would have the
-    domain forget what they keep.
+    names elements of ``scalar_adv(:, :, :, sc)``. Where the routine, or one
+    that contains it or that it contains, passes parts of that form to routines
+    (``handed``), they keep each on the device as the array they are given, and
+    an entry that bound all of ``scalar_adv`` would have the domain forget what
+    they keep.
 
     So the entry binds the part, where every mention of the array in
     ``nodes`` is an element of it: all end in the same last subscript, which
@@ -324,7 +324,7 @@ def find_fixed_sections(
             if binding is None or not binding.rank:
                 continue
 
-            root, reference = binding.root, name.parent
+            root, reference = binding.root, get_parent(name)
             if (
                 root not in handed
                 or binding.rank < 2
@@ -341,7 +341,7 @@ def find_fixed_sections(
                     "value",
                 }
                 or not binding.contiguous
-                # Working storage of the procedure itself is each call's own.
+                # Working storage of the routine itself is each call's own.
                 or (
                     root.startswith(own)
                     and not binding.attributes
@@ -351,10 +351,12 @@ def find_fixed_sections(
                 refused.add(root)
                 continue
 
-            question = getattr(reference, "parent", None)
+            question = find_parent_of_kind(
+                reference, "Intrinsic_Function_Reference"
+            )
             inquired = (
                 _read_inquiry(analysis, routine, question)
-                if kind_of(question) == "Intrinsic_Function_Reference"
+                if question is not None
                 else None
             )
             if inquired is not None and inquired[0] is name:
@@ -372,7 +374,7 @@ def find_fixed_sections(
             parts = (
                 list_children(subscripts)
                 if kind_of(subscripts) == SUBSCRIPTS
-                else ()
+                else []
             )
             if len(parts) != binding.rank or not _stays(
                 analysis, routine, parts[-1], assigned
@@ -420,13 +422,13 @@ def rewrite_as_sections(
 
     ``scalar_adv(i, j, k, sc)`` becomes ``fort_part_1(i, j, k)``.
 
-    ``parts`` holds, by array, the elements and then the names under which
-    the nests ask for the bounds of the part (see ``find_fixed_sections``).
-    Returns by the resource of each such array what it stands for: the
-    ``array`` as the nests name it and its ``resource``, the ``subscript`` of
-    the part, and whether the array is ``allocatable``. The arrays are the
-    procedure's for as long as they stand in the tree: an entry exported
-    meanwhile binds them like any array that outlives a call.
+    ``parts`` holds, by array, the elements and then the names under which the
+    nests ask for the bounds of the part (see ``find_fixed_sections``). Returns
+    by the resource of each such array what it stands for: the ``array`` as the
+    nests name it and its ``resource``, the ``subscript`` of the part, and
+    whether the array is ``allocatable``. The arrays are the routine's for as
+    long as they stand in the tree: an entry exported meanwhile binds them like
+    any array that outlives a call.
     """
     sections: dict[str, PartRecord] = {}
 
@@ -440,6 +442,9 @@ def rewrite_as_sections(
     for number, (root, references) in enumerate(sorted(parts.items()), 1):
         name = f"{PART_NAME}{number}"
         binding = analysis._find_binding(routine.scope, references[0].items[0])
+
+        # ``find_fixed_sections`` found each array by its binding.
+        assert binding is not None
         edits.bind(
             Binding(
                 name,
@@ -464,7 +469,7 @@ def rewrite_as_sections(
         for reference in references:
             if kind_of(reference) == "Name":
                 # The array in a question about a dimension of the part.
-                asking, new = reference.parent, Name(name)
+                asking, new = get_parent(reference), Name(name)
                 new.parent = asking
                 edits.set_items(
                     asking, replace_part(asking.items, reference, new)

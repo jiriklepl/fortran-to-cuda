@@ -4,26 +4,12 @@ import ctypes as c
 
 import pytest
 
-from compiler.tests.test_scoped_runtime import (
-    SIZE,
-    TOKEN,
+from compiler.tests.scoped_runtime_support import (
     Binding,
     Scope,
+    Status,
     make_access,
 )
-from compiler.tests.test_scoped_runtime import (  # noqa: F401
-    runtime as shared_runtime,
-)
-
-
-@pytest.fixture(scope="module")
-def runtime(shared_runtime):  # noqa: F811 - imported pytest fixture
-    shared_runtime.fort_scope_original_host_begin_v1.argtypes = [
-        TOKEN,
-        c.POINTER(Binding),
-        SIZE,
-    ]
-    return shared_runtime
 
 
 def begin_original_host_access(scope, buffer, effects):
@@ -34,32 +20,21 @@ def begin_original_host_access(scope, buffer, effects):
     )
 
 
-def begin_strict_read(scope, buffer, effects):
-    """
-    Begin a device access to `buffer` and return its status, unchecked.
-
-    The status is 7, FORT_SCOPE_UNINITIALIZED, when the access reads a section
-    that is not initialized.
-    """
-    pointer = c.c_void_p()
-    return scope.lib.fort_scope_device_begin(
-        scope.handle, buffer, c.byref(effects), c.byref(pointer)
-    )
-
-
 @pytest.mark.native
 def test_unknown_original_host_reads_do_not_authorize_numerical_uploads(
     runtime,
 ):
     scope = Scope(runtime)
     values = (c.c_double * 8)(*range(8))
-    status, buffer = scope.register(values, [8], initialized=False)
-    scope.check(status)
+    buffer = scope.register(values, [8], initialized=False)
     begin_original_host_access(scope, buffer, make_access(flags=1))
     assert values[3] == 3
     scope.cpu_end(buffer)
-    assert begin_strict_read(scope, buffer, make_access(flags=1)) == 7
-    stats = scope.stats()
+    assert (
+        scope.begin_device_access(buffer, make_access(flags=1))
+        == Status.UNINITIALIZED
+    )
+    stats = scope.read_stats()
     assert stats.uploads == stats.downloads == stats.allocations == 0
     scope.close()
 
@@ -71,8 +46,7 @@ def test_original_host_reads_publish_only_tracked_cells_and_keep_device_replica(
 ):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*([-99] * 8))
-    status, buffer = scope.register(host, [8], initialized=False)
-    scope.check(status)
+    buffer = scope.register(host, [8], initialized=False)
     cells = [([2], [5])]
     device = scope.gpu_begin(buffer, make_access(write=cells, overwrite=cells))
     for i in range(2, 5):
@@ -83,14 +57,20 @@ def test_original_host_reads_publish_only_tracked_cells_and_keep_device_replica(
     begin_original_host_access(scope, buffer, make_access(flags=1))
     assert list(host) == [-99, -99, 14, 21, 28, -99, -99, -99]
     scope.cpu_end(buffer)
-    assert begin_strict_read(scope, buffer, make_access(flags=1)) == 7
+    assert (
+        scope.begin_device_access(buffer, make_access(flags=1))
+        == Status.UNINITIALIZED
+    )
     if forget:
-        assert begin_strict_read(scope, buffer, make_access(read=cells)) == 7
+        assert (
+            scope.begin_device_access(buffer, make_access(read=cells))
+            == Status.UNINITIALIZED
+        )
     else:
         again = scope.gpu_begin(buffer, make_access(read=cells))
         assert [again[i] for i in range(2, 5)] == [14, 21, 28]
         scope.gpu_end(buffer)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == 0
     assert stats.download_bytes == 24
     scope.close()
@@ -102,8 +82,7 @@ def test_possible_writes_preserve_unknown_holes_and_invalidate_device_values(
 ):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*([-99] * 8))
-    status, buffer = scope.register(host, [8], initialized=False)
-    scope.check(status)
+    buffer = scope.register(host, [8], initialized=False)
     known = [([2], [5])]
     device = scope.gpu_begin(buffer, make_access(write=known, overwrite=known))
     for i in range(2, 5):
@@ -114,11 +93,14 @@ def test_possible_writes_preserve_unknown_holes_and_invalidate_device_values(
     host[0] = 17
     scope.cpu_end(buffer)
     assert list(host) == [17, -99, 2, 13, 4, -99, -99, -99]
-    assert begin_strict_read(scope, buffer, make_access(read=[([0], [1])])) == 7
+    assert (
+        scope.begin_device_access(buffer, make_access(read=[([0], [1])]))
+        == Status.UNINITIALIZED
+    )
     again = scope.gpu_begin(buffer, make_access(read=known))
     assert [again[i] for i in range(2, 5)] == [2, 13, 4]
     scope.gpu_end(buffer)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == stats.download_bytes == 24
     scope.close()
 
@@ -127,32 +109,33 @@ def test_possible_writes_preserve_unknown_holes_and_invalidate_device_values(
 def test_only_proved_overwrites_define_previously_unknown_values(runtime):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*([-99] * 8))
-    status, buffer = scope.register(host, [8], initialized=False)
-    scope.check(status)
+    buffer = scope.register(host, [8], initialized=False)
     cells = [([1], [3])]
     begin_original_host_access(
         scope, buffer, make_access(flags=2, overwrite=cells)
     )
     host[1], host[2] = 7, 9
     scope.cpu_end(buffer)
-    assert begin_strict_read(scope, buffer, make_access(flags=1)) == 7
+    assert (
+        scope.begin_device_access(buffer, make_access(flags=1))
+        == Status.UNINITIALIZED
+    )
     device = scope.gpu_begin(buffer, make_access(read=cells))
     assert [device[1], device[2]] == [7, 9]
     scope.gpu_end(buffer)
-    stats = scope.stats()
+    stats = scope.read_stats()
     assert stats.upload_bytes == 16
     assert stats.download_bytes == 0
     scope.close()
 
 
 @pytest.mark.native
-def test_later_invalid_binding_cannot_publish_or_prepare_an_earlier_resource(
+def test_later_invalid_binding_cannot_publish_or_prepare_earlier_resource(
     runtime,
 ):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*([-99] * 8))
-    status, buffer = scope.register(host, [8], initialized=False)
-    scope.check(status)
+    buffer = scope.register(host, [8], initialized=False)
     cells = [([2], [4])]
     device = scope.gpu_begin(buffer, make_access(write=cells, overwrite=cells))
     device[2], device[3] = 7, 9
@@ -166,7 +149,7 @@ def test_later_invalid_binding_cannot_publish_or_prepare_an_earlier_resource(
         != 0
     )
     assert list(host) == [-99] * 8
-    assert scope.stats().download_bytes == 0
+    assert scope.read_stats().download_bytes == 0
     begin_original_host_access(scope, buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     assert list(host) == [-99, -99, 7, 9, -99, -99, -99, -99]
@@ -174,19 +157,21 @@ def test_later_invalid_binding_cannot_publish_or_prepare_an_earlier_resource(
 
 
 @pytest.mark.native
-def test_cancelled_original_host_write_cannot_publish_a_definition(runtime):
+def test_cancelled_original_host_write_cannot_publish_definition(runtime):
     scope = Scope(runtime)
     host = (c.c_double * 8)(*([-99] * 8))
-    registered, buffer = scope.register(host, [8], initialized=False)
-    scope.check(registered)
+    buffer = scope.register(host, [8], initialized=False)
     cells = [([2], [5])]
     begin_original_host_access(
         scope, buffer, make_access(flags=2, overwrite=cells)
     )
     scope.check(runtime.fort_scope_cancel_access(scope.handle, buffer))
-    assert begin_strict_read(scope, buffer, make_access(read=cells)) == 7
+    assert (
+        scope.begin_device_access(buffer, make_access(read=cells))
+        == Status.UNINITIALIZED
+    )
     begin_original_host_access(scope, buffer, make_access(flags=1))
     scope.cpu_end(buffer)
     assert list(host) == [-99] * 8
-    assert scope.stats().uploads == scope.stats().downloads == 0
+    assert scope.read_stats().uploads == scope.read_stats().downloads == 0
     scope.close()

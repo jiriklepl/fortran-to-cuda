@@ -6,9 +6,8 @@ execution.
 from __future__ import annotations
 
 import itertools
-import subprocess
-import sys
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -16,23 +15,13 @@ from compiler.driver.options import CompilerOptions
 from compiler.driver.pipeline import prepare_function
 from compiler.frontend import lower_file
 from compiler.ir import (
-    ArrayAccess,
     Assignment,
-    Binary,
-    Literal,
     Loop,
     Reference,
-    Size,
-    Unary,
 )
-
-ROOT = Path(__file__).resolve().parents[2]
-OUTPUT_FILES = (
-    "generated_code.cu",
-    "generated_cpp_impl.cpp",
-    "generated_interface.f90",
-    "common_functions.cuh",
-)
+from compiler.tests.cli_support import preserved_outputs, run_compiler
+from compiler.tests.ir_support import evaluate, narrow
+from compiler.tests.source_paths import NATIVE
 
 
 @pytest.mark.parametrize("opt_level", [-1, 2])
@@ -48,99 +37,66 @@ def test_invalid_optimization_level_is_rejected(opt_level: int) -> None:
 @pytest.mark.parametrize(
     "existing_outputs", [False, True], ids=["new-directory", "existing-outputs"]
 )
-@pytest.mark.parametrize("opt_level", ["-1", "2", "x"])
-def test_invalid_optimization_options_preserve_outputs(
-    tmp_path: Path, opt_level: str, *, existing_outputs: bool
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param(("--opt-level=-1",), id="--opt-level--1"),
+        pytest.param(("--opt-level=2",), id="--opt-level-2"),
+        pytest.param(("--opt-level=x",), id="--opt-level-x"),
+        pytest.param(("--indexing=unchecked",), id="--indexing-unchecked"),
+        pytest.param(
+            ("--indexing", "unchecked"), id="--indexing-unchecked-split"
+        ),
+    ],
+)
+def test_invalid_cli_options_preserve_outputs(
+    tmp_path: Path, arguments: tuple[str, ...], *, existing_outputs: bool
 ) -> None:
     output = tmp_path / "generated"
-    expected = (
-        {name: f"original {name}" for name in OUTPUT_FILES}
-        if existing_outputs
-        else {}
-    )
-    if existing_outputs:
-        output.mkdir()
-        for name, contents in expected.items():
-            (output / name).write_text(contents)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "compiler",
+    with preserved_outputs(output, existing=existing_outputs):
+        result = run_compiler(
             "--input",
-            str(Path(__file__).parent / "fixtures" / "fill_array.f90"),
+            NATIVE / "fill_array.f90",
             "--kernel",
             "fill_array",
             "--output-dir",
-            str(output),
-            f"--opt-level={opt_level}",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
+            output,
+            *arguments,
+            timeout=30,
+        )
     assert result.returncode != 0
-    assert "opt-level" in result.stderr.lower()
-    actual = (
-        {path.name: path.read_text() for path in output.iterdir()}
-        if output.exists()
-        else {}
+    option = arguments[0].partition("=")[0]
+    assert option in result.stderr
+
+
+def _evaluate_integer(expression, scalars, arrays, extents) -> int:
+    """Evaluate a loop bound or step, which is an integer."""
+    return narrow(
+        evaluate(expression, scalars, arrays=arrays, extents=extents), int
     )
-    assert actual == expected
-
-
-def _evaluate(expression, scalars, arrays, extents):
-    if isinstance(expression, Literal):
-        return (
-            int(expression.value)
-            if expression.dtype.value == "integer"
-            else float(expression.value)
-        )
-    if isinstance(expression, Reference):
-        return scalars[expression.symbol.name]
-    if isinstance(expression, Size):
-        return extents[expression.symbol.name][expression.dimension - 1]
-    if isinstance(expression, ArrayAccess):
-        coordinates = tuple(
-            _evaluate(index, scalars, arrays, extents)
-            for index in expression.indices
-        )
-        return arrays[expression.symbol.name][coordinates]
-    if isinstance(expression, Unary):
-        value = _evaluate(expression.operand, scalars, arrays, extents)
-        return value if expression.operator == "+" else -value
-    if isinstance(expression, Binary):
-        left = _evaluate(expression.left, scalars, arrays, extents)
-        right = _evaluate(expression.right, scalars, arrays, extents)
-        return {
-            "+": lambda: left + right,
-            "-": lambda: left - right,
-            "*": lambda: left * right,
-        }[expression.operator]()
-    raise AssertionError(type(expression))
 
 
 def _interpret(block, scalars, arrays, extents):
     for statement in block.statements:
         if isinstance(statement, Assignment):
-            value = _evaluate(statement.value, scalars, arrays, extents)
+            value = evaluate(
+                statement.value, scalars, arrays=arrays, extents=extents
+            )
             if isinstance(statement.target, Reference):
                 scalars[statement.target.symbol.name] = value
             else:
                 coordinates = tuple(
-                    _evaluate(index, scalars, arrays, extents)
+                    evaluate(index, scalars, arrays=arrays, extents=extents)
                     for index in statement.target.indices
                 )
                 arrays[statement.target.symbol.name][coordinates] = value
         elif isinstance(statement, Loop):
-            lower = _evaluate(statement.lower, scalars, arrays, extents)
-            upper = _evaluate(statement.upper, scalars, arrays, extents)
+            lower = _evaluate_integer(statement.lower, scalars, arrays, extents)
+            upper = _evaluate_integer(statement.upper, scalars, arrays, extents)
             stride = (
                 statement.step
                 if isinstance(statement.step, int)
-                else _evaluate(statement.step, scalars, arrays, extents)
+                else _evaluate_integer(statement.step, scalars, arrays, extents)
             )
             for index in range(
                 lower, upper + (1 if stride > 0 else -1), stride
@@ -161,12 +117,12 @@ def _list_ordered_points(region, scalars, arrays, extents):
     schedule = region.schedule
     ranges = []
     for loop in region.loops:
-        lower = _evaluate(loop.lower, scalars, arrays, extents)
-        upper = _evaluate(loop.upper, scalars, arrays, extents)
+        lower = _evaluate_integer(loop.lower, scalars, arrays, extents)
+        upper = _evaluate_integer(loop.upper, scalars, arrays, extents)
         stride = (
             loop.step
             if isinstance(loop.step, int)
-            else _evaluate(loop.step, scalars, arrays, extents)
+            else _evaluate_integer(loop.step, scalars, arrays, extents)
         )
         ranges.append(
             tuple(range(lower, upper + (1 if stride > 0 else -1), stride))
@@ -191,28 +147,31 @@ def test_fusion_and_schedule_match_brute_force_source_execution(
 ) -> None:
     source = tmp_path / "small_domain.f90"
     lower, upper = ("1", "n") if stride > 0 else ("n", "1")
-    source.write_text(f"""! kernels
-module small_domain
-contains
-  ! kernel
-  subroutine entry(a,b,n)
-    integer, intent(inout) :: a(:,:), b(:,:)
-    integer, intent(in) :: n
-    integer :: i,j,scale
-    do i={lower},{upper},{stride}
-      do j=1,n
-        a(i,j)=a(i,j)+i-j
-      end do
-    end do
-    scale=3
-    do i={lower},{upper},{stride}
-      do j=1,n
-        b(i,j)=a(i,j)*scale+b(i,j)
-      end do
-    end do
-  end subroutine
-end module
-""")
+    source.write_text(
+        dedent(f"""\
+            ! kernels
+            module small_domain
+            contains
+              ! kernel
+              subroutine entry(a,b,n)
+                integer, intent(inout) :: a(:,:), b(:,:)
+                integer, intent(in) :: n
+                integer :: i,j,scale
+                do i={lower},{upper},{stride}
+                  do j=1,n
+                    a(i,j)=a(i,j)+i-j
+                  end do
+                end do
+                scale=3
+                do i={lower},{upper},{stride}
+                  do j=1,n
+                    b(i,j)=a(i,j)*scale+b(i,j)
+                  end do
+                end do
+              end subroutine
+            end module
+            """)
+    )
     function = lower_file(source, "entry")
     optimized, plan = prepare_function(function, options=CompilerOptions())
     assert len(plan.regions) == 1
@@ -230,11 +189,11 @@ end module
         _interpret(function.body, {"n": n}, expected, shape)
         for reverse in (False, True):
             actual = {name: dict(values) for name, values in initial.items()}
-            scalars = {"n": n}
+            scalars: dict[str, int | float] = {"n": n}
             for statement in optimized.body.statements:
                 if isinstance(statement, Assignment):
-                    scalars[statement.target.symbol.name] = _evaluate(
-                        statement.value, scalars, actual, shape
+                    scalars[statement.target.symbol.name] = evaluate(
+                        statement.value, scalars, arrays=actual, extents=shape
                     )
             region = plan.regions[0]
             points = _list_ordered_points(region, scalars, actual, shape)

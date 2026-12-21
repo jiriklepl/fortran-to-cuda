@@ -4,92 +4,50 @@ announces it in its **Host access**: the device's copy, and the kept answer of
 an **Index check**, see the change.
 """
 
+from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    ProgramGroup,
+    prepare_sources,
+)
+from compiler.tests.source_paths import RESIDENT
 
 # ``read_f`` is an entry that reads the **Element field** ``points%left``.
 # ``add_a`` writes ``va`` through the **Index array** ``xis``: its call makes an
 # **Index check** and keeps the answer.
-WALLS = """module walls
-implicit none
-type point
-  integer :: xi, left
-end type
-type box
-  integer :: held = 0
-end type
-type(point), allocatable :: points(:)
-integer, allocatable :: xis(:)
-real(8), allocatable :: va(:), w(:)
-interface assignment(=)
-  module procedure take
-end interface
-contains
-subroutine read_f()
-  integer :: i
-  do i = 1, size(points)
-    w(i) = dble(points(i)%left)
-  end do
-end subroutine
-subroutine add_a()
-  integer :: i
-  do i = 1, size(xis)
-    va(xis(i)) = va(xis(i)) + 1.0d0
-  end do
-end subroutine
-subroutine set_field()
-  points(5)%left = 8
-end subroutine
-integer function bump_field()
-  points(5)%left = 8
-  bump_field = 1
-end function
-subroutine set_dummy(a)
-  integer, intent(inout) :: a(:)
-  a(5) = 8
-end subroutine
-subroutine set_xis()
-  xis(5) = xis(4)
-end subroutine
-subroutine take(to, from)
-  type(box), intent(out) :: to
-  integer, intent(in) :: from
-  to%held = from
-  xis(5) = xis(4)
-end subroutine
-end module
-"""
+WALLS_SOURCE = RESIDENT / "host_writes/walls.f90"
+WALLS = WALLS_SOURCE.read_text()
 
 # Host statements between two calls of an entry.
 # Natively ``w(5)`` is 8.0 after statements that set ``points(5)%left`` to 8.
 # After ones that set ``xis(5)`` to ``xis(4)``, points 4 and 5 both add to
 # ``va(8)``: ``va(8), va(10)`` are 3.0 and 1.0.
-HOST_WRITES = """program host_writes
-use walls
-implicit none
-integer :: k, n
-{declarations}
-n = 1000
-allocate(points(n), xis(n), va(2 * n + 8), w(n))
-xis = [(2 * k, k = 1, n)]
-points = [(point(2 * k, 2 * k + 1), k = 1, n)]
-va = 0
-w = 0
-!$fort enter
-call {entry}()
-{statements}
-call {entry}()
-!$fort leave
-print '(a, 2f8.1)', 'w(4), w(5): ', w(4), w(5)
-print '(a, 2f8.1)', 'va(8), va(10): ', va(8), va(10)
-!$fort close
-end program
-"""
+HOST_WRITES = dedent("""\
+    program host_writes
+    use walls
+    implicit none
+    integer :: k, n
+    {declarations}
+    n = 1000
+    allocate(points(n), xis(n), va(2 * n + 8), w(n))
+    xis = [(2 * k, k = 1, n)]
+    points = [(point(2 * k, 2 * k + 1), k = 1, n)]
+    va = 0
+    w = 0
+    !$fort enter
+    call {entry}()
+    {statements}
+    call {entry}()
+    !$fort leave
+    print '(a, 2f8.1)', 'w(4), w(5): ', w(4), w(5)
+    print '(a, 2f8.1)', 'va(8), va(10): ', va(8), va(10)
+    !$fort close
+    end program
+    """)
 
 ENTRIES = ("walls::read_f", "walls::add_a")
 
@@ -108,7 +66,7 @@ class HostStatement(NamedTuple):
 
     entry: str = "read_f"
     declarations: str = ""
-    module: str = WALLS
+    module: str | Path = WALLS_SOURCE
 
 
 def write_single(statement: str, entry: str = "read_f") -> HostStatement:
@@ -399,124 +357,22 @@ CHANGES = {
 # A function of another module reads an element field that an entry changes,
 # under a USE of its own, in a host loop of a selected routine: the PRINT keeps
 # the loop on the host.
-GASES = """module gases
-implicit none
-type gas
-  integer :: id
-  real(8) :: eps
-end type
-type(gas), allocatable :: species(:)
-end module
-
-module mix
-implicit none
-contains
-function theta(s) result(r)
-  use gases
-  real(8), intent(in) :: s
-  real(8) :: r
-  integer :: n
-  r = 0
-  do n = 1, size(species)
-    r = r + species(n)%eps * s
-  end do
-end function
-end module
-
-module forces
-implicit none
-real(8), allocatable :: w(:), scalar(:)
-contains
-subroutine bump()
-  use gases
-  integer :: n
-  do n = 1, size(species)
-    species(n)%eps = species(n)%eps + 1
-  end do
-end subroutine
-subroutine buoyancy()
-  use mix, only: theta
-  integer :: i
-  do i = 1, size(w)
-    w(i) = w(i) + theta(scalar(i))
-    if (w(i) < 0) print *, 'negative'
-  end do
-end subroutine
-end module
-"""
+GASES = RESIDENT / "host_writes/buoyancy/gases.f90"
 
 # Natively each ``w(i)`` is 2 + 3 + 4.
-BUOYANT = """program buoyant
-use gases
-use forces
-implicit none
-integer :: n
-allocate(species(3), w(4), scalar(4))
-do n = 1, 3
-  species(n)%id = n
-  species(n)%eps = n
-end do
-w = 0
-scalar = 1
-!$fort enter
-call bump()
-call buoyancy()
-!$fort leave
-print '(4f6.2)', w
-!$fort close
-end program
-"""
+BUOYANT = RESIDENT / "host_writes/buoyancy/buoyant.f90"
 
 BUOYANT_ENTRIES = ("forces::bump", "forces::buoyancy")
 
 
 # ``shift`` stays on the host: it writes ``lefts`` through the pointer ``lp``.
 # The entry ``fill`` reads ``lefts``.
-POINTED = """module walls
-implicit none
-integer, allocatable :: xis(:)
-real(8), allocatable :: v(:)
-integer, allocatable, target :: lefts(:)
-integer, pointer :: lp(:) => null()
-contains
-subroutine shift()
-  integer :: i
-  do i = 1, size(lp)
-    lp(i) = lp(i) + 3
-  end do
-end subroutine
-subroutine fill()
-  integer :: i
-  do i = 1, size(xis)
-    v(xis(i)) = v(xis(i)) + lefts(i)
-  end do
-end subroutine
-end module
-"""
+POINTED = RESIDENT / "host_writes/pointed/pointed.f90"
 
 # Natively each call of ``fill`` adds ``lefts(i)`` to ``v(2 * i)``: first
 # ``2 * i + 4``, then ``2 * i + 7``.
 # The sum is 2000013000000.
-SHIFTING = """program shifting
-use walls
-implicit none
-integer :: k, n
-n = 1000000
-allocate(xis(n), v(2 * n + 8), lefts(n))
-xis = [(2 * k, k = 1, n)]
-lefts = [(2 * k + 1, k = 1, n)]
-v = 0
-lp => lefts
-!$fort enter
-call shift()
-call fill()
-call shift()
-call fill()
-!$fort leave
-print '(a, i0)', 'sum: ', nint(sum(v), 8)
-!$fort close
-end program
-"""
+SHIFTING = RESIDENT / "host_writes/pointed/shifting.f90"
 
 SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
 
@@ -525,51 +381,12 @@ SHIFTING_ENTRIES = ("walls::shift", "walls::fill")
 # handed.
 # ``fill`` stays on the host, for a read of ``v`` that the write of another
 # iteration may meet: it reads the field by the name of the array.
-HANDED = """module walls
-implicit none
-type point
-  integer :: xi, left
-end type
-type(point), allocatable :: points(:)
-real(8), allocatable :: v(:)
-contains
-subroutine shift(pts)
-  type(point), intent(inout) :: pts(:)
-  integer :: i
-  do i = 1, size(pts)
-    pts(i)%left = pts(i)%left + 3
-  end do
-end subroutine
-subroutine fill()
-  integer :: i
-  do i = 1, size(points)
-    v(points(i)%xi) = v(points(i)%left) + 1.0d0
-  end do
-end subroutine
-end module
-"""
+HANDED = RESIDENT / "host_writes/handed/handed.f90"
 
 # Natively the first call of ``fill`` sets ``v(2 * i)`` to ``2 * i + 5``, and
 # the second to ``2 * i + 8``; the other cells keep their numbers.
 # The sum is 2000041000136.
-HANDING = """program handing
-use walls
-implicit none
-integer :: k, n
-n = 1000000
-allocate(points(n), v(2 * n + 16))
-points = [(point(2 * k, 2 * k + 1), k = 1, n)]
-v = [(dble(k), k = 1, 2 * n + 16)]
-!$fort enter
-call shift(points)
-call fill()
-call shift(points)
-call fill()
-!$fort leave
-print '(a, i0)', 'sum: ', nint(sum(v), 8)
-!$fort close
-end program
-"""
+HANDING = RESIDENT / "host_writes/handed/handing.f90"
 
 HANDED_ENTRIES = ("walls::shift", "walls::fill")
 
@@ -581,6 +398,39 @@ def write_host_writes(host: HostStatement) -> str:
         entry=host.entry,
         statements=host.statements,
     )
+
+
+SET_XIS = write_single("call set_xis()", "add_a")
+HOST_PROGRAMS = {
+    host: f"host_writes_{i}"
+    for i, host in enumerate((*CHANGES.values(), SET_XIS))
+}
+HOST_MODULES = {
+    WALLS_SOURCE: "walls",
+    ASSIGNING: "assigning",
+    TARGETS: "targets",
+    POINTING: "pointing",
+}
+HOST_GROUPS = {
+    module: ProgramGroup(
+        module,
+        ENTRIES,
+        {
+            name: write_host_writes(host)
+            for host, name in HOST_PROGRAMS.items()
+            if host.module == module
+        },
+        original_name="host_writes",
+    )
+    for module in HOST_MODULES
+}
+
+
+@pytest.mark.parametrize(
+    "group", HOST_GROUPS.values(), ids=list(HOST_MODULES.values())
+)
+def test_grouping_host_writes_preserves_preparation(tmp_path, group):
+    group.check_preparation(tmp_path)
 
 
 def write_taken(name: str) -> str:
@@ -596,15 +446,15 @@ def prepare_program(tmp_path, module_text, program_text, routines):
 
     Returns the program as the preparation writes it.
     """
-    module, program = tmp_path / "module.f90", tmp_path / "program.f90"
-    module.write_text(module_text)
-    program.write_text(program_text)
-    prepare(
-        ResidentProject((module, program), Selection(routines)),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    _, texts = prepare_sources(
+        tmp_path,
+        {"module.f90": module_text, "program.f90": program_text},
+        routines,
     )
-    return (tmp_path / "prepared/sources/program.f90").read_text()
+    name = (
+        program_text.name if isinstance(program_text, Path) else "program.f90"
+    )
+    return texts[name]
 
 
 def prepare_host_writes(tmp_path, host: HostStatement) -> str:
@@ -753,7 +603,7 @@ def test_pointer_at_characters_gets_no_access(tmp_path):
 
 def test_host_loop_writing_through_pointer_takes_target(tmp_path):
     prepare_program(tmp_path, POINTED, SHIFTING, SHIFTING_ENTRIES)
-    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    text = (tmp_path / "prepared/sources" / POINTED.name).read_text()
     shift = text[text.index("subroutine shift") : text.index("subroutine fill")]
 
     # Whether the domain keeps what the pointer points at is asked where the
@@ -765,7 +615,7 @@ def test_host_loop_writing_through_pointer_takes_target(tmp_path):
 
 def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):
     prepare_program(tmp_path, HANDED, HANDING, HANDED_ENTRIES)
-    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    text = (tmp_path / "prepared/sources" / HANDED.name).read_text()
     fill = text[text.index("subroutine fill") :]
 
     # The entry binds the field as its dummy argument's: the loop asks for it
@@ -778,7 +628,7 @@ def test_host_loop_reading_field_of_handed_array_observes_it(tmp_path):
 
 def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):
     prepare_program(tmp_path, GASES, BUOYANT, BUOYANT_ENTRIES)
-    text = (tmp_path / "prepared/sources/module.f90").read_text()
+    text = (tmp_path / "prepared/sources" / GASES.name).read_text()
     buoyancy = text[text.index("subroutine buoyancy") :]
 
     # The field comes back before the loop, under the name the USE of the block
@@ -789,3 +639,63 @@ def test_host_loop_reaching_function_that_reads_field_observes_it(tmp_path):
         "call resident%observe_field(c_loc(fort_gases_species(lbound(fort_gases_species, 1))%eps)"
         in before
     )
+
+
+CALLBACK = RESIDENT / "host_writes/callback.f90"
+CALLBACK_DECLARATIONS = {
+    "interface body": dedent("""\
+        interface
+          subroutine f()
+          end subroutine
+        end interface"""),
+    "external": "external :: f",
+    "procedure": dedent("""\
+        abstract interface
+          subroutine iface()
+          end subroutine
+        end interface
+        procedure(iface) :: f"""),
+}
+
+# Each call of step receives touch to change its index array.
+CALLBACK_MODULE = dedent("""\
+    module work
+    implicit none
+    integer, allocatable :: xis(:)
+    real(8), allocatable :: va(:)
+    contains
+    subroutine touch()
+      xis(5) = xis(4)
+    end subroutine
+    subroutine step(f)
+    {declaration}
+      integer :: i
+      do i = 1, size(xis)
+        va(xis(i)) = va(xis(i)) + 1.0d0
+      end do
+      call f()
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    CALLBACK_DECLARATIONS.values(),
+    ids=list(CALLBACK_DECLARATIONS),
+)
+def test_call_through_dummy_argument_takes_index_array(tmp_path, declaration):
+    module = CALLBACK_MODULE.format(declaration=declaration)
+    result, texts = prepare_sources(
+        tmp_path, {"work.f90": module, CALLBACK.name: CALLBACK}, ("work::step",)
+    )
+    assert "work::touch" in result["followed"]
+    assert [
+        (finding["procedure"], finding["text"], finding["arrays"])
+        for finding in result["audit"]
+    ] == [("work::touch", "xis(5) = xis(4)", ["xis"])]
+    text = texts["work.f90"]
+    before = text[
+        text.index("subroutine touch") : text.index("xis(5) = xis(4)")
+    ]
+    assert write_taken("xis") in before

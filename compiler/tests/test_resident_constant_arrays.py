@@ -7,57 +7,23 @@ from pathlib import Path
 from textwrap import dedent
 
 from compiler.resident.constant_arrays import fold_constant_arrays
-from compiler.resident.project import ResidentProject, Selection, prepare
-from compiler.tests.resident_application_support import require_fortran
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    read_routine_text,
+    require_fortran,
+)
+from compiler.tests.source_paths import RESIDENT
 
-MASKS = """module masks
-implicit none
-contains
-subroutine smooth(u, t, n, m, open)
-integer, intent(in) :: n, m
-logical, intent(in) :: open
-real(8), intent(inout) :: u(0:m, n)
-real(8), intent(in) :: t(0:m, n)
-integer :: i, j
-integer, allocatable :: use(:, :), act(:, :)
-logical, allocatable :: on(:)
-allocate(use(0:m, 1:n))
-allocate(act(0:m, 1:n))
-allocate(on(n))
-do j = 1, n
-  on(j) = .true.
-  do i = 0, m
-    use(i, j) = merge(1, 0, .TRUE.)
-  end do
-end do
-do j = 1, n
-  do i = 0, m
-    act(i, j) = merge(1, 0, t(i, j) > 0)
-  end do
-end do
-if (.not. open) then
-  do j = 1, n
-    act(0, j) = 0
-  end do
-end if
-do j = 1, n
-  do i = 1, m
-    if (use(i - 1, j) /= 0 .and. act(i - 1, j) /= 0 .and. on(j)) u(i, j) = u(i, j) + t(i - 1, j)
-  end do
-end do
-deallocate(use)
-deallocate(act)
-deallocate(on)
-end subroutine
-end module
-"""
+MASKS_SOURCE = RESIDENT / "constant_arrays/masks.f90"
+MASKS = MASKS_SOURCE.read_text()
+DRIVER = RESIDENT / "constant_arrays/check.f90"
 
 
 def fold(text, procedure="masks::smooth"):
     return fold_constant_arrays(text, [procedure])
 
 
-def test_reads_become_the_constant_and_what_made_the_array_goes():
+def test_reads_become_constant_and_what_made_array_goes():
     text, records = fold(MASKS)
     assert [
         (record["array"], record.get("constant")) for record in records
@@ -82,40 +48,21 @@ def test_reads_become_the_constant_and_what_made_the_array_goes():
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
-def test_the_folded_procedure_computes_what_the_original_did(tmp_path):
+def test_folded_routine_computes_same_result_as_original(tmp_path):
     fortran = require_fortran()
     text, _records = fold(MASKS)
-    (tmp_path / "masks.f90").write_text(MASKS)
     (tmp_path / "folded.f90").write_text(
         text.replace("module masks", "module folded")
     )
-    (tmp_path / "check.f90").write_text("""program check
-use masks, only: smooth
-use folded, only: smooth_folded => smooth
-implicit none
-integer, parameter :: n = 7, m = 9
-real(8) :: u(0:m, n), v(0:m, n), t(0:m, n)
-integer :: pass
-call random_number(t)
-t = t - 0.3d0
-do pass = 1, 2
-  call random_number(u)
-  v = u
-  call smooth(u, t, n, m, pass == 1)
-  call smooth_folded(v, t, n, m, pass == 1)
-  if (any(u /= v)) error stop 'differs'
-end do
-print *, 'same'
-end program
-""")
+
     subprocess.run(
         [
             fortran,
             "-O0",
             "-fcheck=all",
-            "masks.f90",
+            str(MASKS_SOURCE),
             "folded.f90",
-            "check.f90",
+            str(DRIVER),
             "-o",
             "check",
         ],
@@ -136,7 +83,25 @@ def change_masks(old, new):
     return MASKS.replace(old, new)
 
 
-def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_whole():
+def test_internal_function_hides_only_arrays_it_declares():
+    source = change_masks(
+        "end subroutine",
+        dedent("""\
+            contains
+            logical function active()
+            integer :: use(1)
+            use(1) = 1
+            active = on(use(1))
+            end function
+            end subroutine"""),
+    )
+    _, records = fold(source)
+    by_name = {record["array"]: record for record in records}
+    assert by_name["on"].get("reason") == "an internal procedure names it"
+    assert by_name["use"].get("constant") == "1"
+
+
+def test_array_stays_where_something_else_could_give_it_value_or_uses_it_whole():
     for text, array, reason in (
         (
             change_masks(
@@ -222,69 +187,65 @@ def test_an_array_stays_where_something_else_could_give_it_a_value_or_uses_it_wh
         assert len(fold(text)[1]) == 1
 
 
-def test_an_array_of_the_caller_or_of_another_kind_is_not_looked_at():
+def test_array_of_caller_or_of_another_kind_is_not_looked_at():
     kept = MASKS.replace(
         "integer, allocatable :: use(:, :), act(:, :)",
         "integer(8), allocatable :: use(:, :), act(:, :)",
     )
     assert [record["array"] for record in fold(kept)[1]] == ["on"]
-    text = """module m
-contains
-subroutine fill(a, n)
-integer, intent(in) :: n
-integer, allocatable, intent(inout) :: a(:)
-integer :: i
-do i = 1, n
-  a(i) = 1
-end do
-end subroutine
-end module
-"""
+    text = dedent("""\
+        module m
+        contains
+        subroutine fill(a, n)
+        integer, intent(in) :: n
+        integer, allocatable, intent(inout) :: a(:)
+        integer :: i
+        do i = 1, n
+          a(i) = 1
+        end do
+        end subroutine
+        end module
+        """)
     assert fold(text, "m::fill") == (text, [])
 
 
-LINES = """module lines
-implicit none
-contains
-subroutine smooth(u, n, m, keep)
-integer, intent(in) :: n, m
-real(8), intent(inout) :: u(0:m+1, n)
-real(8), intent(in), optional :: keep(0:m+1, n)
-real(8) :: tmp(0:ubound(u,1))
-logical :: el(0:ubound(u,1))
-integer :: i, j
-!$omp parallel do private(i, j, tmp, el)
-do j = 1, n
-  tmp = u(:, j)
-  el = .true.
-  if (present(keep)) el = keep(:, j) > 0
-  do i = 1, m
-    if (el(i-1) .and. el(i+1)) u(i, j) = 0.5d0 * (tmp(i-1) + tmp(i+1))
-  end do
-end do
-end subroutine
-subroutine twice(u, n, m, keep)
-integer, intent(in) :: n, m
-real(8), intent(inout) :: u(0:m+1, n)
-real(8), intent(in) :: keep(0:m+1, n)
-call smooth(u, n, m)
-call smooth(u, n, m, keep)
-end subroutine
-end module
-"""
+LINES = dedent("""\
+    module lines
+    implicit none
+    contains
+    subroutine smooth(u, n, m, keep)
+    integer, intent(in) :: n, m
+    real(8), intent(inout) :: u(0:m+1, n)
+    real(8), intent(in), optional :: keep(0:m+1, n)
+    real(8) :: tmp(0:ubound(u,1))
+    logical :: el(0:ubound(u,1))
+    integer :: i, j
+    !$omp parallel do private(i, j, tmp, el)
+    do j = 1, n
+      tmp = u(:, j)
+      el = .true.
+      if (present(keep)) el = keep(:, j) > 0
+      do i = 1, m
+        if (el(i-1) .and. el(i+1)) u(i, j) = 0.5d0 * (tmp(i-1) + tmp(i+1))
+      end do
+    end do
+    end subroutine
+    subroutine twice(u, n, m, keep)
+    integer, intent(in) :: n, m
+    real(8), intent(inout) :: u(0:m+1, n)
+    real(8), intent(in) :: keep(0:m+1, n)
+    call smooth(u, n, m)
+    call smooth(u, n, m, keep)
+    end subroutine
+    end module
+    """)
 
 
-def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_would_have_set(
+def test_version_without_optional_argument_loses_mask_argument_would_have_set(
     tmp_path,
 ):
-    source = tmp_path / "lines.f90"
-    source.write_text(LINES)
-    prepared = prepare(
-        ResidentProject(
-            (source,), Selection(("lines::smooth", "lines::twice"))
-        ),
-        tmp_path / "prepared",
-        fortran=require_fortran(),
+    prepared, _ = prepare_sources(
+        tmp_path, {"lines.f90": LINES}, ("lines::smooth", "lines::twice")
     )
     assert prepared["selection"]["rejected"] == []
     constant = [
@@ -301,8 +262,8 @@ def test_a_version_without_an_optional_argument_loses_the_mask_the_argument_woul
     )
 
     # The version with the argument keeps its mask; the one without names none.
-    before, _heading, version = text.partition("subroutine " + name)
-    version = version[: version.index("end subroutine")]
+    version = read_routine_text(text, name)
+    before = text[: text.index(version)]
     assert "el(" in before
     assert "el(" not in version
     assert "tmp(" in version

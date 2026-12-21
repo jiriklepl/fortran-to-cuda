@@ -1,5 +1,5 @@
 """
-A loop nest that is no region as it stands is split into loops that are, where
+A nest that is no region as it stands is split into loops that are, where
 that keeps what every element sees: the parts of its body run one after another,
 each over all iterations.
 """
@@ -13,6 +13,12 @@ from compiler.analysis import ParallelizationError
 from compiler.driver.options import CompilerOptions
 from compiler.frontend import lower_file
 from compiler.ir import ExecutionPlan, Loop
+from compiler.tests.resident_application_support import (
+    build_programs,
+    count_launches,
+    run_twins,
+)
+from compiler.tests.source_paths import LANGUAGE
 from compiler.transforms import optimize_function
 
 HEAD = """module distribution
@@ -82,7 +88,7 @@ def name_region_loops(plan: ExecutionPlan) -> list[RegionLoops]:
     ]
 
 
-def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
+def test_vector_made_in_one_part_and_summed_over_in_next_is_two_loops(
     tmp_path: Path,
 ) -> None:
     function, plan = optimize_body(tmp_path, ATAX)
@@ -127,7 +133,7 @@ def test_a_vector_made_in_one_part_and_summed_over_in_the_next_is_two_loops(
     ],
     ids=["opt0", "opt1"],
 )
-def test_the_report_names_a_distribution_before_the_interchange_of_its_loops(
+def test_report_names_distribution_before_interchange_of_its_loops(
     tmp_path: Path,
     opt_level: int,
     region_loops: list[RegionLoops],
@@ -158,7 +164,7 @@ def test_the_report_names_a_distribution_before_the_interchange_of_its_loops(
     ],
     ids=["opt0", "opt1"],
 )
-def test_the_report_names_the_interchange_of_each_part_of_a_distribution(
+def test_report_names_interchange_of_each_part_of_distribution(
     tmp_path: Path, opt_level: int, fusion_reports: tuple[str, ...]
 ) -> None:
     # Each part runs i in parallel, and j inside each of its iterations.
@@ -185,7 +191,7 @@ def test_the_report_names_the_interchange_of_each_part_of_a_distribution(
     )
 
 
-def test_the_statements_of_an_inner_loop_are_split_first(
+def test_statements_of_inner_loop_are_split_first(
     tmp_path: Path,
 ) -> None:
     # bicg: one loop over j sums into c(j) over i, and into b(i) over j.
@@ -218,7 +224,7 @@ def test_the_statements_of_an_inner_loop_are_split_first(
     ],
     ids=["opt0", "opt1"],
 )
-def test_a_part_that_reads_what_an_earlier_part_wrote_in_an_earlier_iteration_may_follow_it(
+def test_part_that_reads_what_earlier_part_wrote_in_earlier_iteration_may_follow_it(
     tmp_path: Path, opt_level: int, fusion_start: str
 ) -> None:
     # As one loop, each iteration reads what the one before wrote.
@@ -274,7 +280,7 @@ def test_parts_that_depend_on_each_other_stay_one_loop(
         optimize_body(tmp_path, body)
 
 
-def test_a_loop_whose_header_reads_what_its_body_writes_is_not_split(
+def test_loop_whose_header_reads_what_its_body_writes_is_not_split(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(ParallelizationError):
@@ -291,134 +297,38 @@ def test_a_loop_whose_header_reads_what_its_body_writes_is_not_split(
         )
 
 
-PRODUCTS = """module products
-implicit none
-real(8), allocatable :: a(:, :), x(:), y(:), tmp(:), r(:), s(:), q(:)
-contains
-subroutine atax()
-integer :: i, j
-do i = 1, size(y)
-  y(i) = 0
-end do
-do i = 1, size(tmp)
-  tmp(i) = 0
-  do j = 1, size(y)
-    tmp(i) = tmp(i) + a(j, i) * x(j)
-  end do
-  do j = 1, size(y)
-    y(j) = y(j) + a(j, i) * tmp(i)
-  end do
-end do
-end subroutine
-subroutine bicg()
-integer :: i, j
-do i = 1, size(s)
-  s(i) = 0
-end do
-do i = 1, size(q)
-  q(i) = 0
-  do j = 1, size(s)
-    s(j) = s(j) + r(i) * a(j, i)
-    q(i) = q(i) + a(j, i) * x(j)
-  end do
-end do
-end subroutine
-end module
-"""
+PRODUCTS = LANGUAGE / "distribution/products.f90"
 
-PRODUCTS_MAIN = """program main
-use products
-implicit none
-integer :: i, j
-allocate(a(37, 53), x(37), y(37), tmp(53), r(53), s(37), q(53))
-do i = 1, 53
-  do j = 1, 37
-    a(j, i) = sin(0.1d0 * j + 0.37d0 * i)
-  end do
-  r(i) = cos(0.2d0 * i)
-end do
-do j = 1, 37
-  x(j) = 1d0 / j
-end do
-!$fort enter
-call atax()
-call bicg()
-!$fort leave
-print '(es25.17)', sum(y), sum(tmp), sum(s), sum(q)
-!$fort close
-end program
-"""
+PRODUCTS_MAIN = LANGUAGE / "distribution/main.f90"
 
 
 @pytest.mark.cuda
-def test_split_loops_run_on_the_device_as_the_source_runs(
+def test_split_loops_run_on_device_as_source_runs(
     tmp_path: Path,
+    resident_builder,
 ) -> None:
-    import os
-    import subprocess
 
-    from compiler.resident.build import build
-    from compiler.resident.project import ResidentProject, Selection, prepare
-    from compiler.tests.resident_application_support import (
-        require_cuda_toolchain,
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (PRODUCTS,),
+        {"main": PRODUCTS_MAIN},
+        ("products::atax", "products::bicg"),
+        minimum_nests=2,
     )
 
-    nvcc, host, fortran, architecture = require_cuda_toolchain()
-    module, source = tmp_path / "products.f90", tmp_path / "main.f90"
-    module.write_text(PRODUCTS)
-    source.write_text(PRODUCTS_MAIN)
-    project = ResidentProject(
-        (module, source),
-        Selection(("products::atax", "products::bicg"), minimum_nests=2),
-    )
-    prepared = prepare(project, tmp_path / "prepared", fortran=fortran)
-
-    # Each procedure is one entry: no loop of it is left on the host.
+    # Each routine is one entry: no loop of it is left on the host.
     assert (
         prepared["selection"]["entries"],
         prepared["selection"]["rejected"],
     ) == (2, [])
-    binaries = build(
-        prepared,
-        tmp_path / "built",
-        name="main",
-        programs={"main": source},
-        fortran=fortran,
-        cxx=host,
-        nvcc=nvcc,
-        architecture=architecture,
-        jobs=min(8, os.cpu_count() or 2),
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("FORT_")
-    }
-    environment.update(OMP_NUM_THREADS="2", OMP_DYNAMIC="FALSE")
-    outputs = [
-        subprocess.run(
-            [str(binaries[name])],
-            cwd=tmp_path,
-            env={**environment, **extra},
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=True,
-        )
-        for name, extra in (
-            ("main", {"FORT_RUNTIME_TRACE": "1"}),
-            ("main-native", {}),
-        )
-    ]
+    device, native = run_twins(binaries, "main", tmp_path)
 
     # No sum is reordered: the device gives what the source gives, to the last
     # bit.
-    assert outputs[0].stdout == outputs[1].stdout
+    assert device.output == native.output
 
-    # Two launches a procedure: the loops over the rows run in one, those over
+    # Two launches a routine: the loops over the rows run in one, those over
     # the columns in the other.
-    launches = sum(
-        line.startswith(("FORT_SCOPED launch ", "FORT_SCOPED graph_kernel "))
-        for line in outputs[0].stderr.splitlines()
-    )
+    launches = count_launches(device.trace)
     assert launches == 4

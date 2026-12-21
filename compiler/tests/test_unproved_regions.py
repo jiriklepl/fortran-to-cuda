@@ -9,10 +9,10 @@ import pytest
 
 from compiler.analysis import ParallelizationError, build_execution_plan
 from compiler.ir import CompilationError
-from compiler.tests.test_language import lower
+from compiler.tests.frontend_support import lower_language_entry as lower
 
 
-def test_conflict_is_rejected_with_a_witness(tmp_path):
+def test_conflict_is_rejected_with_witness(tmp_path):
     function = lower(
         tmp_path,
         dedent("""\
@@ -32,7 +32,7 @@ def test_conflict_is_rejected_with_a_witness(tmp_path):
     assert not error.value.conservative
 
 
-def test_initialized_recurrence_with_scalar_liveout_is_a_proof_failure(
+def test_initialized_recurrence_with_scalar_liveout_is_proof_failure(
     tmp_path,
 ):
     function = lower(
@@ -49,7 +49,7 @@ def test_initialized_recurrence_with_scalar_liveout_is_a_proof_failure(
         build_execution_plan(function)
 
 
-def test_uninitialized_recurrence_is_a_semantic_error(tmp_path):
+def test_uninitialized_recurrence_is_semantic_error(tmp_path):
     function = lower(
         tmp_path,
         dedent("""\
@@ -58,7 +58,9 @@ def test_uninitialized_recurrence_is_a_semantic_error(tmp_path):
             enddo"""),
         "real(knd)::t",
     )
-    with pytest.raises(CompilationError, match="read before") as error:
+    with pytest.raises(
+        CompilationError, match="read before its per-iteration definition"
+    ) as error:
         build_execution_plan(function)
     assert not isinstance(error.value, ParallelizationError)
 
@@ -80,7 +82,7 @@ def test_possibly_empty_loop_does_not_define_liveout(tmp_path):
     assert not isinstance(error.value, ParallelizationError)
 
 
-def test_known_nonempty_loop_defines_liveout_and_is_a_proof_failure(tmp_path):
+def test_known_nonempty_loop_defines_liveout_and_is_proof_failure(tmp_path):
     function = lower(
         tmp_path,
         dedent("""\
@@ -118,7 +120,8 @@ def test_conservative_nonaffine_proof_is_reported(tmp_path):
         "real(knd),intent(in)::src(:)\ninteger,intent(in)::index(:)",
         "a,n,src,index",
     )
-    assert build_execution_plan(function).regions[0].report.conservative
+    (region,) = build_execution_plan(function).regions
+    assert region.report.conservative
 
 
 def test_internal_failures_are_not_proof_failures(tmp_path, monkeypatch):
@@ -138,3 +141,46 @@ def test_internal_failures_are_not_proof_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(planning, "prove_region", fail)
     with pytest.raises(RuntimeError, match="internal proof failure"):
         build_execution_plan(function)
+
+
+# A copy under an IF, independent only where `n` keeps the copies apart.
+GUARDED_HALO_COPY = """\
+{before}
+if ({guard}) then
+do i=1,3
+a(i+n)=a(i)
+enddo
+endif"""
+
+
+@pytest.mark.parametrize(
+    ("before", "guard", "name"),
+    [
+        ("a(1)=2", "a(1)>1", "a"),
+        ("k=n-1", "k>0", "k"),
+    ],
+)
+def test_condition_behind_if_that_reads_what_may_change_is_refused(
+    tmp_path, before, guard, name
+):
+    # The entry tests a region's condition at its start, so only where it can
+    # evaluate the IF around the region there.
+    function = lower(
+        tmp_path,
+        GUARDED_HALO_COPY.format(before=before, guard=guard),
+        "integer::k",
+    )
+    with pytest.raises(ParallelizationError, match="IF at") as error:
+        build_execution_plan(function)
+    assert f"'{name}'" in error.value.message
+
+
+def test_condition_behind_if_on_dummy_arguments_is_kept(tmp_path):
+    function = lower(
+        tmp_path,
+        GUARDED_HALO_COPY.format(before="a(1)=2", guard="run>0"),
+        "integer,intent(in)::run",
+        "a,n,run",
+    )
+    (region,) = build_execution_plan(function).regions
+    assert region.assumptions
