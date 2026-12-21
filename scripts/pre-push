@@ -228,7 +228,8 @@ require_python() {
 
 # Check the coding standards of each pushed commit, oldest first.
 # Compare it with its parent if that just passed, or else with its merge base
-# with the remote's main. Without a merge base, check every file.
+# with the remote's main.
+# Without a merge base, check every file.
 if [ -n "$remote_main" ] && [ -n "$pushed_tips" ]; then
     if ! new_commits=$(git rev-list --reverse --topo-order --parents \
         $pushed_tips --not "$remote_main" $remote_commits); then

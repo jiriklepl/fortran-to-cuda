@@ -32,8 +32,9 @@ the same lines as the branch.
 
 With `--each`, it exports each rebased commit to a temporary folder and runs
 the pre-commit checks, plus pytest on test modules added or changed by that
-commit. The standards check covers every file that the branch changed up to that
-commit. It skips the files a commit shares with a parent that passed.
+commit.
+The standards check covers every file that the branch changed up to that commit.
+It skips the files a commit shares with a parent that passed.
 
 When there are no merge hunks, no tip difference, and no failed commit checks,
 it prints nothing.
