@@ -24,6 +24,7 @@ from compiler.emission.common.names import (
 )
 from compiler.emission.common.schedules import read_region_schedule
 from compiler.emission.common.symbols import list_region_symbols
+from compiler.ir import block_writes
 
 if TYPE_CHECKING:
     from compiler.ir import ParallelRegion, Symbol
@@ -225,10 +226,29 @@ def list_kernel_arguments(region: ParallelRegion) -> list[KernelArgument]:
     ]
 
 
+def _list_read_only_arrays(region: ParallelRegion) -> frozenset[Symbol]:
+    """
+    List the arrays that the region's kernel takes and cannot write.
+
+    Arrays that the region's effects list as written are not among them, nor
+    are those that its body assigns, under a condition or in a sequential loop
+    too.
+    """
+    written = set(region.write_symbols) | block_writes(region.body)
+    return frozenset(
+        symbol
+        for symbol in list_region_symbols(region)
+        if symbol.rank and symbol not in written
+    )
+
+
 def _list_kernel_parameters(region: ParallelRegion) -> list[str]:
+    read_only = _list_read_only_arrays(region)
     return [
         *(
-            render_cpp_declaration(argument)
+            render_cpp_declaration(
+                argument, read_only=argument.symbol in read_only
+            )
             for argument in list_abi_arguments(list_region_symbols(region))
         ),
         *(f"{ctype} {name}" for ctype, name in _list_work_parameters(region)),

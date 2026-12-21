@@ -56,17 +56,34 @@ def name_cpp_type(symbol: Symbol) -> str:
     return TYPE_NAMES[symbol.dtype].cpp
 
 
-def render_cpp_declaration(argument: AbiArgument) -> str:
+def render_cpp_declaration(
+    argument: AbiArgument, *, read_only: bool = False
+) -> str:
     """
     Render the parameter of a kernel or a host worker that takes the argument.
 
     For an array of REAL(8) with INTENT(IN) whose C++ name is ``fort_v0_a``:
-    ``const double* __restrict__ fort_v0_a``.
+    ``const double* __restrict__ fort_v0_a``. An array is ``const`` where it
+    has INTENT(IN) or ``read_only`` holds.
     """
     if argument.dimension is not None:
         return f"std::size_t {argument.name}"
     if argument.symbol.rank:
-        const = "const " if argument.symbol.intent == "in" else ""
+        const = "const " if read_only or argument.symbol.intent == "in" else ""
+
+        # A restrict promise constrains only elements that are modified
+        # through some pointer while the function runs, and every case keeps
+        # it:
+        # - Pointers to one array that nothing writes, such as an INTENT(IN)
+        #   array that two members of a merged kernel read, may share it.
+        # - Two members of a merged kernel may write one array through their
+        #   own pointers only where their actual sections are apart: the
+        #   runtime refuses a launch whose members' sections meet, and the
+        #   members then run their own kernels.
+        # - Distinct arrays of one function never share storage that either
+        #   writes: overlapping registrations share one canonical buffer, and
+        #   an Entry refuses a buffer passed for two arrays that it writes
+        #   with FORT_SCOPE_ALIAS.
         return f"{const}{name_cpp_type(argument.symbol)}* __restrict__ {argument.name}"
     return f"{name_cpp_type(argument.symbol)} {argument.name}"
 
