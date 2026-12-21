@@ -2907,7 +2907,7 @@ def test_external_interface_cannot_supply_separate_module_header():
     assert not summarize_changes([source])
 
 
-PROCEDURE_DECLARED = dedent("""\
+PROCEDURE_DECLARATIONS = dedent("""\
     module m
       implicit none
       integer :: k = 0, buf(4) = 0
@@ -2938,7 +2938,9 @@ PROCEDURE_DECLARED = dedent("""\
 
 
 def test_described_outside_code_of_procedure_declaration_is_handed_arguments():
-    summary = summarize_changes([PROCEDURE_DECLARED], ["MPI_*"])["m::s_send"]
+    summary = summarize_changes([PROCEDURE_DECLARATIONS], ["MPI_*"])[
+        "m::s_send"
+    ]
 
     assert summary.is_known()
     assert summary.handed.may_keep(Variable("m", "buf"), False)
@@ -4059,7 +4061,7 @@ def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
             id="only_arguments_and_result_are_inherited_from_interface",
         ),
         pytest.param(
-            [PROCEDURE_DECLARED],
+            [PROCEDURE_DECLARATIONS],
             "m::s_work",
             {Variable("m", "k")},
             ["MPI_*"],

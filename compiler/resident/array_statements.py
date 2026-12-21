@@ -559,10 +559,6 @@ def write_nest(
     return LoopNest(lines, variables, arrays)
 
 
-# Keep the original import working for callers outside the compiler.
-write_loop_nest = write_nest
-
-
 def _write_apart_condition(
     target: Base, source: Base, names: Names
 ) -> str | None:
