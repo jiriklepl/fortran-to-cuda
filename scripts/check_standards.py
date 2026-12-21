@@ -560,7 +560,6 @@ class Module(NamedTuple):
 class Snapshot(NamedTuple):
     """The modules to check and the vocabulary of the same revision."""
 
-    # Modules that only a glossary change affects come last.
     modules: list[Module]
 
     # None without a glossary, as in old commits checked during a rebase.
@@ -610,6 +609,7 @@ def read_working_folder() -> Snapshot:
         # It also lists links, see LINK.
         if os.path.isfile(path) and not os.path.islink(path)
     ]
+
     glossary = Path(GLOSSARY_FILE)
     return Snapshot(
         modules,
@@ -636,6 +636,25 @@ def try_check_module(
         return f"{module.path}: not UTF-8: {error.reason}"
 
 
+def check_modules(
+    snapshot: Snapshot,
+) -> Iterator[tuple[Module, list[Finding] | str]]:
+    """Pair each module with its findings, or why its text cannot be read."""
+    check_module = partial(try_check_module, vocabulary=snapshot.vocabulary)
+    changed = [
+        module for module in snapshot.modules if not module.only_vocabulary
+    ]
+
+    # Threads overlap the Ruff process each of these modules starts.
+    with ThreadPoolExecutor() as pool:
+        yield from zip(changed, pool.map(check_module, changed), strict=True)
+
+    # The vocabulary check starts no process, so threads would slow it down.
+    for module in snapshot.modules:
+        if module.only_vocabulary:
+            yield module, check_module(module)
+
+
 def check(
     *,
     whole_folder: bool,
@@ -647,31 +666,15 @@ def check(
     # Git and the settings read paths from the top of the repository.
     os.chdir(run_git("rev-parse", "--show-toplevel").strip())
 
-    modules, vocabulary = (
+    snapshot = (
         read_working_folder() if whole_folder else read_snapshot(base, commit)
     )
-
-    check_module = partial(try_check_module, vocabulary=vocabulary)
-
-    # Threads overlap the Ruff process each of these modules starts.
-    with ThreadPoolExecutor() as pool:
-        outcomes = list(
-            pool.map(
-                check_module,
-                [module for module in modules if not module.only_vocabulary],
-            )
-        )
-
-    # The vocabulary check starts no process, so threads would slow it down.
-    outcomes += [
-        check_module(module) for module in modules if module.only_vocabulary
-    ]
 
     violations = Counter[str]()
     affected = {rule: set[str]() for rule in RULES}
     scanned = 0
     failed = False
-    for module, outcome in zip(modules, outcomes, strict=True):
+    for module, outcome in check_modules(snapshot):
         if isinstance(outcome, str):
             print(outcome, file=sys.stderr)
             failed = True

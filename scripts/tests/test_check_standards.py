@@ -567,8 +567,10 @@ def test_glossary_change_rechecks_unchanged_modules(
     repository: Repository, change: GlossaryChange
 ):
     repository.stage("GLOSSARY.md", change.before)
+
     # Only the glossary rule depends on the glossary.
     repository.stage("compiler/example.py", "read_heading = 1\n" + LONG_COMMENT)
+
     repository.stage("compiler/edited.py", "answer = 1\n")
     base = repository.commit()
     repository.stage("compiler/edited.py", "answer = 2\n")

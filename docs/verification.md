@@ -57,8 +57,8 @@ FORT_TEST_CALLBACK_EXHAUSTIVE=1 python -m pytest -k callback_keywords \
 ## Push checks
 
 [Enable hooks](../README.md#development-setup) once per checkout.
-[Pre-push](../scripts/pre-push) checks [standards](#coding-standards) on every commit new to the remote,
-so a violation fixed in a later commit still stops the push.
+[Pre-push](../scripts/pre-push) checks [standards](#coding-standards) on every commit the push adds,
+so a violation fixed in a later commit still stops it. This needs the remote's `main`.
 Tests run on each pushed tip in a temporary directory. You can keep editing.
 
 | Changes in tested paths | Pytest selection |
@@ -140,7 +140,7 @@ A push replacing commits runs the check as a warning.
 | Option | Use |
 | --- | --- |
 | `--base <parent>` | Compare a stacked branch against its parent |
-| `--each` | Run pre-commit and changed tests on each rebased commit. Standards cover all files changed since the base. |
+| `--each` | Run pre-commit and changed tests on each rebased commit. Standards cover every file changed since the base. |
 
 ### Exit codes for standards and rebases
 

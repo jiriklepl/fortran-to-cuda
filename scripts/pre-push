@@ -5,8 +5,8 @@
 # warns when a push replaces commits on the remote,
 # and names the open pull requests that share files with a pushed branch.
 #
-# The standards of every commit new to the remote are checked before any tests
-# run.
+# The standards of every commit a push adds to a branch and that the remote's
+# main lacks are checked before any tests run.
 # The checks and tests run on committed trees, not on the working folder.
 # The folder stays free to edit during the run,
 # and uncommitted changes do not count.
@@ -226,15 +226,19 @@ require_python() {
     fi
 }
 
-# Check the coding standards of each commit new to the remote, oldest first,
+# Check the coding standards of each pushed commit, oldest first,
 # using the current checkout's checker and settings.
+# Commits in the remote's main or already in the pushed ref there are left out.
+# Other remote branches do not count: this repository may know them from before
+# they were deleted.
 # A commit is compared with its parent when that parent was just checked:
 # the files it leaves alone passed there.
 # Any other commit, such as a merge, is compared with its merge base with the
 # remote's main, which covers every file the branch changed.
+# Without a merge base, as on an orphan branch, every file counts as changed.
 if [ -n "$remote_main" ] && [ -n "$pushed_tips" ]; then
     if ! new_commits=$(git rev-list --reverse --topo-order --parents \
-        $pushed_tips --not --remotes="$remote" $remote_commits); then
+        $pushed_tips --not "$remote_main" $remote_commits); then
         say "pre-push: could not list the pushed commits, nothing was pushed."
         exit 1
     fi
@@ -247,7 +251,8 @@ if [ -n "$remote_main" ] && [ -n "$pushed_tips" ]; then
         [ -n "$commit" ] || continue
         case $checked in
         *" $parents;"*) standards_base=$parents ;;
-        *) standards_base=$(git merge-base "$remote_main" "$commit" 2>/dev/null) || continue ;;
+        *) standards_base=$(git merge-base "$remote_main" "$commit") ||
+            standards_base=$(git hash-object -t tree /dev/null) ;;
         esac
         require_python
         report=$("$python" "$scripts_dir/check_standards.py" \

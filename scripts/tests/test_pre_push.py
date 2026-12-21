@@ -1535,6 +1535,21 @@ def test_fix_of_violation_on_remote_passes(repository):
     assert len(repository.read_runs()) == 1
 
 
+def test_new_branch_checks_commit_of_other_remote_branch(repository):
+    start_topic(repository)
+    pushed = repository.commit_file("compiler/bad.py", LONG_COMMENT)
+    # The remote may have deleted this branch since the last fetch.
+    repository.run_git("update-ref", "refs/remotes/origin/old", pushed)
+
+    result = repository.push(
+        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
+    )
+
+    assert result.returncode == 1
+    assert "compiler/bad.py:1: wrap at 80 columns" in result.stderr
+    assert repository.read_runs() == []
+
+
 AVOIDS_TITLE = "**Header**:\n_Avoid_: title\n"
 AVOIDS_HEADING = "**Header**:\n_Avoid_: heading\n"
 HEADING_FINDING = 'compiler/example.py:1: use Header instead of "heading"'
@@ -1722,19 +1737,21 @@ def test_skips_standards_check_when_base_or_remote_missing_or_deleting(
     assert len(repository.read_runs()) == 2
 
 
-def test_skips_standards_check_for_orphan_branch(repository):
+def test_orphan_branch_checks_all_its_modules(repository):
     start = repository.run_git("rev-parse", "HEAD")
     repository.run_git("update-ref", "refs/remotes/origin/main", start)
     repository.run_git("switch", "-q", "--orphan", "orphan")
-    repository.commit_file("compiler/code.py", LONG_COMMENT)
-    orphan = repository.run_git("rev-parse", "HEAD")
+    orphan = repository.commit_file("compiler/code.py", LONG_COMMENT)
+    # The checker reads its settings from the checkout.
+    repository.run_git("switch", "-q", "main")
 
     result = repository.push(
         f"refs/heads/orphan {orphan} refs/heads/orphan {ABSENT}"
     )
 
-    assert result.returncode == 0, result.stderr
-    assert len(repository.read_runs()) == 1
+    assert result.returncode == 1
+    assert "compiler/code.py:1: wrap at 80 columns" in result.stderr
+    assert repository.read_runs() == []
 
 
 # Logs each `check_standards.py` invocation before delegating to the real one.

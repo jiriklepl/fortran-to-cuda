@@ -32,8 +32,8 @@ the same lines as the branch.
 
 With `--each`, it exports each rebased commit to a temporary folder and runs
 the pre-commit checks, plus pytest on test modules added or changed by that
-commit. `STANDARDS_BASE` is the new base, so the standards check covers every
-file that the branch changed up to that commit.
+commit. The standards check covers every file that the branch changed up to that
+commit. It skips the files a commit shares with a parent that passed.
 
 When there are no merge hunks, no tip difference, and no failed commit checks,
 it prints nothing.
@@ -485,7 +485,7 @@ def run_subcheck(
 def check_single_commit(
     root: Path,
     git_dir: str,
-    new_base: Commit,
+    standards_base: str,
     commit: Commit,
     clean_env: dict[str, str],
 ) -> CommitFailure | None:
@@ -520,7 +520,7 @@ def check_single_commit(
             export_dir,
             index_env
             | {
-                "STANDARDS_BASE": new_base.sha,
+                "STANDARDS_BASE": standards_base,
                 "FTC_PRE_COMMIT_PYTHON": sys.executable,
             },
         )
@@ -560,11 +560,20 @@ def check_each_commit(
     }
 
     failures: list[CommitFailure] = []
+    passed: set[str] = set()
     for commit in rebased_commits:
+        # Files unchanged since a parent that passed need no second check.
+        # A merge can bring in a new glossary, so check the whole branch there.
+        parents = list_parents(root, commit.sha)
+        is_parent_clean = len(parents) == 1 and parents[0] in passed
+        standards_base = parents[0] if is_parent_clean else new_base.sha
+
         failure = check_single_commit(
-            root, git_dir, new_base, commit, clean_env
+            root, git_dir, standards_base, commit, clean_env
         )
-        if failure is not None:
+        if failure is None:
+            passed.add(commit.sha)
+        else:
             failures.append(failure)
     return failures
 
