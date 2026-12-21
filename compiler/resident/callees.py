@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from fnmatch import fnmatchcase
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from fparser.two.Fortran2003 import Data_Ref
 from fparser.two.utils import Base, walk
@@ -753,6 +753,8 @@ class SourceRoutines(NamedTuple):
     # source declares ``class(*)``.
     finalizes_unseen: bool = False
 
+    defines_final: bool = False
+
 
 def read_source_routines(
     texts: Sequence[str],
@@ -951,6 +953,7 @@ def _read_derived_types(
         operators={
             spec: join_callees(found) for spec, found in operators.items()
         },
+        defines_final=finalizes,
         # A polymorphic object of a type without FINAL may be of an
         # extension with FINAL, or with a component of one.
         finalizes_unseen=finalizes
@@ -1231,12 +1234,15 @@ def resolve_name_at(
         origins = lookup.find_origins(name) if found is not None else None
         meanings = () if origins is None else origins.declared
 
-    declaring = scopes.names.modules.read_declaring
-    if not any(
-        meaning.name in declaring(meaning).not_variables for meaning in meanings
-    ):
-        return None
-    return _resolve_name(name, lookup, routines)
+    for meaning in meanings:
+        scope = scopes.names.modules.read_declaring(meaning)
+        declared = scope.declarations.get(meaning.name)
+        if meaning.name in scope.not_variables or (
+            declared is not None
+            and re.search(r"\bexternal\b", declared.attributes)
+        ):
+            return _resolve_name(name, lookup, routines)
+    return None
 
 
 def read_redefinitions(
@@ -1276,20 +1282,13 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
         if kind_of(block) == "Block_Construct"
     ]
 
-    # An IMPLICIT statement may give an undeclared local a derived type.
-    implicit = any(
-        kind_of(statement) == "Implicit_Stmt"
-        and _IMPLICIT_DERIVED.search(normalize(statement))
-        for node in (*blocks, *routine.chain)
-        for statement in walk(_list_specification_statements(node))
-    )
-
+    implicit = _may_have_implicit_objects((*blocks, *routine.chain))
     finalizing = [
         block
         for block in blocks
-        if implicit or any(_list_finalized(block, scopes.names))
+        if implicit or any(_list_finalized(block, scopes.names.modules))
     ]
-    objects = list(_list_finalized(routine.node, scopes.names))
+    objects = list(_list_finalized(routine.node, scopes.names.modules))
     known = (
         resolve_redefinitions(read_redefinitions(scopes, finalizing, routines))
         if implicit or finalizing or objects
@@ -1299,15 +1298,10 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     # Repeating the call also requires ruling out unseen FINAL bindings.
     # A BLOCK can give a type name a different meaning.
     # A function result declared in the header may be finalized by the caller.
-    header = find_part(routine.node, "Function_Stmt")
-    derived_result = header is not None and any(
-        kind_of(spec) == "Declaration_Type_Spec"
-        for spec in list_children(get_header_prefix(header))
-    )
     uncertain = (
         implicit
         or bool(finalizing)
-        or derived_result
+        or _has_derived_result(routine.node)
         or any(
             not scopes.names.has_trivial_finalization(item) for item in objects
         )
@@ -1315,25 +1309,60 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     return Call(known, [], implicit_binding=uncertain)
 
 
-def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
+def _may_have_implicit_objects(chain: Iterable[Base]) -> bool:
+    """An IMPLICIT statement may give an undeclared local a derived type."""
+    return any(
+        kind_of(statement) == "Implicit_Stmt"
+        and _IMPLICIT_DERIVED.search(normalize(statement))
+        for node in chain
+        for statement in walk(_list_specification_statements(node))
+    )
+
+
+def _has_derived_result(node: Base) -> bool:
+    """Does the Header give a function result a derived type?"""
+    header = find_part(node, "Function_Stmt")
+    return header is not None and any(
+        kind_of(spec) == "Declaration_Type_Spec"
+        for spec in list_children(get_header_prefix(header))
+    )
+
+
+def _list_finalized(
+    scope: Base,
+    modules: Modules,
+    *,
+    where: Literal["call", "exit", "summary"] = "summary",
+) -> Iterator[Declaration]:
     """
-    List the objects that the end of a routine or BLOCK construct may
-    finalize (see ``resolve_end``).
+    List declarations that may run FINAL bindings.
+
+    Export separates arguments and results at the call from locals at exit.
+    Change summaries include both and also account for pointer targets.
 
     A variable that a statement besides its type declaration gives
     attributes, such as ``intent(out) :: h``, may be one.
     """
     dummies = (
-        set(list_dummy_names(scope)) if kind_of(scope) in _ROUTINES else set()
+        set(list_dummy_names(scope))
+        if find_header(scope) is not None
+        else set()
     )
-    attributed = names.modules.resolver.find_scope_names(scope).attributed
-    for name, declared in read_declarations(scope).items():
+    header = find_part(scope, "Function_Stmt")
+    result = get_result_name(header) if header is not None else None
+    own = modules.read_scope(scope)
+    for name, declared in own.declarations.items():
+        if where != "summary" and (
+            (name in dummies or name == result) != (where == "call")
+            or name in own.pointers
+        ):
+            continue
         attributes = normalize(declared.attributes)
         if _INTRINSIC_TYPE.match(normalize(declared.dtype)) or (
             "parameter" in attributes
         ):
             continue
-        if name in attributed:
+        if name in own.attributed:
             yield declared
             continue
 
@@ -1343,6 +1372,54 @@ def _list_finalized(scope: Base, names: Names) -> Iterator[Declaration]:
                 yield declared
         elif not declaration_keeps_value(declared, query="finalization"):
             yield declared
+
+
+def has_implicit_intrinsic_type(name: Base, scopes: Scopes) -> bool:
+    """An undeclared name has intrinsic type unless IMPLICIT says otherwise."""
+    if kind_of(name) != "Name":
+        return False
+
+    key = str(name).lower()
+    lookup = scopes.names.look_at(name)
+    return (
+        scopes.find(key, name) is None
+        and lookup.find_meaning(key) is None
+        and not _may_have_implicit_objects(lookup.list_scopes())
+    )
+
+
+def finalizes_locals(scope: Base, names: Names) -> bool:
+    """Can leaving this scope finalize an unsaved local?"""
+    return _may_have_implicit_objects((scope, *names.chain)) or any(
+        kind_of(scope) == "Block_Construct"
+        or not names.has_trivial_finalization(declared)
+        for declared in _list_finalized(scope, names.modules, where="exit")
+    )
+
+
+def finalizes_at_call(
+    node: Base, modules: Modules, *, hosts: Sequence[Base] = ()
+) -> bool:
+    """Check INTENT(OUT) before the body and temporary results after it."""
+    if _has_derived_result(node):
+        result = get_result_name(read_header(node))
+        if result not in modules.read_scope(node).pointers:
+            return True
+
+    # An IMPLICIT statement can also type a dummy with a separate INTENT.
+    if _may_have_implicit_objects((node, *hosts)):
+        header = find_header(node)
+        if header is not None:
+            own = modules.read_scope(node)
+            if set(list_dummy_names(node)) - own.declarations.keys():
+                return True
+            if (
+                kind_of(header) == "Function_Stmt"
+                and get_result_name(header) not in own.declarations
+            ):
+                return True
+
+    return any(_list_finalized(node, modules, where="call"))
 
 
 def list_lifetime_and_io_sites(

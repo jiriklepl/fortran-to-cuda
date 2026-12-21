@@ -1946,6 +1946,11 @@ GIVEN = dedent("""\
 def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
     tmp_path, boundary
 ):
+    class Finding(NamedTuple):
+        text: str
+        calls: list[str]
+        access: str
+
     def list_findings(name, more):
         directory = tmp_path / name
         prepared, _ = prepare_sources(
@@ -1959,21 +1964,31 @@ def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
             ),
         )
         return [
-            (item["text"], item["calls"], item["access"])
+            Finding(item["text"], item["calls"], item["access"])
             for item in prepared["audit"]
         ]
 
     # Even where callers name a routine, another can use a pointer.
-    opaque = ("CALL boundary(a)", ["$unresolved", "sweeps::halo"], "publish")
+    opaque = Finding(
+        "CALL boundary(a)", ["$unresolved", "sweeps::halo"], "leave"
+    )
     assert list_findings("one", "") == [opaque]
     assert list_findings("two", "call smooth(a, fixed)\n") == [
-        (
+        Finding(
             "CALL boundary(a)",
             ["$unresolved", "sweeps::fixed", "sweeps::halo"],
-            "publish",
+            "leave",
         )
     ]
-    assert opaque in list_findings("handed", "call apply(a, smooth)\n")
+
+    # Calling apply here makes it a Followed routine.
+    # Both callbacks now have Host access where they run.
+    assert list_findings("handed", "call apply(a, smooth)\n") == [
+        Finding("CALL boundary(a)", ["$unresolved", "sweeps::halo"], "publish"),
+        Finding(
+            "CALL work(a, halo)", ["$unresolved", "sweeps::smooth"], "publish"
+        ),
+    ]
 
 
 WEIGHTED = dedent("""\

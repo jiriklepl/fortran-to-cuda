@@ -95,6 +95,12 @@ class ExportFacts:
 
     outside_code: Sequence[str] = ()
 
+    # An Opaque call may reach an unguarded caller of an Entry.
+    unguarded_reentry: bool = False
+
+    # Syntax nodes where Fortran may run a FINAL binding.
+    finalizations: set[int] = field(default_factory=set)
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 
@@ -109,6 +115,7 @@ class ExportFacts:
     resolved_sites: dict[str, list[CallSite]] = field(default_factory=dict)
 
     given: dict[DummyRoutine, Callees] | None = None
+    complete_callbacks: set[DummyRoutine] = field(default_factory=set)
 
     # What a call may reach (``resident_calls.list_callees``), and what a loop
     # is (``resident_loops``).

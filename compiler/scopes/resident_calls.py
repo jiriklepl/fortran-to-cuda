@@ -16,7 +16,10 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import (
     Actual,
 )
-from compiler.frontend.call_bindings import matches_generic_arguments
+from compiler.frontend.call_bindings import (
+    has_separate_shape,
+    matches_generic_arguments,
+)
 from compiler.frontend.component_bindings import find_member, find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
@@ -28,7 +31,14 @@ from compiler.frontend.syntax import (
     find_part,
     get_bound_name,
     get_designator,
+    get_parent,
+    get_result_name,
+    get_routine_interface,
+    is_declared_pure,
     kind_of,
+    list_attributes,
+    list_children,
+    list_declared_names,
     list_prefix_specs,
     list_reference_parts,
     require_header,
@@ -45,6 +55,8 @@ from compiler.resident.callees import (
     pair_call_arguments,
     resolve_name_at,
 )
+from compiler.resident.calls import find_reason_in_caller
+from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_syntax import DERIVED_TYPE
 
@@ -62,6 +74,7 @@ class DeclaredType(NamedTuple):
 
     name: str | None
     scope: Scope
+    dtype: str
 
 
 def find_declared_type(
@@ -102,7 +115,7 @@ def find_declared_type(
         dtype, scope = member.dtype.replace(" ", ""), member.scope
 
     found = DERIVED_TYPE.fullmatch(dtype)
-    return DeclaredType(found[1] if found else None, scope)
+    return DeclaredType(found[1] if found else None, scope, dtype)
 
 
 def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
@@ -116,6 +129,161 @@ def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
         if name is not None
         else None
     )
+
+
+def find_callback_interface(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> str | None:
+    """Find the explicit interface of a local non-pointer callback."""
+    if not site.call.callees.dummies or site.call.implicit_binding:
+        return None
+
+    call = site.node
+    scope = find_source_scope(analysis, call, routine.scope)
+    name = str(get_designator(call)).lower()
+    if scope is not routine.scope or name not in routine.arguments:
+        return None
+
+    for statement in list_children(find_part(scope.node, "Specification_Part")):
+        if (
+            kind_of(statement) == "Procedure_Declaration_Stmt"
+            and not list_attributes(statement)
+            and name in list_declared_names(statement)
+        ):
+            return get_routine_interface(statement)
+    return None
+
+
+def _names_safe_callback(
+    facts: ExportFacts, caller: str, node: Base, name: str, target: str
+) -> bool:
+    """Check that the name denotes this specific subroutine at the call."""
+    model = facts.get_call_model()
+    callee = model.scopes.get(target)
+    body = facts.analysis.routines.get(target)
+    if (
+        callee is None
+        or body is None
+        or kind_of(callee.routine.node) != "Subroutine_Subprogram"
+    ):
+        return False
+
+    # In particular, an ALLOCATABLE INTENT(OUT) dummy can deallocate
+    # the caller's array before the callee can ask for Host access.
+    for argument in body.arguments:
+        dummy = body.scope.bindings.get(argument)
+        if dummy is None or dummy.intent not in {"in", "inout"}:
+            return False
+
+    return (
+        find_reason_in_caller(
+            model.scopes[caller].routine,
+            node,
+            name,
+            callee.routine,
+            model.modules.resolver,
+        )
+        is None
+    )
+
+
+def _calls_with_whole_arrays(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> bool:
+    """Check for whole arrays requiring no copy or evaluation."""
+    if (
+        kind_of(site.node) != "Call_Stmt"
+        or find_callback_interface(analysis, routine, site) is None
+    ):
+        return False
+
+    for value in site.call.actuals:
+        if kind_of(value) != "Name":
+            return False
+        binding = analysis._find_binding(routine.scope, value)
+        if (
+            binding is None
+            or not binding.rank
+            or not binding.contiguous
+            or binding.dtype.startswith(("type", "class"))
+        ):
+            return False
+    return True
+
+
+def find_testable_callback(
+    facts: ExportFacts, routine: Routine, node: Base
+) -> str | None:
+    """Find a callback whose known targets can be tested at dispatch."""
+    if (
+        kind_of(node) != "Call_Stmt"
+        or id(node) in facts.finalizations
+        or id(node) in facts.callbacks
+    ):
+        return None
+
+    sites = list(list_call_sites(facts, routine, node))
+    if len(sites) != 1 or sites[0].node is not node:
+        return None
+    site = sites[0]
+    if not _calls_with_whole_arrays(facts.analysis, routine, site):
+        return None
+
+    # Only use names that denote the same specific module routine here.
+    reserved = {"resident", "associated", "fort_callback"}
+    name = str(get_designator(node)).lower()
+    if name in reserved:
+        return None
+    targets = site.list_source_targets()
+    for target in targets:
+        short = target.rsplit("::", 1)[-1]
+        callee = facts.analysis.routines.get(target)
+        if (
+            short in reserved
+            or callee is None
+            or callee.source_kind != "module"
+            or not _names_safe_callback(
+                facts, routine.qualified, node, short, target
+            )
+        ):
+            return None
+    return name if targets else None
+
+
+def calls_pure_scalar_function(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> bool:
+    """Tell whether a Dummy argument can only call a PURE scalar function."""
+    # A PURE function cannot call the resident runtime.
+    interface = find_callback_interface(analysis, routine, site)
+    if interface is None or kind_of(site.node) == "Call_Stmt":
+        return False
+
+    candidates = analysis._list_candidates(routine.scope, interface)
+    if len(candidates) != 1:
+        return False
+
+    target = find_routine(analysis, candidates[0])
+    if (
+        target is None
+        or kind_of(target.scope.node) != "Function_Subprogram"
+        or not is_declared_pure(target.scope.node)
+    ):
+        return False
+
+    # A derived result can be finalized by the caller.
+    result = get_result_name(require_header(target.scope.node))
+    for item in (*target.arguments, result):
+        binding = target.scope.bindings.get(item)
+        if (
+            binding is None
+            or binding.rank
+            or has_separate_shape(target.scope, item)
+        ):
+            return False
+        if item == result and binding.dtype.startswith(("type", "class")):
+            return False
+    return True
 
 
 def bind_actuals(
@@ -184,9 +352,37 @@ def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
     return facts.direct_sites[name]
 
 
+def _has_only_direct_calls(
+    facts: ExportFacts, name: str, designators: set[int]
+) -> bool:
+    """Check every reference in the internal routine's lexical host."""
+    routine = facts.get_call_model().scopes[name].routine
+    short = name.rsplit("::", 1)[-1]
+    for node in walk(routine.hosts[0]):
+        kind = kind_of(node)
+        if kind in {"Entry_Stmt", "Include_Stmt"}:
+            return False
+        if kind == "Comment" and str(node).lstrip().startswith(("!$ ", "!$\t")):
+            return False
+        if kind != "Name" or str(node).lower() != short:
+            continue
+        parent = get_parent(node)
+        if (
+            kind_of(parent) in {"Subroutine_Stmt", "End_Subroutine_Stmt"}
+            and get_parent(parent) is routine.node
+        ):
+            continue
+        # A pointer assignment, passing the routine on, or even one call
+        # with an unknown actual leaves the set of targets open.
+        if id(node) not in designators:
+            return False
+    return True
+
+
 def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     """A caller can supply targets without proving completeness."""
     supplied: dict[DummyRoutine, list[Callees]] = {}
+    direct: dict[DummyRoutine, set[int]] = {}
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         for site in _list_direct_sites(facts, name):
@@ -200,11 +396,49 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                     given = resolve_name_at(
                         str(value).lower(), value, scopes, model.routines
                     )
-                    if given is not None:
-                        supplied.setdefault(
-                            DummyRoutine(target.routine, dummy), []
-                        ).append(given)
-    return {key: join_callees(values) for key, values in supplied.items()}
+                    if given is None:
+                        continue
+                    key = DummyRoutine(target.routine, dummy)
+                    supplied.setdefault(key, []).append(given)
+                    if (
+                        kind_of(site.node) == "Call_Stmt"
+                        and site.call.callees == Callees((Callee(key.routine),))
+                        and key.routine in model.scopes
+                        and model.scopes[key.routine].routine.is_internal()
+                        and len(given.routines) == 1
+                        and given == Callees(given.routines)
+                        and _names_safe_callback(
+                            facts,
+                            name,
+                            site.node,
+                            str(value).lower(),
+                            given.routines[0].routine,
+                        )
+                    ):
+                        direct.setdefault(key, set()).add(
+                            id(get_designator(site.node))
+                        )
+
+    facts.complete_callbacks = {
+        key
+        for key, sites in direct.items()
+        if _has_only_direct_calls(facts, key.routine, sites)
+    }
+
+    def list_forwarded(key: DummyRoutine) -> Iterator[DummyRoutine]:
+        for given in supplied.get(key, ()):
+            yield from given.dummies
+
+    # A dummy can pass through several routines, even around a cycle.
+    # Retain the reason the original call was opaque.
+    return {
+        key: join_callees(
+            given
+            for source in compute_closure([key], list_forwarded)
+            for given in supplied.get(source, ())
+        )
+        for key in supplied
+    }
 
 
 def _get_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
@@ -264,12 +498,26 @@ def _resolve_site_arguments(
                     )
     if found.dummies:
         given = _get_given(facts)
-        found = join_callees(
-            [
-                found,
-                *(given[dummy] for dummy in found.dummies if dummy in given),
-            ]
+        key = DummyRoutine(
+            routine.qualified, str(get_designator(site.node)).lower()
         )
+        if (
+            key in facts.complete_callbacks
+            and found.dummies == (key,)
+            and _calls_with_whole_arrays(facts.analysis, routine, site)
+        ):
+            found = given[key]
+        else:
+            found = join_callees(
+                [
+                    found,
+                    *(
+                        given[dummy]
+                        for dummy in found.dummies
+                        if dummy in given
+                    ),
+                ]
+            )
     elif (
         kind_of(site.node) == "Call_Stmt"
         and call.receiver is None

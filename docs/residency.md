@@ -97,6 +97,21 @@ source allocation's registration under the new name. If the old target may run a
 FTC ends the epoch before the call. A finalizer can call an Entry and then read its result.
 Fortran runs the finalizer only when the old target was allocated.
 
+Other potential finalizations also end the epoch before host execution. Look for an access at
+assignment, deallocation, calls with `INTENT(OUT)` or temporary results, and exits from a Routine
+or `BLOCK`. A jump can bypass the closing statement, so the transfer can need its own access.
+An unrelated INTEGER assignment needs no handover for a visible FINAL binding.
+
+- **Callbacks.** Publishing before a callback lets it launch another Entry. If a Routine without
+  its own Host access can call back into guarded code and then read or deallocate an array,
+  FTC ends the epoch before dispatch through an Opaque call. A temporary live across the exit
+  uses ordinary allocation. Outside code may run callbacks at registration and again later.
+  When the declared interface guarantees a PURE scalar function with an intrinsic result,
+  FTC can publish and keep the epoch open. The function can read module data, but it
+  cannot call the resident runtime.
+  For a simple call through a subroutine argument, FTC can check the actual target with
+  `associated`. The audit lists a conditional `leave` with `unless` naming the targets that
+  handle their own arrays. An unfamiliar callback still ends the epoch before dispatch.
 - **Guards.** Access occurs inside the branch that needs it. For host loops, FTC skips access when
   it can safely determine that no iteration runs. Empty, unallocated and unregistered arrays cost no transfer.
   An Entry declined by a binding, Index check, scalar condition or branch uses the same host access rules.
@@ -121,7 +136,8 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
 - Include module and host-associated arrays reached through callees. Generated blocks can import visible
   module arrays. Private, hidden or unresolved effects can force publication.
 - A type-bound call includes all bindings of its name, even on unrelated types. A call through a
-  Dummy argument stays opaque even when some callers name a target. Outside code has the
+  Dummy argument stays opaque unless FTC can [account for every caller](change-analyses.md)
+  of the internal subroutine. Outside code has the
   [effects declared by the application](resident-rewrites.md#specialization).
 - The runtime finds overlapping registered parts by storage, even under a different name. A read of
   `faces(i,j)%points(k)%flux` may refresh only the Element field, checking each List.

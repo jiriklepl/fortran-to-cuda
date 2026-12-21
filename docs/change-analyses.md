@@ -87,8 +87,19 @@ Selection, export and change summaries use `read_call_model` on their own parse 
 `resident.callees.list_calls` and `list_hidden_calls` cover generic specifics, type bindings,
 defined operations, assignments, intrinsics and Outside code. `resolve_call` joins explicit targets.
 Export keeps the passed object's Dummy argument by name. A known target can coexist with an Opaque call.
+When a caller forwards a Dummy argument naming a Routine, export follows the chain of Dummy arguments
+to collect known targets. Even a direct caller naming a target cannot rule out a second caller
+using a pointer to a Routine. For an internal subroutine, export can check its entire host.
+If every reference is a direct call supplying a known Routine for a given Dummy argument,
+a simple call through that argument has a complete set of targets. Taking the internal
+subroutine's address or passing an unknown target keeps the call Opaque.
 A matching source Routine or intrinsic operation can rule out an outside candidate unless an
 inner import may hide it. Defined operations can retain an operand through a pointer.
+
+`resolve_end` summarizes possible finalization over a whole Routine.
+Export uses the same declarations to distinguish local objects at scope exit from
+`INTENT(OUT)` arguments and function results at the caller. It checks assignment and
+deallocation against the destination type, including components and parents.
 
 - `outside_code` patterns describe names brought in by missing modules. Outside code can
   change Actual arguments and invoke Routines passed to it. An unmatched external call

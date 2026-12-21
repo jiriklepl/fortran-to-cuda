@@ -40,6 +40,7 @@ from compiler.scopes.resident_export import (
     make_host_statement_id,
 )
 from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_finalization import collect_finalizations
 from compiler.scopes.resident_followed import (
     HostRecord,
     Stays,
@@ -402,6 +403,7 @@ def export_resident_entries(
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
     selected_routines = _resolve_routines(analysis, routines)
+    facts.finalizations = collect_finalizations(facts)
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
     followed, reaching, launching = find_followed_routines(
@@ -417,6 +419,23 @@ def export_resident_entries(
     launching = {*launching, *held_reaching}
 
     asking = {*selected_routines, *followed}
+
+    # A callback can enter through an external function whose body has no
+    # array analysis.
+    # A main program cannot be a callback.
+    unguarded = {
+        name
+        for name in facts.get_call_model().scopes
+        if name not in asking and not _PROGRAM.fullmatch(name)
+    }
+    facts.unguarded_reentry = bool(unguarded - analysis.routines.keys()) or any(
+        site.call.callees.reason
+        or not asking.isdisjoint(site.list_source_targets())
+        or bool(facts.callbacks.get(id(site.node)))
+        for name in sorted(unguarded)
+        for site in list_call_sites(facts, analysis.routines[name])
+    )
+
     host_routine, host_routines = build_host_routine_records(facts, asking)
     setting = ExportSetting(
         facts,

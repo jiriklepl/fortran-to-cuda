@@ -51,26 +51,19 @@ from compiler.frontend.source_effects import (
     SourceEffects,
 )
 from compiler.frontend.syntax import (
-    find_part,
     find_statement_of,
     get_actual_value,
     get_assignment_target,
-    get_designator,
     get_item_span,
     get_parent,
     get_pointer_target,
-    get_result_name,
-    get_routine_interface,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
-    list_attributes,
     list_children,
-    list_declared_names,
     list_operands,
     list_reference_parts,
     parse_alone,
-    require_header,
     unwrap_parentheses,
     walk_ancestors,
 )
@@ -86,6 +79,7 @@ from compiler.scopes.associate_names import (
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
+    calls_pure_scalar_function,
     find_routine,
     list_call_sites,
 )
@@ -554,51 +548,6 @@ def _is_untracked_component(
     )
 
 
-def _calls_pure_scalar_function(
-    analysis: SourceEffects, routine: Routine, call: Base
-) -> bool:
-    """Tell whether a Dummy argument can only call a PURE scalar function."""
-    # A PURE function cannot call the resident runtime.
-    # Require its explicit interface and leave hidden declarations unresolved.
-    scope = find_source_scope(analysis, call, routine.scope)
-    name = str(get_designator(call)).lower()
-    if (
-        scope is not routine.scope
-        or name not in routine.arguments
-        or kind_of(call) == "Call_Stmt"
-    ):
-        return False
-
-    for statement in list_children(find_part(scope.node, "Specification_Part")):
-        if (
-            kind_of(statement) != "Procedure_Declaration_Stmt"
-            or list_attributes(statement)
-            or name not in list_declared_names(statement)
-            or (interface := get_routine_interface(statement)) is None
-        ):
-            continue
-
-        candidates = analysis._list_candidates(scope, interface)
-        if len(candidates) != 1:
-            return False
-
-        target = find_routine(analysis, candidates[0])
-        if (
-            target is None
-            or target.source_kind != "function"
-            or not is_declared_pure(target.scope.node)
-        ):
-            return False
-
-        result = get_result_name(require_header(target.scope.node))
-        return all(
-            (binding := target.scope.bindings.get(item)) is not None
-            and not binding.rank
-            for item in (*target.arguments, result)
-        )
-    return False
-
-
 def _list_handing_sites(
     facts: ExportFacts, routine: Routine
 ) -> Iterator[CallSite]:
@@ -608,12 +557,8 @@ def _list_handing_sites(
         return
 
     for site in list_call_sites(facts, routine):
-        if (
-            site.call.implicit_binding
-            or not site.call.callees.reason
-            or not _calls_pure_scalar_function(
-                facts.analysis, routine, site.node
-            )
+        if not site.call.callees.reason or not calls_pure_scalar_function(
+            facts.analysis, routine, site
         ):
             yield site
 

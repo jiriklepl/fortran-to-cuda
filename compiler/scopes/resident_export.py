@@ -27,7 +27,12 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
-from compiler.frontend.syntax import kind_of, list_children
+from compiler.frontend.syntax import (
+    get_label,
+    get_source_line,
+    kind_of,
+    list_children,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
@@ -37,8 +42,9 @@ from compiler.scopes.regions import (
     extract_entry_nests,
     list_do_line_comments,
 )
-from compiler.scopes.resident_calls import list_callees
+from compiler.scopes.resident_calls import find_testable_callback, list_callees
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
+from compiler.scopes.resident_finalization import list_host_nodes
 from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_index_writes import list_indirect_writes
 from compiler.scopes.resident_loops import (
@@ -375,7 +381,7 @@ class _RoutineScan:
         self._answers = NodeAnswers()
 
     def run(self) -> Exported:
-        self.scan(tuple(list_children(self.routine.execution)))
+        self.scan(list_host_nodes(self.facts, self.routine))
         return self.found
 
     def record_nests(
@@ -610,6 +616,15 @@ class _RoutineScan:
             last = max(self.spans(node)[1] for node in nodes)
             text = " ".join(write_text_of(node) for node in nodes)
 
+            # A branch to a label skips code inserted before that label.
+            if used.get("reentrant") and any(
+                get_label(node) is not None for node in nodes
+            ):
+                raise ValueError(
+                    f"{self.routine.qualified}:{first}: label can bypass Host access "
+                    f"before re-entry or finalization in {text}"
+                )
+
             statement: HostStatement = {
                 "routine": self.routine.qualified,
                 "source": str(self.routine.scope.path),
@@ -623,6 +638,19 @@ class _RoutineScan:
                 **build_statement_form(nodes),
                 "acknowledged": acknowledged,
             }
+
+            if (
+                used.get("reentrant")
+                and len(nodes) == 1
+                and first == last
+                and (
+                    callback := find_testable_callback(
+                        self.facts, self.routine, nodes[0]
+                    )
+                )
+                and ";" not in get_source_line(nodes[0])
+            ):
+                statement["callback"] = callback
 
             # The statements that open the parts of a construct take their
             # access before the first of them: what stands between them is not
