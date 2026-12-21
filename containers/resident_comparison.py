@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -18,7 +19,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeAlias, TypedDict
+from typing import Any, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -138,7 +139,7 @@ NSYS_STATS_REPORTS = (
     "cuda_gpu_mem_size_sum",
 )
 # The result of one long-run comparison: whether it passed, and the errors it found.
-Check: TypeAlias = dict[str, bool | int | float | str | None]
+Check: type = dict[str, bool | int | float | str | None]
 
 
 def find_nsys(nvcc: Path | None = None) -> tuple[str, str]:
@@ -425,10 +426,8 @@ def command(
         return time.monotonic() - started
     finally:
         if process is not None:
-            try:
+            with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
             process.wait()
 
 

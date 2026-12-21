@@ -32,7 +32,8 @@ def test_complete_fields_preserve_negative_bounds_and_exact_coverage(tmp_path):
     reference = fields(dump(tmp_path / "native"), DRIVER)
     candidate = fields(dump(tmp_path / "candidate"), DRIVER)
     row = compare_fields(candidate, reference, DRIVER)["fields-state.bin"]
-    assert row["passed"] and row["values"] == 6
+    assert row["passed"]
+    assert row["values"] == 6
     assert row["layout"]["lower_bounds"] == [-2, 7]
     # A halo value beyond tolerance must fail even when all metadata matches.
     candidate["fields-state.bin"][0][-1] += 1
@@ -132,21 +133,18 @@ def test_complete_fields_reject_and_record_nonfinite_values(value, side):
     row = compare_fields(
         {"state": (actual, None)}, {"state": (expected, None)}, DRIVER
     )["state"]
-    assert not row["passed"] and row["failed_values"] == 1
+    assert not row["passed"]
+    assert row["failed_values"] == 1
     assert row["candidate_nonfinite_values"] == int(
         side in ("candidate", "both")
     )
     assert row["reference_nonfinite_values"] == int(
         side in ("reference", "both")
     )
-    assert (
-        row["absolute_error_nonfinite_values"] == 1
-        and row["max_absolute_error"] is None
-    )
-    assert (
-        row["failed_flat_indices"] == [2]
-        and not row["failed_locations_truncated"]
-    )
+    assert row["absolute_error_nonfinite_values"] == 1
+    assert row["max_absolute_error"] is None
+    assert row["failed_flat_indices"] == [2]
+    assert not row["failed_locations_truncated"]
     assert (row["atol"], row["rtol"]) == (DRIVER["atol"], DRIVER["rtol"])
     json.dumps(row, allow_nan=False)
 
@@ -156,11 +154,10 @@ def test_complete_field_failure_locations_are_bounded_and_tolerance_is_unchanged
     row = compare_fields(
         {"state": (actual, None)}, {"state": (expected, None)}, DRIVER
     )["state"]
-    assert not row["passed"] and row["failed_values"] == 20
-    assert (
-        row["failed_flat_indices"] == list(range(8))
-        and row["failed_locations_truncated"]
-    )
+    assert not row["passed"]
+    assert row["failed_values"] == 20
+    assert row["failed_flat_indices"] == list(range(8))
+    assert row["failed_locations_truncated"]
     assert row["max_absolute_error"] == 1
     assert (
         row["candidate_nonfinite_values"]
@@ -183,14 +180,13 @@ def test_finite_subtraction_overflow_has_serializable_failure_evidence():
         {"state": (np.asarray([-maximum]), None)},
         DRIVER,
     )["state"]
-    assert not row["passed"] and row["failed_values"] == 1
+    assert not row["passed"]
+    assert row["failed_values"] == 1
     assert (
         row["candidate_nonfinite_values"]
         == row["reference_nonfinite_values"]
         == 0
     )
-    assert (
-        row["absolute_error_nonfinite_values"] == 1
-        and row["max_absolute_error"] is None
-    )
+    assert row["absolute_error_nonfinite_values"] == 1
+    assert row["max_absolute_error"] is None
     json.dumps(row, allow_nan=False)

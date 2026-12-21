@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from pathlib import Path
 
 
@@ -35,10 +34,14 @@ def memory_headroom(proc: Path = Path("/proc")) -> dict[str, int]:
         )
         if not (unified or legacy):
             continue
-        unescape: Callable[[str], str] = lambda text: re.sub(
-            r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), text
-        )
+
+        def unescape(text: str) -> str:
+            return re.sub(
+                r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), text
+            )
+
         mount = Path(unescape(fields[4])).resolve()
+
         for _, controllers, group in memberships:
             if not (
                 (unified and not controllers)

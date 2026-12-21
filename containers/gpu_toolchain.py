@@ -97,6 +97,7 @@ def probe_gpu(nvidia_smi: str | Path | None = None) -> GPUProbe:
                         zip(
                             ("name", "driver_version", "compute_capability"),
                             fields,
+                            strict=True,
                         )
                     )
                 )

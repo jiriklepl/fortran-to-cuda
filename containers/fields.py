@@ -5,15 +5,15 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 # The precision, storage shape and original bounds of a field, as its dump describes them.
-Layout: TypeAlias = dict[str, int | list[int]]
+Layout: type = dict[str, int | list[int]]
 # The values of one dumped field, and their layout when the dump describes it.
-Field: TypeAlias = tuple[npt.NDArray[Any], Layout | None]
+Field: type = tuple[npt.NDArray[Any], Layout | None]
 
 
 def fields(directory: Path, driver: Mapping[str, Any]) -> dict[str, Field]:

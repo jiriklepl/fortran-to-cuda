@@ -81,23 +81,23 @@ def repository_provenance(
     repositories: dict[str, dict[str, Any]] = {}
     for name, root in paths.items():
 
-        def git(*arguments: str) -> str:
+        def git(root: Path, *arguments: str) -> str:
             text, _elapsed = command(
                 ["git", "-C", root, *arguments], timeout=30
             )
             return text.rstrip("\n")
 
         if (
-            Path(git("rev-parse", "--show-toplevel")).resolve()
+            Path(git(root, "rev-parse", "--show-toplevel")).resolve()
             != root.resolve()
         ):
             raise ValueError(
                 "application source must be its own Git checkout: " + name
             )
-        revision = git("rev-parse", "--verify", "HEAD")
+        revision = git(root, "rev-parse", "--verify", "HEAD")
         base = described[name]["revision"]
         try:
-            based = git("merge-base", base, "HEAD") == base
+            based = git(root, "merge-base", base, "HEAD") == base
         except RuntimeError:
             based = False
         if not based:
@@ -105,6 +105,7 @@ def repository_provenance(
                 f"application repository is not based on {base}: " + name
             )
         if git(
+            root,
             "status",
             "--porcelain=v1",
             "--untracked-files=no",
@@ -117,7 +118,7 @@ def repository_provenance(
         # input must not silently enter the copied application either.
         omitted: list[str] = []
         for relative in filter(
-            None, git("ls-files", "--others", "-z").split("\0")
+            None, git(root, "ls-files", "--others", "-z").split("\0")
         ):
             path = Path(relative)
             if (
@@ -133,7 +134,7 @@ def repository_provenance(
                 )
             omitted.append(relative)
         hashes: dict[str, str] = {}
-        for relative in filter(None, git("ls-files", "-z").split("\0")):
+        for relative in filter(None, git(root, "ls-files", "-z").split("\0")):
             path = tracked_path(paths, name + "/" + relative)
             if not path.is_file():
                 raise ValueError(

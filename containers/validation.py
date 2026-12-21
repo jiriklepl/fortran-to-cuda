@@ -8,10 +8,10 @@ import sys
 from array import array
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TypeAlias, TypedDict
+from typing import Any, TypedDict
 
 # A legacy VTK file: its dimensions, and the values of its coordinates and fields, by name.
-VTK: TypeAlias = "tuple[tuple[int, ...], dict[str, array[float]]]"
+VTK: type = "tuple[tuple[int, ...], dict[str, array[float]]]"
 
 
 class VTKComparison(TypedDict):
@@ -115,7 +115,9 @@ def read_vtk(path: Path, *, require_flow_fields: bool = True) -> VTK:
             raise ValueError("Missing VTK dimensions")
         shape = tuple(map(int, dimensions[1:]))
         for label, n in zip(
-            ("X_COORDINATES", "Y_COORDINATES", "Z_COORDINATES"), shape
+            ("X_COORDINATES", "Y_COORDINATES", "Z_COORDINATES"),
+            shape,
+            strict=True,
         ):
             parts = line().split()
             if parts[0] != label or int(parts[1]) != n:
@@ -171,7 +173,7 @@ def compare_vtk(
         if len(actual) != len(expected):
             raise ValueError(f"Field length mismatch: {name}")
         worst, failures = 0.0, 0
-        for a, b in zip(expected, actual):
+        for a, b in zip(expected, actual, strict=True):
             if not math.isfinite(a) or not math.isfinite(b):
                 raise ValueError(f"Non-finite comparison field: {name}")
             error = abs(a - b)

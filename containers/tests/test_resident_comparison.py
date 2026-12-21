@@ -107,11 +107,9 @@ def test_application_environment_strips_external_controls(
     assert env["OMP_NUM_THREADS"] == "4"
     assert env["CUDA_VISIBLE_DEVICES"] == "GPU-id"
     assert env["POISSON_SOLVER_KERNEL_CACHE_DIR"] == str(tmp_path)
-    assert (
-        "FORT_RUNTIME_TRACE" not in env
-        and "ELMM_OTHER" not in env
-        and "LD_PRELOAD" not in env
-    )
+    assert "FORT_RUNTIME_TRACE" not in env
+    assert "ELMM_OTHER" not in env
+    assert "LD_PRELOAD" not in env
     assert (
         runner.application_environment(4, "GPU-id", None, traced=True)[
             "FORT_RUNTIME_TRACE"
@@ -145,7 +143,7 @@ def test_field_failure_exposes_comparison_details():
     reference = {"fields-U.bin": (np.array([1.0, 2.0, 3.0]), None)}
     actual = {"fields-U.bin": (np.array([1.0, 4.0, 3.0]), None)}
 
-    with pytest.raises(ValueError) as failure:
+    with pytest.raises(ValueError, match="fields-U.bin") as failure:
         runner.checked_fields(actual, reference)
 
     assert "fields-U.bin" in str(failure.value)
@@ -168,13 +166,11 @@ def test_natural_channel_l2_comparison_is_componentwise_and_checks_zero_referenc
         np.zeros(2), np.array([0.0, 2e-6])
     )
 
-    assert within_limit["passed"] and within_limit[
-        "relative_l2"
-    ] == pytest.approx(0.009)
+    assert within_limit["passed"]
+    assert within_limit["relative_l2"] == pytest.approx(0.009)
     assert not outside_limit["passed"]
-    assert (
-        not zero_reference["passed"] and zero_reference["relative_l2"] is None
-    )
+    assert not zero_reference["passed"]
+    assert zero_reference["relative_l2"] is None
     assert zero_reference["max_absolute_error"] == pytest.approx(2e-6)
 
 
@@ -183,14 +179,17 @@ def test_long_run_norm_handles_tiny_and_large_nonzero_references():
     large = runner.compare_long_vectors(
         np.array([1e200]), np.array([1.005e200])
     )
-    assert not tiny["passed"] and tiny["relative_l2"] == pytest.approx(1.0)
-    assert large["passed"] and large["relative_l2"] == pytest.approx(0.005)
+    assert not tiny["passed"]
+    assert tiny["relative_l2"] == pytest.approx(1.0)
+    assert large["passed"]
+    assert large["relative_l2"] == pytest.approx(0.005)
     smallest = np.array([np.nextafter(0.0, 1.0)])
     excessive = runner.compare_long_vectors(smallest, np.array([1.0]))
     pointwise = runner.compare_long_vectors(
         smallest, np.array([1e-7]), criterion="pointwise"
     )
-    assert not excessive["passed"] and excessive["relative_l2"] is None
+    assert not excessive["passed"]
+    assert excessive["relative_l2"] is None
     assert pointwise["passed"]
     json.dumps([excessive, pointwise], allow_nan=False)
 
@@ -247,7 +246,8 @@ def test_long_run_fields_retain_strict_failure_and_require_matching_bounds():
     reference = {"fields-U.bin": (np.array([100.0, 0.0]), layout)}
     actual = {"fields-U.bin": (np.array([100.9, 0.0]), layout)}
     result = runner.compare_long_fields(actual, reference)["fields-U.bin"]
-    assert result["passed"] and not result["pointwise"]["passed"]
+    assert result["passed"]
+    assert not result["pointwise"]["passed"]
     actual["fields-U.bin"] = (
         actual["fields-U.bin"][0],
         {**layout, "lower_bounds": [0]},
@@ -271,7 +271,8 @@ def test_long_run_vtk_checks_vector_components_and_exact_coordinates():
         {**expected[1], "u": array("f", [100.5, 1.2, 0, 100.5, 1.2, 0])},
     )
     result = runner.compare_long_vtk(expected, actual)
-    assert result["u[0]"]["passed"] and not result["u[1]"]["passed"]
+    assert result["u[0]"]["passed"]
+    assert not result["u[1]"]["passed"]
     shifted = (
         actual[0],
         {**actual[1], "X_COORDINATES": array("f", [0, 1.00001])},
@@ -622,7 +623,8 @@ def test_default_work_directory_follows_output(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "run", arguments.append)
     runner.main(["--output-dir", str(tmp_path / "output")])
     assert arguments[0].work_dir == tmp_path / "output/work"
-    assert arguments[0].app_root is None and arguments[0].vkfft is None
+    assert arguments[0].app_root is None
+    assert arguments[0].vkfft is None
 
 
 @pytest.mark.parametrize(
@@ -906,7 +908,8 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(
         return
     runner.run(args)
     report = json.loads((args.output_dir / "resident/report.json").read_text())
-    assert report["status"] == "passed" and report["release_qualified"] is False
+    assert report["status"] == "passed"
+    assert report["release_qualified"] is False
     assert plots == [
         (
             args.output_dir / "resident/report.json",
@@ -928,7 +931,8 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(
         assert provisioned[0][1:] == (True, True, True)
         assert report["dependencies"]["vkfft"].endswith("dependencies/VkFFT")
         assert report["dependencies"]["solver"].endswith("dependencies/solver")
-    assert len(report["diagnostics"]) == 3 and len(report["runs"]) == 6
+    assert len(report["diagnostics"]) == 3
+    assert len(report["runs"]) == 6
     assert report["summary"]["native"]["samples_seconds"] == [2.0, 2.0]
     assert report["summary"]["resident"]["samples_seconds"] == [1.0, 1.0]
     assert report["summary"]["speedup"] == 2.0
@@ -940,19 +944,20 @@ def test_fresh_comparison_excludes_diagnostics_and_rotates_samples(
         "native",
         "resident",
     ]
-    assert calls[2][1] == "1" and all(call[1] is None for call in calls[3:])
+    assert calls[2][1] == "1"
+    assert all(call[1] is None for call in calls[3:])
     assert calls[2][2] != calls[4][2]
     # Both runs start with --threads, because the initial state depends on the count. The GPU run
     # narrows its team, to one thread unless asked otherwise, only while its fields are on the device.
-    assert report["threads"] == 4 and report["gpu_threads"] == 1
+    assert report["threads"] == 4
+    assert report["gpu_threads"] == 1
     assert all(call[3] == "4" for call in calls)
     assert all(
         call[4] == (None if "native" in call[0] else "1") for call in calls
     )
     # No budget is stated, so the GPU run takes what the device has free.
-    assert report["gpu_budget"] == "free device memory" and all(
-        call[5] is None for call in calls
-    )
+    assert report["gpu_budget"] == "free device memory"
+    assert all(call[5] is None for call in calls)
     # A stated switch of the runtime goes to every GPU run, the validated one included, and to no native run.
     assert report["gpu_environment"] == {"FORT_SCOPE_CUDA_GRAPHS": "0"}
     assert all(
@@ -1057,42 +1062,45 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(
         )
         build_argvs = []
 
-        def fake_build(argv, *, cwd, env, log, timeout):
-            build_argvs.append(list(argv))
-            directory = Path(argv[argv.index("--output") + 1])
-            directory.mkdir()
-            binaries = {}
-            for name in (
-                "ELMM",
-                "ELMM-native",
-                "ELMM-full20",
-                "ELMM-native-full20",
-            ):
-                path = directory / name
-                path.write_text(name)
-                binaries[name] = {
-                    "path": str(path),
-                    "sha256": runner.digest(path),
-                }
-            library = directory / "libpoisson-solver.so"
-            library.write_text("library")
-            (directory / "built.json").write_text(
-                json.dumps(
-                    {
-                        "status": "PASS",
-                        "strict_fp": not fast_fp,
-                        "binaries": binaries,
-                        "libraries": {
-                            library.name: {
-                                "path": str(library),
-                                "sha256": runner.digest(library),
-                            }
-                        },
+        def make_fake_build(build_argvs, fast_fp):
+            def fake_build(argv, *, cwd, env, log, timeout):
+                build_argvs.append(list(argv))
+                directory = Path(argv[argv.index("--output") + 1])
+                directory.mkdir()
+                binaries = {}
+                for name in (
+                    "ELMM",
+                    "ELMM-native",
+                    "ELMM-full20",
+                    "ELMM-native-full20",
+                ):
+                    path = directory / name
+                    path.write_text(name)
+                    binaries[name] = {
+                        "path": str(path),
+                        "sha256": runner.digest(path),
                     }
+                library = directory / "libpoisson-solver.so"
+                library.write_text("library")
+                (directory / "built.json").write_text(
+                    json.dumps(
+                        {
+                            "status": "PASS",
+                            "strict_fp": not fast_fp,
+                            "binaries": binaries,
+                            "libraries": {
+                                library.name: {
+                                    "path": str(library),
+                                    "sha256": runner.digest(library),
+                                }
+                            },
+                        }
+                    )
                 )
-            )
-            (directory / "packages.json").write_text("[]")
-            return 1.0
+                (directory / "packages.json").write_text("[]")
+                return 1.0
+
+            return fake_build
 
         def fake_app(
             binary,
@@ -1114,7 +1122,9 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(
                 "Time limit reached.",
             )
 
-        monkeypatch.setattr(runner, "command", fake_build)
+        monkeypatch.setattr(
+            runner, "command", make_fake_build(build_argvs, fast_fp)
+        )
         monkeypatch.setattr(runner, "run_application", fake_app)
         monkeypatch.setattr(
             runner, "read_fields", lambda *_args: {"fields-U.bin": "values"}
@@ -1143,7 +1153,9 @@ def test_fast_fp_is_opt_in_across_cli_cmake_and_resident_build(
         # The build is given every source tree ELMM's description names.
         given = {
             value.split("=", 1)[0]
-            for flag, value in zip(build_argvs[0], build_argvs[0][1:])
+            for flag, value in zip(
+                build_argvs[0], build_argvs[0][1:], strict=False
+            )
             if flag == "--input"
         }
         # The description is that of ELMM's master branch unless the run asks for the development branch.
@@ -1201,9 +1213,12 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
         runner.main(["--output-dir", str(tmp_path)])
         runner.main(["--output-dir", str(tmp_path), "--nsys"])
         runner.main(["--output-dir", str(tmp_path), "--nsys-steps", "25"])
-    assert parsed[0].nsys is False and parsed[0].nsys_steps is None
-    assert parsed[1].nsys is True and parsed[1].nsys_steps is None
-    assert parsed[2].nsys is True and parsed[2].nsys_steps == 25
+    assert parsed[0].nsys is False
+    assert parsed[0].nsys_steps is None
+    assert parsed[1].nsys is True
+    assert parsed[1].nsys_steps is None
+    assert parsed[2].nsys is True
+    assert parsed[2].nsys_steps == 25
     with pytest.raises(SystemExit):
         runner.main(["--output-dir", str(tmp_path), "--nsys-steps", "0"])
 
@@ -1410,10 +1425,8 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
         "timing-cache"
     )
     # Kernels inside CUDA graphs only show up when the graph's nodes are traced.
-    assert (
-        "--trace=cuda,nvtx" in nsys_commands[0][0]
-        and "--cuda-graph-trace=node" in nsys_commands[0][0]
-    )
+    assert "--trace=cuda,nvtx" in nsys_commands[0][0]
+    assert "--cuda-graph-trace=node" in nsys_commands[0][0]
 
     # A profile that fails leaves the comparison passed and says what went wrong.
     fake_nsys.write_text(
@@ -1431,8 +1444,10 @@ def test_nsys_options_and_isolated_profile_run(tmp_path, monkeypatch):
     failed = json.loads(
         (tmp_path / "out-failed/resident/report.json").read_text()
     )
-    assert failed["status"] == "passed" and len(failed["runs"]) == 2
-    assert "error" in failed["nsys"] and failed["nsys"]["steps_cap"] == 20
+    assert failed["status"] == "passed"
+    assert len(failed["runs"]) == 2
+    assert "error" in failed["nsys"]
+    assert failed["nsys"]["steps_cap"] == 20
 
 
 def test_application_run_inherits_no_application_or_runtime_switches(
