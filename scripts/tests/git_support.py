@@ -86,3 +86,20 @@ class Repository:
             env=read_environment() | (env or {}),
             timeout=timeout,
         )
+
+
+def write_pull_request_row(
+    number: int, head: str, branch: str, *, base: str = "main"
+) -> dict[str, object]:
+    """Write one open pull request as `gh pr list --json` prints it."""
+    return {
+        "number": number,
+        "title": f"Change {number}",
+        "url": f"https://github.com/owner/project/pull/{number}",
+        "isDraft": False,
+        "baseRefName": base,
+        "headRefName": branch,
+        "headRefOid": head,
+        "isCrossRepository": False,
+        "changedFiles": 1,
+    }

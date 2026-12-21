@@ -1003,8 +1003,8 @@ def list_attributes(statement: Base) -> list[str]:
     List the attributes that a declaration gives, as written.
 
     ``["PRIVATE", "POINTER"]`` for ``procedure(shape), private, pointer :: p``.
-    Reads a type declaration, a PROCEDURE statement, or a derived type's TYPE
-    statement.
+    Reads a type declaration, a PROCEDURE declaration or a derived type's
+    TYPE statement.
     """
     attributes = (
         statement.items[0]
@@ -1016,8 +1016,9 @@ def list_attributes(statement: Base) -> list[str]:
 
 def declares_routine_pointers(statement: Base) -> bool:
     """
-    Tell whether a statement is a PROCEDURE statement that declares procedure
-    pointers: ``procedure(f_i), pointer :: gp``.
+    Tell whether a PROCEDURE declaration gives the POINTER attribute.
+
+    For example, ``procedure(f_i), pointer :: gp``.
     """
     return kind_of(statement) == "Procedure_Declaration_Stmt" and any(
         attribute.lower() == "pointer"
@@ -1027,8 +1028,7 @@ def declares_routine_pointers(statement: Base) -> bool:
 
 def get_routine_interface(statement: Base) -> str | None:
     """
-    Read the lower-case name of the interface that a PROCEDURE statement
-    gives its routines.
+    Read the lower-case interface name from a PROCEDURE declaration.
 
     None for ``procedure() :: work`` and for a type, ``procedure(real)``.
     """
@@ -1067,8 +1067,8 @@ def list_declared_names(statement: Base) -> list[str]:
     List the lower-case names that a declaration declares.
 
     ``["hook"]`` for ``procedure(shape), pointer :: hook => null()``.
-    Reads a type declaration, a PROCEDURE, EXTERNAL or INTRINSIC statement, or
-    a derived type's TYPE statement.
+    Reads a type or PROCEDURE declaration, an EXTERNAL or INTRINSIC statement,
+    or a derived type's TYPE statement.
     """
     kind = kind_of(statement)
     if kind == "Derived_Type_Stmt":
@@ -1326,7 +1326,7 @@ def get_generic_name(block: Base, *, operations: bool = False) -> str | None:
     return None
 
 
-def list_procedure_names(statement: Base) -> list[str]:
+def list_procedure_statement_names(statement: Base) -> list[str]:
     """
     List the lower-case names that a PROCEDURE statement of an interface block
     lists: ``["add_ints", "add_reals"]`` for

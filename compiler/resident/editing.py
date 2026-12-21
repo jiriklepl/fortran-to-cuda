@@ -395,12 +395,12 @@ def read_indent(line: str) -> str:
     return line[: len(line) - len(line.lstrip())]
 
 
-def make_margin(heading: str) -> str:
+def make_margin(header: str) -> str:
     """
     Make the blanks that the declarations of a routine are indented by, from the
     line its header stands on.
     """
-    return " " * (len(read_indent(heading)) + len(INDENT))
+    return " " * (len(read_indent(header)) + len(INDENT))
 
 
 def split_comment(line: str) -> tuple[str, str]:

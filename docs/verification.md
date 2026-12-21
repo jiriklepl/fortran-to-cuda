@@ -10,10 +10,10 @@ Start with the affected tests and [check what skipped](#passed-or-skipped).
 | `python -m pytest scripts/tests` | Script tests |
 | `python -m pytest containers/tests` | Node runner |
 | `python -m pytest -n auto` | Full suite |
-| `python scripts/check_pyright.py main` | [New compiler type errors](#types) |
-| `python -m pyright` | All compiler type errors |
+| `python -m pyright` | [Compiler and test types](#types) |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
 | `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
+| `python scripts/check_open_prs.py` | [Files shared with open pull requests](#open-pull-requests) |
 
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
@@ -78,6 +78,8 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 
 - **Workers** scale with CPU load and available memory (1,500 MB per worker, minimum one).
   Set `PYTEST_XDIST_AUTO_NUM_WORKERS=4` to override both limits.
+- **Open pull requests** that share files with a pushed branch are [named first](#open-pull-requests).
+  This never stops the push.
 - `--no-verify` skips local hooks for one commit or push. Avoid it for routine work.
 - **[CI](../.github/workflows/hooks.yml)** runs both hooks on PRs and pushes to `main`. CUDA tests skip there.
 
@@ -107,22 +109,24 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 
 ## Types
 
-| Scope | Checks | CI |
-| --- | --- | --- |
-| [Compiler](../scripts/check_pyright.py) | New errors in changed modules and direct importers. Existing errors may move within a module. | PRs |
-| [Scripts](../pyright-scripts.json) | All errors in scripts and tests | PRs and pushes to `main` |
+Both checks use the pinned Pyright and dependencies in `.venv`.
+The [development setup](../README.md#setup) includes them.
+For type checks alone, use Python 3.14.11 as in CI and run
+`python -m pip install --group typing` in the active environment.
 
-The compiler check compares with the merge base of a fetched revision.
-Use `--exact` for the revision itself. See [Pyright settings](../pyproject.toml) and [fparser stubs](../typings/fparser-stubs/README.md).
+| Scope | CI |
+| --- | --- |
+| [Compiler and its tests](../pyproject.toml) | PRs |
+| [Scripts and their tests](../pyright-scripts.json) | PRs and pushes to `main` |
+
+Run `python -m pyright` even when only the [fparser stubs](../typings/fparser-stubs/README.md)
+change. It checks the full compiler and its tests against the current stubs.
 
 Pyright flags reads of `.parent` on typed fparser nodes and allows writes.
 Use [syntax parent readers](../CODING_STANDARDS.md#names-over-positions) even where Pyright cannot check
 a read, such as `getattr(node, "parent")` or access through `Any`.
 
-Pylance in the editor and `python scripts/check_pyright.py main` use this rule.
-CI runs the compiler check on pull requests. Local hooks check positional fparser reads only.
-After changing settings or stubs, run `python -m pyright` too.
-The comparison uses the same settings and stubs for both revisions, so it can miss errors they introduce.
+Pylance uses the same rule. Local hooks check positional fparser reads only.
 
 ## Rebases
 
@@ -135,13 +139,56 @@ A push replacing commits runs the check as a warning.
 | `--base <parent>` | Compare a stacked branch against its parent |
 | `--each` | Run pre-commit and changed tests on each rebased commit |
 
-### Exit codes for standards, compiler types and rebases
+### Exit codes for standards and rebases
 
 | Exit | Meaning |
 | --- | --- |
 | `0` | Clean |
 | `1` | Findings or failed tests |
 | `2` | Incomplete check |
+
+## Open pull requests
+
+[Find open pull requests](../scripts/check_open_prs.py) that change the same files as you, drafts included.
+It needs [`gh`](https://cli.github.com) and a login (`gh auth login`).
+
+| Command | When |
+| --- | --- |
+| `python scripts/check_open_prs.py compiler/frontend scripts/pre-push` | Before starting work on a branch, with the files or folders you plan to change |
+| `python scripts/check_open_prs.py` | Before a long test run, to compare the current branch's commits |
+
+Pre-push runs it for each pushed branch.
+
+```text
+overlap: 2 of 3 open pull requests into main share files
+#12 (draft) Rename tests
+    https://github.com/mntjams/ftc/pull/12
+    shares compiler/tests/test_language.py, scripts/pre-push
+    conflicts in: compiler/tests/test_language.py
+#15 Time each push
+    https://github.com/mntjams/ftc/pull/15
+    shares scripts/pre-push, merges cleanly
+```
+
+| First line | Exit | Meaning |
+| --- | --- | --- |
+| `no overlap` | `0` | Every pull request was compared. None shares files. |
+| `overlap` | `1` | Every pull request was compared. Agree on an order with the authors of those listed. |
+| `unavailable` | `2` | Nothing was compared, for example without `gh`, a login or a network. |
+| `incomplete` | `2` | Some pull requests were not fully compared. Others may share files too. |
+
+- `conflicts in` lists every conflict of a merge with your branch.
+  Some can come from `main` when either branch is behind it.
+- `conflicts not checked` appears for planned paths and after a failed fetch.
+- A renamed file counts under its old and new path.
+
+| Option | Default |
+| --- | --- |
+| `--base release` | Base of the branch's own open pull request, or `main` |
+| `--branch my-branch` | Name of the current branch, whose own pull request is left out. Pass the remote's name if it differs. |
+| `--tip my-branch` | `HEAD` |
+| `--remote upstream` | Remote chosen by `gh repo set-default`, or `origin` |
+| `--timeout 20` | 60 seconds for all network calls together |
 
 ## Supplying inputs
 

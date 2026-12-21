@@ -711,6 +711,105 @@ def test_export_lists_both_bindings_of_each_name(tmp_path):
     ]
 
 
+def test_binding_keyword_limits_selection_and_export(tmp_path):
+    source = RESIDENT / "application/set_rest.f90"
+    keyword = "frames::by_keyword"
+    positional = "frames::by_position"
+    result = export_resident_entries(
+        [source], [keyword, positional], tmp_path / "export"
+    )
+    assert set(result["callees"][positional]) == {
+        "frames::staggered_setrest",
+        "frames::surface_setrest",
+        "frames::vtk_setrest",
+    }
+    assert result["callees"][keyword] == ["frames::staggered_setrest"]
+
+    for caller, entries in ((keyword, 1), (positional, 3)):
+        reached, _ = prepare_sources(
+            tmp_path / caller, (source,), (), reach=(caller,)
+        )
+        assert reached["selection"]["entries"] == entries
+
+
+def test_bound_function_accepts_only_visible_keywords(tmp_path):
+    source = RESIDENT / "application/binding_interface.f90"
+    result = export_resident_entries(
+        [source], ["counters::advance", "counters::clear"], tmp_path / "export"
+    )
+    assert set(result["callees"]["counters::advance"]) == {
+        "$external::increment",
+        "counters::record",
+    }
+
+    # dest names a dummy argument in the body of increment and the
+    # passed object of record.
+    # Only reset accepts it as a keyword.
+    assert result["callees"]["counters::clear"] == ["counters::reset"]
+
+
+@pytest.mark.parametrize(
+    ("imported", "declaration"),
+    [
+        ("put", ""),
+        ("update_interface", "procedure(update_interface) :: put"),
+    ],
+)
+def test_missing_binding_interface_keeps_possible_external_writer(
+    tmp_path, imported, declaration
+):
+    source = tmp_path / "work.f90"
+    source.write_text(
+        dedent(f"""\
+        module work
+          use api, only: {imported}
+          {declaration}
+          type box
+          contains
+            procedure, nopass :: update => put
+          end type
+        contains
+          subroutine step(b, a)
+            type(box) :: b
+            integer :: a
+            call b%update(values=a)
+          end subroutine
+        end module
+        subroutine put(dest)
+          integer :: dest
+          dest = 1
+        end subroutine
+        """)
+    )
+    result = export_resident_entries(
+        [source], ["work::step"], tmp_path / "export"
+    )
+    assert result["callees"]["work::step"] == ["$external::put"]
+    (call,) = result["host_statements"]
+    assert call["opaque"]
+
+
+@pytest.mark.parametrize("binding", ["bind(c)", ""])
+def test_binding_keyword_excludes_writer_with_visible_interface(
+    tmp_path, binding
+):
+    source = tmp_path / "work.f90"
+    template = RESIDENT / "application/outside_binding.f90"
+    source.write_text(template.read_text().replace("bind(c)", binding))
+    result = export_resident_entries(
+        [source], ["work::step"], tmp_path / "export"
+    )
+    keyword, positional = [
+        item
+        for item in result["host_statements"]
+        if item["routine"] == "work::step"
+    ]
+    assert keyword["calls"] == ["work::get"]
+    assert keyword["arrays"][0]["access"] == "read"
+    assert set(positional["calls"]) == {"work::get", "$unresolved"}
+    assert positional["arrays"][0]["access"] == "write"
+
+
 def test_selection_and_export_follow_defined_operator(tmp_path):
     source = RESIDENT / "application/defined_operator.f90"
     selected = ["ops::step"]

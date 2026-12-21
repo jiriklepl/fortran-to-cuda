@@ -469,6 +469,30 @@ def test_invalid_revision_arguments_exit_2(
     assert result.stdout == ""
 
 
+def test_all_reports_only_ftc_wording_beside_fortran(repository: Repository):
+    repository.write("GLOSSARY.md", (ROOT / "GLOSSARY.md").read_text())
+    repository.write(
+        "compiler/code.py",
+        '''"""Read a PROCEDURE statement from a Procedure_Stmt.
+
+For ``procedure(work_i), pointer :: p``, find the procedure.
+"""
+# ``procedure, pass(self) :: grow`` binds a procedure.
+# ``procedure :: add`` and ``module procedure add``
+selected_procedures = []
+''',
+    )
+
+    result = repository.run_check("--all")
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        'compiler/code.py:3: use Routine instead of "procedure"',
+        'compiler/code.py:5: use Routine instead of "procedure"',
+        'compiler/code.py:7: use Selected routine instead of "selected_procedures"',
+    ]
+
+
 def test_glossary_controls_avoided_names(repository: Repository):
     repository.stage("compiler/code.py", "read_heading = 1\n")
     repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
@@ -848,6 +872,52 @@ end subroutine first
     (finding,) = check_standards.find_new(module)
     assert finding.line == 1
     assert finding.correction.startswith("use a multiline dedent(")
+
+
+def test_glossary_distinguishes_fortran_terms_from_routines():
+    result = collect_corrections(
+        '''"""Read a separate module procedure and its procedure
+pointers. Find the calling procedure.
+"""
+# A PROCEDURE declaration can name a procedure pointer.
+# Select each procedure.
+is_separate_module_procedure = False
+procedure_names = []
+'''
+    )
+    assert result == {
+        2: 'use Routine instead of "procedure"',
+        5: 'use Routine instead of "procedure"',
+        7: 'use Routine instead of "procedure"',
+    }
+
+
+def test_glossary_matches_procedure_in_prose_beside_syntax():
+    result = collect_corrections(
+        '''"""Read a procedure-pointer call from a Procedure_Designator."""
+# The PROCEDURE keyword in ``end   procedure work``.
+# Select a procedure (caller).
+# In each procedure, read integer :: i.
+# Use the PROCEDURE for this Entry.
+# For each procedure, pass its arguments.
+# Read Procedure_Name from Type_Bound_Procedure_Part.
+procedure_name = None
+# ``procedure(type(vector(3))), pointer :: scale``
+# ``procedure, pass (self) :: grow``
+# ``procedure add_ints, add_reals``
+# A Fortran `PROCEDURE` declaration uses the ``PROCEDURE`` keyword.
+# Read `procedure (work_i) :: work`.
+# Select a procedure (Entry), then inspect its Nests.
+'''
+    )
+    assert result == {
+        3: 'use Routine instead of "procedure"',
+        4: 'use Routine instead of "procedure"',
+        5: 'use Routine instead of "PROCEDURE"',
+        6: 'use Routine instead of "procedure"',
+        8: 'use Routine instead of "procedure"',
+        14: 'use Routine instead of "procedure"',
+    }
 
 
 def test_glossary_phrases_in_names():

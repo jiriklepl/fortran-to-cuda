@@ -202,7 +202,7 @@ the place or after its last, indented like it; it replaces nothing.
 
 ``serial_reductions``, in place of all this, lists scalars: in the
 ``routine`` (or in the whole ``file``), one thread runs each OpenMP loop
-that sums one of them (see ``serialize_reductions``), so that two runs add
+that sums one of them (see ``_serialize_lines``), so that two runs add
 in one order.
 
 A preparation writes down what it made of the selected routines, as ``yields``
@@ -419,7 +419,7 @@ class Edit:
     lines: tuple[str, ...] = ()
 
     # The scalars whose OpenMP reductions one thread sums (see
-    # ``serialize_reductions``).
+    # ``_serialize_lines``).
     serial: tuple[str, ...] = ()
 
     # Whether the lines call the phase clock, which the build then compiles with
@@ -1300,7 +1300,7 @@ def _list_sources(
     return sources
 
 
-def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
+def _serialize_lines(text: str, names: Sequence[str], where: str) -> list[str]:
     """
     Make one thread run the OpenMP loops that sum the scalars ``names``.
 
@@ -1328,16 +1328,11 @@ def serialize_reductions(text: str, names: Sequence[str], where: str) -> str:
         !$omp end master
         !$omp barrier
 
-    Returns the changed text. Raises ValueError where no loop sums one of the
-    scalars, where such a loop's directive has more clauses than its
-    reduction, and where no END DO directive ends the loop; ``where`` names
-    the source in the message.
+    Return one replacement per original line, including empty replacements
+    for directive continuations. Raise ValueError if a named scalar has no
+    matching loop, a matching directive has extra clauses or the loop lacks
+    an END DO directive. ``where`` names the source in the message.
     """
-    return "".join(_serialize_lines(text, names, where))
-
-
-def _serialize_lines(text: str, names: Sequence[str], where: str) -> list[str]:
-    """Return one replacement per original line, including empty ones."""
     lines = text.splitlines(keepends=True)
     wanted = {name.lower() for name in names}
     found: set[str] = set()

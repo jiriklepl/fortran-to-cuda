@@ -443,7 +443,7 @@ class _Scope(NamedTuple):
     targets: frozenset[str]
 
     # Names that the scope gives a meaning other than a variable (routines,
-    # interfaces, EXTERNAL, PROCEDURE).
+    # interfaces, EXTERNAL statements, PROCEDURE declarations).
     not_variables: frozenset[str]
 
     # The variables that code may reach without naming them, with what lets
@@ -621,8 +621,9 @@ def _collect_attributed(
 
 def _collect_procedure_pointers(node: Base) -> frozenset[str]:
     """
-    Collect the procedure pointers that the PROCEDURE statements of a scope
-    declare: ``gp`` of ``procedure(f_i), pointer :: gp => null()``.
+    Collect the procedure pointers declared in a scope.
+
+    For example, ``gp`` in ``procedure(f_i), pointer :: gp => null()``.
     """
     return frozenset(
         name
@@ -1070,24 +1071,6 @@ class Modules:
             compute=read_redefines,
         )
 
-    def find_origin(
-        self, imports: Iterable[Import], name: str
-    ) -> Entity | None:
-        """
-        Find what USE statements bring as ``name``: the module of the sources
-        that declares it, and the name it has there.
-
-        Two names that USE statements bring for one variable of a module, as
-        ``use sizes, only: p => nx`` beside ``nx``, find the same.
-        Returns None where they bring nothing that the sources show.
-        """
-        found = self.resolver.find_brought(imports, name)
-        return (
-            Entity(found.module, found.name)
-            if isinstance(found, Declared)
-            else None
-        )
-
     def read_meaning[Offered: (Declaration, DerivedType)](
         self,
         found: Declared,
@@ -1123,14 +1106,6 @@ class Modules:
         if not isinstance(found, Declared):
             return None
         return self.read_meaning(found, table)
-
-    def locate_within(self, module: str, name: str) -> Located | None:
-        """
-        Locate the variable ``name`` as ``module`` itself sees it, as
-        ``Names.locate`` does in a routine (see ``find_within``).
-        """
-        found = self.find_within(module, name, lambda offer: offer.variables)
-        return None if found is None else Located(found.module, found.value)
 
     def find_variable_within(self, module: str, name: str) -> Entity | None:
         """

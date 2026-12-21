@@ -340,6 +340,30 @@ def compile_phrases(phrases: dict[str, str]) -> re.Pattern[str]:
     return re.compile(rf"\b(?:{pattern})\b" if pattern else r"(?!)", re.I)
 
 
+# Match fparser's spelling exactly so procedure_name still gets a finding.
+# Fortran examples and prose can use either case.
+FORTRAN_PROCEDURE = re.compile(
+    r"""
+    \bProcedure_(?:Stmt|Designator|(?:Component_|Entity_)?Name(?:_List)?)\b
+    | \bType_Bound_Procedure_Part\b
+    | (?i:
+        \bend\s+procedure\b
+        | `procedure\s+\w+(?:\s*,\s*\w+)*`
+        | \bprocedure (?:
+            -pointers?\b | `*\s+keyword\b
+            # procedure(work_i) or procedure(type(vector(3)))
+            | \(
+            # With a space, distinguish "procedure (caller)" in prose
+            # from "procedure (work_i) :: work" and "procedure, pass :: grow".
+            | (?:\s+\([^`\n]*?\))? \s*
+              (?:,\s*\w+(?:\s*\(\s*\w+\s*\))?\s*)* ::
+        )
+    )
+    """,
+    re.VERBOSE,
+)
+
+
 def find_glossary_terms(
     text: str,
     line: int,
@@ -349,12 +373,16 @@ def find_glossary_terms(
 ) -> Iterator[Finding]:
     """Report each avoided phrase in a name or prose."""
     words = text.replace("_", " ")
+
+    # Keep offsets when a keyword in a preferred term has backticks.
+    prose = words.replace("`", " ")
+
     for match in vocabulary.avoided.finditer(words):
         # "Runtime library" protects "library", but "Embedded helper"
         # does not protect "helper version" in "embedded helper version".
         if any(
             term.start() <= match.start() and match.end() <= term.end()
-            for term in vocabulary.preferred.finditer(words)
+            for term in vocabulary.preferred.finditer(prose)
         ):
             continue
 
@@ -363,6 +391,11 @@ def find_glossary_terms(
         # re.I also equates dotted İ with i, unlike str.lower.
         term = vocabulary.replacements.get(phrase)
         if term is None:
+            continue
+        if phrase == "procedure" and any(
+            syntax.start() <= match.start() and match.end() <= syntax.end()
+            for syntax in FORTRAN_PROCEDURE.finditer(text)
+        ):
             continue
 
         wording = " ".join(text[match.start() : match.end()].split())

@@ -1820,6 +1820,47 @@ COUNTERS = dedent("""\
 SHAPES = (RESIDENT / "change_summaries/shapes.f90").read_text()
 
 
+def test_bound_function_writes_through_visible_keyword_by_position():
+    source = RESIDENT / "application/binding_interface.f90"
+    summaries = summarize_changes([source.read_text()])
+
+    for caller in ("counters::advance", "counters::clear"):
+        assert summaries[caller].is_known()
+    assert summaries["counters::advance"].variables == {
+        Variable("counters", "x"),
+        Variable("counters", "recorded"),
+    }
+    assert summaries["counters::clear"].variables == {Variable("counters", "x")}
+
+
+def test_outside_binding_passes_object_at_named_dummy():
+    source = dedent("""\
+        module work
+          type box
+          contains
+            procedure, pass(self) :: update => put
+          end type
+          interface
+            subroutine put(n, self, values)
+              import box
+              integer, intent(in) :: n
+              class(box), intent(inout) :: self
+              integer, intent(out) :: values
+            end subroutine
+          end interface
+          type(box) :: b
+          integer :: n, a
+        contains
+          subroutine step()
+            call b%update(n, values=a)
+          end subroutine
+        end module
+        """)
+    summary = summarize_changes([source], outside_code=["put"])["work::step"]
+    assert summary.is_known()
+    assert summary.variables == {Variable("work", "a"), Variable("work", "b")}
+
+
 def test_type_bound_call_runs_every_binding_of_its_name():
     source = dedent("""\
         module user
@@ -2907,7 +2948,7 @@ def test_external_interface_cannot_supply_separate_module_header():
     assert not summarize_changes([source])
 
 
-PROCEDURE_DECLARED = dedent("""\
+PROCEDURE_DECLARATIONS = dedent("""\
     module m
       implicit none
       integer :: k = 0, buf(4) = 0
@@ -2938,7 +2979,9 @@ PROCEDURE_DECLARED = dedent("""\
 
 
 def test_described_outside_code_of_procedure_declaration_is_handed_arguments():
-    summary = summarize_changes([PROCEDURE_DECLARED], ["MPI_*"])["m::s_send"]
+    summary = summarize_changes([PROCEDURE_DECLARATIONS], ["MPI_*"])[
+        "m::s_send"
+    ]
 
     assert summary.is_known()
     assert summary.handed.may_keep(Variable("m", "buf"), False)
@@ -4059,7 +4102,7 @@ def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
             id="only_arguments_and_result_are_inherited_from_interface",
         ),
         pytest.param(
-            [PROCEDURE_DECLARED],
+            [PROCEDURE_DECLARATIONS],
             "m::s_work",
             {Variable("m", "k")},
             ["MPI_*"],

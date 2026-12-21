@@ -1564,7 +1564,7 @@ def write_selector(
                 integer, intent(inout) :: a(2)
                 integer :: i""")
         ),
-        # A dummy argument that a PROCEDURE statement declares.
+        # A PROCEDURE declaration for a dummy argument.
         write_selector(
             module_line=dedent("""\
                 use arrays

@@ -1,7 +1,5 @@
 {
   "extends": "./pyproject.toml",
   "include": ["scripts"],
-  "extraPaths": ["scripts"],
-  "venvPath": ".",
-  "venv": ".venv"
+  "extraPaths": ["scripts"]
 }

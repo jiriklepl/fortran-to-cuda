@@ -1504,8 +1504,8 @@ def _write_calls_of_version(
             )
         if fields:
             # Write arguments in dummy order.
-            # With keywords fparser reads p=points(i)%dist as a procedure
-            # component.
+            # With keywords fparser can read p=points(i)%dist as a
+            # Proc_Component_Ref.
             if "\n" in code.text[opening:closing] or set(actuals) != set(
                 dummies
             ):
