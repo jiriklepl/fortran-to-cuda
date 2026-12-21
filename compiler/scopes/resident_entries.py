@@ -113,7 +113,6 @@ def _build_analysis(
     it, is asked for by name.
     """
     analysis = SourceEffects(paths, program_roots=tuple(programs))
-    analysis.element_fields = True
 
     # The body of a module function holds nests like any subroutine's.
     for name, routine in analysis.numerical_helpers.items():

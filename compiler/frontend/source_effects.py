@@ -375,10 +375,6 @@ def _register_procedure_declaration(scope: Scope, node: Base) -> bool:
 
 
 class SourceEffects:
-    # Set by a consumer: whether a field of the elements of a rank-one array of
-    # derived type is one array resource (``find_component_access``).
-    element_fields = False
-
     # Set by a consumer: whether a fixed scalar field of an element of a native
     # array is native metadata (``find_component_access``).
     _native_metadata = False

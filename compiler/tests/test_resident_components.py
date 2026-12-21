@@ -8,7 +8,11 @@ from textwrap import dedent, indent
 from typing import NamedTuple
 
 import pytest
+from fparser.two.utils import walk
 
+from compiler.frontend.component_bindings import find_component_access
+from compiler.frontend.source_effects import SourceEffects
+from compiler.frontend.syntax import kind_of
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.pairwise_support import PairwiseCases
 from compiler.tests.resident_application_support import (
@@ -1814,3 +1818,35 @@ def test_generic_keywords_follow_interface_instead_of_external_body(tmp_path):
     )
     caller = prepare_solver_init(tmp_path, solver)
     assert "resident%end_epoch()" in caller[: caller.index("call update")]
+
+
+def test_direct_analysis_binds_field_of_array_elements_as_one_array(tmp_path):
+    source = tmp_path / "input.f90"
+    source.write_text(
+        dedent("""\
+            module m
+              implicit none
+              type point
+                real :: dist
+              end type
+              type(point) :: points(10)
+            contains
+              subroutine s(i)
+                integer, intent(in) :: i
+                points(i)%dist = 1.
+              end subroutine
+            end module
+            """)
+    )
+    analysis = SourceEffects([source])
+    routine = analysis.routines["m::s"]
+    (reference,) = (
+        node for node in walk(routine.execution) if kind_of(node) == "Data_Ref"
+    )
+
+    access = find_component_access(analysis, routine.scope, reference)
+
+    assert access is not None
+    assert access.path == ("dist",)
+    assert access.binding.rank == 1
+    assert [str(index) for index in access.indices] == ["i"]
