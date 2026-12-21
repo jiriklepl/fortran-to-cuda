@@ -3,11 +3,13 @@
 Choose the analysis by the decision you need to make. An unresolved call has a different
 meaning for each analysis. For example, an empty list of known callees cannot establish purity.
 
+Call these in order.
+
 | API | Task for a single Entry |
 | --- | --- |
 | [`compiler.frontend.lower_file`](../compiler/frontend/lowering.py) | Lower source to IR |
-| [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) | Analyze the IR |
-| [`prepare_function`](../compiler/driver/pipeline.py) | Get optimized IR and a checked plan |
+| [`compiler.analysis.build_execution_plan`](../compiler/analysis/planning.py) | Analyze the IR, without scheduling it |
+| [`prepare_function`](../compiler/driver/pipeline.py) | Get optimized IR and a checked, scheduled plan |
 | [`compiler.emission.generate_sources`](../compiler/emission/driver.py) | Emit sources from both |
 
 ## Name and statement queries

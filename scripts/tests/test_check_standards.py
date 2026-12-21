@@ -87,12 +87,12 @@ def test_all_reads_working_folder(repository: Repository):
     repository.write("other/outside.py", LONG_COMMENT)
     (repository.folder / "compiler/link.py").symlink_to("../other/outside.py")
 
-    # The incremental check reads what is staged, not the working folder.
+    # The staged check reads the index, not the working folder.
     result = repository.run_check()
     assert result.returncode == 1, result.stderr
     assert result.stdout == "compiler/fixed.py:1: wrap at 80 columns\n"
 
-    # `--all` ignores the base of the incremental check.
+    # `--all` ignores STANDARDS_BASE.
     result = repository.run_check("--all", base=base)
 
     assert result.returncode == 1, result.stderr
@@ -176,17 +176,16 @@ def test_unparsable_module_exits_2(
         assert result.stdout == "compiler/long.py:1: wrap at 80 columns\n"
 
 
-def test_unparsable_previous_text_exits_2(repository: Repository):
+def test_repaired_module_reports_its_findings(repository: Repository):
     repository.stage("compiler/fixed.py", "def f(:\n")
     repository.commit()
-    # The previous text is read only to match findings of the new one.
     repository.stage("compiler/fixed.py", LONG_COMMENT)
 
     result = repository.run_check()
 
-    assert result.returncode == 2, result.stderr
-    assert "compiler/fixed.py" in result.stderr
-    assert "Traceback" not in result.stderr
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == "compiler/fixed.py:1: wrap at 80 columns\n"
+    assert result.stderr == ""
 
 
 def test_unknown_base_exits_2(repository: Repository):
@@ -247,49 +246,56 @@ def test_links_are_not_modules(repository: Repository, arguments: list[str]):
     assert result.stdout.endswith("files scanned: 1\n")
 
 
-def test_incremental_check_skips_existing_positional_read_in_tests(
-    repository: Repository,
-):
+def test_staged_module_reports_findings_it_already_had(repository: Repository):
     repository.stage("compiler/tests/example.py", POSITIONAL_READ)
     repository.commit()
     repository.stage(
         "compiler/tests/example.py", POSITIONAL_READ + LONG_COMMENT
     )
 
-    incremental = repository.run_check()
-    assert incremental.returncode == 1, incremental.stderr
-    assert (
-        incremental.stdout
-        == "compiler/tests/example.py:6: wrap at 80 columns\n"
-    )
+    for arguments in ([], ["--all"]):
+        result = repository.run_check(*arguments)
 
-    whole = repository.run_check("--all")
-    assert whole.returncode == 1, whole.stderr
-    assert whole.stdout.splitlines() == [
-        "compiler/tests/example.py:5: use get_designator(call)",
-        "compiler/tests/example.py:6: wrap at 80 columns",
-    ]
+        assert result.returncode == 1, result.stderr
+        assert result.stdout.splitlines() == [
+            "compiler/tests/example.py:5: use get_designator(call)",
+            "compiler/tests/example.py:6: wrap at 80 columns",
+        ]
 
 
-def test_incremental_mode_allows_moved_positional_read_and_flags_new_one(
-    repository: Repository,
+@pytest.mark.parametrize(
+    ("copies", "lines"), [(1, [2]), (2, [2, 3])], ids=["moved", "duplicate"]
+)
+def test_reports_moved_and_duplicate_findings(
+    repository: Repository, copies: int, lines: list[int]
 ):
-    repository.stage("compiler/example.py", POSITIONAL_READ)
-    repository.commit()
+    path = "compiler/example.py"
+    repository.stage(path, LONG_COMMENT + "answer = 42\n")
+    base = repository.commit()
+    repository.stage(path, "answer = 42\n" + LONG_COMMENT * copies)
 
-    moved = "\n\n" + POSITIONAL_READ
-    repository.stage("compiler/example.py", moved)
+    staged = repository.run_check()
+    tip = repository.commit()
+    ci = repository.run_check(base=base)
+    committed = repository.run_check("--base", base, "--commit", tip)
+
+    for result in (staged, ci, committed):
+        assert result.returncode == 1, result.stderr
+        assert result.stdout.splitlines() == [
+            f"{path}:{line}: wrap at 80 columns" for line in lines
+        ]
+
+
+def test_clean_index_ignores_unstaged_violation(repository: Repository):
+    repository.stage("compiler/code.py", "answer = 1\n")
+    repository.commit()
+    repository.stage("compiler/code.py", "answer = 2\n")
+    repository.write("compiler/code.py", LONG_COMMENT)
+
     result = repository.run_check()
+
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
-
-    added = moved + "\n\ndef extra(call: Base):\n    return call.items[0]\n"
-    repository.stage("compiler/example.py", added)
-    result = repository.run_check()
-    assert result.returncode == 1, result.stderr
-    assert result.stdout == (
-        "compiler/example.py:11: use get_designator(call)\n"
-    )
 
 
 def test_commit_checks_revision_without_reading_index_or_working_folder(
@@ -333,24 +339,18 @@ def test_clean_commit_ignores_staged_and_working_folder_violations(
     assert result.stdout == ""
 
 
-def test_commit_ignores_moved_and_renamed_existing_findings(
-    repository: Repository,
-):
+def test_renamed_module_reports_its_findings(repository: Repository):
     repository.stage("compiler/old.py", LONG_COMMENT + "answer = 1\n")
     base = repository.commit()
-    repository.run_git("rm", "-q", "compiler/old.py")
-    repository.stage("compiler/new.py", "answer = 1\n" + LONG_COMMENT)
-    moved = repository.commit()
+    repository.run_git("mv", "compiler/old.py", "compiler/new.py")
 
-    clean = repository.run_check("--base", base, "--commit", moved)
-    assert clean.returncode == 0, clean.stderr
-    assert clean.stdout == ""
+    staged = repository.run_check()
+    tip = repository.commit()
+    committed = repository.run_check("--base", base, "--commit", tip)
 
-    repository.stage("compiler/new.py", "answer = 1\n" + LONG_COMMENT * 2)
-    added = repository.commit()
-    failing = repository.run_check("--base", base, "--commit", added)
-    assert failing.returncode == 1, failing.stderr
-    assert failing.stdout == "compiler/new.py:3: wrap at 80 columns\n"
+    for result in (staged, committed):
+        assert result.returncode == 1, result.stderr
+        assert result.stdout == "compiler/new.py:1: wrap at 80 columns\n"
 
 
 def test_commit_summarizes_and_skips_links(repository: Repository):
@@ -379,22 +379,11 @@ def test_commit_summarizes_and_skips_links(repository: Repository):
     )
 
 
-@pytest.mark.parametrize(
-    ("base_text", "commit_text"),
-    [
-        ("answer = 1\n", "def f(:\n"),
-        ("def f(:\n", LONG_COMMENT),
-        ("answer = 1\n", "# \xe9\n".encode("latin-1")),
-    ],
-)
-def test_commit_errors_exit_2(
-    repository: Repository,
-    base_text: str | bytes,
-    commit_text: str | bytes,
-):
-    repository.stage("compiler/code.py", base_text)
+@pytest.mark.parametrize("text", ["def f(:\n", "# \xe9\n".encode("latin-1")])
+def test_commit_errors_exit_2(repository: Repository, text: str | bytes):
+    repository.stage("compiler/code.py", "answer = 1\n")
     base = repository.commit()
-    repository.stage("compiler/code.py", commit_text)
+    repository.stage("compiler/code.py", text)
     topic = repository.commit()
 
     result = repository.run_check("--base", base, "--commit", topic)
@@ -509,32 +498,96 @@ def test_glossary_controls_avoided_names(repository: Repository):
     assert result.stdout == ""
 
 
-def test_compare_glossary_findings_in_index_and_commits(repository: Repository):
+def test_glossary_findings_come_from_checked_snapshot(repository: Repository):
     path = "compiler/code.py"
     repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
-    repository.stage(path, "read_heading()\n")
+    repository.stage(path, "start()\n")
     base = repository.commit()
 
-    moved = "start()\nread_heading()\n"
-    repository.stage(path, moved)
-    repository.write(path, moved + "read_heading()\n")
-    clean = repository.run_check()
-    assert clean.returncode == 0, clean.stderr
-    tip = repository.commit()
-    assert repository.run_check("--base", base, "--commit", tip).returncode == 0
-
-    repository.stage(path, moved + "read_heading()\n")
-    repository.write(path, moved)
+    repository.stage(path, "start()\nread_heading()\n")
+    repository.write(path, "start()\n")
     staged = repository.run_check()
-    expected = 'compiler/code.py:3: use Header instead of "heading"\n'
-    assert staged.returncode == 1, staged.stderr
-    assert staged.stdout == expected
-
     tip = repository.commit()
     repository.write("GLOSSARY.md", "**Header**:\n_Avoid_: title\n")
-    result = repository.run_check("--base", base, "--commit", tip)
-    assert result.returncode == 1, result.stderr
-    assert result.stdout == expected
+    committed = repository.run_check("--base", base, "--commit", tip)
+
+    for result in (staged, committed):
+        assert result.returncode == 1, result.stderr
+        assert result.stdout == (f'{path}:2: use Header instead of "heading"\n')
+
+
+class GlossaryChange(NamedTuple):
+    before: str
+    after: str
+    findings: list[str]
+
+    # Modules read, including `compiler/edited.py`.
+    scanned: int
+
+
+HEADER_AVOIDS_TITLE = "**Header**:\n_Avoid_: title\n"
+HEADER_AVOIDS_HEADING = "**Header**:\n_Avoid_: heading\n"
+HEADING_FINDING = 'compiler/example.py:1: use Header instead of "heading"'
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            GlossaryChange(
+                HEADER_AVOIDS_TITLE, HEADER_AVOIDS_HEADING, [HEADING_FINDING], 2
+            ),
+            id="new_avoided_word",
+        ),
+        pytest.param(
+            GlossaryChange("", HEADER_AVOIDS_HEADING, [HEADING_FINDING], 2),
+            id="new_entry",
+        ),
+        pytest.param(
+            GlossaryChange(
+                HEADER_AVOIDS_HEADING + "\n**Read heading**:\n",
+                HEADER_AVOIDS_HEADING,
+                [HEADING_FINDING],
+                2,
+            ),
+            id="removed_preferred_term",
+        ),
+        pytest.param(
+            GlossaryChange(
+                HEADER_AVOIDS_TITLE,
+                "**Header**:\nFirst line.\n_Avoid_: title\n",
+                [],
+                1,
+            ),
+            id="same_words",
+        ),
+    ],
+)
+def test_glossary_change_rechecks_unchanged_modules(
+    repository: Repository, change: GlossaryChange
+):
+    repository.stage("GLOSSARY.md", change.before)
+
+    # Only the glossary rule depends on the glossary.
+    repository.stage("compiler/example.py", "read_heading = 1\n" + LONG_COMMENT)
+
+    repository.stage("compiler/edited.py", "answer = 1\n")
+    base = repository.commit()
+    repository.stage("compiler/edited.py", "answer = 2\n")
+    repository.stage("GLOSSARY.md", change.after)
+
+    # Unstaged edits hide neither the module nor the glossary.
+    repository.write("compiler/example.py", "answer = 1\n")
+    repository.write("GLOSSARY.md", change.before)
+    staged = repository.run_check()
+    staged_summary = repository.run_check("--summary")
+    tip = repository.commit()
+    committed = repository.run_check("--base", base, "--commit", tip)
+
+    for result in (staged, committed):
+        assert result.returncode == bool(change.findings), result.stderr
+        assert result.stdout.splitlines() == change.findings
+    assert staged_summary.stdout.endswith(f"files scanned: {change.scanned}\n")
 
 
 def test_preferred_terms_protect_only_their_own_words(repository: Repository):
@@ -558,16 +611,6 @@ def test_preferred_terms_protect_only_their_own_words(repository: Repository):
         'compiler/code.py:1: use Pruned copy instead of "helper version"',
         'compiler/code.py:3: use Outside code instead of "library"',
     ]
-
-
-def test_multiline_docstring_keeps_existing_findings(repository: Repository):
-    repository.stage("GLOSSARY.md", "**Header**:\n_Avoid_: heading\n")
-    path = "compiler/code.py"
-    repository.stage(path, '"""Read\nthe heading.\n"""\n')
-    repository.commit()
-    repository.stage(path, '"""Read another line before\nthe heading.\n"""\n')
-    result = repository.run_check()
-    assert result.returncode == 0, result.stdout
 
 
 def test_unicode_in_comments_keeps_word_boundaries(repository: Repository):
@@ -654,9 +697,9 @@ def test_reports_articles_in_test_names(
     ]
 
 
-def test_script_width_checks_only_new_prose(repository: Repository):
+def test_scripts_follow_only_width_rule(repository: Repository):
     path = "scripts/tools/run.py"
-    repository.stage(path, LONG_COMMENT)
+    repository.stage(path, "answer = 42\n")
     base = repository.commit()
 
     docstring = '"""' + "x" * 75 + '"""\n'
@@ -668,24 +711,22 @@ def test_script_width_checks_only_new_prose(repository: Repository):
 
     for result in (staged, committed):
         assert result.returncode == 1, result.stderr
-        assert result.stdout == f"{path}:1: wrap at 80 columns\n"
+        assert result.stdout.splitlines() == [
+            f"{path}:1: wrap at 80 columns",
+            f"{path}:2: wrap at 80 columns",
+        ]
 
 
-def test_summary_counts_only_new_test_names_with_articles(
-    repository: Repository,
-):
-    path = "scripts/tests/test_loops.py"
-    previous = "def test_a_loop(): pass\n"
-    repository.stage(path, previous)
-    repository.commit()
+def test_summary_counts_test_names_with_articles(repository: Repository):
     repository.stage(
-        path, "def test_the_loop_in_a_routine(): pass\n" + previous
+        "scripts/tests/test_loops.py",
+        "def test_the_loop_in_a_routine(): pass\ndef test_a_loop(): pass\n",
     )
 
     result = repository.run_check("--summary")
 
     assert result.returncode == 1, result.stderr
-    assert "articles in test names                 1      1\n" in result.stdout
+    assert "articles in test names                 2      1\n" in result.stdout
 
 
 def test_moving_module_into_tests_exposes_articles(repository: Repository):
@@ -705,30 +746,12 @@ def test_moving_module_into_tests_exposes_articles(repository: Repository):
 MODULE = "compiler/tests/example.py"
 
 
-def test_only_new_findings_fail_locally_and_in_ci(repository: Repository):
-    base = repository.commit("Old violation", **{MODULE: LONG_COMMENT})
-    moved = "answer = 42\n" + LONG_COMMENT
-    repository.stage(MODULE, moved)
-    result = repository.run_check()
-    assert result.returncode == 0, result.stdout
-
-    repository.stage(MODULE, moved + LONG_COMMENT)
-    repository.write(MODULE, moved)
-    staged = repository.run_check()
-    repository.commit()
-    ci = repository.run_check(base=base)
-    for result in (staged, ci):
-        assert result.returncode == 1, result.stderr
-        assert result.stdout == f"{MODULE}:3: wrap at 80 columns\n"
-
-
 def collect_corrections(source: str) -> dict[int, str]:
     with pytest.MonkeyPatch.context() as local:
         local.chdir(ROOT)
-        vocabulary = check_standards.read_vocabulary(
-            whole_folder=True, commit=None
+        vocabulary = check_standards.parse_vocabulary(
+            Path("GLOSSARY.md").read_text()
         )
-        assert vocabulary is not None
         return {
             f.line: f.correction
             for f in check_standards.check_source(
@@ -858,20 +881,6 @@ def inspect(call: Base):
 """,
     )
     assert not result
-
-
-def test_replacing_one_routine_with_another_is_new_finding():
-    old = '''source = """
-subroutine first()
-end subroutine first
-"""
-'''
-    module = check_standards.Module(
-        MODULE, old.replace("first", "second").encode(), old.encode()
-    )
-    (finding,) = check_standards.find_new(module)
-    assert finding.line == 1
-    assert finding.correction.startswith("use a multiline dedent(")
 
 
 def test_glossary_distinguishes_fortran_terms_from_routines():

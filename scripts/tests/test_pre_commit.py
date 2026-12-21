@@ -62,7 +62,7 @@ def test_comments_and_docstrings_wrap_at_80(
         ("'ruff check .'", "import os\n"),
         ("'ruff format --check .'", "value=1\n"),
         ("'scripts/check_glossary.py GLOSSARY.md'", "value = 1\n"),
-        ("compiler coding standards check", "helper_versions = []\n"),
+        ("coding standards check", "helper_versions = []\n"),
     ],
 )
 def test_each_check_can_fail_hook(
@@ -74,3 +74,20 @@ def test_each_check_can_fail_hook(
     result = repository.run_script("scripts/pre-commit")
     assert result.returncode == 1, result.stdout + result.stderr
     assert result.stderr.splitlines() == [f"pre-commit: {check} failed."]
+
+
+def test_moved_violation_fails_hook_until_fix_is_staged(repository: Repository):
+    long_comment = "# " + "x" * 79 + "\n"
+    repository.stage(MODULE, long_comment + "answer = 42\n")
+    repository.commit()
+    repository.stage(MODULE, "answer = 42\n" + long_comment)
+    repository.write(MODULE, "answer = 42\n")
+
+    result = repository.run_script("scripts/pre-commit")
+    assert result.returncode == 1, result.stdout
+    assert f"{MODULE}:2: wrap at 80 columns" in result.stdout
+
+    repository.stage(MODULE, "answer = 42\n")
+    repository.write(MODULE, "answer = 42\n" + long_comment)
+    result = repository.run_script("scripts/pre-commit")
+    assert result.returncode == 0, result.stdout + result.stderr

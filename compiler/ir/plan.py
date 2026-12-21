@@ -81,6 +81,7 @@ class ParallelRegion:
     write_symbols: tuple[Symbol, ...] = ()
 
     schedule: RegionSchedule | None = None
+
     addressing: RegionAddressing | None = None
 
     # Conditions on the values the region starts with under which its iterations

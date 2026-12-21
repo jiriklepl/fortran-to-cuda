@@ -180,13 +180,12 @@ The Entry ABI is 3. The common runtime ABI is **2**.
 Rebuild all clients, Entries, Fortran modules and the Runtime library together.
 Compare `fort_scope_abi_version()` with `FORT_SCOPE_ABI_VERSION` before using the runtime.
 The common version also appears in the runtime manifest and in `scoped.abi_version`.
-The graph, external-call and trace interfaces retain their independent version 1.
+The launch queue, external-call and trace interfaces retain their independent version 1.
 
 | Removed ABI 1 interface | ABI 2 replacement |
 | --- | --- |
 | `fort_scope_stats_get` and `fort_scope_stats` | `fort_scope_stats_get_v2` and `fort_scope_stats_v2` |
 | `fort_scope_completion_stats_get_v1` and `fort_scope_residency_stats_get_v1` | Read both groups of counters from `fort_scope_stats_v2`. |
-| `fort_scope_graph_stats_get_v1` and `fort_scope_graph_queue_stats_get_v1` | Read `graph_submissions` and `queue_submissions` separately in `fort_scope_stats_v2`. |
 | `fort_scope_host_begin` | Pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1` with `device=0`. |
 | `fort_scope_device_begin` | Call `fort_scope_access_begin_v1` with one binding, `device=1` and one output pointer. |
 
@@ -247,7 +246,7 @@ See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](..
   other side. Host writes wait for conflicting work and pending DMA reads. Independent CPU work need not wait.
 - `fort_scope_forget_definition` clears semantic coverage while preserving physical versions and storage.
   Exact writes define values. Retaining or registering storage does not define its contents.
-  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a graph owner.
+  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in the context.
 - Close publishes values and releases the stream and pool.
 
 ### After execution failure
@@ -281,7 +280,18 @@ generated host loops can run even after previous operations have completed.
 
 ### Launch queue
 
-Set its [environment variables](#environment-variables) before creating the context.
+Each batch launches its kernels directly in order on the context stream. A merged launch counts as one
+kernel. The queue owns the argument values and section coordinates until submission or cancellation.
+
+Tracing emits one `launch` per kernel. Read these counters from `fort_scope_stats_v2`.
+
+| Counter | What it counts |
+| --- | --- |
+| `direct_kernels` | Successful queued kernel launches, including any before a failure in the same batch |
+| `direct_submissions`, `queue_submissions` | Fully submitted batches |
+| `launches` | Queued kernels launched plus launches recorded with `fort_scope_note_launch` |
+
+Set the [queue variables](#environment-variables) before creating the context.
 A host access drains conflicting tasks and dependencies.
 An explicit flush trades batching for overlap. Cancellation only discards unsubmitted work.
 
@@ -294,8 +304,6 @@ No variable takes an empty value, a sign, or blanks or text around the number.
 | --- | --- | --- | --- | --- |
 | `FORT_SCOPE_GRAPH_QUEUE` | `0` or `1` | `1` | `0` submits each task immediately. | Context creation |
 | `FORT_SCOPE_GRAPH_QUEUE_WORK` | 0 to 2⁶⁴ − 1 | 2¹⁸ | Submit at this many device threads. Zero removes the threshold. | Context creation |
-| `FORT_SCOPE_CUDA_GRAPHS` | `0` or `1` | `1` | `0` uses ordered direct launches. Recoverable prelaunch graph resource failures also take this path. | Context creation |
-| `FORT_SCOPE_GRAPH_CACHE` | 1 to 2⁶⁴ − 1 | 1,024 | Keep this many of the most recent launch sequences. | Context creation |
 | `FORT_RUNTIME_TRACE` | `0` or `1` | `0` | `1` writes a trace to standard error. | Checked at context creation |
 | `FORT_RESIDENT_DEVICE_BUDGET` | Positive bytes below 2⁶⁴, optionally with `K`, `M` or `G` in either case | From free device memory | Limit the domain's device memory. | Domain creation without `budget` |
 | `FORT_RESIDENT_HOST_THREADS` | 1 to 2147483647 | The application's count | Limit OpenMP host threads during an epoch. | Epoch start without `keep_team` |

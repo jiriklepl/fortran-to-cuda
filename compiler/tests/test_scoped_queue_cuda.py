@@ -17,7 +17,7 @@ from compiler.tests.source_paths import SCOPED
 def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
     directory = tmp_path_factory.mktemp("cuda_queue_executable")
     return scoped_cuda.build_scoped_client(
-        directory, SCOPED / "graphs/queue.cu"
+        directory, SCOPED / "launches/queue.cu"
     )
 
 
@@ -30,8 +30,6 @@ def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
         "selective",
         "war",
         "queue_off",
-        "graphs_off",
-        "resource_fallback",
         "launch_failure",
         "mirrors",
         "host_mirror",
@@ -39,7 +37,8 @@ def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
         "pressure",
         "entry_observe",
         "entry_failure",
-        "stable_parameters",
+        "mixed_arguments",
+        "changed_arguments",
         "work_limit",
         "work_unlimited",
         "work_one",
@@ -52,19 +51,16 @@ def test_deferred_real_cuda_queue(cuda_queue_executable, mode):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("graphs", [False, True])
-@pytest.mark.parametrize("allocation_failure", [None, "enqueue", "flush"])
+@pytest.mark.parametrize("allocation_failure", [None, "enqueue"])
 def test_queued_launches_keep_original_provenance(
-    cuda_queue_executable, graphs, allocation_failure
+    cuda_queue_executable, allocation_failure
 ):
     environment = {
         key: value
         for key, value in os.environ.items()
         if not key.startswith("FORT_")
     }
-    environment.update(
-        FORT_RUNTIME_TRACE="1", FORT_SCOPE_CUDA_GRAPHS="1" if graphs else "0"
-    )
+    environment["FORT_RUNTIME_TRACE"] = "1"
     if allocation_failure:
         environment["FORT_SCOPE_TEST_FAIL_TRACE_ALLOC"] = allocation_failure
     result = run_client(
@@ -73,16 +69,10 @@ def test_queued_launches_keep_original_provenance(
     rows = [
         (match[1], dict(re.findall(r"(\w+)=([^\s]+)", match[2])))
         for line in result.stderr.splitlines()
-        if (
-            match := re.match(
-                r"FORT_SCOPED (launch|graph_kernel|graph_submit|download) (.*)",
-                line,
-            )
-        )
+        if (match := re.match(r"FORT_SCOPED (\w+) (.*)", line))
     ]
-    launched = [
-        row for event, row in rows if event in {"launch", "graph_kernel"}
-    ]
+    assert not any(event.startswith("graph_") for event, _ in rows)
+    launched = [row for event, row in rows if event == "launch"]
     expected = (
         ["unknown"] * 9
         if allocation_failure
@@ -94,13 +84,6 @@ def test_queued_launches_keep_original_provenance(
         assert all(row["routine"] == "b" * 64 for row in launched)
     else:
         assert all(row["routine"] == "unknown" for row in launched)
-    assert sum(event == "launch" for event, _ in rows) == (3 if graphs else 9)
-    assert sum(event == "graph_kernel" for event, _ in rows) == (
-        6 if graphs else 0
-    )
-    assert sum(event == "graph_submit" for event, _ in rows) == (
-        4 if graphs else 0
-    )
     assert all(
         row["implementation"] == "f" * 64
         for event, row in rows

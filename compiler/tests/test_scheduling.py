@@ -5,8 +5,13 @@ Check schedule selection and execute emitted coordinate maps without a GPU.
 from __future__ import annotations
 
 from dataclasses import replace
+from textwrap import dedent
+from typing import Any
+
+import pytest
 
 from compiler.driver.options import CompilerOptions
+from compiler.emission import generate_sources
 from compiler.emission.common.schedules import write_checked_product
 from compiler.emission.cuda.kernels import generate_kernel, generate_launch
 from compiler.ir import (
@@ -14,6 +19,7 @@ from compiler.ir import (
     Assignment,
     Binary,
     Block,
+    CompilationError,
     ConditionalRegion,
     ExecutionPlan,
     Expr,
@@ -25,6 +31,7 @@ from compiler.ir import (
     ScalarType,
     Symbol,
 )
+from compiler.offload.config import OffloadConfig
 from compiler.scheduling import schedule_plan
 from compiler.tests.ir_support import (
     LOCATION,
@@ -70,17 +77,46 @@ def test_auto_schedule_favors_fortran_contiguity_and_source_option_preserves_ord
     assert "fastest-first [i0,i1]" in auto.reports[0]
 
 
-def test_unscheduled_plan_api_keeps_source_order() -> None:
-    _, plan = build_example()
-    scheduled = schedule_plan(plan, options=CompilerOptions(schedule="source"))
+def test_emission_rejects_unscheduled_region() -> None:
+    function, plan = build_example()
+    with pytest.raises(
+        CompilationError, match="region 0 has no schedule.*schedule_plan"
+    ) as raised:
+        generate_sources(function, plan, offload_config=OffloadConfig())
+    assert raised.value.location == LOCATION
 
-    # The shared package records explicit plan provenance.
-    # Compare the actual coordinate mapping and launch policy, independently of
-    # that metadata.
-    assert generate_kernel(plan.regions[0]) == generate_kernel(
-        scheduled.regions[0]
+
+@pytest.mark.parametrize(
+    ("options", "axis_order"),
+    [
+        pytest.param({"schedule": "source"}, (1, 0), id="source"),
+        pytest.param({"opt_level": 0}, (1, 0), id="level-zero"),
+        pytest.param({}, (0, 1), id="auto"),
+        pytest.param(
+            {"opt_level": 0, "schedule": "auto"}, (0, 1), id="level-zero-auto"
+        ),
+    ],
+)
+def test_schedule_sets_emitted_coordinates_and_keeps_launch_policy(
+    options: dict[str, Any], axis_order: tuple[int, int]
+) -> None:
+    _, plan = _schedule_example(**options)
+    region = plan.regions[0]
+    fastest, slowest = axis_order
+
+    kernel = "\n".join(line.strip() for line in generate_kernel(region))
+    assert (
+        dedent(f"""\
+            const std::size_t fort_internal_ordinal{fastest} = fort_internal_index % fort_internal_extent{fastest};
+            fort_internal_index /= fort_internal_extent{fastest};
+            const std::size_t fort_internal_ordinal{slowest} = fort_internal_index;
+            """)
+        in kernel
     )
-    assert _write_launch(plan.regions[0]) == _write_launch(scheduled.regions[0])
+
+    launch = "\n".join(_write_launch(region))
+    assert "constexpr unsigned int fort_internal_threads = 256;" in launch
+    assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
 
 
 def test_writes_have_twice_locality_weight_of_reads() -> None:
