@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from compiler.tests.resident_application_support import count_launches
 from compiler.tests.scoped_runtime_support import read_evidence, run_client
 from compiler.tests.source_paths import SCOPED
 
@@ -59,7 +60,7 @@ def test_real_cuda_launches(cuda_launch_executable, mode):
     assert (
         stats["direct_kernels"]
         == stats["launches"]
-        == result.stderr.count("FORT_SCOPED launch ")
+        == count_launches(result.stderr.splitlines())
     )
     assert stats["direct_submissions"] == stats["queue_submissions"]
     if mode == "one_shot":

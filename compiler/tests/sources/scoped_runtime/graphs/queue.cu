@@ -5,6 +5,11 @@ __global__ void delayed_copy(const double *input,double *output,unsigned long lo
     const auto start=clock64(); while(clock64()-start<cycles) {}
     output[i]=input[i];
 }
+struct Weights { unsigned char values[19]; };
+__global__ void weighted_copy(unsigned char bias,Weights weights,const double *input,double *output) {
+    const int i=threadIdx.x;
+    if(i<8) output[i]=input[i]*weights.values[11+i]+bias;
+}
 __device__ unsigned long long counted_runs;
 __global__ void count_run() { if(!blockIdx.x && !threadIdx.x) ++counted_runs; }
 unsigned long long runs() {
@@ -18,6 +23,12 @@ void enqueue(Fixture &f,size_t i) {
     check(fort_scope_graph_enqueue_v1(f.context,100+i,&f.tasks[i],sizes));
 }
 void chain(Fixture &f) { enqueue(f,0); enqueue(f,1); }
+void check_poisoned_queue(Fixture &f) {
+    assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
+    assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
+    (void)cudaGetLastError();
+    check(fort_scope_dispose_v1(f.context));
+}
 int main(int argc,char **argv) {
     assert(argc==2); const std::string mode=argv[1];
     if (!has_device()) return 77;
@@ -26,7 +37,25 @@ int main(int argc,char **argv) {
     if(mode=="work_one") setenv("FORT_SCOPE_GRAPH_QUEUE_WORK","1",1);
     if(mode=="long_mirrors" || mode=="pressure") setenv("FORT_SCOPE_QUEUE_TEST_BUDGET","192",1);
     Fixture f(false,std::getenv("FORT_SCOPE_QUEUE_TEST_BUDGET"));
-    if(mode=="changed_arguments") {
+    if(mode=="mixed_arguments") {
+        // The last bytes of a multiword argument must survive copying the following pointers.
+        unsigned char bias=7;
+        Weights weights{};
+        for(int i=0;i<19;++i) weights.values[i]=i+1;
+        void *args[]={&bias,&weights,&f.pa,&f.pb};
+        size_t sizes[]={sizeof(bias),sizeof(weights),sizeof(f.pa),sizeof(f.pb)};
+        auto task=f.tasks[0];
+        task.kernel.function=reinterpret_cast<const void *>(weighted_copy);
+        task.kernel.arguments=args;
+        task.kernel.argument_count=4;
+        check(fort_scope_graph_enqueue_v1(f.context,100,&task,sizes));
+        assert(f.stats().pending_tasks==1);
+        assert(f.stats().copied_argument_bytes==sizeof(bias)+sizeof(weights)+sizeof(f.pa)+sizeof(f.pb));
+        bias=0;
+        weights={};
+        f.observe(f.b);
+        for(int i=0;i<8;++i) assert(f.host_b[i]==i*(12+i)+7);
+    } else if(mode=="changed_arguments") {
         for(int round=0;round<6;++round) {
             if(round==3) f.add=4;
             if(round==4) f.tasks[0].kernel.grid[0]=2;
@@ -263,10 +292,7 @@ int main(int argc,char **argv) {
         if(mode=="entry_failure") {
             assert(status==FORT_SCOPE_EXECUTION);
             assert(f.observe_all()==FORT_SCOPE_EXECUTION);
-            assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
-            assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
-            (void)cudaGetLastError();
-            check(fort_scope_dispose_v1(f.context));
+            check_poisoned_queue(f);
             return 0;
         }
         check(status);
@@ -298,10 +324,7 @@ int main(int argc,char **argv) {
         const int status=fort_scope_observe_v1(f.context,&f.out,1);
         if(mode=="launch_failure") {
             assert(status==FORT_SCOPE_EXECUTION);
-            assert(fort_scope_graph_flush_v1(f.context)==FORT_SCOPE_EXECUTION);
-            assert(fort_scope_graph_queue_cancel_v1(f.context)==FORT_SCOPE_EXECUTION);
-            (void)cudaGetLastError();
-            check(fort_scope_dispose_v1(f.context));
+            check_poisoned_queue(f);
             return 0;
         }
         check(status);

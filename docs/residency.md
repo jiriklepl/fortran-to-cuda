@@ -237,7 +237,7 @@ See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](..
   other side. Host writes wait for conflicting work and pending DMA reads. Independent CPU work need not wait.
 - `fort_scope_forget_definition` clears semantic coverage while preserving physical versions and storage.
   Exact writes define values. Retaining or registering storage does not define its contents.
-  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a queue owner.
+  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in the context.
 - Close publishes values and releases the stream and pool.
 
 ### After execution failure
@@ -274,9 +274,15 @@ generated host loops can run even after previous operations have completed.
 Each batch launches its kernels directly in order on the context stream. A merged launch counts as one
 kernel. The queue owns the argument values and section coordinates until submission or cancellation.
 
-The version 1 enqueue calls retain their `fort_scope_graph_` names. Each successful kernel submission
-emits one `launch` when tracing is enabled. In ABI 2, `direct_kernels` counts these launches and
-`direct_submissions` counts fully submitted batches. The graph counters remain zero.
+The version 1 enqueue calls retain their `fort_scope_graph_` names. Tracing emits one `launch`
+per kernel. Read the following counters from `fort_scope_stats_v2` in ABI 2.
+
+| Counter | What it counts |
+| --- | --- |
+| `direct_kernels` | Successful queued kernel launches, including any before a failure in the same batch |
+| `direct_submissions`, `queue_submissions` | Fully submitted batches |
+| `launches` | Queued kernels launched plus launches recorded with `fort_scope_note_launch` |
+| Graph counters | Always zero |
 
 Set these policies before creating the context. A host access drains conflicting tasks and dependencies.
 An explicit flush trades batching for overlap. Cancellation only discards unsubmitted work.

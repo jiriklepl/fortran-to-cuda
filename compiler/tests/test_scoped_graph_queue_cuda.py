@@ -37,6 +37,7 @@ def build_cuda_queue_executable(tmp_path_factory, scoped_cuda):
         "pressure",
         "entry_observe",
         "entry_failure",
+        "mixed_arguments",
         "changed_arguments",
         "work_limit",
         "work_unlimited",
