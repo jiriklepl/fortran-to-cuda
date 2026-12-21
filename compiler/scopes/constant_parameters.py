@@ -143,7 +143,7 @@ def _is_surely_intrinsic(
     analysis: SourceEffects, name: str, scope: Scope
 ) -> bool:
     """
-    Tell whether a name can only mean the intrinsic procedure in a scope.
+    Tell whether a name can only mean the intrinsic routine in a scope.
 
     Nothing else is called so there.
     """
@@ -175,11 +175,9 @@ def _read_parameter_declaration(
         raise refusal
 
     owner = getattr(scope, "qualified", scope.module)
-    procedure = analysis.numerical_helpers.get(owner)
+    routine = analysis.numerical_helpers.get(owner)
     declaring = (
-        procedure.scope
-        if procedure is not None
-        else analysis.modules.get(owner)
+        routine.scope if routine is not None else analysis.modules.get(owner)
     )
 
     # Only a constant that a module or a routine declares is outlined: not one

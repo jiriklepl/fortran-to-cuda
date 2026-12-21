@@ -12,7 +12,7 @@ from compiler.tests.source_paths import RESIDENT
 # wherever it runs.
 HEAT = RESIDENT / "absent/heat.f90"
 
-PROCEDURES = ("heat::step", "heat::spread", "heat::add")
+ROUTINES = ("heat::step", "heat::spread", "heat::add")
 
 # Told ``warm``, the program has all three arrays; otherwise two without an
 # element and one not at all.

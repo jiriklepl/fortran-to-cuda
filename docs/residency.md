@@ -53,12 +53,12 @@ To keep directives out of the original sources, use `[[edit]]` in the
 
 ```toml
 [[edit]]
-procedure = "run"
+routine = "run"
 call = "warm_up"
 directive = "enter"
 ```
 
-1. Narrow the search with `file` or `procedure`.
+1. Narrow the search with `file` or `routine`.
 2. Match a unique span (`at`), range (`between`), call, module or Routine end, or whole Routine.
    Text matches tolerate layout and comments.
 3. Insert a template before, after or in place of the match, or generate a statement.
@@ -164,8 +164,9 @@ retain their Slots. Host guards use `associated` for the replacement pointer.
 
 [Export the runtime](../compiler/README.md#shared-residency-runtime) once and compile each Entry separately.
 Use the generated `build_sources` list, argument order, array types, execution modes and
-[numerical contract](../compiler/README.md#numerical-contract). The artifact and Entry report schemas are both
-version 2. The Entry ABI is 3. The common runtime ABI is **2**.
+[numerical contract](../compiler/README.md#numerical-contract). The artifact schema is version 2.
+The [Entry report](../compiler/README.md#entry-report-schema-3) uses schema 3.
+The Entry ABI is 3. The common runtime ABI is **2**.
 
 Rebuild all clients, Entries, Fortran modules and the Runtime library together.
 Compare `fort_scope_abi_version()` with `FORT_SCOPE_ABI_VERSION` before using the runtime.
@@ -220,7 +221,7 @@ Use the [`resident_domain`](../compiler/runtime/resident_domain.f90) named `resi
 | `domain%bind` | Bind each array |
 | `fort_scope_external_execute_v1` | Declare reads and writes for the external call |
 | `fort_scope_domain_workspace_reserve_v1` | Claim workspace. Use the matching `_resize_v1` and `_release_v1` calls as needed. |
-| `domain%at_close(procedure)` | Clean up once after pending work and publication, before closing |
+| `domain%at_close(run)` | Clean up once after pending work and publication, before closing |
 
 ### Buffer lifetime
 

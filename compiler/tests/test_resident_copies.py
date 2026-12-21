@@ -216,7 +216,7 @@ def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
         {
             key: row[key]
             for key in (
-                "procedure",
+                "routine",
                 "callees",
                 "text",
                 "arrays",
@@ -228,7 +228,7 @@ def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
         for row in result["copies"]
     ] == [
         {
-            "procedure": "work::middle",
+            "routine": "work::middle",
             "callees": ["work::scale"],
             "text": "CALL scale(y)",
             "arrays": ["y"],
@@ -245,7 +245,7 @@ def test_call_that_hands_array_of_assumed_shape_asks_whether_it_is_contiguous(
     # host: the finding says so.
     assert [
         (
-            row["procedure"],
+            row["routine"],
             row["text"],
             row["arrays"],
             row["calls"],
@@ -336,7 +336,7 @@ def test_dummy_that_hands_on_to_such_dummy_is_left_as_it_is(tmp_path):
         more=more,
         routines=("work::scale", "work::middle", "work::top"),
     )
-    assert [row["procedure"] for row in result["copies"]] == ["work::middle"]
+    assert [row["routine"] for row in result["copies"]] == ["work::middle"]
     assert "call middle(z)\n" in read_routine_text(text, "top")
     assert "CONTIGUOUS" not in read_routine_text(
         text, "top"
@@ -515,7 +515,7 @@ def test_section_only_read_by_routine_with_entries_is_copied_and_released(
     assert [
         (row["text"], row["access"])
         for row in result["audit"]
-        if row["procedure"] == "work::sections"
+        if row["routine"] == "work::sections"
     ] == [
         ("CALL reader(w(1 : 11 : 2, :), total)", "arrays"),
         ("CALL quiet(w(1 : 11 : 2, :))", "arrays"),

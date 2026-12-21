@@ -44,7 +44,7 @@ def test_part_of_kept_array_that_followed_host_code_changes_is_hosts_for_call(
     found = {
         finding["text"]: finding["access"]
         for finding in prepared["audit"]
-        if finding["procedure"] == "sweeps::step"
+        if finding["routine"] == "sweeps::step"
     }
     assert found == {"CALL clear(a(1 : 2), 0.5D0)": "arrays"}
 

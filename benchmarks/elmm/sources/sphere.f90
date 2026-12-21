@@ -1,4 +1,4 @@
-!> The solid body of the sphere case: ELMM calls this procedure from InitSolidBodies where it is built with
+!> The solid body of the sphere case: ELMM calls this routine from InitSolidBodies where it is built with
 !! CUSTOMSB defined, as `scons customSB=yes SB=<file>` builds it. The sphere is that of sphere.conf in the
 !! directory of the run, a namelist:
 !!

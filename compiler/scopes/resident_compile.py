@@ -220,7 +220,7 @@ class _Attempts:
 class _Span(NamedTuple):
     """The lines of a routine that an entry stands for."""
 
-    procedure: str
+    routine: str
     first_line: int
     last_line: int
 
@@ -255,7 +255,7 @@ def _counts(item: Mapping[str, Any], opened: Collection[_Span]) -> bool:
     all turned out not to be entries (``opened``).
     """
     return all(
-        _Span(item["procedure"], *span) in opened
+        _Span(item["routine"], *span) in opened
         for span in item.get("alternative_of", ())
     )
 
@@ -354,14 +354,14 @@ def _compile_pending(
 
         job = _make_job(entry_nests, directory, host_threads)
         span: Rejection = {
-            "procedure": entry_nests["procedure"],
+            "routine": entry_nests["routine"],
             "source": entry_nests["source"],
             "first_line": entry_nests["first_line"],
             "last_line": entry_nests["last_line"],
         }
         mark_as_alternative(span, entry_nests.get("alternative_of", ()))
         key = _Span(
-            entry_nests["procedure"],
+            entry_nests["routine"],
             entry_nests["first_line"],
             entry_nests["last_line"],
         )
@@ -423,7 +423,7 @@ def _list_reasons_inside(
                 ]
             )
             for item in records
-            if item["procedure"] == key.procedure
+            if item["routine"] == key.routine
             and [key.first_line, key.last_line]
             in item.get("alternative_of", ())
         }
@@ -443,7 +443,7 @@ def _settle(
     """
     tried = compiled.tried
     fruitful = {
-        _Span(item["entry_nests"]["procedure"], *span)
+        _Span(item["entry_nests"]["routine"], *span)
         for item in compiled.entries
         for span in item["entry_nests"].get("alternative_of", ())
     }
@@ -480,7 +480,7 @@ def _settle(
     ]
 
     return {
-        "version": 1,
+        "version": 2,
         "kind": "resident_device_entries",
         "source_inputs": extracted["source_inputs"],
         "entries": compiled.entries,

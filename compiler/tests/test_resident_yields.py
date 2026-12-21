@@ -38,7 +38,7 @@ def make_package(*entries):
     """
     Make a package of compiled entries.
 
-    Each of `entries` is a procedure and the number of nests of its entry,
+    Each of `entries` is a routine and the number of nests of its entry,
     such as `("m::step", 2)`.
     """
     # An entry of the walls runs one sequential loop, in each of two regions.
@@ -46,23 +46,23 @@ def make_package(*entries):
         "entries": [
             {
                 "entry_nests": {
-                    "procedure": procedure,
+                    "routine": routine,
                     "source_loop_spans": [[1, 2]] * nests,
                 },
                 "entry": {
                     "region_execution": [
-                        {"sequential_loops": int(procedure.endswith("walls"))}
+                        {"sequential_loops": int(routine.endswith("walls"))}
                     ]
                     * 2
                 },
             }
-            for procedure, nests in entries
+            for routine, nests in entries
         ]
     }
 
 
-def make_rejection(procedure, reason, **flags):
-    return {"procedure": procedure, "reason": reason, **flags}
+def make_rejection(routine, reason, **flags):
+    return {"routine": routine, "reason": reason, **flags}
 
 
 def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
@@ -79,9 +79,9 @@ def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
         ]
     }
     audit = [
-        {"procedure": "m::step", "text": "CALL  finish(a)", "access": "leave"},
-        {"procedure": "m::step", "text": "CALL show(a)", "access": "arrays"},
-        {"procedure": "m::walls", "text": "CALL peek", "access": "publish"},
+        {"routine": "m::step", "text": "CALL  finish(a)", "access": "leave"},
+        {"routine": "m::step", "text": "CALL show(a)", "access": "arrays"},
+        {"routine": "m::walls", "text": "CALL peek", "access": "publish"},
     ]
     found = compute_yield(
         collect_entry_sequential(
@@ -177,32 +177,32 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
 def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular():
     audit = [
         {
-            "procedure": "immersed::scalar_ib::fort_gath1",
+            "routine": "immersed::scalar_ib::fort_gath1",
             "text": "fort_gath1_1_coef(n)  =  points(e)%ip(k)%coef",
             "access": "arrays",
         },
         {
-            "procedure": "immersed::scalar_ib::fort_gath1_count",
+            "routine": "immersed::scalar_ib::fort_gath1_count",
             "text": "t = t + size(points(e)%ip)",
             "access": "read",
         },
         {
-            "procedure": "immersed::scalar_ib::fort_gath2",
+            "routine": "immersed::scalar_ib::fort_gath2",
             "text": "CALL  bad_gather(a)",
             "access": "leave",
         },
         {
-            "procedure": "immersed::scalar_ib::fort_gath2_count",
+            "routine": "immersed::scalar_ib::fort_gath2_count",
             "text": "CALL  flush_gather",
             "access": "publish",
         },
         {
-            "procedure": "walls::interp_fort_gath1",
+            "routine": "walls::interp_fort_gath1",
             "text": "s = s + c",
             "access": "arrays",
         },
         {
-            "procedure": "walls::fort_gath1_helper1",
+            "routine": "walls::fort_gath1_helper1",
             "text": "s = s + d",
             "access": "arrays",
         },
@@ -304,7 +304,7 @@ def test_leave_or_publish_in_gather_routine_is_worse_even_with_added_entry():
     ]
 
 
-def make_entry(procedure, *spans, directory="/out"):
+def make_entry(routine, *spans, directory="/out"):
     """
     Make an entry of `packages.json` whose **Entry nests** have `spans`.
 
@@ -312,7 +312,7 @@ def make_entry(procedure, *spans, directory="/out"):
     """
     return {
         "entry_nests": {
-            "procedure": procedure,
+            "routine": routine,
             "source": f"{directory}/configured/a1_step.f90",
             "input_path": f"{directory}/extracted/fort_inline_a1.f90",
             "entry": "fort_inline_a1::region",
@@ -392,11 +392,11 @@ def test_entry_that_appears_more_often_is_added():
     )
 
 
-def make_sequential_entry(procedure, *spans, sequential=0):
+def make_sequential_entry(routine, *spans, sequential=0):
     """Make a package entry with the given total sequential loop count."""
     return {
         "entry_nests": {
-            "procedure": procedure,
+            "routine": routine,
             "source_loop_spans": [list(span) for span in spans],
         },
         "entry": {"region_execution": [{"sequential_loops": sequential}]},
@@ -431,12 +431,12 @@ def test_added_entry_with_sequential_loops_and_gather_is_not_worse():
     ]
     found_audit = [
         {
-            "procedure": "m::ib::fort_gath1",
+            "routine": "m::ib::fort_gath1",
             "text": "c(n) = p(e)%c",
             "access": "arrays",
         },
         {
-            "procedure": "m::ib::fort_gath1_count",
+            "routine": "m::ib::fort_gath1_count",
             "text": "t = size(p(e)%ip)",
             "access": "read",
         },
@@ -570,7 +570,7 @@ def test_gather_increase_without_added_entry_in_same_routine_is_worse():
     ]
     found_audit = [
         {
-            "procedure": "m::ib::fort_gath1",
+            "routine": "m::ib::fort_gath1",
             "text": "c(n) = p(e)%c",
             "access": "arrays",
         }

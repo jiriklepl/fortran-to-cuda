@@ -25,13 +25,13 @@ typedef uint64_t fort_scope_domain_t;
  * Saved state is caller-owned and restores the attribution of the caller. */
 #define FORT_SCOPE_TRACE_ABI_VERSION 1
 enum fort_scope_trace_field {
-    FORT_SCOPE_TRACE_PROCEDURE = 1, FORT_SCOPE_TRACE_IMPLEMENTATION = 2, FORT_SCOPE_TRACE_ALL = 3
+    FORT_SCOPE_TRACE_ROUTINE = 1, FORT_SCOPE_TRACE_IMPLEMENTATION = 2, FORT_SCOPE_TRACE_ALL = 3
 };
 typedef struct fort_scope_trace_state_v1 {
     uint32_t version, reserved;
-    char procedure[65], implementation[65];
+    char routine[65], implementation[65];
 } fort_scope_trace_state_v1;
-void fort_scope_trace_set_v1(fort_scope_t context, uint32_t update_mask, const char *procedure,
+void fort_scope_trace_set_v1(fort_scope_t context, uint32_t update_mask, const char *routine,
                             const char *implementation, fort_scope_trace_state_v1 *previous);
 void fort_scope_trace_restore_v1(fort_scope_t context, const fort_scope_trace_state_v1 *previous);
 enum fort_scope_status {

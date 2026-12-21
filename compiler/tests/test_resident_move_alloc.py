@@ -65,7 +65,7 @@ def test_move_alloc_hands_back_arrays_before_final(source, name, tmp_path):
         minimum_nests=1,
     ).select_source(WORK.name)
     (finding,) = report["audit"]
-    assert finding["procedure"] == "work::step"
+    assert finding["routine"] == "work::step"
     assert finding["text"].startswith(f"CALL {name}(")
     assert finding["access"] == "leave"
     assert (
@@ -157,9 +157,7 @@ def test_reentry_during_move_alloc_ends_epoch_with_ordinary_storage(tmp_path):
         SELECTED,
         minimum_nests=2,
     )
-    assert control["temporaries"] == [
-        {"procedure": "work::step", "name": "old"}
-    ]
+    assert control["temporaries"] == [{"routine": "work::step", "name": "old"}]
     assert report["temporaries"] == []
     assert (
         text.index("allocate(old(")

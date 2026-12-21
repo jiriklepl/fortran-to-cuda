@@ -78,7 +78,7 @@ def test_filtered_field_is_native_one(
         selection,
     )
     assert prepared["temporaries"] == [
-        {"procedure": f"{name}::smooth", "name": buffer} for buffer in buffers
+        {"routine": f"{name}::smooth", "name": buffer} for buffer in buffers
     ]
 
     device, native = run_twins(binaries, "filtering", tmp_path)

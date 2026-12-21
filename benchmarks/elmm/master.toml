@@ -7,7 +7,7 @@
 # diagnostics, the outputs, the forces and the wall model. The selections name what the step runs in the
 # configurations it was measured in (a channel with periodic sides, with and without the explicit filter, the
 # Coriolis force and the fourth-order advection). Whatever else a configuration brings is host code that the
-# compiler finds from the time step's procedure and gives its arrays where it stands: such a run is as right
+# compiler finds from the time step's routine and gives its arrays where it stands: such a run is as right
 # as any other and pays for what it moves, which the audit of its preparation lists.
 #
 # How to read this file (the format is documented in compiler/resident/application.py):
@@ -93,23 +93,23 @@ defines = ["DPREC"]
 [variants.sp]
 defines = []
 
-# The procedures whose nests become entries: the time step and the outputs, each by its name, with what
-# they call where their entries run. ELMM moves, splits and adds procedures; the selection follows its calls, so
+# The routines whose nests become entries: the time step and the outputs, each by its name, with what
+# they call where their entries run. ELMM moves, splits and adds routines; the selection follows its calls, so
 # no list of them has to. What the threads of a construct the selection leaves to the host call stays host code,
 # and so does what asks which thread runs it; host statements in what is selected take the arrays they use.
 [selection]
 reach = ["TMarchRK3", "OutTStep"]
-# A procedure whose statements take the place of its calls: the corner and edge copies of a boundary
+# A routine whose statements take the place of its calls: the corner and edge copies of a boundary
 # application then stand next to its faces.
 inline = ["periodic_corners_edges"]
 # Sums of reals are summed in parts where the fields are on the device, such as the profiles of the planes and
 # the fluxes through the boundaries: their last bits differ from those of the host's sums.
 reorder_sums = ["*"]
 
-# Assumptions. Each [[assume]] lists procedures and conditions that are expected to hold when they run: here,
-# the settings of a channel with periodic sides. The listed procedures are selected, like those of [selection].
-# - What the compiler does: it gives each listed procedure a specialization, a second body in which every IF that
-#   the conditions decide is replaced by the branch they choose. The procedure then reads
+# Assumptions. Each [[assume]] lists routines and conditions that are expected to hold when they run: here,
+# the settings of a channel with periodic sides. The listed routines are selected, like those of [selection].
+# - What the compiler does: it gives each listed routine a specialization, a second body in which every IF that
+#   the conditions decide is replaced by the branch they choose. The routine then reads
 #       if (<all the conditions>) then
 #           <the specialization>
 #       else
@@ -117,14 +117,14 @@ reorder_sums = ["*"]
 #       end if
 # - Why: an IF on the configuration separates nests, and each of them becomes a GPU entry of its own.
 #   With the IFs gone the nests follow each other directly, and the compiler makes one entry of them.
-# - Checked when the program runs: the conditions themselves, once in every call of the procedure, before
+# - Checked when the program runs: the conditions themselves, once in every call of the routine, before
 #   either body runs. A run in which one does not hold (another boundary type, say) is still right: it
 #   runs the body as ELMM wrote it, and is slower for it.
-# - Checked when the description is prepared (each is an error): a listed procedure that may change a variable
+# - Checked when the description is prepared (each is an error): a listed routine that may change a variable
 #   the conditions test, by any statement, or uses that variable's name for an index or for an associate name
-#   of another variable; conditions that decide no IF of a listed procedure;
+#   of another variable; conditions that decide no IF of a listed routine;
 #   conditions that contradict each other; a condition of another form than the three below.
-# - Not checked: that the tested variables keep their values from the test to the end of the call. A procedure
+# - Not checked: that the tested variables keep their values from the test to the end of the call. A routine
 #   that a listed one calls could change one as a module variable, and the specialization would run on. The
 #   sources of this build assign the variables tested here only in initial.f90, which reads ELMM's
 #   configuration.
@@ -134,41 +134,41 @@ reorder_sums = ["*"]
 # The boundaries of the velocity components, and of the mass sources of the pressure equation, with the
 # boundary types of a channel with periodic sides: the six faces of a boundary application are then one entry.
 [[assume]]
-procedures = ["BoundUVW_do_BC", "Bound_Q"]
+routines = ["BoundUVW_do_BC", "Bound_Q"]
 conditions = ["Btype(We) == BC_PERIODIC", "Btype(Ea) == BC_PERIODIC", "Btype(So) == BC_PERIODIC", "Btype(No) == BC_PERIODIC", "Btype(Bo) == BC_NOSLIP", "Btype(To) == BC_NOSLIP"]
 
 # The halos of the solution and the pressure, with a channel's pressure boundary types.
 [[assume]]
-procedures = ["Bound_Phi", "Bound_Pr"]
+routines = ["Bound_Phi", "Bound_Pr"]
 conditions = ["PrBtype(We) == BC_PERIODIC", "PrBtype(Ea) == BC_PERIODIC", "PrBtype(So) == BC_PERIODIC", "PrBtype(No) == BC_PERIODIC", "PrBtype(Bo) == BC_NEUMANN", "PrBtype(To) == BC_NEUMANN"]
 
 # The wall model: the eddy viscosity and friction velocity at the wall points, and the wall fluxes of each
 # list of velocity points. It stops the run where the viscosity is not positive, and its default is the one
 # the step's configuration selects.
 [[assume]]
-procedures = ["ComputeViscsWM", "ComputeUVWFluxesWM::fluxes"]
+routines = ["ComputeViscsWM", "ComputeUVWFluxesWM::fluxes"]
 conditions = ["molecular_viscosity > 0", "wallmodeltype == 1", ".not. enable_buoyancy", ".not. enable_moisture"]
 
 # ELMM sums the reference of its pressure with OpenMP reductions, whose partial sums combine in the order the
 # threads finish: two runs of one executable differ in rounding, and over thousands of steps in their step
 # count. One thread sums them instead, in both builds; where the fields are on the device the order is free.
-# An edit applies to the one source in which its place is: each names a procedure, a module or a call that ELMM
+# An edit applies to the one source in which its place is: each names a routine, a module or a call that ELMM
 # has once.
 [[edit]]
 builds = ["native", "gpu"]
-procedure = "FixPressureToReference"
+routine = "FixPressureToReference"
 serial_reductions = ["Phi_ref"]
 
 # The pressure step: the device solver in place of PoisFFT where it can stand in for it. A pressure correction
 # outside the time step's stay on the device is a stay of its own, from the right-hand side to the end of the
-# procedure.
+# routine.
 [[edit]]
-procedure = "PressureCorrection"
+routine = "PressureCorrection"
 call = "PrePoisson"
 directive = "stay if(DevicePoissonSupported())"
 
 [[edit]]
-procedure = "PressureCorrection"
+routine = "PressureCorrection"
 call = "Poiss_PoisFFT"
 action = "replace"
 template = "templates/device-poisson-call.f90"
@@ -184,7 +184,7 @@ directive = "close"
 
 # The time step's stages stay on the device.
 [[edit]]
-procedure = "TMarchRK3"
+routine = "TMarchRK3"
 call = "SubgridStresses"
 directive = "enter"
 

@@ -22,7 +22,7 @@ from compiler.resident.names import (
     Variable,
     read_scope_name,
 )
-from compiler.resident.procedures import Declaration, list_procedures
+from compiler.resident.routines import Declaration, list_routines
 from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import RESIDENT
 
@@ -31,7 +31,7 @@ def _read_names(text: str, qualified: str, sources: Sequence[str]) -> Names:
     """Read what the names of the routine ``qualified`` of ``text`` mean."""
     scope = next(
         routine
-        for routine in list_procedures(parse_fortran(text))
+        for routine in list_routines(parse_fortran(text))
         if routine.qualified == qualified
     )
     return Names(scope, Modules.read(text, sources))

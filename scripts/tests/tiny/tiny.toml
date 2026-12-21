@@ -10,5 +10,5 @@ program = "src/main.f90"
 defines = []
 
 [selection]
-procedures = ["Tiny::*"]
+routines = ["Tiny::*"]
 minimum_nests = 1

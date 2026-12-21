@@ -2,10 +2,10 @@
 
 
 def assert_gpu_entry_report(report):
-    """Verify scoped report schema 2 and its build and execution details."""
+    """Verify scoped report schema 3 and its build and execution details."""
     assert report["artifact_schema_version"] == 2
     scoped = report["scoped"]
-    assert scoped["schema_version"] == 2
+    assert scoped["schema_version"] == 3
     assert scoped["abi_version"] == 2
     assert scoped["graph_execution"]["abi_version"] == 1
     assert scoped["entry_abi_version"] == 3
@@ -17,6 +17,16 @@ def assert_gpu_entry_report(report):
         "host_threads",
         "definition_changes",
     }.isdisjoint(scoped)
+
+    trace = scoped["runtime_provenance"]
+    assert trace["schema_version"] == 2
+    records = trace["records"]
+    (routine,) = [item for item in records if item["kind"] == "routine"]
+    implementations = [r for r in records if r["kind"] == "implementation"]
+    assert implementations
+    for implementation in implementations:
+        assert implementation["routine"] == routine["routine"]
+        assert implementation["routine_record_id"] == routine["id"]
 
     sources = {item["path"]: item for item in report["build_sources"]}
     assert sources["shared_entry.cu"]["role"] == "shared_entry"

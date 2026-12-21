@@ -50,16 +50,14 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.names import Unchanged, keeps_values
-from compiler.resident.procedures import (
-    Procedure,
+from compiler.resident.routines import (
+    Routine,
     TypeDeclaration,
     find_line_span,
     has_entry_statement,
     read_header,
     read_line_span,
 )
-
-Routine = Procedure
 
 
 def find_reason_against_version(routine: Routine) -> str | None:

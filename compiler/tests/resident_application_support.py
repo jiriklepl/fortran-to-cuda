@@ -297,9 +297,9 @@ def _list_program_findings(prepared: PreparedProject, name: str):
             for key, value in finding.items()
             if key not in {"source", "id"}
         }
-        | {"procedure": "$program"}
+        | {"routine": "$program"}
         for finding in prepared["audit"]
-        if finding["procedure"] == f"$program::{name}"
+        if finding["routine"] == f"$program::{name}"
     ]
 
 

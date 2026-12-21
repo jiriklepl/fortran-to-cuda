@@ -70,7 +70,7 @@ class Place(TypedDict):
     routine, by its first line.
     """
 
-    procedure: str
+    routine: str
     line: int
 
 
@@ -352,7 +352,7 @@ def read_chain_scope_name(
 
 
 @dataclass
-class Procedure:
+class Routine:
     """A routine with the scopes its names can come from, innermost first."""
 
     # Its name after its module's and its hosts', in lower case, such as
@@ -385,13 +385,13 @@ class Procedure:
         """
         return bool(self.hosts) and not is_unit(self.hosts[0])
 
-    def read_internal(self, node: Base) -> Procedure:
+    def read_internal(self, node: Base) -> Routine:
         """
         Read the internal routine ``node`` of this routine.
 
         It is ``flow::outer::scale`` for ``scale`` written in ``flow::outer``.
         """
-        return Procedure(
+        return Routine(
             f"{self.qualified}::{read_routine_name(node)}", node, self.chain
         )
 
@@ -590,10 +590,10 @@ class Selected:
             for unit, name in self._parts
         )
 
-    def select_from(self, tree: Base) -> Iterator[Procedure]:
+    def select_from(self, tree: Base) -> Iterator[Routine]:
         """List the selected routines of a parsed source."""
         return (
-            scope for scope in list_procedures(tree) if scope.qualified in self
+            scope for scope in list_routines(tree) if scope.qualified in self
         )
 
     def extend_with(self, patterns: Iterable[str]) -> Selected:
@@ -603,7 +603,7 @@ class Selected:
         )
 
 
-# No modules or submodules by name: ``list_procedures`` then lists no routine
+# No modules or submodules by name: ``list_routines`` then lists no routine
 # of a submodule.
 _NO_UNITS: Mapping[str, Base] = MappingProxyType({})
 
@@ -612,9 +612,9 @@ _NO_UNITS: Mapping[str, Base] = MappingProxyType({})
 RoutinePatterns = Selected | Iterable[str]
 
 
-def list_procedures(
+def list_routines(
     tree: Base, units: Mapping[str, Base] = _NO_UNITS
-) -> Iterator[Procedure]:
+) -> Iterator[Routine]:
     """
     List the routines of a parsed source, each with its hosts.
 
@@ -631,7 +631,7 @@ def list_procedures(
 
     def list_subprograms(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
-    ) -> Iterator[Procedure]:
+    ) -> Iterator[Routine]:
         for node in nodes:
             inherits_header = isinstance(node, Separate_Module_Subprogram)
             if inherits_header and units:
@@ -663,11 +663,11 @@ def list_procedures(
                     if inherits_header:
                         node = join_module_routine(statement, interface.header)
 
-            scope = Procedure(f"{owner}::{name}", node, hosts)
+            scope = Routine(f"{owner}::{name}", node, hosts)
             yield scope
             yield from list_internal(scope)
 
-    def list_internal(scope: Procedure) -> Iterator[Procedure]:
+    def list_internal(scope: Routine) -> Iterator[Routine]:
         for node in list_written_in(scope.node):
             internal = scope.read_internal(node)
             yield internal
@@ -696,7 +696,7 @@ def list_procedures(
         node for node in tree.content if kind_of(node) == "Main_Program"
     ):
         if (statement := find_part(program, "Program_Stmt")) is not None:
-            scope = Procedure(
+            scope = Routine(
                 "$program::" + str(statement.items[1]).lower(), program, ()
             )
             yield scope
@@ -1122,7 +1122,7 @@ class Rewrite:
     def begin(
         cls,
         text: str,
-        procedures: RoutinePatterns,
+        routines: RoutinePatterns,
         marker: re.Pattern[str] | None = None,
     ) -> Rewrite | None:
         """
@@ -1131,7 +1131,7 @@ class Rewrite:
         Returns None where the text can hold no selected routine, or has no
         ``marker`` where one is given.
         """
-        selected = Selected.make(procedures)
+        selected = Selected.make(routines)
         if (
             marker is not None and marker.search(text) is None
         ) or not selected.may_hold(text):
@@ -1142,7 +1142,7 @@ class Rewrite:
     def tree(self) -> Base:
         return parse_fortran(self.text)
 
-    def list_procedures(self) -> Iterator[tuple[Procedure, Base]]:
+    def list_routines(self) -> Iterator[tuple[Routine, Base]]:
         """
         List the selected routines that have statements, each with its execution
         part.
@@ -1204,7 +1204,7 @@ def read_called_name(node: Base) -> str | None:
 
 
 def find_local_candidate[Known](
-    scope: Procedure, name: str, procedures: Mapping[str, Known]
+    scope: Routine, name: str, routines: Mapping[str, Known]
 ) -> Known | None:
     """
     Find the innermost routine of this name that a pass could handle.
@@ -1215,7 +1215,7 @@ def find_local_candidate[Known](
     """
     qualified = scope.qualified
     while qualified:
-        found = procedures.get(qualified + "::" + name)
+        found = routines.get(qualified + "::" + name)
         if found is not None:
             return found
 

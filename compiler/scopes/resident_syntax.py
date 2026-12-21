@@ -208,7 +208,7 @@ def collect_other_names(node: Base) -> set[int]:
     scope.
 
     They are components, such as ``x`` in ``p%x``, the names of type-bound
-    procedures and the keywords of arguments.
+    routines and the keywords of arguments.
     """
     found: set[int] = set()
     for item in walk(node):

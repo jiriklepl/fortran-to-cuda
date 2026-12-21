@@ -287,9 +287,7 @@ def _resolve_candidates(
     matches, errors = [], []
     candidates = analysis._list_candidates(scope, target)
     unavailable = [
-        procedure
-        for procedure in candidates
-        if procedure not in analysis.routines
+        routine for routine in candidates if routine not in analysis.routines
     ]
     if unavailable:
         raise CompilationError(
@@ -297,18 +295,18 @@ def _resolve_candidates(
             + ", ".join(unavailable)
         )
 
-    for procedure in candidates:
-        callee = analysis.routines[procedure]
+    for routine in candidates:
+        callee = analysis.routines[routine]
         try:
             if callee.source_kind == "external":
                 reason = _find_external_interface_reason(callee)
                 if reason is not None:
-                    raise CompilationError(reason + ": " + procedure)
+                    raise CompilationError(reason + ": " + routine)
 
                 if any(get_keyword(item) is not None for item in original):
                     raise CompilationError(
                         "external keyword arguments require a proven explicit interface: "
-                        + procedure
+                        + routine
                     )
 
             associate(callee, _arrange(callee, original))
@@ -386,7 +384,7 @@ class _OriginalTypes:
         """
         self.type_lookups += 1
         if (
-            self.type_lookups > self.analysis.procedure_limit
+            self.type_lookups > self.analysis.routine_limit
             or depth >= self.analysis.depth_limit
         ):
             raise CompilationError(

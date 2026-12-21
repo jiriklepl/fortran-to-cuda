@@ -250,7 +250,7 @@ Constant inputs can decide branches. Single-assignment locals can be substituted
 from compiler.resident.project import Assumption, Selection
 
 selection = Selection(
-    procedures=(),
+    routines=(),
     assumptions=(Assumption(("boundaries::apply",), ("west == PERIODIC",)),),
 )
 ```

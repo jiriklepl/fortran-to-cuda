@@ -67,12 +67,12 @@ def is_intrinsic_shadowed(
     analysis: SourceEffects, routine: Routine, name: str
 ) -> bool:
     """
-    Tell whether the name of an intrinsic procedure may mean something else in a
+    Tell whether the name of an intrinsic routine may mean something else in a
     routine.
     """
     scope: Scope | None = routine.scope
     while scope is not None:
-        if name in scope.externals or name in scope.procedure_arguments:
+        if name in scope.externals or name in scope.routine_arguments:
             return True
 
         scope = scope.parent
@@ -527,7 +527,7 @@ def collect_helper_closure(
 
             if (
                 len(active) + 1 >= analysis.depth_limit
-                or len(result) >= analysis.procedure_limit
+                or len(result) >= analysis.routine_limit
             ):
                 raise CompilationError(
                     "inline numerical helper closure budget exceeded"

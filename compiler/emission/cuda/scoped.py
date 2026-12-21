@@ -131,7 +131,7 @@ _MODES = {"native": 0, "gpu": 1}
 CUDA_SOURCE = "shared_entry.cu"
 FORTRAN_SOURCE = "shared_interface.f90"
 
-_REPORT_SCHEMA_VERSION = 2
+_REPORT_SCHEMA_VERSION = 3
 
 
 def _write_kernel_sources(
@@ -195,7 +195,7 @@ def _write_prologue(
     ]
     lines = [
         f'extern "C" int {identity.c_name}({", ".join(signature)}) {{',
-        f'    fort_scoped::TracePosition fort_entry_trace(fort_context, "{identity.procedure_id}", "");',
+        f'    fort_scoped::TracePosition fort_entry_trace(fort_context, "{identity.routine_record_id}", "");',
         "    bool fort_entry_work_started=false;",
         "    const int fort_entry_result=[&]() -> int {",
         "    if (fort_scope_abi_version() != FORT_SCOPE_ABI_VERSION)",

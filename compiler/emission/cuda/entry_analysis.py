@@ -123,7 +123,7 @@ class EntryIdentity:
     c_name: str
 
     # The id of the entry's own record in ``provenance``.
-    procedure_id: str
+    routine_record_id: str
 
     # The id of the record of each region's implementation, by the region's id
     # and the backend, such as ``(0, "cuda")``.
@@ -135,12 +135,12 @@ class EntryIdentity:
     @classmethod
     def make(cls, function: FunctionIR, plan: ExecutionPlan) -> EntryIdentity:
         """Make the identity of an entry from its name and its plan."""
-        procedure = f"{function.module.lower()}::{function.name.lower()}"
+        routine = f"{function.module.lower()}::{function.name.lower()}"
 
         # What the entry is, not where it was compiled nor what its reports say:
         # the same entry has the same names in a preparation of the same sources
         # anywhere.
-        identity = f"entry-abi:{ENTRY_ABI_VERSION}:{procedure}:{_write_canonical(plan, str(Path(function.source).parent))}"
+        identity = f"entry-abi:{ENTRY_ABI_VERSION}:{routine}:{_write_canonical(plan, str(Path(function.source).parent))}"
         identity += ":dependency-task-graph-v1"
         if function.requires_numerical_environment:
             identity += ":numerical-environment:nearest-nontrapping-v1"
@@ -151,17 +151,17 @@ class EntryIdentity:
         # they do not depend on where it was compiled.
         provenance = Provenance()
         source = Path(function.source).name
-        procedure_id = provenance.add(
-            "procedure",
-            procedure=procedure,
+        routine_record_id = provenance.add(
+            "routine",
+            routine=routine,
             source=source,
             numerical_identity=numerical,
         )
         implementations = {
             (region.id, backend): provenance.add(
                 "implementation",
-                procedure_id=procedure_id,
-                procedure=procedure,
+                routine_record_id=routine_record_id,
+                routine=routine,
                 source=source,
                 region=region.id,
                 backend=backend,
@@ -171,7 +171,7 @@ class EntryIdentity:
             for backend in _BACKENDS
         }
         return cls(
-            name, "cpp_" + name, procedure_id, implementations, provenance
+            name, "cpp_" + name, routine_record_id, implementations, provenance
         )
 
     def compute_graph_key(
@@ -195,7 +195,7 @@ class EntryIdentity:
         Write the statement that marks what follows as the region's kernel.
         """
         return (
-            f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.procedure_id}", '
+            f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.routine_record_id}", '
             f'"{self.implementations[region.id, "cuda"]}");'
         )
 
@@ -207,7 +207,7 @@ class EntryIdentity:
         says.
         """
         return (
-            f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.procedure_id}", '
+            f'fort_scoped::TracePosition fort_worker_trace(fort_context, "{self.routine_record_id}", '
             f'fort_gpu ? "{self.implementations[region.id, "cuda"]}" : '
             f'"{self.implementations[region.id, "generated_cpu"]}");'
         )

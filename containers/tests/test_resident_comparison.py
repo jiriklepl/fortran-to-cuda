@@ -286,7 +286,7 @@ def test_resident_timing_plots_keep_validation_policy(tmp_path):
             "mode": "resident",
             "fields": fields,
             "outputs": {"passed": True},
-            "gpu_activity": {"gpu_kernels_by_procedure": {"dynamics::convection": 1, "subgrid::sgs_sigma_uniform": 1}},
+            "gpu_activity": {"gpu_kernels_by_routine": {"dynamics::convection": 1, "subgrid::sgs_sigma_uniform": 1}},
         },
     ]
     runs = [
@@ -332,7 +332,7 @@ def test_single_precision_report_is_plotted_under_its_own_policy(tmp_path):
             "mode": "resident",
             "fields": fields,
             "vtk": {"passed": True},
-            "gpu_activity": {"gpu_kernels_by_procedure": {"dynamics::convection": 1, "subgrid::sgs_sigma_uniform": 1}},
+            "gpu_activity": {"gpu_kernels_by_routine": {"dynamics::convection": 1, "subgrid::sgs_sigma_uniform": 1}},
         },
     ]
     runs = [
@@ -375,7 +375,7 @@ def test_resident_timing_plots_stack_initialization_loop_and_finalization(tmp_pa
             "mode": "resident",
             "fields": fields,
             "vtk": {"passed": True},
-            "gpu_activity": {"gpu_kernels_by_procedure": {"dynamics::convection": 1, "subgrid::sgs_sigma_uniform": 1}},
+            "gpu_activity": {"gpu_kernels_by_routine": {"dynamics::convection": 1, "subgrid::sgs_sigma_uniform": 1}},
         },
     ]
     runs = [

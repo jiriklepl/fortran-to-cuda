@@ -176,7 +176,7 @@ def _attach_execution_directives(node: Base) -> None:
 _INTRINSIC = "$intrinsic"
 _EXTERNAL = "$external"
 _PROGRAM = "$program"
-_UNRESOLVED = "$unresolved_procedure"
+_UNRESOLVED = "$unresolved_routine"
 
 # What stands for the module in the resource of a dummy argument.
 _ARGUMENT = "argument"
@@ -201,7 +201,7 @@ _IEEE_EXCEPTIONS = {
     "ieee_inexact",
 }
 
-# The intrinsic procedures that read the IEEE exception flags.
+# The intrinsic routines that read the IEEE exception flags.
 _IEEE_OBSERVERS = frozenset({"ieee_get_flag", "ieee_get_status"})
 
 # The parts of an interface block that declares routines without implementing or
@@ -224,7 +224,7 @@ _DEPTH = 8
 _OPERATIONS = 4096
 
 
-def _find_ieee_procedure(identity: str) -> str | None:
+def _find_ieee_routine(identity: str) -> str | None:
     """
     Find the name of the routine of an IEEE module that an identity is of.
 
@@ -249,7 +249,7 @@ def _find_ieee_export(identity: str) -> str | None:
     ``$intrinsic::ieee_exceptions::ieee_overflow``. Returns None for any
     other identity.
     """
-    name = _find_ieee_procedure(identity)
+    name = _find_ieee_routine(identity)
     return (
         "::".join((_INTRINSIC, _IEEE_EXCEPTIONS_MODULE, name))
         if name in _IEEE_EXCEPTIONS
@@ -273,7 +273,7 @@ def _names_no_variable(scope: Scope, name: str) -> bool:
     """
     return (
         name in scope.hidden
-        or name in scope.intrinsic_procedures
+        or name in scope.intrinsic_routines
         or name in IEEE_NAMES
         and bool(scope.intrinsic_wildcards)
     )
@@ -331,10 +331,10 @@ def _register_interface(scope: Scope, node: Base) -> bool:
     if abstract and bodies_only:
         # An abstract interface executes nothing and supplies no callable
         # implementation.
-        # Keep its identifiers in the existing unresolved-procedure namespace:
+        # Keep its identifiers in the existing unresolved-routine namespace:
         # they shadow intrinsics/source targets, including through USE renames,
-        # without granting direct or dummy-procedure dispatch.
-        scope.procedure_arguments.update(_list_interface_names(node))
+        # without granting direct or dummy-routine dispatch.
+        scope.routine_arguments.update(_list_interface_names(node))
     elif generic and members:
         # Separate original interface blocks contribute to one generic; later
         # blocks must not hide earlier specifics.
@@ -365,7 +365,7 @@ def _register_procedure_declaration(scope: Scope, node: Base) -> bool:
     ):
         return False
 
-    # Merely declaring an ordinary dummy procedure executes nothing.
+    # Merely declaring an ordinary dummy routine executes nothing.
     # An invocation still needs its own resolved source target; never infer its
     # effects from this type.
     scope.externals.update(
@@ -400,7 +400,7 @@ class SourceEffects:
         if operations < 1:
             raise CompilationError("source effect budgets must be positive")
 
-        self.depth_limit, self.procedure_limit, self.operation_limit = (
+        self.depth_limit, self.routine_limit, self.operation_limit = (
             _DEPTH,
             1,
             operations,
@@ -480,10 +480,10 @@ class SourceEffects:
 
         for scope in self.modules.values():
             for node in list_written_in(scope.node):
-                self._register_procedure(scope, node)
+                self._register_routine(scope, node)
 
         for filename, node in external_nodes:
-            self._register_procedure(
+            self._register_routine(
                 Scope(_EXTERNAL, filename, node), node, source_kind="external"
             )
 
@@ -531,7 +531,7 @@ class SourceEffects:
                     )
                     if name in self.functions:
                         raise CompilationError(
-                            "duplicate external source procedure " + name
+                            "duplicate external source routine " + name
                         )
 
                     self.functions.add(name)
@@ -555,7 +555,7 @@ class SourceEffects:
 
         # One bound for the routines and declarations a lookup may pass: the
         # size of the sources.
-        self.procedure_limit = max(1, source_nodes)
+        self.routine_limit = max(1, source_nodes)
         return external_nodes, program_nodes
 
     def _resolve_kinds(self) -> None:
@@ -573,7 +573,7 @@ class SourceEffects:
                 imports.import_into(routine.scope)
         evaluate_kinds(self.kind_expressions)
 
-    def _register_procedure(
+    def _register_routine(
         self, parent: Scope, node: Base, *, source_kind: str = "module"
     ) -> None:
         """
@@ -589,7 +589,7 @@ class SourceEffects:
         name = get_routine_name(stmt)
         qualified = getattr(parent, "qualified", parent.module) + "::" + name
         if qualified in self.routines or qualified in self.functions:
-            raise CompilationError("duplicate source procedure " + qualified)
+            raise CompilationError("duplicate source routine " + qualified)
 
         child = Scope(
             parent.module,
@@ -598,7 +598,7 @@ class SourceEffects:
             parent if source_kind != "external" else None,
         )
         child.qualified = qualified
-        parent.procedures[name] = qualified
+        parent.routines[name] = qualified
         arguments = tuple(list_dummy_argument_names(stmt))
         issues = parent.issues + self._read_specification(
             child, arguments, qualified
@@ -711,12 +711,12 @@ class SourceEffects:
 
     def _register_internal(self, parent: Scope, node: Base) -> None:
         for child in list_written_in(node):
-            self._register_procedure(parent, child, source_kind="internal")
+            self._register_routine(parent, child, source_kind="internal")
 
     @cached_property
     def exception_observers(self) -> tuple[str, ...]:
         """
-        Who calls the intrinsic procedures that read the IEEE exception flags,
+        Who calls the intrinsic routines that read the IEEE exception flags,
         as ``<routine> calls <name>``.
 
         Device arithmetic does not publish the CPU exception flags. Until that
@@ -739,7 +739,7 @@ class SourceEffects:
                 for target in self._list_candidates(
                     routine.scope, node.items[0]
                 ):
-                    if _find_ieee_procedure(target) in _IEEE_OBSERVERS:
+                    if _find_ieee_routine(target) in _IEEE_OBSERVERS:
                         observers.append(qualified + " calls " + target)
         return tuple(sorted(set(observers)))
 
@@ -788,9 +788,7 @@ class SourceEffects:
                 issues.append(f"specification effect unavailable: {name}")
 
         # An interface body can declare a dummy argument just as EXTERNAL can.
-        scope.procedure_arguments.update(
-            scope.externals.intersection(arguments)
-        )
+        scope.routine_arguments.update(scope.externals.intersection(arguments))
         register_types(scope, spec)
         return issues
 
@@ -812,7 +810,7 @@ class SourceEffects:
         # Their calls still require explicit numerical/effect support below.
         for item in use.items:
             identity = "::".join((_INTRINSIC, use.module, item.remote))
-            previous = scope.intrinsic_procedures.get(item.local)
+            previous = scope.intrinsic_routines.get(item.local)
             if (
                 previous is not None
                 and previous != identity
@@ -823,7 +821,7 @@ class SourceEffects:
                 )
             ):
                 scope.ambiguous_imports.add(item.local)
-            scope.intrinsic_procedures[item.local] = identity
+            scope.intrinsic_routines[item.local] = identity
         if not use.only:
             scope.intrinsic_wildcards.add(use.module)
 
@@ -921,7 +919,7 @@ class SourceEffects:
         if name in scope.bindings or name in scope.hidden:
             return []
 
-        if name in scope.procedure_arguments:
+        if name in scope.routine_arguments:
             # Propagate a noncallable/unresolved declaration through USE and
             # reexports.
             # An empty result would permit a caller to fall back to a
@@ -936,11 +934,11 @@ class SourceEffects:
                 )
             ]
 
-        if name in scope.intrinsic_procedures:
-            return [scope.intrinsic_procedures[name]]
+        if name in scope.intrinsic_routines:
+            return [scope.intrinsic_routines[name]]
 
-        if name in scope.procedures:
-            return [scope.procedures[name]]
+        if name in scope.routines:
+            return [scope.routines[name]]
 
         # A USE statement that renames the name brings it under the new one
         # alone (Fortran 2018, 14.2.2).

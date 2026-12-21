@@ -342,7 +342,7 @@ def is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
       each with its coefficients;
     - picks the section of an array that a routine is handed, such as one
       of several fields: the points are the called routine's;
-    - picks the objects whose bound procedures it calls, such as the frames
+    - picks the objects whose bound routines it calls, such as the frames
       that a step saves (see ``_is_bound_object``): it runs as often as the
       program made them.
 
@@ -387,7 +387,7 @@ def _is_over_points(facts: ExportFacts, routine: Routine, loop: Base) -> bool:
 
 def _is_bound_object(reference: Base) -> bool:
     """
-    Tell whether a reference names the object whose bound procedure a call
+    Tell whether a reference names the object whose bound routine a call
     calls, and nothing else of it.
 
     ``frames(i)`` does in ``call frames(i) % save(u)`` and in
@@ -484,7 +484,7 @@ def holds_entries(
     that its statements are looked at.
 
     Such a loop works on no points, and a call in it comes to an entry (see
-    ``find_launching_procedures``). With ``nests``, in a selected routine, the
+    ``find_launching_routines``). With ``nests``, in a selected routine, the
     nests of the loop are entries themselves (see ``is_around_nests``). Any
     other loop is one piece of host code: it gets its arrays once, around all
     its iterations, and no statement in it, or in what it calls, asks again.

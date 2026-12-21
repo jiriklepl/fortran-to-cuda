@@ -22,7 +22,7 @@ if (due > this%written) then
   print '(i4,es25.17)', step, sum(field)
 end if
 end subroutine
-! A loop over the frames that a step saves, each by its own procedure.
+! A loop over the frames that a step saves, each by its own routine.
 subroutine save_frames(step)
 integer, intent(in) :: step
 integer :: i

@@ -2,7 +2,7 @@
 
     python benchmarks/polybench/describe.py polybench-fortran-1.0.tar.gz DIRECTORY
 
-Each benchmark is one main program whose kernel is a procedure inside it. A
+Each benchmark is one main program whose kernel is a routine inside it. A
 description selects the kernel, keeps its arrays on the device for the call,
 and prints a checksum of what the program would print (see benchmark.toml.in).
 The names it needs are read from the program: the kernel, the arrays the

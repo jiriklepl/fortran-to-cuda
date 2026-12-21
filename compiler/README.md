@@ -42,6 +42,13 @@ which can now run serially. Empty iteration spaces need no launch.
 
 ### Select routines
 
+Select the Routines in a module by name or pattern.
+
+```toml
+[selection]
+routines = ["Tiny::*"]
+```
+
 | Pattern | Matches |
 | --- | --- |
 | `stepper::diffuse` or `stepper::*` | One module Routine or all Routines in the module |
@@ -54,10 +61,26 @@ In the TOML description, use these keys to control coverage.
 
 | Key | Effect |
 | --- | --- |
+| `routines` | Select the listed Routines and patterns |
 | `reach` | Follow calls |
 | `inline` | [Substitute eligible calls](../docs/resident-rewrites.md#inlining-before-export) |
 | `[[assume]]` | [Specialize for a configuration](../docs/resident-rewrites.md#specialization) |
 | `minimum_nests` | Fail preparation below the required Nest count |
+
+### Migrate an existing description
+
+FTC rejects the old keys. Keep the values and change the keys in each table.
+
+| Table | Old key | New key |
+| --- | --- | --- |
+| `[selection]`, `[[assume]]` | `procedures` | `routines` |
+| `[[edit]]`, `[[rewrite]]` | `procedure` | `routine` |
+| `[[edit]]`, `[[rewrite]]` | `procedure_end` | `routine_end` |
+
+Prepare the application again in a fresh directory, including any baseline used for comparison.
+Read `entry_nests.routine` in `packages.json` and `routine` in host access and rewrite records.
+Python callers import `Routine` and `list_routines` from `compiler.resident.routines`.
+Fortran `PROCEDURE` statements stay unchanged.
 
 ### Inspect a preparation
 
@@ -161,11 +184,15 @@ for argument order, buffer lifetime and native fallback.
 | `--host-threads N` | Set total host thread budget, including GPU coordination |
 | `--verbose` | Inspect transformations, dependence proofs, schedules and addressing choices |
 
-### Entry report schema 2
+### Entry report schema 3
 
 Read `scoped.schema_version` in CLI JSON and each resident `compiler-report.json`.
 In `packages.json`, each `entries[].entry` holds the same scoped report.
-Schema 2 removes these keys from schema 1.
+Schema 3 uses `runtime_provenance` schema 2. A record of kind `routine` gives the Routine's
+qualified name in `routine`. Each implementation records the same name and the record's ID
+in `routine_record_id`. The runtime prints the ID as `routine=` in its trace.
+
+Schema 2 removed these keys from schema 1.
 
 | Object | Removed keys |
 | --- | --- |

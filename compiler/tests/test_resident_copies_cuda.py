@@ -53,7 +53,7 @@ def test_arrays_handed_through_copies_get_native_results(
         minimum_nests=2,
     )
     assert [
-        (row["procedure"], row["text"], row.get("tested"))
+        (row["routine"], row["text"], row.get("tested"))
         for row in prepared["copies"]
     ] == [
         ("work::middle", "CALL scale(y)", "is_contiguous(y)"),

@@ -70,11 +70,11 @@ from compiler.resident.names import (
     read_path,
 )
 from compiler.resident.openmp_directives import read_directive
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
-    Procedure,
+    Routine,
     collapse_blanks,
-    list_procedures,
+    list_routines,
     normalize,
 )
 from compiler.scopes.segments import read_statement_span
@@ -636,17 +636,17 @@ class Folder:
 
 def specialize(
     text: str,
-    procedures: Iterable[str],
+    routines: Iterable[str],
     conditions: Sequence[str],
     constants: IntegerConstants,
     summaries: ChangeSummaries,
 ) -> str:
     """
-    Give each of ``procedures`` a specialization, a second body for the case
+    Give each of ``routines`` a specialization, a second body for the case
     that ``conditions`` hold.
 
-    ``procedures`` are routine keys of ``text``, written ``module::name`` (see
-    ``procedures.collect_unit_names``). ``conditions`` are Fortran comparisons
+    ``routines`` are routine keys of ``text``, written ``module::name`` (see
+    ``routines.collect_unit_names``). ``conditions`` are Fortran comparisons
     ``<expression> <relation> <integer constant>``, or LOGICAL variables and
     their negations, that the routines can evaluate; ``constants`` are the
     integer named constants of the sources (see
@@ -716,8 +716,8 @@ def specialize(
         )
 
     edits = [
-        _specialize_procedure(reading, with_openmp, name, conditions)
-        for name in procedures
+        _specialize_routine(reading, with_openmp, name, conditions)
+        for name in routines
     ]
     return "".join(apply_edits(reading.lines, edits, ties_by_text=True))
 
@@ -884,7 +884,7 @@ def _refuse_changing_statement(
         raise _make_refusal(name, _write_steps(steps))
 
 
-def _refuse_opening_task(routine: Procedure, name: str) -> None:
+def _refuse_opening_task(routine: Routine, name: str) -> None:
     """
     Refuse the routine ``name`` where its own lines open an OpenMP directive
     that creates a task, ``!$omp task`` or ``!$omp taskloop`` among others.
@@ -901,7 +901,7 @@ def _refuse_opening_task(routine: Procedure, name: str) -> None:
         directive = read_directive(statement)
         if directive and _OPENING_TASK.match(directive):
             raise ValueError(
-                f"Procedure {name} opens a task, which may run after it"
+                f"Routine {name} opens a task, which may run after it"
                 f" returns: {collapse_blanks(statement)}"
             )
 
@@ -909,11 +909,11 @@ def _refuse_opening_task(routine: Procedure, name: str) -> None:
 def _make_refusal(name: str, detail: str) -> ValueError:
     """
     Make the error that refuses the routine ``name`` for what ``detail``
-    names: ``Procedure config::step may change what an assumed condition
+    names: ``Routine config::step may change what an assumed condition
     tests: mode = 2``.
     """
     return ValueError(
-        f"Procedure {name} may change what an assumed condition tests: {detail}"
+        f"Routine {name} may change what an assumed condition tests: {detail}"
     )
 
 
@@ -932,7 +932,7 @@ def _write_steps(steps: Sequence[ChangeStep]) -> str:
 class _Folded(NamedTuple):
     """A routine whose execution part a ``Folder`` folded."""
 
-    routine: Procedure
+    routine: Routine
     folder: Folder
 
     # The lines that the folder wrote.
@@ -948,7 +948,7 @@ class _Reading(NamedTuple):
     lines: list[str]
 
     # Its routines, by qualified name.
-    routines: Mapping[str, Procedure]
+    routines: Mapping[str, Routine]
 
     summaries: ChangeSummaries
     constants: IntegerConstants
@@ -965,7 +965,7 @@ class _Reading(NamedTuple):
             text.splitlines(keepends=True),
             {
                 routine.qualified: routine
-                for routine in list_procedures(parse_fortran(text))
+                for routine in list_routines(parse_fortran(text))
             },
             summaries,
             constants,
@@ -978,7 +978,7 @@ class _Reading(NamedTuple):
         """
         routine = self.routines.get(name.lower())
         if routine is None:
-            raise ValueError(f"Expected the procedure {name} to specialize")
+            raise ValueError(f"Expected the routine {name} to specialize")
 
         known = Conditions(conditions, self.constants.find_values(routine))
         execution = _check_routine(
@@ -992,7 +992,7 @@ class _Reading(NamedTuple):
         return _Folded(routine, folder, folder.fold(execution.content))
 
 
-def _specialize_procedure(
+def _specialize_routine(
     reading: _Reading,
     with_openmp: _Reading | None,
     name: str,
@@ -1081,7 +1081,7 @@ def _check_routine(
     names = scopes.names
     execution = find_part(routine.node, "Execution_Part")
     if execution is None:
-        raise ValueError(f"Procedure {name} has no executable statements")
+        raise ValueError(f"Routine {name} has no executable statements")
 
     _refuse_calling_conditions(conditions, scopes, name)
     tested = _find_tested_variables(known, names, summaries, name)
@@ -1094,7 +1094,7 @@ def _check_routine(
             or getattr(item, "name", None)
         ):
             raise ValueError(
-                f"Procedure {name} has a labelled or named statement; its body cannot be written twice"
+                f"Routine {name} has a labelled or named statement; its body cannot be written twice"
             )
 
         # Where the body gives a tested name to another variable, an IF on
@@ -1130,7 +1130,7 @@ class BodySpan(NamedTuple):
     last: int
 
 
-def read_body_span(routine: Procedure) -> BodySpan:
+def read_body_span(routine: Routine) -> BodySpan:
     """
     Read the lines of the body of ``routine`` that ``specialize`` writes
     twice: its execution part, from the OpenMP line before it that its
@@ -1155,7 +1155,7 @@ def read_body_span(routine: Procedure) -> BodySpan:
     execution = find_part(routine.node, "Execution_Part")
     if execution is None:
         raise ValueError(
-            f"Procedure {routine.qualified} has no executable statements"
+            f"Routine {routine.qualified} has no executable statements"
         )
 
     statements, last = read_statement_span(execution)
@@ -1205,7 +1205,7 @@ def _opens_body(comment: Base, name: str) -> bool:
     )
     if opens is None:
         raise ValueError(
-            f"Procedure {name} has an OpenMP line that may come before or "
+            f"Routine {name} has an OpenMP line that may come before or "
             f"after the IF that tests the conditions: "
             f"{collapse_blanks(comment)}"
         )

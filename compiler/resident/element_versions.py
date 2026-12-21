@@ -153,9 +153,9 @@ from compiler.resident.names import (
     list_subscripts,
 )
 from compiler.resident.openmp_directives import read_directive
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     Declaration,
-    Procedure,
+    Routine,
     TypeDeclaration,
     is_derived_array_of_rank_one,
     list_dummy_names,
@@ -279,11 +279,11 @@ class ElementVersionRecord(TypedDict):
 
 
 def version_element_calls(
-    scope: Procedure,
+    scope: Routine,
     lines: Sequence[str],
-    find: Callable[[Base, str], Procedure | None],
-    read_names: Callable[[Procedure], Names],
-    ensure: Callable[[Procedure, Sequence[HandedElement]], str],
+    find: Callable[[Base, str], Routine | None],
+    read_names: Callable[[Routine], Names],
+    ensure: Callable[[Routine, Sequence[HandedElement]], str],
     records: list[ElementVersionRecord],
 ) -> dict[int, Edit]:
     """
@@ -316,7 +316,7 @@ def version_element_calls(
 class _Caller:
     """The routine that holds the calls, with what its names mean."""
 
-    routine: Procedure
+    routine: Routine
     names: Names
 
     @cached_property
@@ -426,7 +426,7 @@ class _Handing(NamedTuple):
     # The name the statement calls the routine by, as written.
     written: str
 
-    callee: Procedure
+    callee: Routine
 
     # Empty where the statement's calls of the routine hand it different
     # elements: they stay.
@@ -453,8 +453,8 @@ class _HandingStatement(NamedTuple):
 
 def _list_handing(
     caller: _Caller,
-    find: Callable[[Base, str], Procedure | None],
-    read_names: Callable[[Procedure], Names],
+    find: Callable[[Base, str], Routine | None],
+    read_names: Callable[[Routine], Names],
     records: list[ElementVersionRecord],
 ) -> list[_HandingStatement]:
     """
@@ -563,7 +563,7 @@ def _list_names_of_arrays(
 
 
 def _find_reason_in_directives(
-    scope: Procedure, arrays: Sequence[str]
+    scope: Routine, arrays: Sequence[str]
 ) -> str | None:
     """
     Find why a directive of the routine ``scope`` may give one of ``arrays`` a
@@ -712,7 +712,7 @@ def _find_reason_in_block(
 
 def _find_reason_in_assignments(
     call: Base,
-    callee: Procedure,
+    callee: Routine,
     handed: Sequence[HandedElement],
     caller_names: Names,
     callee_names: Names,
@@ -783,7 +783,7 @@ def _find_reason_in_assignments(
     return None
 
 
-def _returns_one_value(callee: Procedure, callee_names: Names) -> bool:
+def _returns_one_value(callee: Routine, callee_names: Names) -> bool:
     """
     Tell whether a call of a routine surely gives one value, which the routine
     has computed before the statement of the call assigns.
@@ -828,8 +828,8 @@ def _is_inside_call_of(call: Base, written: str, statement: Base) -> bool:
 
 
 def _make_record(
-    caller: Procedure,
-    callee: Procedure,
+    caller: Routine,
+    callee: Routine,
     line: int,
     handed: Iterable[HandedElement],
     reason: str | None = None,
@@ -855,7 +855,7 @@ def _version_handing(
     calls: Iterable[_Handing],
     lines: Sequence[str],
     caller: _Caller,
-    ensure: Callable[[Procedure, Sequence[HandedElement]], str],
+    ensure: Callable[[Routine, Sequence[HandedElement]], str],
     records: list[ElementVersionRecord],
 ) -> Edit | None:
     """
@@ -903,7 +903,7 @@ class _ElementArray(NamedTuple):
 
 
 def _list_public_fields(
-    callee: Procedure, dummy: str, names: Names
+    callee: Routine, dummy: str, names: Names
 ) -> tuple[_Field, ...]:
     """
     List the fields a caller can hand a pure routine in place of an object.
@@ -970,7 +970,7 @@ def _list_public_fields(
 
 def _list_handed_elements(
     call: Base,
-    callee: Procedure,
+    callee: Routine,
     caller: _Caller,
     callee_names: Names,
 ) -> list[HandedElement]:
@@ -1081,7 +1081,7 @@ def _read_element_array(
 
 
 def write_element_version(
-    callee: Procedure,
+    callee: Routine,
     lines: Sequence[str],
     name: str,
     handed: Sequence[HandedElement],
@@ -1229,7 +1229,7 @@ def write_element_version(
 
 
 def _find_reason_in_routine(
-    callee: Procedure, handed: Sequence[HandedElement]
+    callee: Routine, handed: Sequence[HandedElement]
 ) -> str | None:
     """
     Find why the routine ``callee`` gets no version for the elements
@@ -1284,7 +1284,7 @@ def _find_reason_in_routine(
 
 
 def _find_reason_in_names(
-    routine: Procedure, arrays: Iterable[str]
+    routine: Routine, arrays: Iterable[str]
 ) -> str | None:
     """
     Find why one of ``arrays``, names of arrays as ``Names`` reads them in a
@@ -1299,7 +1299,7 @@ def _find_reason_in_names(
     return None
 
 
-def _list_names_given(routine: Procedure) -> set[str]:
+def _list_names_given(routine: Routine) -> set[str]:
     """
     List the lower-case names that a routine, or a routine that holds it, may
     give a meaning that ``Names`` does not read.
@@ -1348,7 +1348,7 @@ def _find_rebound_name(statements: str, names: Iterable[str]) -> str | None:
 
 
 def _check_blocks(
-    callee: Procedure, execution: Base, names: Sequence[str]
+    callee: Routine, execution: Base, names: Sequence[str]
 ) -> None:
     """
     Check that no BLOCK in the statements of ``callee`` may rebind ``names``.

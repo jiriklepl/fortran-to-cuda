@@ -74,7 +74,7 @@ from compiler.resident.editing import (
     shares_lines,
     wrap_statement,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     Kept,
     Loop,
@@ -917,30 +917,30 @@ def _list_assignments(nodes: Iterable[Base]) -> Iterator[_Assignment]:
 
 def lower_array_statements(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     sources: Sequence[str] = (),
     shaped: Collection[tuple[str, str]] = (),
 ) -> tuple[str, list[ArrayStatementRecord]]:
     """
     Write the array assignments outside loops of one source as nests.
 
-    Only the selected routines are rewritten: ``procedures`` are
+    Only the selected routines are rewritten: ``routines`` are
     ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources: a name that
     reaches the routine through USE statements is looked up in the module that
     declares it.
-    ``shaped`` are the ``(procedure, array)`` pairs of the allocatable arrays
+    ``shaped`` are the ``(routine, array)`` pairs of the allocatable arrays
     that the source declares with their bounds: a statement that assigns one
     as a whole assigns values of its shape.
 
     Returns the new text and one record per array assignment found: its
-    ``procedure`` and ``line``, and the ``reason`` it stays, or ``lowered``
+    ``routine`` and ``line``, and the ``reason`` it stays, or ``lowered``
     with ``tag``, the prefix of the nest's loop variables, the ``arrays`` it
     names and its ``text`` as the audit of host statements writes it.
     An array that is working storage of the routine itself (one that it declares
     for itself without ALLOCATABLE, SAVE or TARGET) is not looked at.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
@@ -948,15 +948,13 @@ def lower_array_statements(
     records: list[ArrayStatementRecord] = []
     numbers = Numbered(Prefix.ARRAY_NEST)
     modules = Modules.read(text, sources)
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         names = Names(scope, modules)
-        own = {
-            array for procedure, array in shaped if procedure == scope.qualified
-        }
+        own = {array for routine, array in shaped if routine == scope.qualified}
         added: list[str] = []
         for node, condition, statement in _list_assignments(execution.content):
             first, last = read_line_span(node)
-            record: Place = {"procedure": scope.qualified, "line": first}
+            record: Place = {"routine": scope.qualified, "line": first}
             indent = read_indent(lines[first - 1])
 
             # Where the statement may give the array a new shape, it runs as it
@@ -1720,7 +1718,7 @@ def _is_in_nest(node: Base, top: Base) -> bool:
 
 
 def lower_section_operations(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[SectionOperationRecord]]:
     """
     Write the array operations of run-time extent in nests as their loops.
@@ -1761,12 +1759,12 @@ def lower_section_operations(
     and a loop that calls a routine is host code.
 
     Only the selected routines of the source ``text`` are rewritten:
-    ``procedures`` are ``module::name`` values or globs, as in a selection.
+    ``routines`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources.
     Returns the new text and a record per statement that holds such an
     operation: the ``loops`` it became, or the ``reason`` it stays as it is.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
@@ -1774,7 +1772,7 @@ def lower_section_operations(
     records: list[SectionOperationRecord] = []
     numbers = Numbered(Prefix.SECTION_LOOP)
     modules = Modules.read(text, sources)
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         names = Names(scope, modules)
 
         # The statements that stand in no nest, by their ids.
@@ -1837,7 +1835,7 @@ def lower_section_operations(
                 ):
                     records.append(
                         {
-                            "procedure": scope.qualified,
+                            "routine": scope.qualified,
                             "line": first,
                             "reason": str(reason),
                         }
@@ -1861,7 +1859,7 @@ def lower_section_operations(
             declarations += written.declarations
             records.append(
                 {
-                    "procedure": scope.qualified,
+                    "routine": scope.qualified,
                     "line": first,
                     "loops": written.loops,
                 }

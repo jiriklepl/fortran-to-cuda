@@ -416,10 +416,10 @@ def _locate_promised_loops(
     are the loops among the statements of the entry's routine; none are found
     where that does not hold.
     """
-    procedure = walk(parse_fortran(source), F.Subroutine_Subprogram)[0]
+    routine = walk(parse_fortran(source), F.Subroutine_Subprogram)[0]
     loops = [
         node
-        for node in list_children(find_part(procedure, "Execution_Part"))
+        for node in list_children(find_part(routine, "Execution_Part"))
         if kind_of(node) == "Block_Nonlabel_Do_Construct"
     ]
     if len(loops) != len(promises):
@@ -708,7 +708,7 @@ def _check_allocation(
 
     if binding.root != routine.qualified + "::" + binding.name:
         raise CompilationError(
-            "inline allocation proof requires original procedure-local storage"
+            "inline allocation proof requires original routine-local storage"
         )
 
     if binding.attributes & ({"target", "pointer"} | UNCERTAIN):
@@ -2228,7 +2228,7 @@ def _set_iteration_inputs(
 
 def _write_module_source(
     module: str,
-    procedure: str,
+    routine: str,
     parameters: Sequence[DummyArgument],
     declarations: Sequence[str],
     body: Sequence[str],
@@ -2238,7 +2238,7 @@ def _write_module_source(
     Write the text of the module that holds an entry and the copies of its
     helpers.
 
-    ``procedure`` is the name of the entry, ``body`` the texts of its loops
+    ``routine`` is the name of the entry, ``body`` the texts of its loops
     and ``helper_sources`` the lines of the copies. Lines that are too long
     are wrapped. For one loop and one helper:
 
@@ -2268,7 +2268,7 @@ def _write_module_source(
                     f"module {module}",
                     "implicit none",
                     "contains",
-                    f"subroutine {procedure}("
+                    f"subroutine {routine}("
                     + ",".join(item.name for item in parameters)
                     + ")",
                     *declarations,
