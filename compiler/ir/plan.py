@@ -80,8 +80,6 @@ class ParallelRegion:
     read_symbols: tuple[Symbol, ...] = ()
     write_symbols: tuple[Symbol, ...] = ()
 
-    # None until `schedule_plan` runs.
-    # Emission requires a schedule.
     schedule: RegionSchedule | None = None
 
     addressing: RegionAddressing | None = None

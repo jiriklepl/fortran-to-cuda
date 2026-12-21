@@ -388,4 +388,4 @@ For `do i = 2, n`, wide addressing can apply to `i-1` while `i+1` keeps source a
 Check [skips and prerequisites](../docs/verification.md#passed-or-skipped).
 
 For compiler changes, start with the [driver](driver/pipeline.py), [analysis guide](../docs/change-analyses.md)
-or [Entry generation](emission/driver.py), which requires a [scheduled](scheduling/planner.py) plan.
+or [Entry generation](emission/driver.py).
