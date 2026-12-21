@@ -213,6 +213,10 @@ The standards check reads the glossary from the same revision as the Python code
 It matches whole words and phrases without regard to case, including regular plurals and words joined by underscores.
 It leaves ordinary strings, including Fortran source, alone.
 A preferred term such as **Runtime library** can contain a word on an _Avoid_ list.
+Keep Fortran terms such as **Procedure pointer** and **Procedure declaration**.
+The check also recognizes Fortran syntax such as `procedure(work_i) :: work` and fparser names such as
+`Procedure_Stmt`. Use **Routine** for the FTC concept, even on the same line.
+
 If any entry gives a word or phrase a note in parentheses, a reviewer decides whether it fits.
 This exception applies to the whole phrase. For example, `version` needs review but `helper_versions` fails the check.
 

@@ -60,7 +60,7 @@ from compiler.frontend.syntax import (
     list_declared_names,
     list_entity_names,
     list_operands,
-    list_procedure_names,
+    list_procedure_statement_names,
     list_reference_parts,
     list_written_in,
     parse_alone,
@@ -1023,7 +1023,7 @@ def list_specific_names(block: Base) -> Iterator[str]:
     """
     for item in list_children(block):
         if kind_of(item) == "Procedure_Stmt":
-            yield from list_procedure_names(item)
+            yield from list_procedure_statement_names(item)
         elif (header := find_header(item)) is not None:
             yield get_routine_name(header)
 
@@ -2126,9 +2126,10 @@ def _may_redirect_call(body: Base) -> bool:
 
 def _find_routine_declaration(node: Base, name: str) -> Base | None:
     """
-    Find the PROCEDURE statement of a scope that declares an external routine
-    ``name``: ``procedure(work_i) :: work``, which no POINTER makes a
-    procedure pointer.
+    Find the PROCEDURE declaration of the external routine ``name``.
+
+    For example, ``procedure(work_i) :: work`` declares an external routine.
+    Adding POINTER would declare a procedure pointer.
     """
     return next(
         (

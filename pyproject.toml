@@ -15,7 +15,7 @@ experiments = [
 ]
 # pytest-xdist enables parallel test run (much faster)
 test = ["pytest==9.2.0", "pytest-xdist==3.8.0"]
-# scripts/check_pyright.py needs these
+# Pyright and the dependencies it checks against
 typing = [
     { include-group = "compiler" },
     { include-group = "test" },
@@ -46,10 +46,10 @@ markers = [
     "cuda: requires CUDA toolkit or device"
 ]
 
-# The settings of scripts/check_pyright.py, which Pylance also reads
+# Pylance and pyright-scripts.json share these settings.
 [tool.pyright]
 include = ["compiler"]
-exclude = ["compiler/_legacy", "compiler/_local", "**/__pycache__"]
+exclude = ["compiler/_local", "**/__pycache__"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"
