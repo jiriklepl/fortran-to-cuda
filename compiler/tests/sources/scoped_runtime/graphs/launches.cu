@@ -35,8 +35,7 @@ int main(int argc,char **argv) {
         check(fort_scope_close(f.context)); return 0;
     }
     if(!std::strcmp(mode,"direct_failure")) {
-        // Valid descriptor, invalid hardware launch.
-        f.tasks[1].kernel.block[0]=2048;
+        f.oversize_block(1);
         assert(f.submit(f.tasks,2)==FORT_SCOPE_EXECUTION);
         (void)cudaGetLastError();
         assert(cudaDeviceSynchronize()==cudaSuccess);

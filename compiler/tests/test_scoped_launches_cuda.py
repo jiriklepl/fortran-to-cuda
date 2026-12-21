@@ -39,10 +39,12 @@ def build_cuda_launch_executable(tmp_path_factory, scoped_cuda):
 def test_real_cuda_launches(cuda_launch_executable, mode):
     environment = {**os.environ, "FORT_RUNTIME_TRACE": "1"}
     result = run_client(cuda_launch_executable, mode, environment)
+
     (stats,) = read_evidence(result.stderr)
     assert stats["event"] == "statistics"
     assert stats["complete"]
     assert stats["stats_version"] == 2
+
     for counter in (
         "graphs_enabled",
         "creations",
@@ -57,12 +59,14 @@ def test_real_cuda_launches(cuda_launch_executable, mode):
         "graph_resource_fallbacks",
     ):
         assert stats[counter] == 0, counter
+
     assert (
         stats["direct_kernels"]
         == stats["launches"]
         == count_launches(result.stderr.splitlines())
     )
     assert stats["direct_submissions"] == stats["queue_submissions"]
+
     if mode == "one_shot":
         assert stats["direct_submissions"] == 1
         assert stats["direct_kernels"] == 2

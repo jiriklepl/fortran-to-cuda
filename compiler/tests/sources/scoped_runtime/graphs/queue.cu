@@ -286,7 +286,7 @@ int main(int argc,char **argv) {
         assert(f.stats().pending_tasks==4200);
         check(fort_scope_graph_queue_cancel_v1(f.context));
     } else if(mode=="entry_observe" || mode=="entry_failure") {
-        if(mode=="entry_failure") f.tasks[1].kernel.block[0]=2048;
+        if(mode=="entry_failure") f.oversize_block(1);
         chain(f); assert(f.stats().pending_tasks==2);
         const int status=f.observe_all();
         if(mode=="entry_failure") {
@@ -305,7 +305,7 @@ int main(int argc,char **argv) {
         check(f.observe_all());
         assert(f.stats().upload_bytes==64 && f.stats().download_bytes==128);
     } else {
-        if(mode=="launch_failure") f.tasks[0].kernel.block[0]=2048;
+        if(mode=="launch_failure") f.oversize_block(0);
         const int repetitions=mode=="repeated"?3:1;
         for(int round=0;round<repetitions;++round) { f.add=2+round; chain(f); }
         // Mutating all original metadata/values after acceptance cannot alter

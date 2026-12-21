@@ -52,6 +52,8 @@ struct Fixture {
             if(const int status=fort_scope_graph_enqueue_v1(context,17+i,&list[i],sizes)) return status;
         return fort_scope_graph_flush_v1(context);
     }
+    // A positive block size passes descriptor validation but exceeds the CUDA hardware limit.
+    void oversize_block(size_t index) { tasks[index].kernel.block[0]=2048; }
     void run() { check(submit(tasks,2)); }
     fort_scope_stats_v2 stats() { return read_stats(context); }
     void observe(fort_buffer_t handle) { check(fort_scope_observe_v1(context,&handle,1)); }
