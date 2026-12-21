@@ -4,22 +4,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from compiler.ir import RegionSchedule
+from compiler.ir import CompilationError
 
 if TYPE_CHECKING:
-    from compiler.ir import ParallelRegion
+    from compiler.ir import ParallelRegion, RegionSchedule
 
 
 def read_region_schedule(region: ParallelRegion) -> RegionSchedule:
     """
     Read the schedule of a region.
 
-    A region without one keeps the order of its loops in the source: this
-    serves callers that use the original unscheduled plan API.
+    Raises CompilationError where the region has none.
     """
-    if region.schedule is not None:
-        return region.schedule
-    return RegionSchedule(tuple(reversed(range(len(region.loops)))))
+    if region.schedule is None:
+        raise CompilationError(
+            f"region {region.id} has no schedule; pass the plan through "
+            "compiler.scheduling.schedule_plan before emission",
+            region.loops[0].location,
+        )
+    return region.schedule
 
 
 def write_checked_product(name: str, factors: tuple[str, ...]) -> list[str]:

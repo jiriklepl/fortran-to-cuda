@@ -505,6 +505,8 @@ def generate_scoped(
     Generate the CUDA source, the Fortran interface and the report of an entry.
 
     ``common_header`` is the file name that the CUDA source includes.
+
+    Raises CompilationError where a region of ``plan`` has no schedule.
     """
     analysis = EntryAnalysis.analyze(function, plan)
     identity = EntryIdentity.make(function, plan)
