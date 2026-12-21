@@ -732,8 +732,23 @@ def test_unrelated_binding_cannot_replace_writers_argument(
     assert "fort_copy" not in middle
 
 
-def write_ambiguous_binding(intent, statement):
-    """The actual binding writes through a descriptor. Another takes a copy."""
+def test_keyword_excludes_unrelated_writer_from_copy_plan(tmp_path):
+    work = write_ambiguous_binding(
+        "inout", "x(i, j) = 2 * x(i, j)", writer_dummy="dest"
+    )
+    work = work.replace("type(box) :: b", "type(unrelated) :: b").replace(
+        "call b%scale(y)", "call b%scale(x=y)"
+    )
+    result, text = prepare_work(tmp_path, "call middle(a(::2,:))", work=work)
+    (copy,) = result["copies"]
+    assert copy["callees"] == ["work::scale"]
+    middle = read_routine_text(text, "middle")
+    assert "call b % scale(x=fort_copy1)" in middle
+    assert "y = fort_copy1" in middle
+
+
+def write_ambiguous_binding(intent, statement, *, writer_dummy="x"):
+    """One binding writes through a descriptor. Another takes a copy."""
     declarations = dedent("""\
         type box
         contains
@@ -745,10 +760,10 @@ def write_ambiguous_binding(intent, statement):
         end type
         type(box) :: b
         real(8), pointer""")
-    writer = dedent("""\
-        subroutine write_y(x)
-          real(8), intent(inout) :: x(:, :)
-          x(1,1) = 3
+    writer = dedent(f"""\
+        subroutine write_y({writer_dummy})
+          real(8), intent(inout) :: {writer_dummy}(:, :)
+          {writer_dummy}(1,1) = 3
         end subroutine""")
     work = (
         WORK.replace("real(8), pointer", declarations)

@@ -254,7 +254,14 @@ def _resolve_site_arguments(
                 name = get_bound_name(get_designator(site.node))
                 binding = routines.bindings.get(name)
                 if binding is not None:
-                    found = found._replace(outside=binding.outside)
+                    # Keep only bindings that survived keyword matching.
+                    found = found._replace(
+                        outside=tuple(
+                            code
+                            for code in binding.outside
+                            if code.interface is None or code in found.outside
+                        )
+                    )
     if found.dummies:
         given = _get_given(facts)
         found = join_callees(
@@ -282,13 +289,11 @@ def _resolve_site_arguments(
             found = found._replace(routines=matches)
     # Some source bodies (e.g. external functions) have no array analysis.
     # Preserve the edge, but never assume such a body has no effects.
-    if any(
+    if found.reason is None and any(
         find_routine(facts.analysis, name) is None
         for name in site.list_source_targets()
     ):
-        found = found._replace(
-            reason=found.reason or "source body unavailable to export"
-        )
+        found = found._replace(unresolved="source body unavailable to export")
     return CallSite(site.node, call._replace(callees=found))
 
 
