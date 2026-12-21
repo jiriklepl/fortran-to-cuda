@@ -151,11 +151,12 @@ A push replacing commits runs the check as a warning.
 [Find open pull requests](../scripts/check_open_prs.py) that change the same files as you, drafts included.
 It needs [`gh`](https://cli.github.com) and a login (`gh auth login`).
 
-| When | Command |
+| Command | When |
 | --- | --- |
-| Before starting work on a branch | `python scripts/check_open_prs.py compiler/frontend scripts/pre-push` with the files or folders you plan to change |
-| Before a long test run | `python scripts/check_open_prs.py` to compare the current branch's commits |
-| On push | Pre-push checks each pushed branch |
+| `python scripts/check_open_prs.py compiler/frontend scripts/pre-push` | Before starting work on a branch, with the files or folders you plan to change |
+| `python scripts/check_open_prs.py` | Before a long test run, to compare the current branch's commits |
+
+Pre-push runs it for each pushed branch.
 
 ```text
 overlap: 2 of 3 open pull requests into main share files
@@ -183,7 +184,7 @@ overlap: 2 of 3 open pull requests into main share files
 | Option | Default |
 | --- | --- |
 | `--base release` | Base of the branch's own open pull request, or `main` |
-| `--branch my-branch` | Current branch, whose own pull request is left out |
+| `--branch my-branch` | Name of the current branch, whose own pull request is left out. Pass the remote's name if it differs. |
 | `--tip my-branch` | `HEAD` |
 | `--remote upstream` | Remote chosen by `gh repo set-default`, or `origin` |
 | `--timeout 20` | 60 seconds for all network calls together |

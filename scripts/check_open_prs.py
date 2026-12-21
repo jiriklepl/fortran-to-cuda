@@ -11,8 +11,8 @@ a merge with each pull request that shares files.
 The second compares files or folders you plan to change, without a merge.
 
 Drafts count, and a rename counts under both its paths.
-The current branch's own open pull request is left out, and its base is the
-default for `--base`. On a detached HEAD, name the branch with `--branch`.
+The current branch's own open pull request is left out. On a detached HEAD, or
+when the branch has another name on the remote, pass that name as `--branch`.
 
 The first line gives the result, and the exit status matches it:
 - 0, `no overlap`: every pull request was compared, and none shares files;
@@ -28,6 +28,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from collections.abc import Collection
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -73,11 +74,20 @@ class PullRequest(NamedTuple):
 class FileList(NamedTuple):
     """The files of a pull request that GitHub listed."""
 
-    # Both the old and the new path of a rename.
     paths: set[str]
 
-    # A rename is one file here.
+    # Less than the number of `paths` when a file was renamed.
     file_count: int
+
+
+class Merge(NamedTuple):
+    """The outcome of a trial merge."""
+
+    is_clean: bool
+
+    # Can be empty for a conflict: Git names no file when it cannot tell which
+    # folder a new file belongs in.
+    conflicts: list[str]
 
 
 class Overlap(NamedTuple):
@@ -86,9 +96,8 @@ class Overlap(NamedTuple):
     pull_request: PullRequest
     shared: list[str]
 
-    # The files that conflict in a merge with the branch.
-    # None when the merge was not tried.
-    conflicts: list[str] | None
+    # The merge with the branch, or None when it was not tried.
+    merge: Merge | None
 
 
 class Comparison(NamedTuple):
@@ -100,8 +109,8 @@ class Comparison(NamedTuple):
     unfinished: dict[str, list[int]]
 
 
-class Network:
-    """Bounded calls to GitHub and to one remote."""
+class GitHubRemote:
+    """A remote and its GitHub repository, asked within a time limit."""
 
     def __init__(self, root: Path, remote: str, seconds: float):
         self.root = root
@@ -109,11 +118,12 @@ class Network:
         self.seconds = seconds
         self.deadline = time.monotonic() + seconds
 
-        # The reason leaves out `remote`: a push can name an address there,
-        # which can hold a password.
         self.url = run_git(
             root, "remote", "get-url", remote, check=False
         ).strip()
+
+        # The reason leaves out `remote`: a push can name an address there,
+        # which can hold a password.
         if not self.url:
             raise SetupError("this repository has no such remote")
 
@@ -127,8 +137,6 @@ class Network:
             "SSH_ASKPASS_REQUIRE": "never",
         }
 
-        # A session of its own has no terminal for `ssh` to ask on.
-        # Its process group includes the `ssh` that `git fetch` starts.
         try:
             process = subprocess.Popen(
                 command,
@@ -139,6 +147,8 @@ class Network:
                 stderr=subprocess.PIPE,
                 encoding="utf-8",
                 errors="replace",
+                # A session of its own has no terminal for `ssh` to ask on.
+                # Its process group includes the `ssh` that `git fetch` starts.
                 start_new_session=True,
             )
         except FileNotFoundError:
@@ -174,7 +184,10 @@ class Network:
             answer = re.search(r"HTTP \d{3}", result.stderr)
             if answer:
                 raise SetupError(f"GitHub answered with {answer[0]}")
-            raise SetupError("gh failed; run `gh pr list` to see why")
+            raise SetupError(
+                "gh failed: GitHub is out of reach or gh cannot read "
+                "the remote's address"
+            )
 
         try:
             return json.loads(result.stdout)
@@ -257,28 +270,27 @@ def find_default_remote(root: Path) -> str:
         r"^remote\..*\.gh-resolved$",
         check=False,
     )
-    for name in marked.splitlines():
-        return name.removeprefix("remote.").removesuffix(".gh-resolved")
-    return "origin"
+    if not marked:
+        return "origin"
+    name = marked.splitlines()[0]
+    return name.removeprefix("remote.").removesuffix(".gh-resolved")
 
 
 def resolve_planned_paths(root: Path, paths: list[str]) -> set[str]:
     """Rewrite `paths`, given from the working folder, to start at `root`."""
     planned: set[str] = set()
     for path in paths:
+        if not path:
+            raise SetupError("a path is empty")
         from_root = os.path.relpath(path, root)
         if from_root.split(os.sep)[0] == os.pardir:
             raise SetupError(f"{path} is outside the repository")
-        planned.add(PurePosixPath(from_root).as_posix())
+        planned.add(from_root)
     return planned
 
 
 def list_changed_files(root: Path, base: str, tip: str) -> set[str]:
-    """
-    List the paths changed from the merge base of `base` and `tip`.
-
-    A rename gives both its paths.
-    """
+    """List the paths changed from the merge base of `base` and `tip`."""
     output = run_git(
         root,
         "diff",
@@ -291,18 +303,18 @@ def list_changed_files(root: Path, base: str, tip: str) -> set[str]:
     return set(output.split("\0")) - {""}
 
 
-def find_shared(changed: Collection[str], paths: Collection[str]) -> list[str]:
-    """Find the `paths` that are among `changed` or in a folder among them."""
+def find_shared(wanted: Collection[str], paths: Collection[str]) -> list[str]:
+    """Find the `paths` that are among `wanted` or in a folder among them."""
     return sorted(
         path
         for path in paths
-        if path in changed
-        or any(str(folder) in changed for folder in PurePosixPath(path).parents)
+        if path in wanted
+        or any(str(folder) in wanted for folder in PurePosixPath(path).parents)
     )
 
 
-def find_conflicts(root: Path, head: str, tip: str) -> list[str]:
-    """List the files that conflict when `head` and `tip` merge."""
+def try_merge(root: Path, head: str, tip: str) -> Merge:
+    """Merge `head` and `tip` without touching the working folder."""
     result = subprocess.run(
         [
             "git",
@@ -320,24 +332,28 @@ def find_conflicts(root: Path, head: str, tip: str) -> list[str]:
         errors="replace",
         check=False,
     )
+
     # 0 is a clean merge, 1 is a conflict and any other status an error.
     if result.returncode not in (0, 1):
         raise SetupError("`git merge-tree` failed")
 
     _tree, *conflicts = result.stdout.rstrip("\0").split("\0")
-    return conflicts
+    return Merge(result.returncode == 0, conflicts)
 
 
 def write_overlap(overlap: Overlap) -> str:
     """Write what the report says about one pull request."""
     pull_request = overlap.pull_request
     shares = f"    shares {', '.join(overlap.shared)}"
-    if overlap.conflicts is None:
+    if overlap.merge is None:
         shares += "; conflicts not checked"
-    elif overlap.conflicts:
-        shares += f"\n    conflicts in: {', '.join(overlap.conflicts)}"
-    else:
+    elif overlap.merge.is_clean:
         shares += ", merges cleanly"
+    elif overlap.merge.conflicts:
+        shares += f"\n    conflicts in: {', '.join(overlap.merge.conflicts)}"
+    else:
+        shares += "\n    conflicts in files that Git does not name"
+
     draft = " (draft)" if pull_request.is_draft else ""
     return (
         f"#{pull_request.number}{draft} {pull_request.title}\n"
@@ -347,44 +363,44 @@ def write_overlap(overlap: Overlap) -> str:
 
 
 def compare_pull_requests(
-    network: Network,
+    github: GitHubRemote,
     pull_requests: list[PullRequest],
-    changed: set[str],
+    wanted: set[str],
     tip: str | None,
 ) -> Comparison:
     """
-    Compare the files of each pull request with the paths `changed`.
+    Compare the files of each pull request with the paths `wanted`.
 
     With the commit `tip`, try its merge with each that shares files.
     """
     overlaps: list[Overlap] = []
-    unfinished: dict[str, list[int]] = {}
+    unfinished: defaultdict[str, list[int]] = defaultdict(list)
 
     for pull_request in pull_requests:
         number = pull_request.number
         try:
-            files = network.list_files(pull_request)
+            files = github.list_files(pull_request)
         except SetupError as error:
-            unfinished.setdefault(str(error), []).append(number)
+            unfinished[str(error)].append(number)
             continue
 
         listed, expected = files.file_count, pull_request.file_count
         if listed < expected:
             reason = f"GitHub listed {listed} of {expected} files"
-            unfinished.setdefault(reason, []).append(number)
+            unfinished[reason].append(number)
 
-        shared = find_shared(changed, files.paths)
+        shared = find_shared(wanted, files.paths)
         if not shared:
             continue
 
-        conflicts = None
+        merge = None
         if tip is not None:
             try:
-                network.fetch(f"refs/pull/{number}/head")
-                conflicts = find_conflicts(network.root, pull_request.head, tip)
+                github.fetch(f"refs/pull/{number}/head")
+                merge = try_merge(github.root, pull_request.head, tip)
             except SetupError as error:
-                unfinished.setdefault(str(error), []).append(number)
-        overlaps.append(Overlap(pull_request, shared, conflicts))
+                unfinished[str(error)].append(number)
+        overlaps.append(Overlap(pull_request, shared, merge))
 
     return Comparison(overlaps, unfinished)
 
@@ -430,10 +446,10 @@ def check_open_prs(
     if branch is None:
         branch = run_git(root, "branch", "--show-current").strip()
 
-    network = Network(root, remote, seconds)
+    github = GitHubRemote(root, remote, seconds)
     others: list[PullRequest] = []
     own: list[PullRequest] = []
-    for pull_request in network.list_pull_requests():
+    for pull_request in github.list_pull_requests():
         is_own = pull_request.branch == branch and not pull_request.is_from_fork
         (own if is_own else others).append(pull_request)
 
@@ -443,14 +459,14 @@ def check_open_prs(
 
     if planned:
         comparison = compare_pull_requests(
-            network, pull_requests, planned, tip=None
+            github, pull_requests, planned, tip=None
         )
     else:
         tip = resolve_commit(root, tip or "HEAD")
         base_ref = f"refs/remotes/{remote}/{base}"
-        network.fetch(f"+refs/heads/{base}:{base_ref}")
+        github.fetch(f"+refs/heads/{base}:{base_ref}")
         changed = list_changed_files(root, base_ref, tip)
-        comparison = compare_pull_requests(network, pull_requests, changed, tip)
+        comparison = compare_pull_requests(github, pull_requests, changed, tip)
 
     print(
         write_result(
@@ -495,7 +511,7 @@ def main() -> int:
     parser.add_argument(
         "--branch",
         help="branch on the remote whose own pull request is left out "
-        "(default: the current branch)",
+        "(default: the name of the current branch)",
     )
     parser.add_argument(
         "--timeout",

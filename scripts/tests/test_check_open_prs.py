@@ -15,7 +15,12 @@ from typing import NamedTuple
 
 import pytest
 
-from scripts.tests.git_support import ROOT, Repository, read_environment
+from scripts.tests.git_support import (
+    ROOT,
+    Repository,
+    read_environment,
+    write_pull_request_row,
+)
 
 SCRIPT = ROOT / "scripts" / "check_open_prs.py"
 
@@ -124,17 +129,8 @@ class Clone(Repository):
             "push", "-q", "origin", f"HEAD:refs/pull/{number}/head"
         )
         self.pulls.append(
-            {
-                "number": number,
-                "title": f"Change {number}",
-                "url": f"https://github.com/owner/project/pull/{number}",
-                "isDraft": draft,
-                "baseRefName": base,
-                "headRefName": branch,
-                "headRefOid": head,
-                "isCrossRepository": False,
-                "changedFiles": len(files),
-            }
+            write_pull_request_row(number, head, branch, base=base)
+            | {"isDraft": draft, "changedFiles": len(files)}
         )
         self.files[str(number)] = [
             {"filename": path, "status": "modified"} for path in files
@@ -201,6 +197,26 @@ def test_tells_conflicts_from_clean_merges(clone):
 def list_reported(result: subprocess.CompletedProcess[str]) -> list[str]:
     """List the title lines of the reported pull requests."""
     return [line for line in result.stdout.splitlines() if line[0] == "#"]
+
+
+def test_conflict_without_named_files_is_not_clean(clone):
+    """Git cannot tell which new folder `split/new.txt` belongs in."""
+    names = ("one", "two")
+    clone.author.commit(**{f"split/{name}.txt": name * 9 for name in names})
+    clone.author.run_git("push", "-q", "origin", "main")
+    clone.run_git("pull", "-q", "origin", "main")
+    clone.open_pull_request(
+        1, **{"shared.txt": LAST_LINE_CHANGED, "split/new.txt": "new\n"}
+    )
+    for name in names:
+        (clone.folder / name).mkdir()
+        clone.run_git("mv", f"split/{name}.txt", f"{name}/{name}.txt")
+    clone.commit(**{"shared.txt": FIRST_LINE_CHANGED})
+
+    result = clone.check()
+
+    assert "    shares shared.txt\n" in result.stdout
+    assert "    conflicts in files that Git does not name" in result.stdout
 
 
 def test_disjoint_changes_are_no_overlap(clone):
@@ -343,12 +359,15 @@ def test_planned_paths_report_without_conflict_check(clone):
     ]
 
 
-def test_rejects_paths_outside_repository_or_with_tip(clone):
+def test_rejects_paths_outside_repository_empty_or_with_tip(clone):
     outside = clone.check("../elsewhere.txt")
+    empty = clone.check("")
     with_tip = clone.check("shared.txt", "--tip", "HEAD")
 
     assert outside.returncode == UNAVAILABLE
     assert "../elsewhere.txt is outside the repository" in outside.stdout
+    assert empty.returncode == UNAVAILABLE
+    assert empty.stdout == "unavailable: a path is empty\n"
     assert with_tip.returncode == UNAVAILABLE
     assert "--tip" in with_tip.stderr
 
@@ -418,7 +437,7 @@ class Failure(NamedTuple):
         Failure(
             "error connecting to api.github.com",
             1,
-            "gh failed; run `gh pr list` to see why",
+            "gh failed: GitHub is out of reach or gh cannot read the remote's address",
         ),
     ],
 )

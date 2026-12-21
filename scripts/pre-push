@@ -147,17 +147,22 @@ while read -r local_ref local_object remote_ref remote_object; do
                 fi
             fi
         fi
+        ;;
+    esac
 
-        # The check bounds its own time, and its exit status is not used:
-        # its first line says whether it found an overlap or could not run.
+    # `git push origin HEAD:topic` names no local branch, only the remote one.
+    # The check bounds its own time, and its exit status is not used:
+    # its first line says whether it found an overlap or could not run.
+    case $remote_ref in
+    refs/heads/*)
         if [ -z "$remote" ]; then
-            say "pre-push: no remote; skipping the check of open pull requests for $local_ref."
+            say "pre-push: no remote; skipping the check of open pull requests for $remote_ref."
         elif [ ! -x "$python" ]; then
-            say "pre-push: $python not found; skipping the check of open pull requests for $local_ref."
+            say "pre-push: $python not found; skipping the check of open pull requests for $remote_ref."
         else
             report=$("$python" "$scripts_dir/check_open_prs.py" --remote "$remote" \
                 --branch "${remote_ref#refs/heads/}" --tip "$commit" 2>&1)
-            say "pre-push: open pull requests for $local_ref: $report"
+            say "pre-push: open pull requests for $remote_ref: $report"
         fi
         ;;
     esac

@@ -18,7 +18,11 @@ from typing import NamedTuple
 
 import pytest
 
-from scripts.tests.git_support import ROOT, read_environment
+from scripts.tests.git_support import (
+    ROOT,
+    read_environment,
+    write_pull_request_row,
+)
 from scripts.tests.git_support import Repository as GitRepository
 
 HOOK = ROOT / "scripts" / "pre-push"
@@ -1720,7 +1724,11 @@ def add_remote(repository: Repository, folder: Path) -> None:
     repository.run_git("remote", "add", "origin", str(folder))
 
 
-def test_reports_open_pull_requests_sharing_files(repository, tmp_path):
+# `git push origin HEAD:published` gives `HEAD` as the local ref.
+@pytest.mark.parametrize("local_ref", ["refs/heads/topic", "HEAD"])
+def test_reports_open_pull_requests_sharing_files(
+    repository, tmp_path, local_ref
+):
     add_remote(repository, tmp_path / "remote.git")
     repository.run_git("switch", "-q", "-c", "other")
     other = repository.commit_file("compiler/code.py", "other")
@@ -1732,18 +1740,8 @@ def test_reports_open_pull_requests_sharing_files(repository, tmp_path):
     repository.run_git("switch", "-q", "main")
 
     pulls = [
-        {
-            "number": number,
-            "title": "Change code",
-            "url": f"https://github.com/owner/project/pull/{number}",
-            "isDraft": True,
-            "baseRefName": "main",
-            "headRefName": branch,
-            "headRefOid": other,
-            "isCrossRepository": False,
-            "changedFiles": 1,
-        }
-        for number, branch in ((7, "other"), (8, "published"))
+        write_pull_request_row(7, other, "other") | {"isDraft": True},
+        write_pull_request_row(8, other, "published"),
     ]
     files = [[{"filename": "compiler/code.py", "status": "modified"}]]
     repository.write_gh(
@@ -1753,13 +1751,13 @@ def test_reports_open_pull_requests_sharing_files(repository, tmp_path):
 
     # The remote's name for the branch tells which pull request is its own.
     result = repository.push(
-        f"refs/heads/topic {pushed} refs/heads/published {ABSENT}"
+        f"{local_ref} {pushed} refs/heads/published {ABSENT}"
     )
 
     assert result.returncode == 0, result.stderr
     report = dedent("""\
-        pre-push: open pull requests for refs/heads/topic: overlap: 1 of 1 open pull requests into main share files
-        #7 (draft) Change code
+        pre-push: open pull requests for refs/heads/published: overlap: 1 of 1 open pull requests into main share files
+        #7 (draft) Change 7
             https://github.com/owner/project/pull/7
             shares compiler/code.py
             conflicts in: compiler/code.py
@@ -1792,7 +1790,7 @@ def test_unavailable_pull_request_check_does_not_stop_push(
     ]
     assert lines == [
         "pre-push: open pull requests for refs/heads/topic: "
-        "unavailable: gh failed; run `gh pr list` to see why"
+        "unavailable: gh failed: GitHub is out of reach or gh cannot read the remote's address"
     ]
     assert len(repository.read_runs()) == 1
 
