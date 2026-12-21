@@ -55,7 +55,7 @@ for pattern, failure in answers["failures"].items():
         print(failure["message"], file=sys.stderr)
         sys.exit(failure["status"])
 
-if os.environ.get("GH_REPO") != answers["repository"]:
+if os.environ.get("GH_REPO") != answers["gh_repo"]:
     sys.exit("unexpected GH_REPO")
 
 if arguments[:2] == ["pr", "list"]:
@@ -81,15 +81,15 @@ class Clone(Repository):
     def __init__(self, folder: Path):
         super().__init__(folder / "clone")
         self.remote = folder / "remote.git"
-
-        # The GH_REPO that the stand-in for `gh` accepts.
-        self.repository = str(self.remote)
         self.author = Repository(folder / "author")
         self.tools = folder / "tools"
         self.answers = folder / "answers.json"
         self.pulls: list[dict[str, object]] = []
         self.files: dict[str, list[dict[str, str]]] = {}
         self.failures: dict[str, dict[str, object]] = {}
+
+        # The only GH_REPO that the stand-in for `gh` accepts.
+        self.gh_repo = str(self.remote)
 
     def set_up(self) -> None:
         """Put `shared.txt` and `old.txt` on `main` and switch to `topic`."""
@@ -110,11 +110,26 @@ class Clone(Repository):
         self.run_git("switch", "-q", "-c", "topic")
 
         self.tools.mkdir()
-        gh = self.tools / "gh"
-        gh.write_text(
-            STAND_IN.format(python=sys.executable, answers=str(self.answers))
+        self.write_tool(
+            "gh",
+            STAND_IN.format(python=sys.executable, answers=str(self.answers)),
         )
-        gh.chmod(0o755)
+
+    def write_tool(self, name: str, script: str) -> Path:
+        """Make `script` stand in for the program `name`."""
+        tool = self.tools / name
+        tool.write_text(script)
+        tool.chmod(0o755)
+        return tool
+
+    def link_git(self) -> Path:
+        """Make a folder for PATH that holds only `git`."""
+        folder = self.tools.parent / "git-only"
+        folder.mkdir()
+        git = shutil.which("git")
+        assert git is not None
+        (folder / "git").symlink_to(git)
+        return folder
 
     def open_pull_request(
         self,
@@ -152,7 +167,7 @@ class Clone(Repository):
         self.answers.write_text(
             json.dumps(
                 {
-                    "repository": self.repository,
+                    "gh_repo": self.gh_repo,
                     "pulls": self.pulls,
                     "files": self.files,
                     "failures": self.failures,
@@ -405,13 +420,7 @@ def test_reads_every_page_of_files(clone):
 
 
 def test_missing_gh_is_unavailable(clone):
-    git_only = clone.tools.parent / "git-only"
-    git_only.mkdir()
-    git = shutil.which("git")
-    assert git is not None
-    (git_only / "git").symlink_to(git)
-
-    result = clone.check(path=str(git_only))
+    result = clone.check(path=str(clone.link_git()))
 
     assert result.returncode == UNAVAILABLE
     assert result.stdout == "unavailable: gh is not installed\n"
@@ -521,7 +530,7 @@ def test_failed_base_fetch_is_unavailable(clone):
 
 
 def test_stops_waiting_for_network(clone):
-    (clone.tools / "gh").write_text("#!/bin/sh\nsleep 50 & wait\n")
+    clone.write_tool("gh", "#!/bin/sh\nsleep 50 & wait\n")
 
     result = clone.check("--timeout", "0.5")
 
@@ -529,56 +538,103 @@ def test_stops_waiting_for_network(clone):
     assert result.stdout == "unavailable: no answer within 0.5 s\n"
 
 
-class Address(NamedTuple):
-    """The address of a remote, and the one `gh` should get for it."""
+class AddressCase(NamedTuple):
+    """The address of a remote, and the GH_REPO that `gh` should get for it."""
 
     remote: str
-    repository: str
+    gh_repo: str
 
 
 @pytest.mark.parametrize(
-    "address",
+    "case",
     [
-        Address(
-            "git@github-work:owner/project.git",
-            "ssh://github.com/owner/project.git",
+        pytest.param(
+            AddressCase(
+                "git@github-work:owner/project.git",
+                "ssh://github.com/owner/project.git",
+            ),
+            id="alias",
         ),
-        Address(
-            "ssh://git@github-work:22/owner/project.git",
-            "ssh://github.com/owner/project.git",
+        pytest.param(
+            AddressCase(
+                "ssh://git@github-work:22/owner/project.git",
+                "ssh://github.com/owner/project.git",
+            ),
+            id="alias in URL",
         ),
-        # GitHub's server for SSH on the HTTPS port.
-        Address(
-            "git@github-443:owner/project.git",
-            "ssh://github.com/owner/project.git",
+        pytest.param(
+            AddressCase(
+                "git@github-443:owner/project.git",
+                "ssh://github.com/owner/project.git",
+            ),
+            id="GitHub's SSH server on HTTPS port",
         ),
-        # `ssh` fails for this name.
-        Address(
-            "git@unknown:owner/project.git", "git@unknown:owner/project.git"
+        pytest.param(
+            AddressCase(
+                "git@unknown:owner/project.git",
+                "git@unknown:owner/project.git",
+            ),
+            id="name ssh fails for",
         ),
-        Address(
-            "https://github-work/owner/project.git",
-            "https://github-work/owner/project.git",
+        pytest.param(
+            AddressCase(
+                "git@github.com:owner/project.git",
+                "git@github.com:owner/project.git",
+            ),
+            id="github.com set to IP address",
+        ),
+        pytest.param(
+            AddressCase(
+                "https://github-work/owner/project.git",
+                "https://github-work/owner/project.git",
+            ),
+            id="HTTPS",
         ),
     ],
 )
-def test_resolves_ssh_alias_for_gh(clone, address: Address):
-    ssh = clone.tools / "ssh"
-    ssh.write_text(
+def test_resolves_ssh_alias_for_gh(clone, case: AddressCase):
+    clone.write_tool(
+        "ssh",
         dedent("""\
             #!/bin/sh
             case "$*" in
             "-G -- github-work") echo "hostname github.com" ;;
             "-G -- github-443") echo "hostname ssh.github.com" ;;
+            "-G -- github.com") echo "hostname 140.82.121.4" ;;
             *) exit 255 ;;
             esac
-            """)
+            """),
     )
-    ssh.chmod(0o755)
-    clone.run_git("remote", "set-url", "origin", address.remote)
-    clone.repository = address.repository
+    clone.run_git("remote", "set-url", "origin", case.remote)
+    clone.gh_repo = case.gh_repo
     clone.open_pull_request(1, **{"shared.txt": LAST_LINE_CHANGED})
 
     result = clone.check("shared.txt")
 
     assert list_reported(result) == ["#1 Change 1"], result.stdout
+
+
+@pytest.mark.parametrize("problem", ["missing", "not executable", "hanging"])
+def test_unusable_ssh_leaves_address_unchanged(clone, problem):
+    if problem != "missing":
+        ssh = clone.write_tool("ssh", "#!/bin/sh\nsleep 50 & wait\n")
+        if problem == "not executable":
+            ssh.chmod(0o644)
+    clone.gh_repo = "git@github-work:owner/project.git"
+    clone.run_git("remote", "set-url", "origin", clone.gh_repo)
+    clone.open_pull_request(1, **{"shared.txt": LAST_LINE_CHANGED})
+
+    # The PATH has no other `ssh`, and `sleep` for the hanging one.
+    folders = [clone.tools, clone.link_git()]
+    sleep = shutil.which("sleep")
+    assert sleep is not None
+    (folders[1] / "sleep").symlink_to(sleep)
+    result = clone.check(
+        "shared.txt",
+        "--timeout",
+        "8",
+        path=os.pathsep.join(map(str, folders)),
+    )
+
+    assert result.returncode == OVERLAP, result.stdout + result.stderr
+    assert list_reported(result) == ["#1 Change 1"]

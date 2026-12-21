@@ -42,12 +42,12 @@ UNAVAILABLE = 2
 # The exit status of `gh` when it needs a login.
 GH_NEEDS_LOGIN = 4
 
-# The two forms of an SSH address:
+# The two forms of an SSH address, such as:
 # - ssh://git@github.com:22/owner/project.git
 # - git@github.com:owner/project.git
-SSH_ADDRESS = re.compile(
-    r"ssh://([^@/]+@)?(?P<host>[^:/]+)(:\d+)?/(?P<path>.+)"
-    r"|([^@/]+@)?(?P<short_host>[^:/]+):(?!//)/?(?P<short_path>.+)"
+SSH_ADDRESSES = (
+    re.compile(r"ssh://([^@/]+@)?(?P<host>[^:/]+)(:\d+)?/(?P<path>.+)"),
+    re.compile(r"([^@/]+@)?(?P<host>[^:/]+):(?!//)/?(?P<path>.+)"),
 )
 
 # The seconds that all calls to GitHub and the remote may take together.
@@ -55,6 +55,16 @@ NETWORK_SECONDS = 60
 
 # The most open pull requests that one run asks for.
 PULL_REQUEST_LIMIT = 1000
+
+
+class SshAddress(NamedTuple):
+    """The parts of a remote's SSH address that name a repository."""
+
+    # A server, or an alias for one from the user's SSH settings.
+    host: str
+
+    # Such as `owner/project.git`.
+    path: str
 
 
 class PullRequest(NamedTuple):
@@ -137,8 +147,18 @@ class GitHubRemote:
 
         self.url = self.resolve_ssh_alias(self.url)
 
-    def run(self, *command: str) -> subprocess.CompletedProcess[str]:
-        """Run `command` until the deadline, without prompts."""
+    def run(
+        self, *command: str, seconds: float | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """
+        Run `command` without prompts.
+
+        It stops at the deadline, or after `seconds` if that is sooner.
+        """
+        remaining = max(0, self.deadline - time.monotonic())
+        if seconds is not None:
+            remaining = min(remaining, seconds)
+
         environment = os.environ | {
             # `gh` reads the repository from the remote's address.
             "GH_REPO": self.url,
@@ -163,12 +183,12 @@ class GitHubRemote:
             )
         except FileNotFoundError:
             raise SetupError(f"{command[0]} is not installed") from None
+        except PermissionError:
+            raise SetupError(f"{command[0]} is not executable") from None
 
         with process:
             try:
-                stdout, stderr = process.communicate(
-                    timeout=max(0, self.deadline - time.monotonic())
-                )
+                stdout, stderr = process.communicate(timeout=remaining)
             except BaseException as error:
                 os.killpg(process.pid, signal.SIGKILL)
                 if isinstance(error, subprocess.TimeoutExpired):
@@ -187,24 +207,30 @@ class GitHubRemote:
         `gh` does not know the alias in `git@github-work:owner/project.git`.
         Any other address, or one that `ssh` cannot resolve, stays as it is.
         """
-        parts = SSH_ADDRESS.fullmatch(address)
-        if parts is None:
+        parts = parse_ssh_address(address)
+        if parts is None or parts.host == "github.com":
             return address
 
         # `ssh -G` prints the settings for a host without connecting to it.
+        # A command in those settings can hang, so it gets part of the time.
         try:
             settings = self.run(
-                "ssh", "-G", "--", parts["host"] or parts["short_host"]
+                "ssh", "-G", "--", parts.host, seconds=self.seconds / 4
             )
         except SetupError:
             return address
-        host = re.search(r"^hostname (.+)$", settings.stdout, re.MULTILINE)
-        if settings.returncode != 0 or host is None:
+
+        match = re.search(
+            r"^hostname (?P<host>.+)$", settings.stdout, re.MULTILINE
+        )
+        if settings.returncode != 0 or match is None:
             return address
 
         # GitHub takes SSH on the HTTPS port under a name of its own.
-        name = "github.com" if host[1] == "ssh.github.com" else host[1]
-        return f"ssh://{name}/{parts['path'] or parts['short_path']}"
+        host = match["host"]
+        if host == "ssh.github.com":
+            host = "github.com"
+        return f"ssh://{host}/{parts.path}"
 
     def ask_github(self, *arguments: str) -> Any:
         """
@@ -294,6 +320,15 @@ class GitHubRemote:
         )
         if result.returncode != 0:
             raise SetupError("`git fetch` failed")
+
+
+def parse_ssh_address(address: str) -> SshAddress | None:
+    """Read an SSH address, or return None for any other address."""
+    for pattern in SSH_ADDRESSES:
+        match = pattern.fullmatch(address)
+        if match is not None:
+            return SshAddress(match["host"], match["path"])
+    return None
 
 
 def find_default_remote(root: Path) -> str:
