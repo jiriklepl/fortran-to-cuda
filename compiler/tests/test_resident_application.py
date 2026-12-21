@@ -1528,6 +1528,28 @@ def test_type_bound_call_takes_host_access_from_reachable_bindings(
         assert "resident%host_takes" in read_routine_text(text, routine)
 
 
+@pytest.mark.parametrize("writer_dummy", ["a", "other"])
+def test_binding_keyword_controls_host_access(tmp_path, writer_dummy):
+    source = (RESIDENT / "application/frames.f90").read_text()
+    source = source.replace("call self%fill(a)", "call self%fill(a=a)")
+    before, header, writer = source.partition("subroutine record_fill")
+    source = before + header + re.sub(r"\ba\b", writer_dummy, writer)
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {"frames.f90": source},
+        ("frames::step", "frames::save_all", "frames::frame_save"),
+    )
+    (call,) = prepared["audit"]
+    caller = read_routine_text(texts["frames.f90"], "frame_save")
+    if writer_dummy == "a":
+        assert call["calls"] == ["frames::plane_fill", "frames::record_fill"]
+        assert "resident%host_takes" in caller
+    else:
+        assert call["calls"] == ["frames::plane_fill"]
+        assert "resident%observe" in caller
+        assert "resident%host_takes" not in caller
+
+
 def test_call_through_component_includes_every_binding(
     tmp_path,
 ):

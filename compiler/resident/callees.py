@@ -2,8 +2,8 @@
 The **Routines** that a call of the sources may run, without matching types.
 
 ``resolve_call`` takes a call of a routine's body to every routine that it may
-run: each specific routine of a generic interface, every binding of a name in
-the sources, the routines of a defined operation, an intrinsic subroutine, or
+run: each specific routine of a generic interface, each possible binding,
+the routines of a defined operation, an intrinsic subroutine, or
 **Outside code**.
 Where it may run what the sources do not show, it gives the reason.
 """
@@ -47,6 +47,7 @@ from compiler.frontend.syntax import (
     get_header_binding,
     get_header_prefix,
     get_initial_target,
+    get_keyword,
     get_literal_kind,
     get_operator,
     get_result_name,
@@ -467,6 +468,10 @@ class Callee(NamedTuple):
     # A caller uses the names of the interface body.
     # Associate those with the implementation by position.
     interface_dummies: tuple[str, ...] | None = None
+
+    # A declaration names an interface the sources do not show.
+    # The implementation alone cannot tell which keywords are valid.
+    unknown_interface: bool = False
 
 
 def pair_call_arguments(
@@ -1061,8 +1066,8 @@ def list_calls(
     A name resolves to the routine that the sources define under it, to each
     specific routine of a generic interface, to an intrinsic routine, or to
     **Outside code**.
-    A type-bound call runs every binding of its name in the sources, and a
-    defined operation every routine of its interfaces.
+    A type-bound call keeps every binding its keywords allow.
+    A defined operation runs every routine of its interfaces.
     A structure constructor of a derived type and a substring run none.
     ``f(i)%g(j)`` makes two calls where neither ``f`` nor ``g`` is an array.
     """
@@ -1086,11 +1091,7 @@ def list_calls(
         return [
             Call(
                 _resolve_binding(
-                    binding,
-                    receiver,
-                    node,
-                    scopes,
-                    routines,
+                    binding, receiver, actuals, node, scopes, routines
                 ),
                 actuals,
                 receiver,
@@ -1146,12 +1147,13 @@ def _list_part_calls(
             if len(before) == 1
             else parse_alone(Data_Ref, "%".join(map(str, before)))
         )
+        actuals = list_actual_arguments(part)
         calls.append(
             Call(
                 _resolve_binding(
-                    path[place], receiver, reference, scopes, routines
+                    path[place], receiver, actuals, reference, scopes, routines
                 ),
-                list_actual_arguments(part),
+                actuals,
                 receiver,
                 path[place],
             )
@@ -1837,16 +1839,29 @@ def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
     )
 
 
+def _accepts_keywords(
+    target: Callee, actuals: Sequence[Base], routines: SourceRoutines
+) -> bool:
+    """Reject only a written keyword with no matching dummy argument."""
+    dummies = routines.dummy_names[target.routine]
+    pairs = pair_call_arguments(dummies, actuals, target)
+    return all(
+        pair.dummy is not None or get_keyword(actual) is None
+        for actual, pair in zip(actuals, pairs, strict=True)
+    )
+
+
 def _resolve_binding(
     name: str,
     receiver: Base | None,
+    actuals: Sequence[Base],
     at: Base,
     scopes: Scopes,
     routines: SourceRoutines,
 ) -> Callees:
     """
     Resolve a type-bound call of an object ``receiver`` at ``at`` to every
-    binding of its name in the sources.
+    binding of its name that may accept the keywords.
 
     A binding of a type that no source defines is **Outside code**: where
     no type of the sources has the name, and where a module that no source
@@ -1854,6 +1869,21 @@ def _resolve_binding(
     type of the sources that extends none of those.
     """
     found = routines.bindings.get(name)
+    if found is not None and any(get_keyword(arg) for arg in actuals):
+        found = found._replace(
+            routines=tuple(
+                target
+                for target in found.routines
+                if target.unknown_interface
+                or _accepts_keywords(target, actuals, routines)
+            )
+        )
+        if any(target.unknown_interface for target in found.routines):
+            found = found._replace(
+                reason=found.reason
+                or f"calls {name} through an unknown interface"
+            )
+
     if name in routines.pointer_components:
         found = join_callees(
             [
@@ -2090,7 +2120,14 @@ def _with_interface(
     name: str, body: Base | None, resolved: Callees, routines: SourceRoutines
 ) -> Callees:
     """Preserve the visible keywords and any interface redirection."""
-    if body is not None and resolved.routines:
+    if body is None:
+        return resolved._replace(
+            routines=tuple(
+                target._replace(unknown_interface=True)
+                for target in resolved.routines
+            )
+        )
+    if resolved.routines:
         names = list_dummy_names(body)
         resolved = resolved._replace(
             routines=tuple(
@@ -2100,11 +2137,7 @@ def _with_interface(
                 for target in resolved.routines
             )
         )
-    if (
-        resolved.reason is None
-        and body is not None
-        and _may_redirect_call(body)
-    ):
+    if resolved.reason is None and _may_redirect_call(body):
         return resolved._replace(
             reason=f"calls {name}, whose interface may select another routine"
             " with OpenMP"

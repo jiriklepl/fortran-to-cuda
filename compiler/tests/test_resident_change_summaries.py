@@ -1820,6 +1820,19 @@ COUNTERS = dedent("""\
 SHAPES = (RESIDENT / "change_summaries/shapes.f90").read_text()
 
 
+def test_bound_function_writes_through_visible_keyword_by_position():
+    source = RESIDENT / "application/binding_interface.f90"
+    summaries = summarize_changes([source.read_text()])
+
+    for caller in ("counters::advance", "counters::clear"):
+        assert summaries[caller].is_known()
+    assert summaries["counters::advance"].variables == {
+        Variable("counters", "x"),
+        Variable("counters", "recorded"),
+    }
+    assert summaries["counters::clear"].variables == {Variable("counters", "x")}
+
+
 def test_type_bound_call_runs_every_binding_of_its_name():
     source = dedent("""\
         module user
