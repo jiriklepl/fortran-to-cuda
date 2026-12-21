@@ -46,6 +46,33 @@ def name_group_kernel(regions: Sequence[ParallelRegion]) -> str:
     )
 
 
+def read_kernel_threads(regions: Sequence[ParallelRegion]) -> int:
+    """
+    Read the threads of a block of the kernel that runs the regions.
+
+    It is their scheduled size, which the kernel's launch bound and every
+    launch of it take. Raises ValueError where the regions' sizes differ: a
+    group's kernel has one launch bound.
+    """
+    threads = {read_region_schedule(region).cuda_threads for region in regions}
+    if len(threads) != 1:
+        raise ValueError(
+            "the regions of one kernel need one scheduled block size, not "
+            + ", ".join(map(str, sorted(threads)))
+        )
+    (size,) = threads
+    return size
+
+
+def _declare_kernel(regions: Sequence[ParallelRegion], name: str) -> str:
+    """
+    Declare the kernel ``name`` that runs the regions.
+
+    Its launch bound is their scheduled size.
+    """
+    return f"static __global__ void __launch_bounds__({read_kernel_threads(regions)}) {name}"
+
+
 def _write_point_body(
     region: ParallelRegion, depth: int, *, device: bool
 ) -> list[str]:
@@ -224,7 +251,7 @@ def _write_signature(prefix: str, parameters: Sequence[str]) -> list[str]:
 
 def generate_kernel(region: ParallelRegion) -> list[str]:
     lines = _write_signature(
-        f"static __global__ void {name_kernel(region)}",
+        _declare_kernel((region,), name_kernel(region)),
         _list_kernel_parameters(region),
     )
     lines.extend(_write_kernel_body(region))
@@ -270,7 +297,7 @@ def generate_group_kernel(regions: Sequence[ParallelRegion]) -> list[str]:
         )
     lines.extend(
         _write_signature(
-            f"static __global__ void {name_group_kernel(regions)}", parameters
+            _declare_kernel(regions, name_group_kernel(regions)), parameters
         )
     )
     lines.extend(
@@ -294,7 +321,6 @@ def generate_launch(
     It runs the ``fort_internal_total`` points that the region's bounds count,
     then the statements ``error_check`` and ``launch_record``.
     """
-    schedule = read_region_schedule(region)
     blocks = render_needed_blocks(
         "fort_internal_total", "fort_internal_threads"
     )
@@ -303,7 +329,7 @@ def generate_launch(
         "{",
         f"    // Scheduled parallel region {region.id}.",
         "    if (fort_internal_total > 0) {",
-        f"        constexpr unsigned int fort_internal_threads = {schedule.cuda_threads};",
+        f"        constexpr unsigned int fort_internal_threads = {read_kernel_threads((region,))};",
         f"        const std::size_t fort_internal_needed_blocks = {blocks};",
         "        const unsigned int fort_internal_blocks = static_cast<unsigned int>(",
         f"            {render_grid_blocks('fort_internal_needed_blocks')});",

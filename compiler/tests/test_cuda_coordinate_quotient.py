@@ -38,6 +38,7 @@ from compiler.tests.ir_support import (
     LOCATION,
     build_example,
     make_integer,
+    narrow,
 )
 from compiler.tests.native_support import compile_cpp, require_nvcc
 
@@ -184,7 +185,8 @@ def coordinate_program(tmp_path_factory):
         dedent("""\
             #include <cstdlib>
             #include "support.cuh"
-            #define __global__"""),
+            #define __global__
+            #define __launch_bounds__(threads)"""),
         "struct dimension { unsigned x; };",
         "dimension blockIdx, threadIdx, blockDim, gridDim;",
         "using namespace generated_kernels::indexing;",
@@ -423,7 +425,11 @@ def test_only_final_axis_uses_quotient_and_launch_policy_is_preserved():
                 launch_record="record();",
             )
         )
-        assert "constexpr unsigned int fort_internal_threads = 256;" in launch
+        threads = narrow(region.schedule, RegionSchedule).cuda_threads
+        assert (
+            f"constexpr unsigned int fort_internal_threads = {threads};"
+            in launch
+        )
         assert "fort_internal_needed_blocks > 65535 ? 65535" in launch
 
 
