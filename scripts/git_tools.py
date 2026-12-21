@@ -1,10 +1,8 @@
 """Git operations shared by checks that compare revisions."""
 
 import io
-import os
 import subprocess
 import tarfile
-from collections.abc import Callable
 from pathlib import Path
 
 
@@ -13,20 +11,11 @@ class SetupError(Exception):
 
 
 def run_git(
-    root: Path,
-    *arguments: str,
-    index: Path | None = None,
-    check: bool = True,
-    errors: str = "strict",
+    root: Path, *arguments: str, check: bool = True, errors: str = "strict"
 ) -> str:
-    """Run Git in `root`, on a separate index if given, and return stdout."""
-    environment = dict(os.environ)
-    if index is not None:
-        environment["GIT_INDEX_FILE"] = str(index)
-
+    """Run Git in `root` and return stdout."""
     result = subprocess.run(
         ["git", "-C", str(root), *arguments],
-        env=environment,
         capture_output=True,
         encoding="utf-8",
         errors=errors,
@@ -64,11 +53,10 @@ def export_commit(
     root: Path,
     revision: str,
     folder: Path,
-    keep: Callable[[str], bool] | None = None,
     *,
     path: str | None = None,
 ) -> None:
-    """Export a commit or one path in it, optionally filtering member names."""
+    """Export a commit or one path in it."""
     command = ["git", "-C", str(root), "archive", "--format=tar", revision]
     if path is not None:
         command.extend(["--", path])
@@ -80,8 +68,7 @@ def export_commit(
 
         folder.mkdir(parents=True, exist_ok=True)
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            members = [m for m in tar if keep(m.name)] if keep else None
-            tar.extractall(folder, members=members, filter="data")
+            tar.extractall(folder, filter="data")
     except (OSError, ValueError, tarfile.TarError) as error:
         raise SetupError(
             f"could not export {revision} to {folder}: {error}"
