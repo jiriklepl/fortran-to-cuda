@@ -11,8 +11,9 @@ struct Arguments {
 };
 void check(cudaError_t status) { assert(status==cudaSuccess); }
 int main(int argc,char **argv) {
-    assert(argc==2); const std::string mode=argv[1];
-    Cache cache; fort_scope_stats_v2 stats{}; stats.version=FORT_SCOPE_ABI_VERSION;
+    assert(argc==2 || argc==3); const std::string mode=argv[1];
+    Cache cache(argc==3 ? std::stoul(argv[2]) : fort_scoped::graphs::default_capacity);
+    fort_scope_stats_v2 stats{}; stats.version=FORT_SCOPE_ABI_VERSION;
     int first=0,second=1; Arguments a(&add_identity,&first,2), b(&multiply_identity,&first,3);
     fort_scope_kernel_v1 group[2]={a.descriptor,b.descriptor}; bool attempted=false;
     const auto submit=[&](uint64_t key,size_t count) {
@@ -114,7 +115,7 @@ int main(int argc,char **argv) {
         assert(stats.creations==2 && stats.live_graphs==2);
         drain(); assert(first==24);
     } else if(mode=="bounded") {
-        // FORT_SCOPE_GRAPH_CACHE=32: 128 cold sequences, each reached twice, with a hot one reached between.
+        // In a cache of 32: 128 cold sequences, each reached twice, with a hot one reached between.
         const uint64_t hot=1000;
         reach(hot); reach(hot);
         for(uint64_t key=1;key<=128;++key) {
@@ -131,7 +132,7 @@ int main(int argc,char **argv) {
         for(uint64_t key=1;key<=1025;++key) { reach(key); reach(key); }
         assert(stats.live_graphs==1024 && stats.destructions==1);
     } else if(mode=="eviction_failure") {
-        // FORT_SCOPE_GRAPH_CACHE=1: a failed eviction is reported, and the evicted sequence is gone.
+        // In a cache of one: a failed eviction is reported, and the evicted sequence is gone.
         // Its graph counts as live until the cache is cleared, as that of a failed replacement does.
         reach(1); reach(1);
         failure="destroy_exec"; bool warmup=false;

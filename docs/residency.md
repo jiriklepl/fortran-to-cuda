@@ -271,12 +271,26 @@ generated host loops can run even after previous operations have completed.
 
 ### Launch queue
 
-Set these policies before creating the context. A host access drains conflicting tasks and dependencies.
+Set its [environment variables](#environment-variables) before creating the context.
+A host access drains conflicting tasks and dependencies.
 An explicit flush trades batching for overlap. Cancellation only discards unsubmitted work.
 
-| Environment variable | Effect |
-| --- | --- |
-| `FORT_SCOPE_GRAPH_QUEUE_WORK` | Submit at 2¹⁸ device threads by default. Zero removes this threshold. |
-| `FORT_SCOPE_GRAPH_CACHE` | Keep the 1,024 most recent launch sequences by default. Use a positive count. |
-| `FORT_SCOPE_GRAPH_QUEUE=0` | Submit each task immediately. |
-| `FORT_SCOPE_CUDA_GRAPHS=0` | Use ordered direct launches. Recoverable prelaunch graph resource failures also take this path. |
+### Environment variables
+
+A value that a variable does not take stops the run with a message naming the variable and what it takes.
+No variable takes an empty value, a sign, or blanks or text around the number.
+
+| Variable | Takes | Default | Effect | Read |
+| --- | --- | --- | --- | --- |
+| `FORT_SCOPE_GRAPH_QUEUE` | `0` or `1` | `1` | `0` submits each task immediately. | Context creation |
+| `FORT_SCOPE_GRAPH_QUEUE_WORK` | 0 to 2⁶⁴ − 1 | 2¹⁸ | Submit at this many device threads. Zero removes the threshold. | Context creation |
+| `FORT_SCOPE_CUDA_GRAPHS` | `0` or `1` | `1` | `0` uses ordered direct launches. Recoverable prelaunch graph resource failures also take this path. | Context creation |
+| `FORT_SCOPE_GRAPH_CACHE` | 1 to 2⁶⁴ − 1 | 1,024 | Keep this many of the most recent launch sequences. | Context creation |
+| `FORT_RUNTIME_TRACE` | `0` or `1` | `0` | `1` writes a trace to standard error. | Checked at context creation |
+| `FORT_RESIDENT_DEVICE_BUDGET` | Positive bytes below 2⁶⁴, optionally with `K`, `M` or `G` in either case | From free device memory | Limit the domain's device memory. | Domain creation without `budget` |
+| `FORT_RESIDENT_HOST_THREADS` | 1 to 2147483647 | The application's count | Limit OpenMP host threads during an epoch. | Epoch start without `keep_team` |
+| `FORT_RESIDENT_WORK_SHAPES` | 1 to 2147483647 | 8 | Keep this many idle Slots per Site of Lent storage. | Domain creation |
+
+The two integer `FORT_RESIDENT_` variables also refuse values longer than 16 characters.
+In the C API, `fort_scope_create` returns `FORT_SCOPE_ARGUMENT` for an invalid value,
+as does `fort_scope_device_budget_default_v1` for the budget. `fort_scope_error` gives the message.
