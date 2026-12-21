@@ -42,6 +42,14 @@ UNAVAILABLE = 2
 # The exit status of `gh` when it needs a login.
 GH_NEEDS_LOGIN = 4
 
+# The two forms of an SSH address:
+# - ssh://git@github.com:22/owner/project.git
+# - git@github.com:owner/project.git
+SSH_ADDRESS = re.compile(
+    r"ssh://([^@/]+@)?(?P<host>[^:/]+)(:\d+)?/(?P<path>.+)"
+    r"|([^@/]+@)?(?P<short_host>[^:/]+):(?!//)/?(?P<short_path>.+)"
+)
+
 # The seconds that all calls to GitHub and the remote may take together.
 NETWORK_SECONDS = 60
 
@@ -127,6 +135,8 @@ class GitHubRemote:
         if not self.url:
             raise SetupError("this repository has no such remote")
 
+        self.url = self.resolve_ssh_alias(self.url)
+
     def run(self, *command: str) -> subprocess.CompletedProcess[str]:
         """Run `command` until the deadline, without prompts."""
         environment = os.environ | {
@@ -169,6 +179,32 @@ class GitHubRemote:
         return subprocess.CompletedProcess(
             command, process.returncode, stdout, stderr
         )
+
+    def resolve_ssh_alias(self, address: str) -> str:
+        """
+        Replace a host alias from the user's SSH settings by the real host.
+
+        `gh` does not know the alias in `git@github-work:owner/project.git`.
+        Any other address, or one that `ssh` cannot resolve, stays as it is.
+        """
+        parts = SSH_ADDRESS.fullmatch(address)
+        if parts is None:
+            return address
+
+        # `ssh -G` prints the settings for a host without connecting to it.
+        try:
+            settings = self.run(
+                "ssh", "-G", "--", parts["host"] or parts["short_host"]
+            )
+        except SetupError:
+            return address
+        host = re.search(r"^hostname (.+)$", settings.stdout, re.MULTILINE)
+        if settings.returncode != 0 or host is None:
+            return address
+
+        # GitHub takes SSH on the HTTPS port under a name of its own.
+        name = "github.com" if host[1] == "ssh.github.com" else host[1]
+        return f"ssh://{name}/{parts['path'] or parts['short_path']}"
 
     def ask_github(self, *arguments: str) -> Any:
         """

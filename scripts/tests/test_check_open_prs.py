@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -80,6 +81,9 @@ class Clone(Repository):
     def __init__(self, folder: Path):
         super().__init__(folder / "clone")
         self.remote = folder / "remote.git"
+
+        # The GH_REPO that the stand-in for `gh` accepts.
+        self.repository = str(self.remote)
         self.author = Repository(folder / "author")
         self.tools = folder / "tools"
         self.answers = folder / "answers.json"
@@ -148,7 +152,7 @@ class Clone(Repository):
         self.answers.write_text(
             json.dumps(
                 {
-                    "repository": str(self.remote),
+                    "repository": self.repository,
                     "pulls": self.pulls,
                     "files": self.files,
                     "failures": self.failures,
@@ -523,3 +527,58 @@ def test_stops_waiting_for_network(clone):
 
     assert result.returncode == UNAVAILABLE
     assert result.stdout == "unavailable: no answer within 0.5 s\n"
+
+
+class Address(NamedTuple):
+    """The address of a remote, and the one `gh` should get for it."""
+
+    remote: str
+    repository: str
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        Address(
+            "git@github-work:owner/project.git",
+            "ssh://github.com/owner/project.git",
+        ),
+        Address(
+            "ssh://git@github-work:22/owner/project.git",
+            "ssh://github.com/owner/project.git",
+        ),
+        # GitHub's server for SSH on the HTTPS port.
+        Address(
+            "git@github-443:owner/project.git",
+            "ssh://github.com/owner/project.git",
+        ),
+        # `ssh` fails for this name.
+        Address(
+            "git@unknown:owner/project.git", "git@unknown:owner/project.git"
+        ),
+        Address(
+            "https://github-work/owner/project.git",
+            "https://github-work/owner/project.git",
+        ),
+    ],
+)
+def test_resolves_ssh_alias_for_gh(clone, address: Address):
+    ssh = clone.tools / "ssh"
+    ssh.write_text(
+        dedent("""\
+            #!/bin/sh
+            case "$*" in
+            "-G -- github-work") echo "hostname github.com" ;;
+            "-G -- github-443") echo "hostname ssh.github.com" ;;
+            *) exit 255 ;;
+            esac
+            """)
+    )
+    ssh.chmod(0o755)
+    clone.run_git("remote", "set-url", "origin", address.remote)
+    clone.repository = address.repository
+    clone.open_pull_request(1, **{"shared.txt": LAST_LINE_CHANGED})
+
+    result = clone.check("shared.txt")
+
+    assert list_reported(result) == ["#1 Change 1"], result.stdout
