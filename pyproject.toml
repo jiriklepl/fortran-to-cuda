@@ -50,6 +50,8 @@ markers = [
 [tool.pyright]
 include = ["compiler"]
 exclude = ["compiler/_legacy", "compiler/_local", "**/__pycache__"]
+venvPath = "."
+venv = ".venv"
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 reportDeprecated = "error"
