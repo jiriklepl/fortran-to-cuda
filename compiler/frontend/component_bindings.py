@@ -838,7 +838,8 @@ def _read_component_access(
     if analysis._native_metadata and parts and kind_of(parts[0]) == "Part_Ref":
         return _read_native_element(analysis, scope, node)
 
-    # A field of every element is bound as one array.
+    # An **Element field**, or the **List** of a table element, is bound as one
+    # array.
     if (
         len(parts) in {2, 3}
         and all(kind_of(part) == "Part_Ref" for part in parts[:-1])
@@ -907,8 +908,8 @@ def _read_component_access(
                 + str(node)
             )
 
-        # The last component may be an allocatable array, where entries bind
-        # arrays by where they stand.
+        # The last component may be an allocatable array, bound as an array of
+        # its own.
         current, defining_scope = _bind_field(
             analysis,
             defining_scope,

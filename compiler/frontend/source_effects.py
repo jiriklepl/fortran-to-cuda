@@ -1,11 +1,12 @@
 """
-Bounded source effects of the routines of the sources, independent of numerical
-lowering.
+Bounded source effects of each **Routine** of the sources, independent of
+numerical lowering.
 
-The resident export builds it to select and export **Entries**: it binds the
-variables and components of **Selected routines** and **Followed routines**,
-resolves the routines that calls reach and bounds what native calls may access,
-for the **Entries** and for the **Host access** of native statements.
+The resident export builds this analysis to select and export **Entries**. It
+binds the variables and components of the routines that the export looks at and
+resolves the routines that their calls reach. It also bounds what native calls
+may access, for the **Entries** and for the **Host access** of native
+statements.
 
 This analysis never executes bounds or rewrites original calls. Its sections are
 conservative whole resources; logical array subscripts are retained as evidence,

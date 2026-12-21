@@ -1820,7 +1820,7 @@ def test_generic_keywords_follow_interface_instead_of_external_body(tmp_path):
     assert "resident%end_epoch()" in caller[: caller.index("call update")]
 
 
-def test_direct_analysis_binds_field_of_array_elements_as_one_array(tmp_path):
+def test_source_effects_binds_element_field(tmp_path):
     source = tmp_path / "input.f90"
     source.write_text(
         dedent("""\
