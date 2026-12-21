@@ -1,5 +1,11 @@
 """
-Bounded source effects for native calls, independent of numerical lowering.
+Bounded source effects of the routines of the sources, independent of numerical
+lowering.
+
+The resident export builds it to select and export **Entries**: it binds the
+variables and components of **Selected routines** and **Followed routines**,
+resolves the routines that calls reach and bounds what native calls may access,
+for the **Entries** and for the **Host access** of native statements.
 
 This analysis never executes bounds or rewrites original calls. Its sections are
 conservative whole resources; logical array subscripts are retained as evidence,
@@ -219,8 +225,7 @@ _INTERFACE_BODIES = frozenset(
 # How deep lookups through USE and host association, and helper calls, may nest.
 _DEPTH = 8
 
-# How many type inspections one call's actual arguments may take, unless a
-# consumer says.
+# How many type inspections one call's actual arguments may take.
 _OPERATIONS = 4096
 
 
@@ -383,23 +388,18 @@ class SourceEffects:
         self,
         paths: Iterable[Path],
         *,
-        operations: int = _OPERATIONS,
         program_roots: tuple[str, ...] = (),
     ):
         """
         Analyse the sources at ``paths``.
 
-        ``operations`` bounds the type inspection of one call's actual
-        arguments; ``program_roots`` names the main programs
-        (``$program::name``) whose bodies are analysed as routines.
+        ``program_roots`` names the main programs (``$program::name``) whose
+        bodies are analysed as routines.
         """
-        if operations < 1:
-            raise CompilationError("source effect budgets must be positive")
-
         self.depth_limit, self.routine_limit, self.operation_limit = (
             _DEPTH,
             1,
-            operations,
+            _OPERATIONS,
         )
         self.modules: dict[str, Scope]
         self.routines: dict[str, Routine]
