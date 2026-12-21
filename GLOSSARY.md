@@ -10,6 +10,19 @@
 A Fortran subroutine or function. An **Entry** and a **Helper** are both routines.
 _Avoid_: procedure, kernel
 
+**Module procedure**:
+A **Routine** defined in a module or submodule. A separate module procedure has an interface body
+in a module or submodule and a definition that can appear in a descendant submodule.
+
+**Procedure declaration**:
+A Fortran declaration such as `procedure(work_i) :: work` that gives `work` the interface `work_i`.
+
+**Procedure statement**:
+A Fortran statement that lists **Routines** in a generic interface, such as `module procedure add_ints, add_reals`.
+
+**Procedure pointer**:
+A Fortran pointer that can point to a **Routine**, as in `procedure(work_i), pointer :: p => work`.
+
 **Entry**:
 A subroutine that the compiler tries to replace with generated code, so that its **Nests** run on the GPU.
 It is a module subroutine of the application, or a new subroutine that the compiler makes from loops of a

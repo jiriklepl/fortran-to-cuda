@@ -2,7 +2,8 @@
 # Stops a push when compiler coding standards fail against the remote's main
 # or when a test fails,
 # warns about a pushed branch that does not contain the remote's main,
-# and warns when a push replaces commits on the remote.
+# warns when a push replaces commits on the remote,
+# and names the open pull requests that share files with a pushed branch.
 #
 # Each pushed commit's compiler coding standards are checked against its merge
 # base with the remote's main before any tests run.
@@ -82,7 +83,7 @@ pushed_commits=
 commits=
 
 # Git writes one line per pushed ref to standard input.
-while read -r local_ref local_object _remote_ref remote_object; do
+while read -r local_ref local_object remote_ref remote_object; do
     # `git push origin --delete branch` sends no code.
     if [ "$local_ref" = "(delete)" ]; then
         continue
@@ -145,6 +146,23 @@ while read -r local_ref local_object _remote_ref remote_object; do
                     fi
                 fi
             fi
+        fi
+        ;;
+    esac
+
+    # `git push origin HEAD:topic` names no local branch, only the remote one.
+    # The check bounds its own time, and its exit status is not used:
+    # its first line says whether it found an overlap or could not run.
+    case $remote_ref in
+    refs/heads/*)
+        if [ -z "$remote" ]; then
+            say "pre-push: no remote; skipping the check of open pull requests for $remote_ref."
+        elif [ ! -x "$python" ]; then
+            say "pre-push: $python not found; skipping the check of open pull requests for $remote_ref."
+        else
+            report=$("$python" "$scripts_dir/check_open_prs.py" --remote "$remote" \
+                --branch "${remote_ref#refs/heads/}" --tip "$commit" 2>&1)
+            say "pre-push: open pull requests for $remote_ref: $report"
         fi
         ;;
     esac

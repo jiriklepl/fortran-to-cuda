@@ -467,9 +467,9 @@ class ScopeNames(NamedTuple):
 
     # What its specification part declares, gives an attribute, a value or
     # storage (type declarations, attribute statements, PARAMETER, SAVE, DATA,
-    # NAMELIST groups and objects, enumerators, interfaces, PROCEDURE,
-    # EXTERNAL and INTRINSIC statements, derived types), the names of its
-    # **Header**, the routines it writes, and their ENTRY names.
+    # NAMELIST groups and objects, enumerators, interfaces, PROCEDURE
+    # declarations, EXTERNAL and INTRINSIC statements, derived types), the names
+    # of its **Header**, the routines it writes, and their ENTRY names.
     # A PUBLIC or PRIVATE statement names nothing: its names may be brought.
     named: frozenset[str]
 

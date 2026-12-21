@@ -286,9 +286,12 @@ class ResidentProject:
       files after each source's own.
     - ``rewrites`` maps a source to the functions from text to text that are
       applied to it before export.
-    - ``edit(texts)`` gets the text of every source, by original path, after the
-      entry calls are in place and before directives are expanded; it returns
-      the texts it changed, keyed by their original paths.
+    - ``edit(texts)`` receives all source texts keyed by their original,
+      resolved paths. Before export, FTC calls it on configured texts to
+      validate edits and find routines that open a stay. FTC calls it again
+      after inserting Entry calls and applies the returned changes before
+      expanding directives. Return changed texts under their original keys.
+      Unknown paths raise ``ValueError``. Input files stay unchanged.
     - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
     - ``addressable`` lists the sources whose own arrays (module arrays,
@@ -1973,7 +1976,7 @@ def _apply_edit(edit: _Edit, texts: Mapping[Path, str]) -> Mapping[Path, str]:
 
 
 class _HostAccess(NamedTuple):
-    """What ``_host_access`` finds."""
+    """What ``_find_host_access`` finds."""
 
     # The temporary arrays whose storage the domain lends.
     temporaries: list[dict[str, Any]]
