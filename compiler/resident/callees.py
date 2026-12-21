@@ -2290,7 +2290,9 @@ def _resolve_declared_routine(
         return _with_interface(name, body, resolved, routines)
 
     if body is not None and not _is_listed_outside(name, routines):
-        return _missing_body(body, f"calls {name}, which no source defines")
+        return _note_missing_body(
+            body, f"calls {name}, which no source defines"
+        )
     return _resolve_interface(name, body, routines)
 
 
@@ -2312,7 +2314,7 @@ def _find_interface_named(node: Base, name: str) -> Base | None:
     )
 
 
-def _missing_body(body: Base, reason: str) -> Callees:
+def _note_missing_body(body: Base, reason: str) -> Callees:
     """Keep the interface for calls that can rule out this routine."""
     return Callees(missing=(MissingBody(reason, list_dummy_names(body)),))
 
@@ -2335,14 +2337,14 @@ def _resolve_interface(
     if header is None or body is None:
         return Callees(unresolved=f"calls {name}, which no source defines")
     if get_header_binding(header) is None:
-        return _missing_body(
+        return _note_missing_body(
             body,
             f"calls {name}, which has an interface but no body in the sources",
         )
 
     label = read_label(header)
     if label is None:
-        return _missing_body(
+        return _note_missing_body(
             body,
             f"calls {name}, whose binding label the sources do not show",
         )
