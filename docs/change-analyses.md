@@ -87,7 +87,7 @@ defined operations, assignments, intrinsics and Outside code. `resolve_call` joi
 Export keeps the passed object's Dummy argument by name. A known target can coexist with an Opaque call.
 When a caller forwards a Dummy argument naming a Routine, export follows the chain of Dummy arguments
 to collect known targets. Even a direct caller naming a target cannot rule out a second caller
-using a procedure pointer.
+using a pointer to a Routine.
 A matching source Routine or intrinsic operation can rule out an outside candidate unless an
 inner import may hide it. Defined operations can retain an operand through a pointer.
 

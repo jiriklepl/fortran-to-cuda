@@ -116,7 +116,9 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
     at_call = {
         name
         for name, scopes in model.scopes.items()
-        if finalizes_at_call(scopes.routine.node, model.modules)
+        if finalizes_at_call(
+            scopes.routine.node, model.modules, hosts=scopes.routine.chain[1:]
+        )
     }
 
     for body in facts.analysis.routines.values():

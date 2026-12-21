@@ -1356,7 +1356,9 @@ def finalizes_locals(scope: Base, names: Names) -> bool:
     )
 
 
-def finalizes_at_call(node: Base, modules: Modules) -> bool:
+def finalizes_at_call(
+    node: Base, modules: Modules, *, hosts: Sequence[Base] = ()
+) -> bool:
     """Check INTENT(OUT) before the body and temporary results after it."""
     if _has_derived_result(node):
         result = get_result_name(read_header(node))
@@ -1364,8 +1366,17 @@ def finalizes_at_call(node: Base, modules: Modules) -> bool:
             return True
 
     # An IMPLICIT statement can also type a dummy with a separate INTENT.
-    if _may_have_implicit_objects((node,)):
-        return True
+    if _may_have_implicit_objects((node, *hosts)):
+        header = find_header(node)
+        if header is not None:
+            own = modules.read_scope(node)
+            if set(list_dummy_names(node)) - own.declarations.keys():
+                return True
+            if (
+                kind_of(header) == "Function_Stmt"
+                and get_result_name(header) not in own.declarations
+            ):
+                return True
 
     return any(_list_finalized(node, modules, where="call"))
 

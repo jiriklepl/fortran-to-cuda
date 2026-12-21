@@ -268,7 +268,8 @@ def test_pointer_result_does_not_finalize_target(tmp_path):
     )
 
 
-def test_implicit_output_finalizes_before_call(tmp_path):
+@pytest.mark.parametrize("inherited", [True, False])
+def test_implicit_output_finalizes_before_call(tmp_path, inherited):
     extra = dedent("""\
         subroutine reset(x)
           implicit type(token) (x)
@@ -294,6 +295,19 @@ def test_implicit_output_finalizes_before_call(tmp_path):
         .replace("if (k==1) return", "")
         .replace("end module", extra + "end module")
     )
+    if inherited:
+        modules = dedent("""\
+            end module
+            module work
+              use tokens
+              implicit type(token) (x)
+            contains
+              subroutine step(k)""")
+        source = (
+            source.replace("module work", "module tokens")
+            .replace("implicit type(token) (x)", "")
+            .replace("subroutine step(k)", modules)
+        )
     report, _ = prepare_sources(
         tmp_path,
         {"work.f90": source},
