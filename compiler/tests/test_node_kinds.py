@@ -29,7 +29,7 @@ def test_every_node_kind_compiler_names_is_one_parser_has():
     unknown: dict[str, list[str]] = {}
     for path in sorted(COMPILER.rglob("*.py")):
         relative = path.relative_to(COMPILER)
-        if relative.parts[0] in {"tests", "_local", "_legacy", "memory"}:
+        if relative.parts[0] in {"tests", "_local"}:
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if (

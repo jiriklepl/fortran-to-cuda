@@ -10,8 +10,7 @@ Start with the affected tests and [check what skipped](#passed-or-skipped).
 | `python -m pytest scripts/tests` | Script tests |
 | `python -m pytest containers/tests` | Node runner |
 | `python -m pytest -n auto` | Full suite |
-| `python scripts/check_pyright.py main` | [New compiler type errors](#types) |
-| `python -m pyright` | All compiler type errors |
+| `python -m pyright` | [Compiler and test types](#types) |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
 | `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
 
@@ -107,22 +106,24 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 
 ## Types
 
-| Scope | Checks | CI |
-| --- | --- | --- |
-| [Compiler](../scripts/check_pyright.py) | New errors in changed modules and direct importers. Existing errors may move within a module. | PRs |
-| [Scripts](../pyright-scripts.json) | All errors in scripts and tests | PRs and pushes to `main` |
+Both checks use the pinned Pyright and dependencies in `.venv`.
+The [development setup](../README.md#setup) includes them.
+For type checks alone, use Python 3.14.11 as in CI and run
+`python -m pip install --group typing` in the active environment.
 
-The compiler check compares with the merge base of a fetched revision.
-Use `--exact` for the revision itself. See [Pyright settings](../pyproject.toml) and [fparser stubs](../typings/fparser-stubs/README.md).
+| Scope | CI |
+| --- | --- |
+| [Compiler and its tests](../pyproject.toml) | PRs |
+| [Scripts and their tests](../pyright-scripts.json) | PRs and pushes to `main` |
+
+Run `python -m pyright` even when only the [fparser stubs](../typings/fparser-stubs/README.md)
+change. It checks the full compiler and its tests against the current stubs.
 
 Pyright flags reads of `.parent` on typed fparser nodes and allows writes.
 Use [syntax parent readers](../CODING_STANDARDS.md#names-over-positions) even where Pyright cannot check
 a read, such as `getattr(node, "parent")` or access through `Any`.
 
-Pylance in the editor and `python scripts/check_pyright.py main` use this rule.
-CI runs the compiler check on pull requests. Local hooks check positional fparser reads only.
-After changing settings or stubs, run `python -m pyright` too.
-The comparison uses the same settings and stubs for both revisions, so it can miss errors they introduce.
+Pylance uses the same rule. Local hooks check positional fparser reads only.
 
 ## Rebases
 
@@ -135,7 +136,7 @@ A push replacing commits runs the check as a warning.
 | `--base <parent>` | Compare a stacked branch against its parent |
 | `--each` | Run pre-commit and changed tests on each rebased commit |
 
-### Exit codes for standards, compiler types and rebases
+### Exit codes for standards and rebases
 
 | Exit | Meaning |
 | --- | --- |
