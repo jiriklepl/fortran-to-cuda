@@ -61,6 +61,7 @@ from compiler.scopes.associate_names import (
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
     bind_actuals,
+    calls_pure_scalar_function,
     find_routine,
     list_call_sites,
     list_writable_actuals,
@@ -645,7 +646,13 @@ class _ArrayUses:
             # An unknown target can run an Entry and then read its result.
             # Publishing alone would leave that Entry active.
             self.calls.add(OPAQUE)
-            if call.receiver is not None or self.facts.unguarded_reentry:
+            # A PURE callback can still read module data, so keep OPAQUE.
+            if call.receiver is not None or (
+                self.facts.unguarded_reentry
+                and not calls_pure_scalar_function(
+                    self.analysis, self.routine, site
+                )
+            ):
                 self.calls.add(REENTRANT)
         if found.reason or found.outside:
             self.calls.add(UNRESOLVED)

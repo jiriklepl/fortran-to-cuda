@@ -170,3 +170,50 @@ def test_outside_code_retains_typed_function_argument(
         "CALL register(other)" if direct else "CALL apply(touch)",
         "CALL finish",
     ]
+
+
+@pytest.mark.parametrize("internal", [False, True])
+@pytest.mark.parametrize(
+    ("interface", "access"), [("read_at", "publish"), ("other", "leave")]
+)
+def test_callback_interface_controls_reentry(
+    tmp_path, internal, interface, access
+):
+    source = (
+        (REENTRY / "pure.f90")
+        .read_text()
+        .replace("procedure(read_at)", f"procedure({interface})")
+    )
+    scope = "work"
+    if internal:
+        scope = "work::step"
+        source = source.replace("end subroutine step", "contains").replace(
+            "end module",
+            dedent("""\
+                end subroutine step
+                end module"""),
+        )
+
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source},
+        ("work::step", "work::advance", f"{scope}::apply"),
+    )
+    (call,) = [item for item in report["audit"] if item["text"] == "k = f(1)"]
+    assert call["calls"] == ["$unresolved", f"{scope}::read_at"]
+    assert call["access"] == access
+
+
+@pytest.mark.cuda
+def test_pure_callback_reads_device_write_and_keeps_epoch(
+    tmp_path, resident_builder
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (REENTRY / "pure.f90",),
+        {"main": REENTRY / "main.f90"},
+        ("work::step", "work::advance"),
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=4)
+    assert output == "1\n2\n3\n4\n"

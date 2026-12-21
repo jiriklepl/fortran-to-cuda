@@ -28,7 +28,13 @@ from compiler.frontend.syntax import (
     find_part,
     get_bound_name,
     get_designator,
+    get_result_name,
+    get_routine_interface,
+    is_declared_pure,
     kind_of,
+    list_attributes,
+    list_children,
+    list_declared_names,
     list_prefix_specs,
     list_reference_parts,
     require_header,
@@ -118,6 +124,64 @@ def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
         if name is not None
         else None
     )
+
+
+def calls_pure_scalar_function(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> bool:
+    """Tell whether a Dummy argument can only call a PURE scalar function."""
+    # A PURE function cannot call the resident runtime.
+    # Require its explicit interface and leave hidden declarations unresolved.
+    if not site.call.callees.dummies or site.call.implicit_binding:
+        return False
+
+    call = site.node
+    scope = find_source_scope(analysis, call, routine.scope)
+    name = str(get_designator(call)).lower()
+    if (
+        scope is not routine.scope
+        or name not in routine.arguments
+        or kind_of(call) == "Call_Stmt"
+    ):
+        return False
+
+    for statement in list_children(find_part(scope.node, "Specification_Part")):
+        if (
+            kind_of(statement) != "Procedure_Declaration_Stmt"
+            or list_attributes(statement)
+            or name not in list_declared_names(statement)
+            or (interface := get_routine_interface(statement)) is None
+        ):
+            continue
+
+        candidates = analysis._list_candidates(scope, interface)
+        if len(candidates) != 1:
+            return False
+
+        target = find_routine(analysis, candidates[0])
+        if (
+            target is None
+            or kind_of(target.scope.node) != "Function_Subprogram"
+            or not is_declared_pure(target.scope.node)
+        ):
+            return False
+
+        # A derived result can be finalized by the caller.
+        result = get_result_name(require_header(target.scope.node))
+        declared = target.scope.bindings.get(result)
+        if (
+            declared is None
+            or declared.rank
+            or declared.dtype.startswith(("type", "class"))
+        ):
+            return False
+
+        return all(
+            (binding := target.scope.bindings.get(item)) is not None
+            and not binding.rank
+            for item in target.arguments
+        )
+    return False
 
 
 def bind_actuals(
