@@ -424,3 +424,49 @@ def test_kernel_values_stay_unchanged_as_const():
             if "*" in parameter or parameter.endswith(" fort_internal_point"):
                 continue
             assert parameter.startswith("const "), (function, parameter)
+
+
+def test_restrict_stays_where_its_promise_holds():
+    cuda = emit(*prepare(EXAMPLE))
+
+    # Both members read x through their own pointers; nothing writes it.
+    member_x = (
+        read_member_types(cuda, "kernel_group_0_1_device", 0)[2],
+        read_member_types(cuda, "kernel_group_0_1_device", 1)[0],
+    )
+    assert member_x == (READ_ONLY, READ_ONLY)
+
+    # Arrays of an Entry that it writes never share a buffer with another.
+    handles = {
+        name: handle
+        for handle, name in re.findall(
+            r"fort_buffer_t (fort_v\d+_(\w+?)_handle)", cuda
+        )
+    }
+    for written, other in (("u", "x"), ("v", "u"), ("w", "x")):
+        pair = (handles[written], handles[other])
+        assert any(
+            f"if ({first} == {second})\n"
+            "        return fort_scope_report_error(FORT_SCOPE_ALIAS," in cuda
+            for first, second in (pair, pair[::-1])
+        ), pair
+
+
+def test_members_writing_sections_of_one_array_keep_restrict():
+    # Whether [1,3] and [n-1,n] meet depends on n: the runtime refuses the
+    # merged launch where they do.
+    cuda = emit(
+        *prepare(
+            dedent("""\
+                do i = 1, 3
+                  u(i) = x(i)
+                end do
+                do i = n - 1, n
+                  u(i) = 2d0 * x(i)
+                end do""")
+        )
+    )
+    for member in (0, 1):
+        assert read_member_types(cuda, "kernel_group_0_1_device", member)[
+            0
+        ] == (WRITABLE)
