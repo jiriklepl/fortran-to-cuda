@@ -15,10 +15,10 @@ HOST_CODE: HostCode = {
 
 def test_rejection_marks_loops_and_adds_described_host_code():
     rejection = make_rejection(
-        {"procedure": "m::s", "reason": "no entry"}, [(12, 40)], HOST_CODE
+        {"routine": "m::s", "reason": "no entry"}, [(12, 40)], HOST_CODE
     )
     assert list(rejection.items()) == [
-        ("procedure", "m::s"),
+        ("routine", "m::s"),
         ("reason", "no entry"),
         ("alternative_of", [[12, 40]]),
         ("arrays", []),
@@ -29,5 +29,5 @@ def test_rejection_marks_loops_and_adds_described_host_code():
 
 
 def test_rejection_leaves_out_unknown_host_code_and_no_loops():
-    fields: Rejection = {"procedure": "m::s", "reason": "no entry"}
+    fields: Rejection = {"routine": "m::s", "reason": "no entry"}
     assert make_rejection(fields, (), {}) == fields

@@ -12,6 +12,6 @@ from compiler.tests.source_paths import RESIDENT
 PROFILING_SOURCE = RESIDENT / "components/profiling.f90"
 PROFILING = PROFILING_SOURCE.read_text()
 
-PROCEDURES = ("profiling::step", "profiling::planes")
+ROUTINES = ("profiling::step", "profiling::planes")
 
 MAIN = RESIDENT / "components/profiled.f90"

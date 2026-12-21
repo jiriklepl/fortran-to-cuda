@@ -91,9 +91,9 @@ from compiler.resident.editing import (
     shares_lines,
     wrap_statement,
 )
-from compiler.resident.procedures import (
-    Procedure,
-    list_procedures,
+from compiler.resident.routines import (
+    Routine,
+    list_routines,
     list_type_declarations,
     read_entity_name,
 )
@@ -175,7 +175,7 @@ class CopyWriter:
             by_id.setdefault(finding["id"], finding)
 
         tested = {
-            (record["procedure"], record["text"]): record.get("tested")
+            (record["routine"], record["text"]): record.get("tested")
             for record in self.records
         }
         for item in (item for calls in self.calls.values() for item in calls):
@@ -191,7 +191,7 @@ class CopyWriter:
             if finding is None:
                 finding = by_id[item["id"]] = {
                     "id": item["id"],
-                    "procedure": item["procedure"],
+                    "routine": item["routine"],
                     "source": item["source"],
                     "first_line": item["first_line"],
                     "last_line": item["last_line"],
@@ -208,7 +208,7 @@ class CopyWriter:
             if "leave" in item:
                 finding["access"] = "leave"
 
-            test = tested.get((item["procedure"], item["text"]))
+            test = tested.get((item["routine"], item["text"]))
             if test:
                 finding["unless"] = test
 
@@ -228,14 +228,14 @@ def place_copies(
     """
     lines = text.splitlines(keepends=True)
     scopes = {
-        scope.qualified: scope for scope in list_procedures(parse_fortran(text))
+        scope.qualified: scope for scope in list_routines(parse_fortran(text))
     }
     names = _Names(text)
     edits: list[Edit] = []
     records: list[dict[str, Any]] = []
     found: list[list[Base]] = []
     for item in calls:
-        scope = scopes.get(item["procedure"])
+        scope = scopes.get(item["routine"])
         execution = (
             None if scope is None else find_part(scope.node, "Execution_Part")
         )
@@ -281,9 +281,9 @@ def place_copies(
     # The statements written already, by their first line.
     written: set[int] = set()
     for item, nodes in zip(calls, found, strict=True):
-        scope = scopes.get(item["procedure"])
+        scope = scopes.get(item["routine"])
         record: dict[str, Any] = {
-            "procedure": item["procedure"],
+            "routine": item["routine"],
             "callees": item["callees"],
             "text": item["text"],
             "arrays": [argument["actual"] for argument in item["arguments"]],
@@ -364,7 +364,7 @@ def _rewrite_statement(
     node: Base,
     item: Mapping[str, Any],
     lines: Sequence[str],
-    scope: Procedure,
+    scope: Routine,
     names: _Names,
     alone: bool,
 ) -> _Rewriting:
@@ -488,7 +488,7 @@ def _write_branches(
     ]
 
 
-def _is_target(scope: Procedure, name: str) -> bool:
+def _is_target(scope: Routine, name: str) -> bool:
     """
     Tell whether the routine's own declarations give an array the TARGET or the
     POINTER attribute.

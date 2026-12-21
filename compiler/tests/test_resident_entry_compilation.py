@@ -53,16 +53,16 @@ SOURCE = dedent("""\
     """)
 
 
-def export(tmp_path, procedures=("fields::step", "fields::carried")):
+def export(tmp_path, routines=("fields::step", "fields::carried")):
     """
-    Export the entries of `procedures` in SOURCE.
+    Export the entries of `routines` in SOURCE.
 
     Nothing of it may be rejected.
     """
     source = tmp_path / "input.f90"
     source.write_text(SOURCE)
     result = export_resident_entries(
-        [source], list(procedures), tmp_path / "exported"
+        [source], list(routines), tmp_path / "exported"
     )
     assert not result["rejected"]
     return result
@@ -77,7 +77,7 @@ def test_supported_entries_are_written_and_rejected_span_stays_with_caller(
         (tmp_path / "entries/device-entries.json").read_text()
     ) == json.loads(json.dumps(record))
     (item,) = record["entries"]
-    assert item["entry_nests"]["procedure"] == "fields::step"
+    assert item["entry_nests"]["routine"] == "fields::step"
     directory = Path(item["directory"])
     assert directory.name == item["entry_nests"]["source_identity"][:16]
 
@@ -104,10 +104,10 @@ def test_supported_entries_are_written_and_rejected_span_stays_with_caller(
     original = next(
         entry
         for entry in exported["entries"]
-        if entry["procedure"] == "fields::carried"
+        if entry["routine"] == "fields::carried"
     )
     assert (
-        rejection["procedure"],
+        rejection["routine"],
         rejection["first_line"],
         rejection["last_line"],
     ) == (

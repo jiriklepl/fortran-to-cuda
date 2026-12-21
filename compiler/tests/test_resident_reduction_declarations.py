@@ -64,7 +64,7 @@ def test_innermost_declaration_decides_reduction(local, host, block, expected):
     text, (record,) = lower_reductions(source, ["m::add"])
     if expected is None:
         assert record.get("reason") == (
-            "no scalar declaration of s in the procedure, its host or its module"
+            "no scalar declaration of s in the routine, its host or its module"
         )
         assert "s = s + i" in text
     else:

@@ -43,10 +43,10 @@ from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import (
     HostRecord,
     Stays,
-    build_host_procedure_records,
+    build_host_routine_records,
     find_epoch_exits,
-    find_followed_procedures,
-    find_held_procedures,
+    find_followed_routines,
+    find_held_routines,
     find_reached_selection,
     find_stay_spans,
 )
@@ -62,9 +62,9 @@ __all__ = [
     "compile_resident_entries",
     "compile_resident_entry",
     "export_resident_entries",
-    "find_followed_procedures",
+    "find_followed_routines",
     "make_host_statement_id",
-    "list_reached_procedures",
+    "list_reached_routines",
     "make_compiling_pool",
 ]
 
@@ -83,9 +83,9 @@ _PROGRAM_FRAME = "original program frame"
 _GLOB = "*?["
 
 
-def _list_programs(procedures: Iterable[str]) -> tuple[str, ...]:
+def _list_programs(routines: Iterable[str]) -> tuple[str, ...]:
     """
-    List the main programs that ``procedures`` name, or name a routine inside
+    List the main programs that ``routines`` name, or name a routine inside
     of.
 
     For ``$program::main::step`` it is ``$program::main``.
@@ -94,7 +94,7 @@ def _list_programs(procedures: Iterable[str]) -> tuple[str, ...]:
         sorted(
             {
                 match.group(1)
-                for name in procedures
+                for name in routines
                 if (match := _PROGRAM.match(name.lower()))
             }
         )
@@ -140,9 +140,9 @@ def _build_analysis(
     return analysis
 
 
-def list_reached_procedures(
+def list_reached_routines(
     paths: Iterable[Path],
-    procedures: Sequence[str],
+    routines: Sequence[str],
     *,
     outside_code: Sequence[str] = (),
 ) -> list[str]:
@@ -151,18 +151,16 @@ def list_reached_procedures(
     run, by qualified name.
 
     Those are the routines an export of them would follow (see
-    ``find_followed_procedures``), with the loops that call a routine which
+    ``find_followed_routines``), with the loops that call a routine which
     would launch entries once selected counted among those that hold entries
-    (see ``find_reachable_procedures``): the code that runs where their entries
+    (see ``find_reachable_routines``): the code that runs where their entries
     run, wherever it stands, with what one thread runs once they are selected
     (see ``find_reached_selection``). One thread must run what is selected: a
     routine that the threads of a construct elsewhere call is not among them.
     """
-    analysis = _build_analysis(tuple(paths), _list_programs(procedures))
+    analysis = _build_analysis(tuple(paths), _list_programs(routines))
     facts = ExportFacts(analysis, outside_code)
-    return find_reached_selection(
-        facts, _resolve_procedures(analysis, procedures)
-    )
+    return find_reached_selection(facts, _resolve_routines(analysis, routines))
 
 
 def _read_program_names(paths: Iterable[Path]) -> set[str]:
@@ -198,7 +196,7 @@ def _find_reentering_callees(
     unsafe: set[str] = set()
     for call in calls:
         if "untracked_reaches" not in call or not (
-            can_reenter or call["procedure"] in opening
+            can_reenter or call["routine"] in opening
         ):
             continue
 
@@ -215,7 +213,7 @@ def _find_reentering_callees(
 
 def _keep_untracked_arrays_on_host(
     exports: Iterable[Exported],
-    host_procedures: Mapping[str, HostRecord],
+    host_routines: Mapping[str, HostRecord],
     reentering: Collection[str],
 ) -> None:
     """
@@ -233,9 +231,7 @@ def _keep_untracked_arrays_on_host(
     split (``descends``) stays.
     """
     unnamed = {
-        field
-        for record in host_procedures.values()
-        for field in record["inside"]
+        field for record in host_routines.values() for field in record["inside"]
     }
     for export in exports:
         kept: list[Any] = []
@@ -247,7 +243,7 @@ def _keep_untracked_arrays_on_host(
                     if (of := resource.get("of")) in unnamed
                 }
             )
-            if entry["procedure"] in reentering:
+            if entry["routine"] in reentering:
                 reason = "a call handing over an untracked component may open another stay"
             elif reached and not entry.get("descends"):
                 reason = (
@@ -261,7 +257,7 @@ def _keep_untracked_arrays_on_host(
             export.rejected.append(
                 make_rejection(
                     {
-                        "procedure": entry["procedure"],
+                        "routine": entry["routine"],
                         "source": entry["source"],
                         "first_line": entry["first_line"],
                         "last_line": entry["last_line"],
@@ -276,46 +272,46 @@ def _keep_untracked_arrays_on_host(
 
 
 def _list_callees_of(
-    facts: ExportFacts, procedures: Iterable[str]
+    facts: ExportFacts, routines: Iterable[str]
 ) -> dict[str, list[str]]:
     """
     List what each of the given routines calls or references, by whatever call.
     """
     found: dict[str, list[str]] = {}
-    for name in sorted(procedures):
+    for name in sorted(routines):
         routine = facts.analysis.routines.get(name)
         if routine is not None and routine.execution is not None:
             found[name] = sorted(set(list_called(facts, name)))
     return found
 
 
-def _resolve_procedures(
-    analysis: SourceEffects, procedures: Iterable[str] | None
+def _resolve_routines(
+    analysis: SourceEffects, routines: Iterable[str] | None
 ) -> list[str]:
     """
     Resolve names or glob patterns to the routines they select.
 
     The routines come in the order of the selection, each once, and all of them
-    without ``procedures``. Raises ``CompilationError`` for a name that is no
+    without ``routines``. Raises ``CompilationError`` for a name that is no
     routine, and for a pattern that matches none.
     """
     available = sorted(analysis.routines)
-    if procedures is None:
+    if routines is None:
         return available
 
     selected: dict[str, None] = {}
-    for spec in procedures:
+    for spec in routines:
         pattern = spec.lower()
         if any(character in pattern for character in _GLOB):
             matches = [name for name in available if fnmatchcase(name, pattern)]
             if not matches:
                 raise CompilationError(
-                    "Resident procedure pattern matched no routines: " + spec
+                    "Resident routine pattern matched no routines: " + spec
                 )
         elif pattern in analysis.routines:
             matches = [pattern]
         else:
-            raise CompilationError("Resident procedure is unavailable: " + spec)
+            raise CompilationError("Resident routine is unavailable: " + spec)
 
         selected.update(dict.fromkeys(matches))
     return list(selected)
@@ -354,7 +350,7 @@ def _find_called_in_loops(
 
 def export_resident_entries(
     paths: Iterable[Path],
-    procedures: Sequence[str] | None,
+    routines: Sequence[str] | None,
     directory: Path,
     *,
     stays: Stays | None = None,
@@ -396,7 +392,7 @@ def export_resident_entries(
     """
     paths = tuple(paths)
     stays = stays or Stays()
-    programs = _list_programs(procedures or ())
+    programs = _list_programs(routines or ())
     if stays.entering or stays.staying:
         # A stay that outlasts its routine goes on in the callers, up to the
         # main program, which may open one.
@@ -405,13 +401,13 @@ def export_resident_entries(
     analysis = _build_analysis(paths, programs)
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
-    selected_routines = _resolve_procedures(analysis, procedures)
+    selected_routines = _resolve_routines(analysis, routines)
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
-    followed, reaching, launching = find_followed_procedures(
+    followed, reaching, launching = find_followed_routines(
         facts, selected_routines
     )
-    held, held_reaching = find_held_procedures(
+    held, held_reaching = find_held_routines(
         facts, stays, launching, {*selected_routines, *followed}
     )
     followed, reaching = (
@@ -421,32 +417,30 @@ def export_resident_entries(
     launching = {*launching, *held_reaching}
 
     asking = {*selected_routines, *followed}
-    host_procedure, host_procedures = build_host_procedure_records(
-        facts, asking
-    )
+    host_routine, host_routines = build_host_routine_records(facts, asking)
     setting = ExportSetting(
         facts,
         directory,
-        host_procedure,
+        host_routine,
         launching,
         asking,
         called_in_loops=_find_called_in_loops(facts, asking),
     )
     exports = [
-        export_selected(setting, procedure) for procedure in selected_routines
+        export_selected(setting, routine) for routine in selected_routines
     ]
     exports += [
-        export_followed(setting, procedure)
-        for procedure in followed
-        if procedure not in held
+        export_followed(setting, routine)
+        for routine in followed
+        if routine not in held
     ]
 
     # Of a routine whose statements may run in a stay, only those that may run
     # while it is open are host code that needs anything.
     opening = {*stays.entering, *held_reaching}
-    for procedure in held:
-        export = export_followed(setting, procedure)
-        spans = find_stay_spans(facts, procedure, opening)
+    for routine in held:
+        export = export_followed(setting, routine)
+        spans = find_stay_spans(facts, routine, opening)
         if spans is not None:
             export.host_statements[:] = [
                 item
@@ -467,16 +461,16 @@ def export_resident_entries(
             item
             for name in selected_routines
             for item in _list_temporaries(
-                analysis, analysis.routines[name], name, exits.get(name, ())
+                analysis, analysis.routines[name], exits.get(name, ())
             )
         ]
 
-    def retry(procedure: str, first: int, last: int) -> RetriedExport:
+    def retry(routine: str, first: int, last: int) -> RetriedExport:
         """
         Export the nests of a span that was exported as one entry, each as an
         entry of its own.
         """
-        export = export_split(setting, procedure, {(first, last)})
+        export = export_split(setting, routine, {(first, last)})
         return {
             "source_inputs": analysis.sources,
             "entries": export.entries,
@@ -490,15 +484,15 @@ def export_resident_entries(
         facts,
         asking,
         launching,
-        host_procedures,
+        host_routines,
     )
 
     _keep_untracked_arrays_on_host(
-        exports, host_procedures, _find_reentering_callees(facts, copies, stays)
+        exports, host_routines, _find_reentering_callees(facts, copies, stays)
     )
 
     return {
-        "version": 2,
+        "version": 3,
         "kind": "caller_owned_resident_entries",
         "source_inputs": analysis.sources,
         "entries": [item for export in exports for item in export.entries],
@@ -524,6 +518,6 @@ def export_resident_entries(
                     for root, item in record["outside"].items()
                 },
             }
-            for name, record in sorted(host_procedures.items())
+            for name, record in sorted(host_routines.items())
         },
     }

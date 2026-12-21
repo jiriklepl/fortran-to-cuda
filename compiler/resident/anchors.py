@@ -293,7 +293,7 @@ def find_routine_span(
 
         if len(chosen) > 1:
             raise AmbiguousAnchor(
-                f"Expected one complete original {name} procedure"
+                f"Expected one complete original {name} routine"
             )
 
     # Fallback line scanner if raw syntax contains unsupported preprocessor
@@ -315,7 +315,7 @@ def find_routine_span(
             return starts[0].start(), starts[0].end() + end.end()
 
     error = AmbiguousAnchor if len(starts) > 1 else ValueError
-    raise error(f"Expected one complete original {name} procedure")
+    raise error(f"Expected one complete original {name} routine")
 
 
 class CallSpan(NamedTuple):

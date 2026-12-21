@@ -60,7 +60,7 @@ from compiler.frontend.syntax import (
     get_source_line,
     parse_fortran,
 )
-from compiler.resident.procedures import list_procedures, read_line_span
+from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.resident_followed import Stays
 from compiler.scopes.resident_splice import write_observe_field
 from compiler.scopes.segments import FORT_LINE, parse_license
@@ -433,7 +433,7 @@ def locate_directives(
     """Map each directive line to its routine, including internal routines."""
     wanted = set(lines)
     holders = {}
-    for scope in list_procedures(parse_fortran(text)):
+    for scope in list_routines(parse_fortran(text)):
         first, end = read_line_span(scope.node)
         internal = find_part(scope.node, "Internal_Subprogram_Part")
         if internal is not None:

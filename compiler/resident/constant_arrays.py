@@ -68,11 +68,11 @@ from compiler.resident.editing import (
     shares_lines,
     wrap_statement,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     Loop,
-    Procedure,
     Rewrite,
+    Routine,
     RoutinePatterns,
     list_dummy_names,
     list_names_in,
@@ -125,7 +125,7 @@ class ConstantArrayRecord(TypedDict):
     or the ``reason`` it stays.
     """
 
-    procedure: str
+    routine: str
     array: str
     constant: NotRequired[str]
     reason: NotRequired[str]
@@ -457,7 +457,7 @@ class _Array:
 
 
 def _fold(
-    scope: Procedure, execution: Base, lines: Sequence[str], names: Names
+    scope: Routine, execution: Base, lines: Sequence[str], names: Names
 ) -> tuple[list[Edit], list[ConstantArrayRecord]]:
     """
     Make the edits that read the arrays of a routine which hold one constant as
@@ -496,7 +496,7 @@ def _fold(
 
         try:
             if name in inner:
-                raise Unchanged("an internal procedure names it")
+                raise Unchanged("an internal routine names it")
 
             array = _Array(name, dtype == "logical", execution, lines, names)
         except _Varied:
@@ -504,7 +504,7 @@ def _fold(
         except Unchanged as kept:
             records.append(
                 {
-                    "procedure": scope.qualified,
+                    "routine": scope.qualified,
                     "array": name,
                     "reason": str(kept),
                 }
@@ -571,7 +571,7 @@ def _fold(
 
         records.append(
             {
-                "procedure": scope.qualified,
+                "routine": scope.qualified,
                 "array": array.name,
                 "constant": array.constant,
             }
@@ -612,24 +612,24 @@ def _fold(
 
 
 def fold_constant_arrays(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ConstantArrayRecord]]:
     """
     Read the arrays of the selected routines of one source that hold one
     constant as that constant.
 
-    ``procedures`` are ``module::name`` values or globs, as in a selection;
+    ``routines`` are ``module::name`` values or globs, as in a selection;
     ``sources`` are the texts of the project's other sources, where names that
     reach a routine through USE statements are declared. Returns the new text
     and a record for each array that was looked at (see the module).
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None or not re.search(r"(?i)\ballocatable\b", text):
         return text, []
 
     modules = Modules.read(text, sources)
     records: list[ConstantArrayRecord] = []
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         edits, noted = _fold(
             scope, execution, rewrite.lines, Names(scope, modules)
         )

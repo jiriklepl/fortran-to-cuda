@@ -136,11 +136,11 @@ from compiler.resident.elements import (
     list_element_places,
     rewrite_element,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     SMALL_ARRAY_ELEMENTS,
     Loop,
-    Procedure,
+    Routine,
     RoutinePatterns,
     Selected,
     TypeDeclaration,
@@ -149,7 +149,7 @@ from compiler.resident.procedures import (
     find_entity_bounds,
     find_local_candidate,
     has_entry_statement,
-    list_procedures,
+    list_routines,
     list_type_declarations,
     read_called_name,
     read_constant_bounds,
@@ -189,8 +189,6 @@ from .versions import (
     write_version,
 )
 
-Routine = Procedure
-
 _PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
 _INTEGER = re.compile(r"-?\d+")
 
@@ -222,7 +220,7 @@ class RewriteRecord(TypedDict):
     ``elements``, ``returns`` or ``loop``), or the ``reason`` it has none.
     """
 
-    procedure: str
+    routine: str
     pointer: NotRequired[int]
     associate: NotRequired[int]
     cases: NotRequired[int]
@@ -1065,7 +1063,7 @@ def _list_leaves(nodes: Iterable[object]) -> list[Base]:
     return found
 
 
-def _is_read_outside(procedure: Base, loop: Base, variable: str) -> bool:
+def _is_read_outside(routine: Base, loop: Base, variable: str) -> bool:
     """
     Check whether anything outside ``loop`` may read ``variable`` as the loop
     leaves it.
@@ -1073,7 +1071,7 @@ def _is_read_outside(procedure: Base, loop: Base, variable: str) -> bool:
     Nothing does where every other mention of it stands in a loop that counts
     with it, which sets it first.
     """
-    for name in walk(procedure, Fortran2003.Name):
+    for name in walk(routine, Fortran2003.Name):
         if str(name).lower() != variable:
             continue
 
@@ -1102,7 +1100,7 @@ class _Left(NamedTuple):
 
 
 def _write_left_loop(
-    procedure: Base,
+    routine: Base,
     statements: Sequence[Base],
     lines: Sequence[str],
     number: int,
@@ -1135,7 +1133,7 @@ def _write_left_loop(
     for statement in statements:
         if kind_of(statement) == "If_Construct":
             for _header, part in _read_branches(statement)[0]:
-                edit = _write_left_loop(procedure, part, lines, number)
+                edit = _write_left_loop(routine, part, lines, number)
                 if edit is not None:
                     return edit
 
@@ -1145,7 +1143,7 @@ def _write_left_loop(
         opening, closing = Loop(statement).statement, statement.content[-1]
         inside = Loop(statement).list_body(comments=True)
         edit = _write_left_loop(
-            procedure,
+            routine,
             [item for item in inside if kind_of(item) != "Comment"],
             lines,
             number,
@@ -1166,7 +1164,7 @@ def _write_left_loop(
             continue
 
         exits = any(kind_of(leave) == "Exit_Stmt" for leave in leaves)
-        if exits and _is_read_outside(procedure, statement, variable):
+        if exits and _is_read_outside(routine, statement, variable):
             continue
 
         go, on = (
@@ -1332,7 +1330,7 @@ def _find_reached(
     ones and those of ``also`` among them.
     """
     tree = parse_fortran(text)
-    scopes = {scope.qualified: scope for scope in list_procedures(tree)}
+    scopes = {scope.qualified: scope for scope in list_routines(tree)}
 
     def list_called(qualified: str) -> Iterable[str]:
         scope = scopes[qualified]
@@ -2088,7 +2086,7 @@ def _move_line(line: int, moves: Iterable[_Move]) -> int:
         if line > last:
             line += added
         elif line >= first:
-            raise ValueError("A rewrite changed lines of another procedure")
+            raise ValueError("A rewrite changed lines of another routine")
     return line
 
 
@@ -2164,7 +2162,7 @@ def _rewrite_one(
         edit = find(step)
         if edit is None:
             return None
-        record: RewriteRecord = {"procedure": step.scope.qualified}
+        record: RewriteRecord = {"routine": step.scope.qualified}
         record[key] = edit.first
         return _Rewrite([edit], record)
 
@@ -2211,7 +2209,7 @@ def _try_left_rule(step: _Step) -> _Rewrite | None:
         else [left.edit]
     )
     return _Rewrite(
-        edits, {"procedure": step.scope.qualified, "left": left.edit.first}
+        edits, {"routine": step.scope.qualified, "left": left.edit.first}
     )
 
 
@@ -2230,12 +2228,12 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
         return _Rewrite(
             [],
             {
-                "procedure": step.scope.qualified,
+                "routine": step.scope.qualified,
                 "reason": "an ENTRY statement may stand in no branch",
             },
         )
 
-    record: RewriteRecord = {"procedure": step.scope.qualified, "returns": True}
+    record: RewriteRecord = {"routine": step.scope.qualified, "returns": True}
     found = _take_out_return(list(execution.content), step.lines)
     if found is not None and not isinstance(found, str):
         return _Rewrite([found], record)
@@ -2248,7 +2246,7 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
         return _Rewrite(
             [],
             {
-                "procedure": step.scope.qualified,
+                "routine": step.scope.qualified,
                 "reason": found or "a RETURN stays",
             },
         )
@@ -2280,9 +2278,7 @@ def _try_capped_rule(step: _Step) -> _Rewrite | None:
         else None
     )
     if isinstance(found, str):
-        return _Rewrite(
-            [], {"procedure": step.scope.qualified, "reason": found}
-        )
+        return _Rewrite([], {"routine": step.scope.qualified, "reason": found})
 
     if found is None:
         return None
@@ -2294,7 +2290,7 @@ def _try_capped_rule(step: _Step) -> _Rewrite | None:
     )
     return _Rewrite(
         [found.edit, declared],
-        {"procedure": step.scope.qualified, "loop": found.edit.first},
+        {"routine": step.scope.qualified, "loop": found.edit.first},
     )
 
 
@@ -2362,7 +2358,7 @@ def _make_record_key(
 
 def prepare_helpers(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     also: Collection[str] = (),
     versions: dict[VersionKey, str] | None = None,
     others: Sequence[str] = (),
@@ -2371,7 +2367,7 @@ def prepare_helpers(
     Rewrite what the selected routines call so that their nests can take it
     in.
 
-    ``procedures`` are the selected ``module::name`` patterns.
+    ``routines`` are the selected ``module::name`` patterns.
     ``also`` are the qualified names of routines of the text that are called
     from other sources by what is selected there: they are rewritten like those
     the selected routines of the text call.
@@ -2387,10 +2383,10 @@ def prepare_helpers(
       ``version`` called now;
     - versions for elements: ``handed`` in place of ``absent`` (see
       ``element_versions``);
-    - RETURN statements taken out: ``procedure`` and ``returns``;
-    - counted loops: ``procedure`` and ``loop``.
+    - RETURN statements taken out: ``routine`` and ``returns``;
+    - counted loops: ``routine`` and ``loop``.
     """
-    selected = Selected.make(procedures)
+    selected = Selected.make(routines)
     if not also and not selected.may_hold(text):
         return text, []
 
@@ -2461,7 +2457,7 @@ def prepare_helpers(
             text, node = "".join(lines), None
         else:
             raise ValueError(
-                f"The procedures that {qualified} calls take more than {_ROUNDS} rewrites"
+                f"The routines that {qualified} calls take more than {_ROUNDS} rewrites"
             )
     return text, records
 
@@ -2588,7 +2584,7 @@ def _make_element_versions_elsewhere[Source: Hashable](
             # Earlier versions may have moved the callee in its source.
             callee = {
                 item.qualified: item
-                for item in list_procedures(parse_fortran(texts[other]))
+                for item in list_routines(parse_fortran(texts[other]))
             }[callee.qualified]
 
         versioning = _make_versioning_of(texts, versions, other)
@@ -2680,13 +2676,13 @@ def _make_versioning_of[Source: Hashable](
 
 
 def prepare_helpers_across[Source: Hashable](
-    texts: Mapping[Source, str], procedures: RoutinePatterns
+    texts: Mapping[Source, str], routines: RoutinePatterns
 ) -> tuple[dict[Source, str], list[tuple[Source, HelperRecord]]]:
     """
     Run ``prepare_helpers`` on the sources of a project, and follow the calls
     that lead from one of them into another.
 
-    ``texts`` are the sources, by whatever names them, and ``procedures`` the
+    ``texts`` are the sources, by whatever names them, and ``routines`` the
     selected ``module::name`` patterns. Returns their new texts and the
     records, each with its source.
 
@@ -2697,7 +2693,7 @@ def prepare_helpers_across[Source: Hashable](
     a USE statement of its own (see the module's description for the calls and
     names that are followed).
     """
-    selected = Selected.make(procedures)
+    selected = Selected.make(routines)
     texts = dict(texts)
     also: dict[Source, set[str]] = {source: set() for source in texts}
     versions: dict[Source, dict[VersionKey, str]] = {

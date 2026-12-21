@@ -17,7 +17,7 @@ from compiler.resident.anchors import (
     parse_fortran,
 )
 from compiler.resident.configure import configure_sources
-from compiler.resident.procedures import Selected
+from compiler.resident.routines import Selected
 from compiler.scopes.resident_entries import (
     compile_resident_entry,
     export_resident_entries,
@@ -317,10 +317,10 @@ def test_only_selected_routines_lose_directives_after_preprocessing(
     selected, other = text.split("subroutine other", 1)
     assert "!$omp" not in selected
     assert other.count("!$omp") == 2
-    assert [row["procedure"] for row in item["serialized_directives"]] == [
+    assert [row["routine"] for row in item["serialized_directives"]] == [
         "numerics::selected"
     ] * 2
-    assert record["procedures"] == ["numerics::selected"]
+    assert record["routines"] == ["numerics::selected"]
 
     with pytest.raises(FileExistsError):
         configure_sources(

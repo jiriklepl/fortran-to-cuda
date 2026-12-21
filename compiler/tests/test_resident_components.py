@@ -17,16 +17,16 @@ from compiler.tests.resident_application_support import (
     run_fortran_program,
 )
 from compiler.tests.resident_components_support import (
-    PROCEDURES,
     PROFILING,
     PROFILING_SOURCE,
+    ROUTINES,
 )
 from compiler.tests.source_paths import RESIDENT
 
 
 def prepare_text(directory, text):
     return prepare_sources(
-        directory, {"profiling.f90": text}, PROCEDURES
+        directory, {"profiling.f90": text}, ROUTINES
     ).select_source("profiling.f90")
 
 
@@ -128,7 +128,7 @@ def test_type_bound_call_receives_object_with_its_arrays(
     (statement,) = (
         item
         for item in exported["host_statements"]
-        if item["procedure"] == "sel::step"
+        if item["routine"] == "sel::step"
     )
     assert statement["calls"] == ["types::peak"]
     assert [
@@ -361,7 +361,7 @@ def test_opening_stay_in_untracked_call_preserves_unrelated_entry(tmp_path):
     assert prepared["selection"]["entries"] == 1
     assert "resident%bind_integer32" in read_routine_text(text, "write_values")
     (rejected,) = prepared["selection"]["rejected"]
-    assert rejected["procedure"] == "fft_dp::write_values"
+    assert rejected["routine"] == "fft_dp::write_values"
     assert "untracked component" in rejected["reason"]
 
 

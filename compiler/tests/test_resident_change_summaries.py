@@ -20,7 +20,7 @@ from compiler.resident.change_summaries import (
     summarize_changes,
 )
 from compiler.resident.names import Modules, Names, Variable
-from compiler.resident.procedures import Selected, list_procedures
+from compiler.resident.routines import Selected, list_routines
 from compiler.tests.source_paths import RESIDENT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -707,7 +707,7 @@ def test_store_aliased_counts_against_targets_only():
     summary = summarize_changes([POINTERS])["pointers::store"]
     (store,) = (
         routine
-        for routine in list_procedures(parse_fortran(POINTERS))
+        for routine in list_routines(parse_fortran(POINTERS))
         if routine.qualified == "pointers::store"
     )
     names = Names(store, Modules.read(POINTERS, []))
@@ -1732,7 +1732,7 @@ def test_statement_changes_follow_calls():
     summaries = summarize_changes([MUTUAL])
     (even,) = (
         routine
-        for routine in list_procedures(parse_fortran(MUTUAL))
+        for routine in list_routines(parse_fortran(MUTUAL))
         if routine.qualified == "ping::even"
     )
     scopes = Scopes(even, Names(even, summaries.modules))
@@ -1749,7 +1749,7 @@ def test_openmp_directive_changes_by_line_opening_it():
     summaries = summarize_changes([source])
     (step,) = (
         routine
-        for routine in list_procedures(parse_fortran(source))
+        for routine in list_routines(parse_fortran(source))
         if routine.qualified == "config::step"
     )
     scopes = Scopes(step, Names(step, summaries.modules))
@@ -1779,14 +1779,14 @@ def test_elmm_assumed_routines_have_known_summaries():
     assumed = [
         qualified
         for assumption in description["assume"]
-        for name in assumption["procedures"]
+        for name in assumption["routines"]
         for qualified in summaries
         if qualified.endswith("::" + name.lower())
     ]
 
     # Each of them has one summary.
     assert len(assumed) == sum(
-        len(assumption["procedures"]) for assumption in description["assume"]
+        len(assumption["routines"]) for assumption in description["assume"]
     )
     reasons = {
         reason
@@ -1983,7 +1983,7 @@ def test_variable_handed_through_dummy_argument_is_kept():
     assert summaries.handed.may_keep(Variable("exchange", "field"), False)
 
 
-def test_dummy_procedure_handed_to_outside_code_makes_its_calls_unknown():
+def test_dummy_routine_handed_to_outside_code_makes_its_calls_unknown():
     source = dedent("""\
         module app
           use lib
@@ -2104,7 +2104,7 @@ def test_intrinsic_operations_beside_outside_module_run_no_outside_code():
     # No statement of `check` runs `on_event`, which outside code may call.
     check = next(
         routine
-        for routine in list_procedures(parse_fortran(source))
+        for routine in list_routines(parse_fortran(source))
         if routine.qualified == "app::check"
     )
     scopes = Scopes(check, Names(check, summaries.modules))
@@ -2625,7 +2625,7 @@ def test_operand_of_intrinsic_function_has_its_result_type(
 
     anyuse = next(
         routine
-        for routine in list_procedures(parse_fortran(source))
+        for routine in list_routines(parse_fortran(source))
         if routine.qualified == "app::anyuse"
     )
     scopes = Scopes(anyuse, Names(anyuse, summaries.modules))
@@ -4305,11 +4305,11 @@ def test_known_changes(sources, routine, expected, outside_code):
                 Reason(
                     "m::apply",
                     ReasonKind.UNRESOLVED_CALL,
-                    "calls the dummy procedure f",
+                    "calls the dummy routine f",
                 )
             },
             (),
-            id="dummy_procedure_gives_reason",
+            id="dummy_routine_gives_reason",
         ),
         pytest.param(
             [
@@ -4482,7 +4482,7 @@ def test_known_changes(sources, routine, expected, outside_code):
                 )
             },
             (),
-            id="separate_module_procedure_without_body_gives_reason",
+            id="separate_module_routine_without_body_gives_reason",
         ),
         pytest.param(
             [

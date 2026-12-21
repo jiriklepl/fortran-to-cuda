@@ -328,7 +328,7 @@ void trace(const Context &c, const char *operation, const Buffer *b = nullptr, s
         std::cerr << " bytes=" << bytes << " provenance_version=1 context=" << c.handle;
         if (b) std::cerr << " buffer_handle=" << b->handle;
         const auto &p = position ? *position : c.provenance;
-        std::cerr << " procedure=" << (p.procedure[0] ? p.procedure : "unknown")
+        std::cerr << " routine=" << (p.routine[0] ? p.routine : "unknown")
                   << " implementation=" << (p.implementation[0] ? p.implementation : "unknown");
         std::cerr << '\n';
     } catch (...) {} // Reporting must never change numerical success.
@@ -1534,7 +1534,7 @@ template<class F> int inquire(fort_scope_t handle, F &&f) noexcept {
     return enter<false,false>(handle,std::forward<F>(f));
 }
 }
-extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const char *procedure,
+extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const char *routine,
                                           const char *implementation, fort_scope_trace_state_v1 *previous) {
     if (previous) previous->version = 0;
     if (!trace_enabled()) return;
@@ -1546,7 +1546,7 @@ extern "C" void fort_scope_trace_set_v1(fort_scope_t h, uint32_t mask, const cha
         if (previous) { *previous = c->provenance; previous->version = FORT_SCOPE_TRACE_ABI_VERSION; }
         auto &p = c->provenance;
         p.version = FORT_SCOPE_TRACE_ABI_VERSION;
-        if (mask & FORT_SCOPE_TRACE_PROCEDURE) trace_id(p.procedure, procedure);
+        if (mask & FORT_SCOPE_TRACE_ROUTINE) trace_id(p.routine, routine);
         if (mask & FORT_SCOPE_TRACE_IMPLEMENTATION) trace_id(p.implementation, implementation);
         if (mask) trace(*c, "position");
     } catch (...) {} // Even a stale/foreign diagnostic handle cannot fail work.
@@ -1561,7 +1561,7 @@ extern "C" void fort_scope_trace_restore_v1(fort_scope_t h, const fort_scope_tra
         auto &p = c->provenance;
         p = {};
         p.version = FORT_SCOPE_TRACE_ABI_VERSION;
-        trace_id(p.procedure, previous->procedure); trace_id(p.implementation, previous->implementation);
+        trace_id(p.routine, previous->routine); trace_id(p.implementation, previous->implementation);
         trace(*c, "restore");
     } catch (...) {}
 }

@@ -18,10 +18,10 @@ from compiler.resident.named_constants import (
     NO_CONSTANTS,
     collect_integer_constants,
 )
-from compiler.resident.procedures import list_procedures
 from compiler.resident.project import (
     Assumption,
 )
+from compiler.resident.routines import list_routines
 from compiler.resident.specialize import read_body_span, specialize
 from compiler.tests.resident_application_support import (
     prepare_sources,
@@ -88,7 +88,7 @@ def find_constant_values(routine, *texts):
     """
     scope = next(
         scope
-        for scope in list_procedures(parse_fortran(texts[-1]))
+        for scope in list_routines(parse_fortran(texts[-1]))
         if scope.qualified == routine
     )
     return collect_integer_constants(texts).find_values(scope)
@@ -589,9 +589,7 @@ def test_body_that_cannot_be_written_twice_is_refused():
             summarize_changes([CONSTANTS, named]),
         )
 
-    with pytest.raises(
-        ValueError, match="Expected the procedure faces::missing"
-    ):
+    with pytest.raises(ValueError, match="Expected the routine faces::missing"):
         specialize(
             SOURCE,
             ["faces::missing"],
@@ -627,9 +625,7 @@ def test_routine_of_submodule_is_not_specialized():
         end submodule
         """)
 
-    with pytest.raises(
-        ValueError, match="Expected the procedure settings::step"
-    ):
+    with pytest.raises(ValueError, match="Expected the routine settings::step"):
         specialize(
             source,
             ["settings::step"],
@@ -759,7 +755,7 @@ def test_assumed_conditions_select_routine_in_any_module(
     # too little.
     sources["twice.f90"] = SOURCE.replace("module faces", "module others")
     with pytest.raises(
-        ValueError, match=r"need the name of one procedure: \*::apply names 2"
+        ValueError, match=r"need the name of one routine: \*::apply names 2"
     ):
         prepare_sources(
             tmp_path,
@@ -2815,7 +2811,7 @@ CONFIG_OF_INCLUDING_POKE = write_settings_step(
 
 INCLUDED_STATEMENTS = [
     list_program(
-        "INCLUDE line in specification part of module procedure",
+        "INCLUDE line in specification part of module routine",
         SETTINGS,
         CONFIG_OF_INCLUDING_POKE,
         prints="2",
@@ -4945,7 +4941,7 @@ def read_opening_line(specification, opening):
     source = write_opening_step(specification, opening)
     routine = next(
         scope
-        for scope in list_procedures(parse_fortran(source))
+        for scope in list_routines(parse_fortran(source))
         if scope.qualified == "config::step"
     )
     return source.splitlines()[read_body_span(routine).first - 1].strip()

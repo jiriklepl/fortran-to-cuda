@@ -99,7 +99,7 @@ def test_array_gets_dimension_for_loop_and_its_statements_get_loop_each_for_itse
     )
     assert records == [
         {
-            "procedure": "lines::smooth",
+            "routine": "lines::smooth",
             "array": "line",
             "line": 11,
             "expanded": True,
@@ -255,7 +255,7 @@ def test_logical_array_is_kept_as_ones_and_zeros():
                     end subroutine
                     """),
             },
-            "internal procedure",
+            "internal routine",
         ),
         ({"more": "real :: other(size(line))\n"}, "another declaration"),
         ({"body": "  m = m\n" + BODY}, "bounds of a loop"),
@@ -612,7 +612,7 @@ def test_filter_with_line_buffer_becomes_entries_whose_loops_all_run_at_once(
 
     # Each branch allocates the buffer for its own loops; the domain lends both.
     assert result["temporaries"] == [
-        {"procedure": "filters::smooth", "name": "tmp"}
+        {"routine": "filters::smooth", "name": "tmp"}
     ]
     assert result["audit"] == []
     text = prepared_texts["filters.f90"]
@@ -663,8 +663,8 @@ def test_entries_filter_line_passed_to_internal_routine(
 
     # Both buffers are lent, the LOGICAL one as the INTEGER array it is kept as.
     assert result["temporaries"] == [
-        {"procedure": "exchange::smooth", "name": "act"},
-        {"procedure": "exchange::smooth", "name": "tmp"},
+        {"routine": "exchange::smooth", "name": "act"},
+        {"routine": "exchange::smooth", "name": "tmp"},
     ]
     text = prepared_texts["exchange.f90"]
     assert "INTEGER, POINTER, CONTIGUOUS :: act(:, :, :)\n" in text

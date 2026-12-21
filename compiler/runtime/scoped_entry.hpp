@@ -6,19 +6,19 @@
 
 namespace fort_scoped {
 // Fixed caller-owned diagnostic state; no lookup or allocation when disabled.
-// The manifest identifies the procedure of an entry and the implementation of
+// The manifest identifies the routine of an entry and the implementation of
 // each of its regions.
 class TracePosition {
     fort_scope_t context_;
     fort_scope_trace_state_v1 previous_;
 public:
-    TracePosition(fort_scope_t context, const char *procedure, const char *implementation) noexcept
+    TracePosition(fort_scope_t context, const char *routine, const char *implementation) noexcept
         : context_(context) {
         previous_.version = 0;
         fort_scope_trace_set_v1(context, 0, nullptr, nullptr, &previous_);
         if (previous_.version != FORT_SCOPE_TRACE_ABI_VERSION) return;
-        const uint32_t mask = FORT_SCOPE_TRACE_IMPLEMENTATION | (previous_.procedure[0] ? 0 : FORT_SCOPE_TRACE_PROCEDURE);
-        fort_scope_trace_set_v1(context, mask, procedure, implementation, nullptr);
+        const uint32_t mask = FORT_SCOPE_TRACE_IMPLEMENTATION | (previous_.routine[0] ? 0 : FORT_SCOPE_TRACE_ROUTINE);
+        fort_scope_trace_set_v1(context, mask, routine, implementation, nullptr);
     }
     TracePosition(const TracePosition &) = delete;
     void implementation(const char *identity) noexcept {

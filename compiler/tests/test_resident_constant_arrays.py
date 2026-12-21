@@ -19,8 +19,8 @@ MASKS = MASKS_SOURCE.read_text()
 DRIVER = RESIDENT / "constant_arrays/check.f90"
 
 
-def fold(text, procedure="masks::smooth"):
-    return fold_constant_arrays(text, [procedure])
+def fold(text, routine="masks::smooth"):
+    return fold_constant_arrays(text, [routine])
 
 
 def test_reads_become_constant_and_what_made_array_goes():
@@ -97,7 +97,7 @@ def test_internal_function_hides_only_arrays_it_declares():
     )
     _, records = fold(source)
     by_name = {record["array"]: record for record in records}
-    assert by_name["on"].get("reason") == "an internal procedure names it"
+    assert by_name["on"].get("reason") == "an internal routine names it"
     assert by_name["use"].get("constant") == "1"
 
 
@@ -249,7 +249,7 @@ def test_version_without_optional_argument_loses_mask_argument_would_have_set(
     )
     assert prepared["selection"]["rejected"] == []
     constant = [
-        (record["procedure"], record["array"], record.get("constant"))
+        (record["routine"], record["array"], record.get("constant"))
         for record in prepared["constant_arrays"]
     ]
     assert [record[1:] for record in constant] == [("el", "1")]

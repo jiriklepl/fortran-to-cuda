@@ -45,7 +45,7 @@ def test_whole_array_statement_becomes_nest_over_assigned_array():
     body, records = lower_statement("a = a + b * w")
     assert records == [
         {
-            "procedure": "work::step",
+            "routine": "work::step",
             "line": 13,
             "lowered": True,
             "tag": "fort_arr1_",
@@ -216,9 +216,7 @@ def test_where_statement_asks_its_mask_of_each_element():
 def test_statement_that_nest_would_not_repeat_exactly_stays(statement, reason):
     body, records = lower_statement(statement)
     assert body == "    " + statement + "\n"
-    assert records == [
-        {"procedure": "work::step", "line": 13, "reason": reason}
-    ]
+    assert records == [{"routine": "work::step", "line": 13, "reason": reason}]
 
 
 def test_copy_between_sections_of_one_array_is_nest_where_they_share_no_element():
@@ -228,7 +226,7 @@ def test_copy_between_sections_of_one_array_is_nest_where_they_share_no_element(
     body, records = lower_statement("a(1:2, j:n) = a(n-1:n, j:n) * w")
     assert records == [
         {
-            "procedure": "work::step",
+            "routine": "work::step",
             "line": 13,
             "lowered": True,
             "tag": "fort_arr1_",
@@ -349,7 +347,7 @@ def test_allocatable_array_assigned_as_whole_is_nest_where_it_has_shape_it_gets(
     body, records = lower_statement("total = other * w")
     assert records == [
         {
-            "procedure": "work::step",
+            "routine": "work::step",
             "line": 13,
             "lowered": True,
             "tag": "fort_arr1_",

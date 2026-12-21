@@ -1,6 +1,6 @@
 # PolyBench/Fortran 1.0: {name}. Written by benchmarks/polybench/describe.py from benchmarks/polybench/benchmark.toml.in.
 #
-# The kernel, a procedure of the main program, is selected; its arrays are on the device for the call. Both
+# The kernel, a routine of the main program, is selected; its arrays are on the device for the call. Both
 # executables print a checksum of each array the program would print, and with POLYBENCH_TIME the time of the call.
 #
 # How to read this file (the format is documented in compiler/resident/application.py):
@@ -38,7 +38,7 @@ defines = ["LARGE_DATASET", "POLYBENCH_TIME"]
 defines = ["EXTRALARGE_DATASET", "POLYBENCH_TIME"]
 
 [selection]
-procedures = ["{kernel}"]
+routines = ["{kernel}"]
 
 # What the program would print, as checksums.
 [[edit]]

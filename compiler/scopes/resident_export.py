@@ -198,14 +198,14 @@ def group_entry_nests(
         yield mark(tuple(pending))
 
 
-def make_host_statement_id(procedure: str, text: str) -> str:
+def make_host_statement_id(routine: str, text: str) -> str:
     """
     Make the id of statements of a routine that stay host code.
 
     The id stays the same while the routine keeps its name and the statements
     keep their text.
     """
-    return make_short_id(procedure + "\n" + text)
+    return make_short_id(routine + "\n" + text)
 
 
 def _split_into_runs(
@@ -259,7 +259,7 @@ class Exported:
 class _GroupKey(NamedTuple):
     """What identifies a group of nests: its routine and its source lines."""
 
-    procedure: str
+    routine: str
     first_line: int
     last_line: int
 
@@ -274,11 +274,11 @@ class ExportSetting:
     directory: Path
 
     # What a routine outside the selection does with arrays (see
-    # ``build_host_procedure_records``).
-    host_procedure: Callable[[str], HostRecord | None]
+    # ``build_host_routine_records``).
+    host_routine: Callable[[str], HostRecord | None]
 
     # The routines in whose calls an entry may run (see
-    # ``find_launching_procedures``).
+    # ``find_launching_routines``).
     launching: Collection[str]
 
     # The routines whose statements ask the domain where they stand: the
@@ -354,22 +354,19 @@ class _Extract:
     evaluated: dict[str, str]
 
 
-class _ProcedureScan:
+class _RoutineScan:
     """
     The walk through the statements of one routine, and the record of those that
     stay host code.
     """
 
-    def __init__(self, setting: ExportSetting, procedure: str) -> None:
+    def __init__(self, setting: ExportSetting, qualified: str) -> None:
         self.setting, self.facts, self.analysis = (
             setting,
             setting.facts,
             setting.facts.analysis,
         )
-        self.procedure, self.routine = (
-            procedure,
-            self.analysis.routines[procedure],
-        )
+        self.routine = self.analysis.routines[qualified]
         self.launching, self.asking = setting.launching, setting.asking
         self.found = Exported()
         self.spans = Spans()
@@ -440,12 +437,12 @@ class _ProcedureScan:
             for record in records
             for root, item in record["outside"].items()
             if item["host"] is None
-            or (self.procedure + "::").startswith(item["host"] + "::")
+            or (self.routine.qualified + "::").startswith(item["host"] + "::")
         }
 
     def _list_host_calls(self, name: str) -> list[str]:
         """List what a host routine calls; nothing for any other."""
-        record = self.setting.host_procedure(name)
+        record = self.setting.host_routine(name)
         return record["calls"] if record is not None else []
 
     def _build_reached_item(
@@ -499,7 +496,7 @@ class _ProcedureScan:
         elif (
             module in self.analysis.modules
             and root.count("::") == 1
-            and not self.procedure.startswith(module + "::")
+            and not self.routine.qualified.startswith(module + "::")
             and self.analysis.resolver.is_exported(module, variable)
         ):
             alias = make_module_alias(module, variable, root.split("%", 1)[0])
@@ -536,7 +533,7 @@ class _ProcedureScan:
             for name in compute_closure(
                 sorted(uses.calls), self._list_host_calls
             )
-            if (record := self.setting.host_procedure(name)) is not None
+            if (record := self.setting.host_routine(name)) is not None
         ]
 
         reached = [
@@ -614,14 +611,14 @@ class _ProcedureScan:
             text = " ".join(write_text_of(node) for node in nodes)
 
             statement: HostStatement = {
-                "procedure": self.procedure,
+                "routine": self.routine.qualified,
                 "source": str(self.routine.scope.path),
                 "first_line": first,
                 "last_line": last,
                 "text": text
                 if len(text) <= _QUOTED_LENGTH
                 else text[: _QUOTED_LENGTH - len(_CUT)] + _CUT,
-                "id": make_host_statement_id(self.procedure, text),
+                "id": make_host_statement_id(self.routine.qualified, text),
                 **used,
                 **build_statement_form(nodes),
                 "acknowledged": acknowledged,
@@ -697,7 +694,7 @@ class _ProcedureScan:
                 )
 
 
-class _FollowedProcedure(_ProcedureScan):
+class _FollowedRoutine(_RoutineScan):
     """
     A routine that is followed, not selected: its nests are host code, no
     entries.
@@ -724,14 +721,14 @@ class _FollowedProcedure(_ProcedureScan):
                 self.record_host_statements(group, False, outer)
 
 
-class _SelectedProcedure(_ProcedureScan):
+class _SelectedRoutine(_RoutineScan):
     """
     A selected routine: its nests become entries, or are recorded with why they
     stay with the host.
     """
 
-    def __init__(self, setting: ExportSetting, procedure: str) -> None:
-        super().__init__(setting, procedure)
+    def __init__(self, setting: ExportSetting, qualified: str) -> None:
+        super().__init__(setting, qualified)
         self.handed = find_handed_parts(self.facts, self.routine)
 
     def record_nests(
@@ -756,7 +753,8 @@ class _SelectedProcedure(_ProcedureScan):
         group = self._make_candidate(nodes, sequence, outer)
         if len(group.loops) > 1:
             self.setting.groups.setdefault(
-                _GroupKey(self.procedure, group.first, group.last), group
+                _GroupKey(self.routine.qualified, group.first, group.last),
+                group,
             )
 
         if (
@@ -1121,7 +1119,7 @@ class _SelectedProcedure(_ProcedureScan):
         self.found.rejected.append(
             make_rejection(
                 {
-                    "procedure": self.procedure,
+                    "routine": self.routine.qualified,
                     "source": str(self.routine.scope.path),
                     "first_line": group.first,
                     "last_line": group.last,
@@ -1233,7 +1231,8 @@ class _SelectedProcedure(_ProcedureScan):
             self.routine,
             loops,
             extract.public,
-            called_in_loop=self.procedure in self.setting.called_in_loops,
+            called_in_loop=self.routine.qualified
+            in self.setting.called_in_loops,
             spelled=spelled,
         ):
             updated = checked_tuple.copy()
@@ -1242,7 +1241,7 @@ class _SelectedProcedure(_ProcedureScan):
             )
             checked_tuples.append(updated)
         record: EntryNests = {
-            "procedure": self.procedure,
+            "routine": self.routine.qualified,
             "source": str(self.routine.scope.path),
             "input_path": str(extract.path.resolve()),
             **extract.public,
@@ -1337,11 +1336,11 @@ class _SelectedProcedure(_ProcedureScan):
             ):
                 continue
 
-            if self.procedure.startswith(
+            if self.routine.qualified.startswith(
                 module + "::"
             ) or not self.analysis.resolver.is_exported(module, entity):
                 raise CompilationError(
-                    "a variable of a procedure the nest calls has no name here: "
+                    "a variable of a routine the nest calls has no name here: "
                     + root
                 )
 
@@ -1353,7 +1352,7 @@ class _SelectedProcedure(_ProcedureScan):
         return [found[root] for root in sorted(found)]
 
 
-class _SplitProcedure(_SelectedProcedure):
+class _SplitRoutine(_SelectedRoutine):
     """
     A selected routine of which only the nests of some spans are exported again,
     each on its own.
@@ -1362,10 +1361,10 @@ class _SplitProcedure(_SelectedProcedure):
     def __init__(
         self,
         setting: ExportSetting,
-        procedure: str,
+        qualified: str,
         splitting: Collection[tuple[int, int]],
     ) -> None:
-        super().__init__(setting, procedure)
+        super().__init__(setting, qualified)
         self.splitting = splitting
 
     def run(self) -> Exported:
@@ -1374,7 +1373,7 @@ class _SplitProcedure(_SelectedProcedure):
         # the body of one that is an entry in its own right.
         for first, last in sorted(self.splitting):
             group = self.setting.groups.get(
-                _GroupKey(self.procedure, first, last)
+                _GroupKey(self.routine.qualified, first, last)
             )
             if group is None:
                 continue
@@ -1386,26 +1385,26 @@ class _SplitProcedure(_SelectedProcedure):
         return self.found
 
 
-def export_selected(setting: ExportSetting, procedure: str) -> Exported:
+def export_selected(setting: ExportSetting, qualified: str) -> Exported:
     """
     Export a selected routine: its entries, rejected nests and host statements.
     """
-    return _SelectedProcedure(setting, procedure).run()
+    return _SelectedRoutine(setting, qualified).run()
 
 
-def export_followed(setting: ExportSetting, procedure: str) -> Exported:
+def export_followed(setting: ExportSetting, qualified: str) -> Exported:
     """
     Export a routine that selected code calls: its host statements, its nests
     among them.
     """
-    return _FollowedProcedure(setting, procedure).run()
+    return _FollowedRoutine(setting, qualified).run()
 
 
 def export_split(
-    setting: ExportSetting, procedure: str, spans: Collection[tuple[int, int]]
+    setting: ExportSetting, qualified: str, spans: Collection[tuple[int, int]]
 ) -> Exported:
     """
     Export the nests of the given spans of a selected routine, each as an entry
     of its own.
     """
-    return _SplitProcedure(setting, procedure, spans).run()
+    return _SplitRoutine(setting, qualified, spans).run()

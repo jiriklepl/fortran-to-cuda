@@ -40,12 +40,12 @@ def exported(tmp_path_factory):
     )
 
 
-def list_entries(exported, procedure):
-    """List the exported entries of the procedure `walls::procedure`."""
+def list_entries(exported, routine):
+    """List the exported entries of the routine `walls::routine`."""
     return [
         entry
         for entry in exported[1]["entries"]
-        if entry["procedure"] == "walls::" + procedure
+        if entry["routine"] == "walls::" + routine
     ]
 
 
@@ -114,7 +114,7 @@ def test_fields_entry_cannot_represent_are_rejected_with_their_reason(
     (reason,) = (
         item["reason"]
         for item in exported[1]["rejected"]
-        if item["procedure"] == "walls::unsupported"
+        if item["routine"] == "walls::unsupported"
     )
     assert "one element of an array of derived type" in reason
 
@@ -215,12 +215,12 @@ def test_write_through_indices_names_what_caller_must_check(exported):
 
 def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
     directory, export = exported
-    by_procedure = {
-        entry["procedure"].split("::")[1]: entry
+    by_routine = {
+        entry["routine"].split("::")[1]: entry
         for entry in export["entries"]
-        if entry["procedure"] != "walls::two_lists"
+        if entry["routine"] != "walls::two_lists"
     }
-    plain = by_procedure["by_index"]
+    plain = by_routine["by_index"]
     with pytest.raises(CompilationError, match="Cannot parallelize"):
         compile_resident_entry(
             plain["input_path"], plain["entry"], tmp_path / "unchecked"
@@ -238,7 +238,7 @@ def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
 
     # It covers a tuple that the array is only read through where the caller
     # checks the reads too: none names an element another iteration writes.
-    shifted = by_procedure["shifted"]
+    shifted = by_routine["shifted"]
     for name, checked in (
         ("shifted-unchecked", CheckedTuples()),
         ("shifted-writes", CheckedTuples(("a",))),
@@ -263,7 +263,7 @@ def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
 
     # It makes two nests over the same iterations independent of each other:
     # they become one region.
-    pair = by_procedure["pair"]
+    pair = by_routine["pair"]
     report = compile_resident_entry(
         pair["input_path"],
         pair["entry"],
@@ -273,7 +273,7 @@ def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
     assert len(report["scoped"]["region_execution"]) == 1
 
     # It says nothing about a subscript that is not an index value.
-    mixed = by_procedure["mixed"]
+    mixed = by_routine["mixed"]
     with pytest.raises(CompilationError, match="Cannot parallelize"):
         compile_resident_entry(
             mixed["input_path"],
@@ -286,7 +286,7 @@ def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
     # tuple was recorded, so a nest whose subscripts the caller cannot check
     # stays rejected.
     package = compile_resident_entries(export, tmp_path / "entries")
-    compiled = {item["entry_nests"]["procedure"] for item in package["entries"]}
+    compiled = {item["entry_nests"]["routine"] for item in package["entries"]}
     assert {
         "walls::correct",
         "walls::relax",
@@ -296,7 +296,7 @@ def test_check_is_what_lets_scatter_run_on_device(exported, tmp_path):
         "walls::coloured",
         "walls::shifted",
     } <= compiled
-    rejected = {item["procedure"] for item in package["rejected"]}
+    rejected = {item["routine"] for item in package["rejected"]}
     assert {"walls::mixed", "walls::accumulated"} <= rejected
 
 
@@ -441,7 +441,7 @@ def test_array_of_derived_type_is_asked_whether_it_is_there_and_stands_in_one_pi
         {**exported, "rejected": []}, tmp_path / "entries"
     )
     blocks = {
-        item["entry_nests"]["procedure"]: write_entry_call_block(
+        item["entry_nests"]["routine"]: write_entry_call_block(
             item["entry_nests"], item["entry"]
         )
         for item in package["entries"]
@@ -482,7 +482,7 @@ def test_only_iterations_that_reach_array_have_to_name_different_elements(
     (entry,) = (
         item
         for item in exported["entries"]
-        if item["procedure"] == "stresses::add"
+        if item["routine"] == "stresses::add"
     )
 
     # Every condition is kept, each inside the one before, and what it reads is
@@ -536,7 +536,7 @@ def test_only_iterations_that_reach_array_have_to_name_different_elements(
     (plain,) = (
         item
         for item in exported["entries"]
-        if item["procedure"] == "stresses::any_kind"
+        if item["routine"] == "stresses::any_kind"
     )
     assert [item["guards"] for item in plain["checked_tuples"]] == [
         [["points(m) % force > limit"]]

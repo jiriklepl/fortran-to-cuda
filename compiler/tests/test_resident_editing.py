@@ -42,12 +42,12 @@ from compiler.resident.editing import (
     separate_statements,
     shares_lines,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     Loop,
     declare,
     find_local_candidate,
-    list_procedures,
+    list_routines,
     read_declarations,
 )
 
@@ -362,7 +362,7 @@ def test_parent_found_past_kinds():
 
 def test_routine_declarations_and_calls_are_resolved():
     lines = SOURCE.splitlines(keepends=True)
-    scope = next(list_procedures(parse_fortran_once(SOURCE)))
+    scope = next(list_routines(parse_fortran_once(SOURCE)))
     found = read_declarations(scope.node)
     assert found["a"].bounds == "n,n"
     assert found["n"].bounds is None

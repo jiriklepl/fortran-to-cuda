@@ -17,7 +17,7 @@ program = "src/main.f90"
 defines = []
 
 [selection]
-procedures = ["MomentumAdvection::*"]
+routines = ["MomentumAdvection::*"]
 minimum_nests = 4
 
 # The fields stay on the device from the first warm-up step to the end of the timed loop.

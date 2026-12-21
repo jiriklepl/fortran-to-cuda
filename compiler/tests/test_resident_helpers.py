@@ -191,7 +191,7 @@ def test_helpers_called_by_nest_allow_inlining():
         "if (fort_go_1) then", ustar.index("fort_go_1 = .false.")
     )
     assert (
-        next(item for item in records if "loop" in item)["procedure"]
+        next(item for item in records if "loop" in item)["routine"]
         == "walls::flat_ustar"
     )
 
@@ -215,7 +215,7 @@ def test_point_loop_that_calls_them_is_entry(tmp_path):
     )
     assert sorted(
         (
-            item.get("procedure") or item["caller"],
+            item.get("routine") or item["caller"],
             next(key for key in ("version", "returns", "loop") if key in item),
         )
         for item in prepared["helpers"]
@@ -299,8 +299,8 @@ LEFT = (RESIDENT / "helpers/left.f90").read_text()
 def test_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end():
     text, records = prepare_helpers(LEFT, ["m::top"])
     assert records == [
-        {"procedure": "m::newton", "left": 21},
-        {"procedure": "m::top", "left": 10},
+        {"routine": "m::newton", "left": 21},
+        {"routine": "m::top", "left": 10},
     ]
 
     # A CYCLE under a condition is the condition, negated, around what follows;
@@ -358,7 +358,7 @@ def test_counted_loop_that_exit_or_cycle_leave_runs_every_iteration_to_its_end()
         searching[searching.index("subroutine search") :]
         == LEFT[LEFT.index("subroutine search") :]
     )
-    assert [record.get("procedure") for record in records] == ["m::top"]
+    assert [record.get("routine") for record in records] == ["m::top"]
 
 
 # Lines that hold more than one thing: a comment after a statement, and two
@@ -386,7 +386,7 @@ SHARED = dedent("""\
 
 def test_line_of_loop_that_cycle_leaves_is_written_once():
     text, records = prepare_helpers(SHARED, ["m::count"])
-    assert records == [{"procedure": "m::count", "left": 8}]
+    assert records == [{"routine": "m::count", "left": 8}]
     assert text[text.index("do k") : text.index("end subroutine")] == (
         dedent("""\
             do k = 1, n  ! the planes
@@ -424,7 +424,7 @@ def test_point_loop_that_skips_points_and_iterates_counted_loop_is_entry(
     )
     assert sorted(
         (
-            item.get("procedure") or item["caller"],
+            item.get("routine") or item["caller"],
             next(key for key in ("version", "returns", "left") if key in item),
         )
         for item in prepared["helpers"]
@@ -596,7 +596,7 @@ def test_assignment_of_small_matrix_becomes_assignments_of_its_elements(
 ):
     text, records = prepare_helpers(MATRICES, ["sgs::model"])
     assert [
-        (record.get("procedure"), record.get("elements")) for record in records
+        (record.get("routine"), record.get("elements")) for record in records
     ] == [
         ("sgs::model", 11),
         ("sgs::model", 15),
@@ -712,7 +712,7 @@ def test_what_follows_early_return_keeps_directive_that_closes_it():
         end module
         """)
     rewritten, records = prepare_helpers(text, ["m::top"])
-    assert records == [{"procedure": "m::inner", "returns": 1}]
+    assert records == [{"routine": "m::inner", "returns": 1}]
     inner = rewritten[rewritten.index("subroutine inner(") :]
     assert "return" not in inner
 
@@ -756,7 +756,7 @@ def test_return_or_exit_that_cannot_be_taken_out_stays():
     assert rewritten == text
     assert records == [
         {
-            "procedure": "m::inner",
+            "routine": "m::inner",
             "reason": "a RETURN inside a loop or another construct cannot be taken out",
         }
     ]
@@ -790,7 +790,7 @@ def test_exit_of_loop_inside_loop_without_control_leaves_inner_loop_only():
         end module
         """)
     rewritten, records = prepare_helpers(text, ["m::top"])
-    assert records == [{"procedure": "m::capped", "loop": 14}]
+    assert records == [{"routine": "m::capped", "loop": 14}]
     capped = rewritten[rewritten.index("subroutine capped(") :]
 
     # The inner loop keeps its EXIT in the first iteration and in the counted
@@ -824,7 +824,7 @@ def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them()
         end module
         """)
     rewritten, records = prepare_helpers(text, ["m::top"])
-    assert records == [{"procedure": "m::top", "pointer": 16}]
+    assert records == [{"routine": "m::top", "pointer": 16}]
     assert "  points(i)%v = 2 * points(i)%v\n" in rewritten
     assert "=>" not in rewritten
 
@@ -838,7 +838,7 @@ def test_return_inside_branch_sets_flag_and_cap_may_be_one_side_of_or(
 ):
     text, records = prepare_helpers(ROUGH, ["rough::step"])
     assert [
-        (item.get("procedure"), "returns" in item, "loop" in item)
+        (item.get("routine"), "returns" in item, "loop" in item)
         for item in records
     ] == [
         ("rough::rough_ustar", True, False),
@@ -976,7 +976,7 @@ def test_associate_construct_that_only_names_variables_is_written_out():
         key
         for record in records
         for key in record
-        if key not in {"procedure", "line"}
+        if key not in {"routine", "line"}
     ) == [
         "associate",
         "associate",
@@ -1022,7 +1022,7 @@ def test_associate_name_that_statement_assigns_is_written_out_and_keyword_stays(
         end module
         """)
     text, records = prepare_helpers(source, ["m::s"])
-    assert {"procedure": "m::s", "associate": 11} in records
+    assert {"routine": "m::s", "associate": 11} in records
     assert (
         """\
   obj%total = obj%total + obj%a(i)
@@ -1054,7 +1054,7 @@ def test_element_of_array_of_another_source_is_written_out():
         {"tables": tables, "scaled": scaled}, ["scaled::s"]
     )
     assert "a(1) = weights(1) * a(1)\n" in texts["scaled"]
-    assert records == [("scaled", {"procedure": "scaled::s", "associate": 6})]
+    assert records == [("scaled", {"routine": "scaled::s", "associate": 6})]
 
 
 def test_helper_that_hands_module_variable_to_be_changed_changes_more_than_its_own(
@@ -1543,11 +1543,11 @@ def test_call_into_another_source_is_followed_and_calls_version_without_its_abse
         (source, {key: value for key, value in record.items() if key != "line"})
         for source, record in records
     ] == [
-        ("law", {"procedure": "law::speed", "left": 42}),
-        ("law", {"procedure": "law::stress", "left": 13}),
-        ("law", {"procedure": "law::stress", "returns": True}),
-        ("law", {"procedure": "law::stress_fort_1", "left": 31}),
-        ("law", {"procedure": "law::stress_fort_1", "returns": True}),
+        ("law", {"routine": "law::speed", "left": 42}),
+        ("law", {"routine": "law::stress", "left": 13}),
+        ("law", {"routine": "law::stress", "returns": True}),
+        ("law", {"routine": "law::stress_fort_1", "left": 31}),
+        ("law", {"routine": "law::stress_fort_1", "returns": True}),
         (
             "forces",
             {
@@ -1625,7 +1625,7 @@ def test_name_that_more_than_one_module_may_bring_and_one_caller_declares_are_no
         {"law": LAW, "forces": forces}, ["forces::force"]
     )
     assert "law::speed" not in {
-        record.get("procedure") for _source, record in records
+        record.get("routine") for _source, record in records
     }
 
 
@@ -1762,7 +1762,7 @@ COMPONENTS = dedent("""\
 
 def test_select_case_on_field_of_element_becomes_if_construct():
     text, records = prepare_helpers(COMPONENTS, ["m::add"])
-    assert records == [{"procedure": "m::add", "cases": 13}]
+    assert records == [{"routine": "m::add", "cases": 13}]
     assert (
         text[text.index("do m") : text.index("end subroutine")]
         == """do m = 1, size(points)

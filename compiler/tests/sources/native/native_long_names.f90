@@ -3,9 +3,9 @@ module native_long_names_module
   implicit none
   integer, parameter :: knd = kind(1.0d0)
 contains
-  ! Procedure and array/value dummy names each use Fortran's 63-character limit.
+  ! Routine and array/value dummy names each use Fortran's 63-character limit.
   ! kernel
-  subroutine native_long_procedure_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx( &
+  subroutine native_long_routine_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx( &
       long_array_argument_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, &
       long_value_argument_vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv, nx, ny, nz)
     real(knd), contiguous, intent(inout) :: long_array_argument_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(:,:,:)
@@ -22,5 +22,5 @@ contains
         end do
       end do
     end do
-  end subroutine native_long_procedure_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  end subroutine native_long_routine_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 end module native_long_names_module

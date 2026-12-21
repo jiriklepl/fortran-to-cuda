@@ -113,13 +113,13 @@ from compiler.resident.editing import (
     shares_lines,
     wrap_statement,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     NEST_STATEMENTS,
     DeclaredAxis,
     Loop,
-    Procedure,
     Rewrite,
+    Routine,
     RoutinePatterns,
     Selected,
     collapse_blanks,
@@ -181,7 +181,7 @@ class PrivateArrayRecord(TypedDict):
     the ``reason`` it stays.
     """
 
-    procedure: str
+    routine: str
     array: str
 
     # The line where the nest starts that the array was expanded over.
@@ -195,9 +195,9 @@ class PrivateArrayRecord(TypedDict):
 class _Refused(Exception):
     """Why an array of a routine stays as it is."""
 
-    def __init__(self, procedure: str, array: str, reason: str):
+    def __init__(self, routine: str, array: str, reason: str):
         super().__init__(reason)
-        self.procedure, self.array, self.reason = procedure, array, reason
+        self.routine, self.array, self.reason = routine, array, reason
 
 
 @dataclass
@@ -298,7 +298,7 @@ def _list_namelist_objects(read: Base, group: str, names: Names) -> set[str]:
 
 
 def _collect_changed_names(
-    nodes: Iterable[Base], scope: Procedure, names: Names
+    nodes: Iterable[Base], scope: Routine, names: Names
 ) -> set[str]:
     """
     Collect the names that statements of ``scope`` may give a value.
@@ -407,14 +407,14 @@ def _is_stable(
 class _MarkedLoops(NamedTuple):
     """The marked loops in a selected routine, each with its private names."""
 
-    scope: Procedure
+    scope: Routine
     execution: Base
     loops: list[tuple[Base, set[str]]]
 
 
 def _list_selected_loops(rewrite: Rewrite) -> Iterator[_MarkedLoops]:
     """List the selected routines that hold marked loops."""
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         marked = list(_list_marked_loops(execution.content, rewrite.lines))
         if marked:
             yield _MarkedLoops(scope, execution, marked)
@@ -732,7 +732,7 @@ class _Private:
             return "it is used outside the loops that make it private"
 
         if name in self.inner:
-            return "an internal procedure names it"
+            return "an internal routine names it"
 
         if self.specified[name] != 1:
             return "another declaration names it"
@@ -908,7 +908,7 @@ def _choose_layouts(
 
 
 def _add_loop_subscripts(
-    code: Code, name: str, layout: Sequence[str | None], procedure: str
+    code: Code, name: str, layout: Sequence[str | None], routine: str
 ) -> None:
     """
     Give every use of an array in ``code`` the subscripts of the loops that
@@ -921,7 +921,7 @@ def _add_loop_subscripts(
     number that the dimension has in the expanded array.
 
     Raises ``_Layout`` where a use cannot be written with them among the array's
-    own, and ``_Refused`` for the array of ``procedure`` where a line ends
+    own, and ``_Refused`` for the array of ``routine`` where a line ends
     between its name and its subscripts.
     """
     own = [place for place, entry in enumerate(layout) if entry is None]
@@ -983,7 +983,7 @@ def _add_loop_subscripts(
             code.change(match.end(), match.end(), f", {own[0] + 1}")
         elif code.masked[following : following + 1] == "&":
             raise _Refused(
-                procedure,
+                routine,
                 name,
                 "a line ends between its name and its subscripts",
             )
@@ -1176,7 +1176,7 @@ def _extend(
             )
             records += [
                 PrivateArrayRecord(
-                    procedure=scope.qualified,
+                    routine=scope.qualified,
                     array=name,
                     line=first,
                     expanded=True,
@@ -1217,7 +1217,7 @@ def _lower_array_assignments(
     rewrite = Rewrite(text, Selected.make(plans))
     lines, edits = rewrite.lines, rewrite.edits
     numbers = Numbered(Prefix.PRIVATE_NEST)
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         plan = plans[scope.qualified]
         names = Names(scope, modules)
         added: list[str] = []
@@ -1310,7 +1310,7 @@ def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
 
     rewrite = Rewrite(text, Selected.make(plans))
     lines, edits = rewrite.lines, rewrite.edits
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         logical = {
             name
             for name, is_logical in plans[scope.qualified].arrays.items()
@@ -1380,7 +1380,7 @@ def _keep_logicals_as_integers(text: str, plans: dict[str, _Plan]) -> str:
                         raise _Refused(
                             scope.qualified,
                             name,
-                            "an element of the LOGICAL array is handed to a procedure",
+                            "an element of the LOGICAL array is handed to a routine",
                         )
 
             first, last = read_line_span(loop)
@@ -1690,7 +1690,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
     """
     rewrite = Rewrite(text, Selected.make(plans))
     lines, edits = rewrite.lines, rewrite.edits
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         plan = plans[scope.qualified]
         names = Names(scope, modules)
         for loop, depth in zip(
@@ -1792,7 +1792,7 @@ def _split(text: str, plans: dict[str, _Plan], modules: Modules) -> str:
 
 def expand_private_arrays(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     sources: Sequence[str] = (),
     *,
     summaries: ChangeSummaries | None = None,
@@ -1800,19 +1800,19 @@ def expand_private_arrays(
     """
     Expand the private arrays of run-time size in one source.
 
-    Only the selected routines are looked at: ``procedures`` are
+    Only the selected routines are looked at: ``routines`` are
     ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, where names that
     reach a routine through USE statements are declared.
     Pass ``summaries`` instead when the change summaries of all the sources
     are already available.
 
-    Returns the new text and the records of its arrays: ``procedure`` and
+    Returns the new text and the records of its arrays: ``routine`` and
     ``array``, and either, for each nest, the nest's ``line`` with
     ``expanded`` and the number of ``loops`` it was expanded over, or the
     ``reason`` the array stays as it is.
     """
-    selected = Selected.make(procedures)
+    selected = Selected.make(routines)
     if PRIVATE_MARKER.search(text) is None or not selected.may_hold(text):
         return text, []
 
@@ -1839,13 +1839,13 @@ def expand_private_arrays(
                 )
             break
         except _Refused as refusal:
-            refused.setdefault(refusal.procedure, {})[refusal.array] = (
+            refused.setdefault(refusal.routine, {})[refusal.array] = (
                 refusal.reason
             )
 
     kept: list[PrivateArrayRecord] = [
-        {"procedure": procedure, "array": array, "reason": reason}
-        for procedure, arrays in sorted(refused.items())
+        {"routine": routine, "array": array, "reason": reason}
+        for routine, arrays in sorted(refused.items())
         for array, reason in sorted(arrays.items())
     ]
     return extended, [*records, *kept]

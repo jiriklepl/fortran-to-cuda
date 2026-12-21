@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.tests.resident_absent_support import HEAT, PROCEDURES
+from compiler.tests.resident_absent_support import HEAT, ROUTINES
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
@@ -379,7 +379,7 @@ REGISTRATION = dedent("""\
 def test_stand_in_registration_binds_array_past_default_integer_count(
     reference_domain, tmp_path
 ):
-    _, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
+    _, prepared_texts = prepare_sources(tmp_path, (HEAT,), ROUTINES)
     text = prepared_texts["heat.f90"]
     step = read_routine_text(text, "step")
     lines = step.splitlines()

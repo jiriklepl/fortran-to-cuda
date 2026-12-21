@@ -128,7 +128,7 @@ def resolve_resource_binding(
             return binding
 
     raise CompilationError(
-        "numerical source resource is unavailable in original procedure: "
+        "numerical source resource is unavailable in original routine: "
         + resource
     )
 

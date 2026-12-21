@@ -53,8 +53,8 @@ from compiler.resident.named_constants import (
     NO_CONSTANTS,
     collect_integer_constants,
 )
-from compiler.resident.procedures import list_procedures, read_declarations
 from compiler.resident.reductions import lower_reductions
+from compiler.resident.routines import list_routines, read_declarations
 from compiler.resident.specialize import specialize
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.frontend_support import lower_source
@@ -271,7 +271,7 @@ def test_lhs_vector_section_snapshots_self_referencing_subscripts(
                   end subroutine
                 end module
                 """),
-            "PURE procedure cannot call non-pure",
+            "PURE routine cannot call non-pure",
             id="pure_cannot_call_nonpure_and_inferred_intent_cannot_write_intent_in",
         ),
         pytest.param(
@@ -535,7 +535,7 @@ def test_rank_of_component_is_number_of_its_dimensions(
 
 
 def _read_first_scope(src: str):
-    return next(list_procedures(parse_fortran(src)))
+    return next(list_routines(parse_fortran(src)))
 
 
 def _specialize(src, routine="m::s", constants=NO_CONSTANTS, *, original=None):
@@ -685,7 +685,7 @@ def test_inlined_callee_reads_its_argument_where_it_compares_without_spaces():
                 """),
             lower_reductions,
             "m::calc",
-            "not local to the procedure",
+            "not local to the routine",
             id="reductions_do_not_drop_intent_out_dummy",
         ),
         pytest.param(
@@ -1380,7 +1380,7 @@ def test_dummy_argument_receives_routines_from_direct_and_renamed_calls(
     (call,) = [
         item
         for item in exported["host_statements"]
-        if item["procedure"] == "work::apply"
+        if item["routine"] == "work::apply"
     ]
     assert call["opaque"]
     assert exported["callees"]["work::apply"] == [

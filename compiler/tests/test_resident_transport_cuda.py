@@ -36,8 +36,7 @@ def test_advected_field_is_native_one(tmp_path, resident_builder):
     # The automatic array of the inverse heights lives from call to call, and
     # the function without its optional argument is a version of its own.
     assert [
-        (record["procedure"], record["array"])
-        for record in prepared["automatic"]
+        (record["routine"], record["array"]) for record in prepared["automatic"]
     ] == [("transport::advect", "az")]
     assert [
         record["version"]

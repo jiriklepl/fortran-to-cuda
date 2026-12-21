@@ -18,7 +18,7 @@ from compiler.tests.cli_support import (
 )
 from compiler.tests.source_paths import NATIVE, STENCILS
 
-LONG_PROCEDURE = "native_long_procedure_" + "x" * 41
+LONG_ROUTINE = "native_long_routine_" + "x" * 43
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ CASES = [
     Case("literals", "native_literals", NATIVE / "native_literals.f90"),
     Case("half_bound", "native_half_bound", NATIVE / "native_half_bound.f90"),
     Case("shadow", "native_shadow", NATIVE / "native_shadow.f90"),
-    Case("long_names", LONG_PROCEDURE, NATIVE / "native_long_names.f90"),
+    Case("long_names", LONG_ROUTINE, NATIVE / "native_long_names.f90"),
     Case("imperfect", "native_imperfect", NATIVE / "native_imperfect.f90"),
     Case("carried", "native_carried", NATIVE / "native_carried.f90"),
     Case(

@@ -68,7 +68,7 @@ of an input tree)::
     [selection]
 
     # The routines whose nests become entries.
-    procedures = ["Step", "Walls::*"]
+    routines = ["Step", "Walls::*"]
 
     # Those whose statements take the place of their calls from them.
     inline = ["Halo"]
@@ -84,7 +84,7 @@ of an input tree)::
 
     # Routines, selected as well, and what usually holds when they run.
     [[assume]]
-    procedures = ["Faces"]
+    routines = ["Faces"]
     conditions = ["kind(west) == PERIODIC"]
 
     # One change of a source; who gets it is said below.
@@ -160,12 +160,12 @@ An edit also says who gets it, in one of three ways:
   does not share with the others. The names of options are the
   description's own.
 
-The place is, optionally, in the ``procedure`` it is confined to
+The place is, optionally, in the ``routine`` it is confined to
 (``function = true`` for a function). It is one of ``at`` (a piece of text,
 found once, tolerant of layout), ``between`` (two pieces of text: from the start
 of the first to the end of the second), ``call`` (the CALL statement of that
 routine), ``module_end`` (before ``END MODULE`` of that module),
-``procedure_end`` (the END statement of that routine) or, with none of them, the
+``routine_end`` (the END statement of that routine) or, with none of them, the
 whole routine. It is in the one source in which it is found; a ``file`` (a
 source's file name) says which, where several sources have it. ``action`` is
 ``before``, ``after`` or ``replace``; a directive, and what goes at the end of a
@@ -178,7 +178,7 @@ What goes there is one of:
     ``{original}`` stands for what it replaces.
 ``directive``
     A residency directive (``compiler.resident.directives``): ``enter``,
-    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``procedure`` the
+    ``stay if(ready)``, ``close``. A ``stay`` ends with the ``routine`` the
     edit names, unless an edit puts ``end stay`` in that routine. A stay
     that names no routine needs an explicit end in the same routine.
 ``phase``
@@ -201,7 +201,7 @@ What the compiler writes stands on lines of its own, before the first line of
 the place or after its last, indented like it; it replaces nothing.
 
 ``serial_reductions``, in place of all this, lists scalars: in the
-``procedure`` (or in the whole ``file``), one thread runs each OpenMP loop
+``routine`` (or in the whole ``file``), one thread runs each OpenMP loop
 that sums one of them (see ``serialize_reductions``), so that two runs add
 in one order.
 
@@ -372,7 +372,7 @@ NATIVE_LIBRARIES = "native_libraries"
 _LIBRARY_VERSIONS = (3, 0)
 
 # The keys that say where the place of an edit is; an edit has at most one.
-_LOCATORS = ("at", "between", "call", "module_end", "procedure_end")
+_LOCATORS = ("at", "between", "call", "module_end", "routine_end")
 
 # What an edit puts at its place: a file's text, or what the compiler writes for
 # one of these.
@@ -405,14 +405,14 @@ class Edit:
     text: str = ""
 
     # Where the place is: at most one of the ``_LOCATORS``, optionally in
-    # ``procedure``, which is a function where ``function`` is true.
-    procedure: str | None = None
+    # ``routine``, which is a function where ``function`` is true.
+    routine: str | None = None
     function: bool = False
     at: str | None = None
     between: tuple[str, str] | None = None
     call: str | None = None
     module_end: str | None = None
-    procedure_end: str | None = None
+    routine_end: str | None = None
 
     # What the compiler wrote: lines of their own before or after the lines of
     # the place, indented like them.
@@ -430,11 +430,11 @@ class Edit:
 class _Located(TypedDict):
     """The parts of an ``Edit``'s place that a description gives as text."""
 
-    procedure: str | None
+    routine: str | None
     at: str | None
     call: str | None
     module_end: str | None
-    procedure_end: str | None
+    routine_end: str | None
 
 
 @dataclass(frozen=True)
@@ -826,7 +826,7 @@ def _read_edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
     """
     _check_keys(
         table,
-        {"file", "procedure", "function", "action", *_CONTENTS, *_LOCATORS},
+        {"file", "routine", "function", "action", *_CONTENTS, *_LOCATORS},
         where,
     )
     if sum(key in table for key in _CONTENTS) != 1:
@@ -836,11 +836,11 @@ def _read_edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
         raise ValueError(f"{where} locates its place in more than one way")
 
     located = _Located(
-        procedure=_read_optional(table, "procedure", str, None, where),
+        routine=_read_optional(table, "routine", str, None, where),
         at=_read_optional(table, "at", str, None, where),
         call=_read_optional(table, "call", str, None, where),
         module_end=_read_optional(table, "module_end", str, None, where),
-        procedure_end=_read_optional(table, "procedure_end", str, None, where),
+        routine_end=_read_optional(table, "routine_end", str, None, where),
     )
     file, function = (
         _read_optional(table, "file", str, "", where),
@@ -849,7 +849,7 @@ def _read_edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
     if "serial_reductions" in table:
         if "action" in table or any(key in table for key in _LOCATORS):
             raise ValueError(
-                f"{where}: reductions are made serial in a file or in a procedure of it"
+                f"{where}: reductions are made serial in a file or in a routine of it"
             )
         return Edit(
             file,
@@ -876,7 +876,7 @@ def _read_edit(table: Mapping[str, Any], root: Path, where: str) -> Edit:
             + (" or after" if written else ", after or replace")
         )
 
-    if not any(key in table for key in _LOCATORS) and "procedure" not in table:
+    if not any(key in table for key in _LOCATORS) and "routine" not in table:
         raise ValueError(f"{where} locates no place")
 
     if "module_end" in table and table["action"] != "before":
@@ -957,12 +957,12 @@ def _read_edits(
     if not any(edit.lines and _END_STAY.match(edit.lines[0]) for edit in edits):
         for edit in edits:
             if (
-                edit.procedure is None
+                edit.routine is None
                 and edit.lines
                 and _STAY.match(edit.lines[0])
             ):
                 raise ValueError(
-                    f"edit: {edit.lines[0]} names no procedure for it to end with, and no edit ends it"
+                    f"edit: {edit.lines[0]} names no routine for it to end with, and no edit ends it"
                 )
     return edits
 
@@ -1030,26 +1030,26 @@ def load(path: Path) -> Application:
     selected = value.get("selection", {})
     _check_keys(
         selected,
-        {"procedures", "inline", "minimum_nests", "reach", "reorder_sums"},
+        {"routines", "inline", "minimum_nests", "reach", "reorder_sums"},
         "selection",
     )
     inline = _read_strings(selected, "inline", "selection")
     assumptions: list[Assumption] = []
     for table in value.get("assume", ()):
-        _check_keys(table, {"procedures", "conditions"}, "assume")
-        if not table.get("procedures") or not table.get("conditions"):
+        _check_keys(table, {"routines", "conditions"}, "assume")
+        if not table.get("routines") or not table.get("conditions"):
             raise ValueError(
-                "assume names procedures and the conditions that usually hold when they run"
+                "assume names routines and the conditions that usually hold when they run"
             )
 
         assumptions.append(
             Assumption(
-                _read_strings(table, "procedures", "assume"),
+                _read_strings(table, "routines", "assume"),
                 _read_strings(table, "conditions", "assume"),
             )
         )
     selection = Selection(
-        _read_strings(selected, "procedures", "selection"),
+        _read_strings(selected, "routines", "selection"),
         inline,
         tuple(assumptions),
         _read_optional(selected, "minimum_nests", int, 0, "selection"),
@@ -1615,10 +1615,10 @@ def _find_replacements(text: str, edit: Edit) -> Iterable[_Replacement]:
     """Yield the spans changed by an edit in source order."""
     # The routine that the place is confined to, or the whole text.
     low, high = 0, len(text)
-    if edit.procedure is not None:
+    if edit.routine is not None:
         low, high = find_routine_span(
             text,
-            edit.procedure,
+            edit.routine,
             kind="function" if edit.function else "subroutine",
         )
     region = text[low:high]
@@ -1660,11 +1660,7 @@ def _find_replacements(text: str, edit: Edit) -> Iterable[_Replacement]:
             error = AmbiguousAnchor if calls else ValueError
             raise error(
                 f"{edit.file or 'The program'}: expected one call to {edit.call}"
-                + (
-                    f" in {edit.procedure}"
-                    if edit.procedure is not None
-                    else ""
-                )
+                + (f" in {edit.routine}" if edit.routine is not None else "")
             )
 
         start, end = low + calls[0].start, low + calls[0].end
@@ -1677,10 +1673,10 @@ def _find_replacements(text: str, edit: Edit) -> Iterable[_Replacement]:
             raise ValueError(f"{edit.file}: no END MODULE {edit.module_end}")
 
         start = end = match.start()
-    elif edit.procedure_end is not None:
+    elif edit.routine_end is not None:
         end = find_routine_span(
             text,
-            edit.procedure_end,
+            edit.routine_end,
             kind="function" if edit.function else "subroutine",
         )[1]
         start = text.rfind("\n", 0, end) + 1
@@ -1771,7 +1767,7 @@ def _end_stays(path: Path, text: str, positions: Mapping[int, Edit]) -> str:
     lines = text.splitlines(keepends=True)
     for body, stack in opened.items():
         for opening in stack:
-            if opening.procedure is None:
+            if opening.routine is None:
                 raise ValueError(
                     f"{path}: {opening.lines[0]} requires an explicit end, but no edit ends it in {body.qualified}"
                 )
@@ -1795,8 +1791,8 @@ def find_source_of(texts: Mapping[Path, str], edit: Edit) -> Path:
     names = [
         name
         for name in (
-            edit.procedure,
-            edit.procedure_end,
+            edit.routine,
+            edit.routine_end,
             edit.module_end,
             edit.call,
         )
@@ -2190,10 +2186,7 @@ def prepare(
     write_record(
         directory / HOST_ACCESSES,
         [
-            {
-                key: item[key]
-                for key in ("procedure", "arrays", "text", "access")
-            }
+            {key: item[key] for key in ("routine", "arrays", "text", "access")}
             for item in prepared["audit"]
         ],
     )
