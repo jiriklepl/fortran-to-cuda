@@ -183,7 +183,7 @@ class CopiedCall(TypedDict):
     what stands in for them.
     """
 
-    procedure: str
+    routine: str
     source: str
     first_line: int
     last_line: int
@@ -412,7 +412,7 @@ def _is_simply_contiguous(
     )
 
 
-def _find_reached_procedures(
+def _find_reached_routines(
     analysis: SourceEffects, site: CallSite
 ) -> Iterator[tuple[Routine, dict[str, Base]]]:
     """Match the written arguments after removing the passed object by name."""
@@ -703,7 +703,7 @@ def _find_handing_calls(
                         untracked.append(write_text_of(value))
 
             plans: list[dict[int, _Handed]] = []
-            for target, associated in _find_reached_procedures(analysis, site):
+            for target, associated in _find_reached_routines(analysis, site):
                 plan: dict[int, _Handed] = {}
                 plans.append(plan)
                 callee = target.qualified
@@ -846,7 +846,7 @@ def find_copied_calls(
     for record in _find_handing_calls(
         facts, sorted(chosen | set(forwarders)), chosen | carriers, launched
     ):
-        key = record["procedure"], record["call"]
+        key = record["routine"], record["call"]
         previous = calls.get(key)
         if previous is None:
             calls[key] = record
@@ -966,7 +966,7 @@ def _build_call_record(
 
     text = write_text_of(statement)
     record: CopiedCall = {
-        "procedure": routine.qualified,
+        "routine": routine.qualified,
         "source": str(routine.scope.path),
         "first_line": first,
         "last_line": last,

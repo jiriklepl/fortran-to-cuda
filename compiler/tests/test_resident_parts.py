@@ -13,20 +13,20 @@ from compiler.tests.resident_application_support import (
     read_routine_text,
 )
 from compiler.tests.resident_parts_support import (
-    PROCEDURES,
+    ROUTINES,
     TRACERS,
     TRACERS_SOURCE,
 )
 
 
-def prepare_tracers(directory, text, procedures=PROCEDURES):
+def prepare_tracers(directory, text, routines=ROUTINES):
     """
     Prepare `text` as the module `tracers.f90` in `directory`.
 
     Check that no nest is rejected, and return the record of the preparation
     and the prepared source of the module.
     """
-    sources = prepare_sources(directory, {"tracers.f90": text}, procedures)
+    sources = prepare_sources(directory, {"tracers.f90": text}, routines)
     assert sources.project["selection"]["rejected"] == []
     return sources.select_source("tracers.f90")
 

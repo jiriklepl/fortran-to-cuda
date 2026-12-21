@@ -1501,7 +1501,7 @@ def test_check_reading_scalar_in_caller_loop_stays_on_host(
     (rejected,) = [
         item
         for item in prepared["selection"]["rejected"]
-        if item["procedure"] == "walls::inner"
+        if item["routine"] == "walls::inner"
     ]
     assert "possible loop-carried conflict" in rejected["reason"]
 
@@ -1512,7 +1512,7 @@ def test_write_only_check_in_caller_loop_is_kept(tmp_path):
     )
     assert prepared["selection"]["entries"] == 1
     (entry,) = read_entries(tmp_path)
-    assert entry["entry_nests"]["procedure"] == "walls::inner"
+    assert entry["entry_nests"]["routine"] == "walls::inner"
     assert [
         (item["indices"], item.get("read_only", False))
         for item in entry["entry_nests"]["checked_tuples"]

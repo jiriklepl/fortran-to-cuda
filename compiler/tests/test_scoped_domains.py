@@ -399,7 +399,7 @@ def test_close_publishes_and_keeps_explicit_source_attribution(
     closes = [line for line in lines if line.startswith("FORT_SCOPED close ")]
     assert len(closes) == 1
     assert f"context={scope.handle.value} " in closes[0]
-    assert "procedure=" + identity.decode() in closes[0]
+    assert "routine=" + identity.decode() in closes[0]
 
 
 def run_cpp_client(runtime, tmp_path, name):

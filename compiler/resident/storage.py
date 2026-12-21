@@ -32,7 +32,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.editing import Edit, apply_edits, read_indent
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     Place,
     Rewrite,
@@ -43,7 +43,7 @@ from compiler.resident.procedures import (
     find_entity_initializer,
     find_line_span,
     list_dummy_names,
-    list_procedures,
+    list_routines,
     list_type_declarations,
     read_declarations,
     read_entity_name,
@@ -102,7 +102,7 @@ _NOT_AUTOMATIC = re.compile(
 
 def keep_automatic_arrays(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     constants: IntegerConstants = NO_CONSTANTS,
 ) -> tuple[str, list[KeptArray]]:
     """
@@ -145,13 +145,13 @@ def keep_automatic_arrays(
     each of its calls needs its own. Returns the new text and a record per
     array.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         header = read_header(scope.node)
         if kind_of(header) == "Program_Stmt" or list_prefix_specs(header) & {
             "recursive",
@@ -278,7 +278,7 @@ def keep_automatic_arrays(
                 ]
                 records.append(
                     {
-                        "procedure": scope.qualified,
+                        "routine": scope.qualified,
                         "array": name.lower(),
                         "line": start,
                     }
@@ -336,13 +336,13 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
     the text.
     """
     wanted = {
-        procedure.lower(): {name.lower() for name in names}
-        for procedure, names in temporaries.items()
+        routine.lower(): {name.lower() for name in names}
+        for routine, names in temporaries.items()
     }
     lines = text.splitlines(keepends=True)
     changes: list[Edit] = []
     done: set[str] = set()
-    for scope in list_procedures(parse_fortran(text)):
+    for scope in list_routines(parse_fortran(text)):
         names = wanted.get(scope.qualified)
         if not names:
             continue
@@ -410,10 +410,8 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
         changes += local
         done.add(scope.qualified)
 
-    if done != {procedure for procedure, names in wanted.items() if names}:
-        raise ValueError(
-            "A procedure with temporary arrays is not in its source"
-        )
+    if done != {routine for routine, names in wanted.items() if names}:
+        raise ValueError("A routine with temporary arrays is not in its source")
 
     return "".join(apply_edits(lines, changes, ties_by_text=True))
 
@@ -450,7 +448,7 @@ def _read_statement_indent(node: Base, lines: Sequence[str]) -> str:
 
 
 def _lend_declaration(
-    node: Base, names: Collection[str], lines: Sequence[str], _procedure: str
+    node: Base, names: Collection[str], lines: Sequence[str], _routine: str
 ) -> _Lent | None:
     """
     Write a declaration with the lent arrays of it as contiguous pointers.
@@ -479,13 +477,13 @@ def _lend_declaration(
 
 
 def _lend_allocation(
-    node: Base, names: Collection[str], lines: Sequence[str], procedure: str
+    node: Base, names: Collection[str], lines: Sequence[str], routine: str
 ) -> _Lent | None:
     """
     Write the calls that ask the domain for what an ALLOCATE statement
     allocates.
 
-    ``procedure`` is the qualified name of the routine that holds the statement.
+    ``routine`` is the qualified name of the routine that holds the statement.
     Returns None where the statement names no lent array.
     """
     objects = [item for item in walk(node) if kind_of(item) == "Allocation"]
@@ -507,7 +505,7 @@ def _lend_allocation(
         # One place in the source, one piece of storage per shape it is asked
         # for.
         site = int.from_bytes(
-            sha256(f"{procedure}::{name.lower()}".encode()).digest()[:8], "big"
+            sha256(f"{routine}::{name.lower()}".encode()).digest()[:8], "big"
         ) & ((1 << 63) - 1)
         lowers = ", ".join(lower for lower, _upper in bounds)
         uppers = ", ".join(upper for _lower, upper in bounds)
@@ -528,7 +526,7 @@ def _lend_allocation(
 
 
 def _lend_deallocation(
-    node: Base, names: Collection[str], lines: Sequence[str], _procedure: str
+    node: Base, names: Collection[str], lines: Sequence[str], _routine: str
 ) -> _Lent | None:
     """
     Write the calls that hand back to the domain what a DEALLOCATE statement
@@ -560,13 +558,13 @@ _LENDERS: dict[
 }
 
 
-_PROCEDURES = {"Subroutine_Subprogram", "Function_Subprogram"}
+_ROUTINES = {"Subroutine_Subprogram", "Function_Subprogram"}
 
 # The description of a routine in an interface block.
 _BODIES = {"Subroutine_Body", "Function_Body"}
 
 # What a declaration's entities belong to.
-_OWNERS = {"Module", "Derived_Type_Def", "Main_Program", *_PROCEDURES, *_BODIES}
+_OWNERS = {"Module", "Derived_Type_Def", "Main_Program", *_ROUTINES, *_BODIES}
 
 
 def _describes_external(body: Base) -> bool:
@@ -574,9 +572,9 @@ def _describes_external(body: Base) -> bool:
     Tell whether an interface body describes an external routine, which is
     defined without its attributes in sight.
 
-    The body of an abstract interface describes dummy procedures, procedure
-    pointers and deferred bindings; so does one named like a dummy argument of
-    the routine that the interface block stands in.
+    An abstract interface describes dummy routines, pointers to routines
+    and deferred bindings. So does an interface named like a dummy argument
+    of the enclosing routine.
     """
     block = get_parent(body)
     if str(block.content[0]).lower().startswith("abstract"):
@@ -587,7 +585,7 @@ def _describes_external(body: Base) -> bool:
         (
             node
             for node in walk_ancestors(block)
-            if kind_of(node) in _PROCEDURES | _BODIES
+            if kind_of(node) in _ROUTINES | _BODIES
         ),
         None,
     )

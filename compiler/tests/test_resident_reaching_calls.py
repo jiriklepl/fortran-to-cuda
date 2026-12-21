@@ -26,7 +26,7 @@ SELECTED = ("flow::axpy", "flow::grow", "flow::total", "flow::stage")
 def _read_audit(tmp_path, source: Path | str = FLOW):
     prepared, _ = prepare_sources(tmp_path, {"flow.f90": source}, SELECTED)
     return {
-        (item["procedure"], item["text"]): (item["access"], item["arrays"])
+        (item["routine"], item["text"]): (item["access"], item["arrays"])
         for item in prepared["audit"]
     }
 

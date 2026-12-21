@@ -318,7 +318,7 @@ def command(argv: Sequence[str | Path], *, cwd: Path, env: Mapping[str, str], lo
 
 
 def verify_resident_execution(
-    packages: Iterable[Mapping[str, Any]], trace: str, required_procedures: Iterable[str]
+    packages: Iterable[Mapping[str, Any]], trace: str, required_routines: Iterable[str]
 ) -> dict[str, dict[str, int] | str]:
     """Require submitted GPU kernels, and reject observed generated-CPU work.
 
@@ -331,7 +331,7 @@ def verify_resident_execution(
         for entry in package["entries"]:
             for record in entry["entry"]["runtime_provenance"]["records"]:
                 if record["kind"] == "implementation":
-                    implementations[record["id"]] = (entry["entry_nests"]["procedure"], record["backend"])
+                    implementations[record["id"]] = (entry["entry_nests"]["routine"], record["backend"])
     kernels: Counter[str]
     native: Counter[str]
     kernels, native = Counter(), Counter()
@@ -340,18 +340,18 @@ def verify_resident_execution(
         identity = re.search(r" implementation=([a-f0-9]{64})\b", line)
         if event is None or identity is None or identity[1] not in implementations:
             continue
-        procedure, backend = implementations[identity[1]]
+        routine, backend = implementations[identity[1]]
         if backend == "generated_cpu":
-            native[procedure] += 1
+            native[routine] += 1
         elif backend == "cuda" and event[1] in {"launch", "graph_kernel"}:
-            kernels[procedure] += 1
+            kernels[routine] += 1
     if native:
         raise ValueError("Resident entries executed on CPU: " + repr(dict(native)))
-    missing = sorted(set(required_procedures) - kernels.keys())
+    missing = sorted(set(required_routines) - kernels.keys())
     if missing:
         raise ValueError("No GPU kernel execution recorded for: " + ", ".join(missing))
     return {
-        "gpu_kernels_by_procedure": dict(sorted(kernels.items())),
+        "gpu_kernels_by_routine": dict(sorted(kernels.items())),
         "generated_cpu_events": dict(native),
         "evidence": "runtime launch/graph-kernel ledger matched to compiler implementation identities",
     }
@@ -753,7 +753,7 @@ def run(args: argparse.Namespace) -> None:
     report_path = output / "report.json"
     report: dict[str, Any]
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "running",
         "release_qualified": False,
         "diagnostics": [],

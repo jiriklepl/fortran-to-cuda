@@ -1,6 +1,6 @@
 ! relax N SWEEPS: Jacobi sweeps on a square whose west edge is held at one, written the way a small
 ! solver often is: everything in the main program, array assignments for the copies, and one
-! procedure outside any module. The field goes to field.bin.
+! routine outside any module. The field goes to field.bin.
 program relax
   implicit none
   integer, parameter :: rp = kind(1d0)

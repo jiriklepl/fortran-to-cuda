@@ -18,7 +18,7 @@ from compiler.frontend.syntax import parse_fortran, parse_fortran_once
 from compiler.resident.associations import Scopes
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.names import Modules, Names, Variable
-from compiler.resident.procedures import Procedure, list_procedures
+from compiler.resident.routines import Routine, list_routines
 from compiler.tests.resident_application_support import (
     prepare_sources,
 )
@@ -77,11 +77,11 @@ class Answers(NamedTuple):
     resource: str | None
 
 
-def _find_routine(text: str, qualified: str) -> Procedure:
+def _find_routine(text: str, qualified: str) -> Routine:
     """Find the routine ``qualified`` of ``text``."""
     return next(
         item
-        for item in list_procedures(parse_fortran(text))
+        for item in list_routines(parse_fortran(text))
         if item.qualified == qualified
     )
 
@@ -382,7 +382,7 @@ def test_constants_keep_no_tree_of_routine_asked_about():
     constants = collect_integer_constants([MODULES])
     tree = parse_fortran_once(HOST.format(statements="use used"))
     routine = next(
-        item for item in list_procedures(tree) if item.qualified == "host::s"
+        item for item in list_routines(tree) if item.qualified == "host::s"
     )
     assert constants.find_values(routine)["x"] == 2
 

@@ -156,7 +156,7 @@ from compiler.resident.names import (
     compute_once,
     list_subscripts,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     NEST_STATEMENTS,
     SMALL_ARRAY_ELEMENTS,
@@ -165,16 +165,16 @@ from compiler.resident.procedures import (
     Kept,
     Loop,
     Place,
-    Procedure,
     Rewrite,
+    Routine,
     RoutinePatterns,
     Selected,
     collect_escaping_names,
     find_declarations_end,
     find_do_variable,
     list_names_in,
-    list_procedures,
     list_referenced_names,
+    list_routines,
     list_type_declarations,
     normalize,
     read_constant_bounds,
@@ -642,7 +642,7 @@ def _analyse(
                 r"\b(parameter|pointer|allocatable)\b", declaration.attributes
             )
         ):
-            return f"no scalar declaration of {name} in the procedure, its host or its module"
+            return f"no scalar declaration of {name} in the routine, its host or its module"
 
         category = _classify_type(declaration.dtype)
         if category is None or (category == "logical") != (
@@ -732,7 +732,7 @@ def _collect_private_scalars(
             or declaration.bounds is not None
             or _classify_type(declaration.dtype) is None
         ):
-            return f"no scalar declaration of {name} in the procedure, its host or its module"
+            return f"no scalar declaration of {name} in the routine, its host or its module"
 
         if name not in private:
             # The rewritten nest computes it in a copy, so the variable itself
@@ -742,7 +742,7 @@ def _collect_private_scalars(
                 or "save" in declaration.attributes
                 or name in escaping
             ):
-                return f"{name} is not local to the procedure and no private clause names it"
+                return f"{name} is not local to the routine and no private clause names it"
             if (
                 _find_first_read(following, {name}, set()) is not None
                 if following is not None
@@ -778,9 +778,7 @@ _PART_ENDS = frozenset(
 _JUMPS = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
 
 
-def _list_following_statements(
-    nest: Base, procedure: Base
-) -> list[Base] | None:
+def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
     """
     List the statements that run after a nest, in their order, to the end of the
     routine.
@@ -788,7 +786,7 @@ def _list_following_statements(
     None where that is not known: the nest stands in a loop, whose next
     iteration runs what stands before it, or a jump may go back.
     """
-    if any(kind_of(item) in _JUMPS for item in walk(procedure)):
+    if any(kind_of(item) in _JUMPS for item in walk(routine)):
         return None
 
     found: list[Base] = []
@@ -1433,7 +1431,7 @@ def find_marker_before(
     return None if marker is None else ReductionMarker(stated, marker)
 
 
-def _find_margin(scope: Procedure, lines: Sequence[str]) -> str:
+def _find_margin(scope: Routine, lines: Sequence[str]) -> str:
     """
     Find what the declarations of a routine are indented by, from the first line
     of its header.
@@ -1475,7 +1473,7 @@ class _Candidate:
 class _Routine:
     """Candidates and new declarations shared by a routine's nests."""
 
-    scope: Procedure
+    scope: Routine
     execution: Base
     rewrite: Rewrite
     modules: Modules
@@ -1527,7 +1525,7 @@ class _Routine:
 
     def read_place(self, first: int) -> Place:
         """Identify the nest in a rewrite record."""
-        return {"procedure": self.scope.qualified, "line": first}
+        return {"routine": self.scope.qualified, "line": first}
 
     def replace(self, candidate: _Candidate, summed: _Summed) -> None:
         """Replace the nest and its directive and collect its declarations."""
@@ -1578,7 +1576,7 @@ def _list_routines(
         if split_sources is not None
         else Modules.read(rewrite.text, sources)
     )
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         routine = _Routine(
             scope, execution, rewrite, modules, scope.qualified in free
         )
@@ -1866,7 +1864,7 @@ def _sum_in_parts(
 
 def lower_element_sums(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     *,
     unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
@@ -1907,11 +1905,11 @@ def lower_element_sums(
     stays before the nest for what else it names. In the routines ``unordered``
     names, whose sums the description leaves in any order, a nest that no loop
     holds sums so without a directive, where some outer loop does not choose the
-    element. ``procedures`` and ``unordered`` are ``module::name`` values or
+    element. ``routines`` and ``unordered`` are ``module::name`` values or
     globs, as in a selection. ``sources`` are the other sources whose modules
     the routines may use. Returns the new text and a record per rewritten nest.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
@@ -2879,7 +2877,7 @@ def _split_scattered_additions(
 
 def lower_scattered_sums(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     *,
     unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
@@ -2932,7 +2930,7 @@ def lower_scattered_sums(
     A nest that this does not take, and that adds to elements through several
     subscript tuples where the order of its sums is free in the same way, is
     split into one nest for each tuple (see ``_split_scattered_additions``).
-    ``procedures`` and ``unordered`` are ``module::name`` values or globs, as
+    ``routines`` and ``unordered`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources, for
     what the names of a module stand for.
     Both passes that split nests share ``split_sources`` during preparation.
@@ -2942,7 +2940,7 @@ def lower_scattered_sums(
     Intrinsic modules, such as ``iso_fortran_env``, do not count.
     Returns the new text and a record per nest.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
@@ -3345,7 +3343,7 @@ def _find_accumulated_elements(
 
 
 def lower_element_accumulators(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[ElementAccumulators]]:
     """
     Let the nests of the selected routines that accumulate into elements
@@ -3379,12 +3377,12 @@ def lower_element_accumulators(
     nothing but scalars and such elements (see ``_find_accumulated_elements``),
     where ``lower_reductions`` looks at it: a nest in no loop, or one under
     a ``!$fort reduction`` directive, which then names the scalars of each
-    array it names. ``procedures`` are ``module::name`` values or globs, as
+    array it names. ``routines`` are ``module::name`` values or globs, as
     in a selection; ``sources`` the texts of the project's other sources,
     for what the names of a module stand for. Returns the new text and a
     record per nest.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
@@ -3728,7 +3726,7 @@ def _sum_by_iteration(
 
 def lower_iteration_sums(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     *,
     unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
@@ -3782,7 +3780,7 @@ def lower_iteration_sums(
     ``sources`` are the other sources whose modules the routines may use.
     Returns the new text and a record per loop.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
 
@@ -3878,7 +3876,7 @@ class _Cell(NamedTuple):
 
 
 def _find_kept_values(
-    scope: Procedure,
+    scope: Routine,
     lines: Sequence[str],
     nests: Sequence[tuple[Base, _Nest]],
     taken: int,
@@ -4128,7 +4126,7 @@ def _keep_on_device(text: str, kept: Mapping[str, Mapping[str, _Cell]]) -> str:
     """
     lines = text.splitlines(keepends=True)
     edits: list[Edit] = []
-    for scope in list_procedures(parse_fortran_once(text)):
+    for scope in list_routines(parse_fortran_once(text)):
         cells = kept.get(scope.qualified)
         execution = find_part(scope.node, "Execution_Part")
         if not cells or execution is None:
@@ -4281,7 +4279,7 @@ class _Analysed(NamedTuple):
     info: _Nest | str | None
 
 
-class _ProcedureReductions:
+class _RoutineReductions:
     """
     The nests of one routine that only accumulate scalars: what they are, and
     the edits that rewrite them.
@@ -4763,7 +4761,7 @@ def _write_accumulations(
 
 def _split_accumulations(
     text: str,
-    procedures: Selected,
+    routines: Selected,
     sources: Sequence[str],
     split_sources: SplitSources,
 ) -> tuple[str, list[SplitNest]]:
@@ -4808,7 +4806,7 @@ def _split_accumulations(
     of the project's other sources, for what the names of a module stand for.
     Returns the new text and a record for each nest split.
     """
-    rewrite = Rewrite.begin(text, procedures)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
@@ -4855,7 +4853,7 @@ def _split_accumulations(
 
 def lower_reductions(
     text: str,
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     *,
     unordered: RoutinePatterns = (),
     sources: Sequence[str] = (),
@@ -4864,11 +4862,11 @@ def lower_reductions(
     """
     Rewrite the accumulating nests of the selected routines in one source.
 
-    ``procedures`` are ``module::name`` values or globs, as in a selection;
+    ``routines`` are ``module::name`` values or globs, as in a selection;
     in those ``unordered`` names, a sum of reals needs no stated order.
     The new text reaches the residency domain through directives only.
     Returns it and one record per nest that only accumulates scalars: its
-    ``procedure`` and ``line``, and either ``reason``, why it stays as it is, or
+    ``routine`` and ``line``, and either ``reason``, why it stays as it is, or
     ``tag``, the prefix of the names the rewrite introduced, with
     ``variables``. ``!$fort reduction`` lines are consumed either way.
 
@@ -4883,11 +4881,11 @@ def lower_reductions(
     modules they use.
     Intrinsic modules, such as ``iso_fortran_env``, do not count.
     """
-    procedures = Selected.make(procedures)
+    routines = Selected.make(routines)
     if split_sources is None:
         split_sources = SplitSources([text, *sources])
-    text, split = _split_accumulations(text, procedures, sources, split_sources)
-    rewrite = Rewrite.begin(text, procedures)
+    text, split = _split_accumulations(text, routines, sources, split_sources)
+    rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, list(split)
 
@@ -4899,21 +4897,21 @@ def lower_reductions(
         rewrite, sources, unordered, split_sources=split_sources
     ):
         scope = routine.scope
-        procedure = _ProcedureReductions(routine)
+        reductions = _RoutineReductions(routine)
 
         # A value that only nests use after the nest that accumulates it stays
         # on the device.
         cells = _find_kept_values(
             scope,
             lines,
-            procedure.list_accumulating(),
+            reductions.list_accumulating(),
             sum(len(item) for item in kept_values.values()),
         )
         if cells:
             kept_values[scope.qualified] = cells
 
-        procedure.rewrite(cells, numbers)
-        records += procedure.records
+        reductions.rewrite(cells, numbers)
+        records += reductions.records
 
     # A stated order is used or not; either way the line has done its work.
     # A marker line inside a replaced nest cannot occur: nests with directives

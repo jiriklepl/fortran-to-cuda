@@ -37,7 +37,7 @@ from compiler.resident.editing import (
     split_comment,
 )
 from compiler.resident.files import Identity, make_distinct_name, read_identity
-from compiler.resident.procedures import RoutinePatterns, Selected, read_header
+from compiler.resident.routines import RoutinePatterns, Selected, read_header
 from compiler.scopes.segments import (
     parse_license,
     read_collapse,
@@ -56,7 +56,7 @@ class ConfiguredSource(TypedDict):
     prepared: Identity
     command: list[str]
 
-    # The ``line``, text (``directive``) and ``procedure`` of each OpenMP
+    # The ``line``, text (``directive``) and ``routine`` of each OpenMP
     # directive line blanked.
     serialized_directives: list[dict[str, int | str]]
 
@@ -67,7 +67,7 @@ class Configured(TypedDict):
     version: int
     kind: str
     defines: list[str]
-    procedures: list[str]
+    routines: list[str]
     sources: list[ConfiguredSource]
 
 
@@ -109,10 +109,10 @@ _CALL = re.compile(r"(?i)(?<![\w%])call\s+(\w+)(\s*%)?")
 
 # The statements that open and close a routine, as far as its lines are told
 # from those of the others.
-_PROCEDURE = re.compile(
+_ROUTINE = re.compile(
     r"(?i)^[ \t]*(?:(?:[a-z]\w*(?:[ \t]*\([^)]*\))?)[ \t]+)*(?:subroutine|function)[ \t]+(\w+)"
 )
-_PROCEDURE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
+_ROUTINE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
 
 # The directive that gives each thread its own copy of a variable.
 _THREADPRIVATE = re.compile(r"(?i)threadprivate\b")
@@ -134,7 +134,7 @@ PREPROCESSOR_TIMEOUT = 120
 
 def configure_sources(
     paths: Iterable[Path],
-    procedures: RoutinePatterns,
+    routines: RoutinePatterns,
     directory: Path,
     *,
     fortran: str,
@@ -152,7 +152,7 @@ def configure_sources(
     that share a line are put on lines of their own.
 
     OpenMP directives are blanked only inside the routines named in
-    ``procedures`` (``module::name``, ``module::host::name`` for an internal
+    ``routines`` (``module::name``, ``module::host::name`` for an internal
     routine, ``$external::name`` for an external routine, ``$program::name`` for
     a main program, or globs): their nests become entries that one serial
     caller dispatches. A directive with a ``reduction`` clause leaves a
@@ -165,7 +165,7 @@ def configure_sources(
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
-    selected = Selected.make(procedures)
+    selected = Selected.make(routines)
     included = ["-I" + str(item.resolve()) for item in include]
 
     def preprocess(filename: Path) -> _Preprocessed:
@@ -209,7 +209,7 @@ def configure_sources(
     # nor what it calls runs a line of OpenMP, such as a CRITICAL construct,
     # which lets iterations that are not independent take turns.
     free = (
-        find_procedures_without_openmp(output.text for output in outputs)
+        find_routines_without_openmp(output.text for output in outputs)
         if promising
         else frozenset()
     )
@@ -231,7 +231,7 @@ def configure_sources(
                     {
                         "line": index + 1,
                         "directive": directive,
-                        "procedure": scope.qualified,
+                        "routine": scope.qualified,
                     }
                     for index, directive in serialize_openmp(
                         lines, first - 1, last, ends=ends, free=free
@@ -254,10 +254,10 @@ def configure_sources(
             }
         )
     return {
-        "version": 1,
+        "version": 2,
         "kind": "configured_resident_sources",
         "defines": list(defines),
-        "procedures": sorted(selected.patterns),
+        "routines": sorted(selected.patterns),
         "sources": records,
     }
 
@@ -364,7 +364,7 @@ def _find_loop_ends(node: Base) -> dict[int, int]:
     return ends
 
 
-def find_procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
+def find_routines_without_openmp(texts: Iterable[str]) -> frozenset[str]:
     """
     Find the routines of a project that run no line of OpenMP.
 
@@ -387,12 +387,12 @@ def find_procedures_without_openmp(texts: Iterable[str]) -> frozenset[str]:
         # The routine of the line and its hosts, the innermost last.
         opened: list[str] = []
         for line in text.splitlines():
-            if _PROCEDURE_END.match(line):
+            if _ROUTINE_END.match(line):
                 if opened:
                     opened.pop()
                 continue
 
-            begun = _PROCEDURE.match(line)
+            begun = _ROUTINE.match(line)
             if begun is not None and not re.match(r"(?i)\s*end\b", line):
                 opened.append(begun.group(1).lower())
                 holds.setdefault(opened[-1], False)
@@ -445,7 +445,7 @@ def _count_independent_loops(
     taken) and nothing in the loop does: an OpenMP line inside it, such as an
     ATOMIC or a CRITICAL construct, or a call of a routine that may hold one.
     ``free`` are the routines that hold none (see
-    ``find_procedures_without_openmp``). ``ends`` are the END DO lines of the
+    ``find_routines_without_openmp``). ``ends`` are the END DO lines of the
     loops by their DO lines, as ``serialize_openmp`` has them.
     """
     start = _PARALLEL_DO.match(directive)

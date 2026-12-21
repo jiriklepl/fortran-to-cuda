@@ -5,7 +5,7 @@ native values.
 
 import pytest
 
-from compiler.tests.resident_absent_support import HEAT, MAIN, PROCEDURES
+from compiler.tests.resident_absent_support import HEAT, MAIN, ROUTINES
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
@@ -20,7 +20,7 @@ def test_nests_run_on_device_without_arrays_their_conditions_leave_out(
     resident_builder,
 ):
     prepared, binaries = build_programs(
-        tmp_path, resident_builder, (HEAT,), {"heating": MAIN}, PROCEDURES
+        tmp_path, resident_builder, (HEAT,), {"heating": MAIN}, ROUTINES
     )
     assert not prepared["selection"]["rejected"]
 

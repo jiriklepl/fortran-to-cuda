@@ -3,7 +3,7 @@
 ! An application's description names the places where its phases begin (``phase`` in an edit) and the place
 ! where the times are printed (``report = "phases"``); the build compiles this module with the application and
 ! puts the calls there. A phase lasts until the next one begins or the times are printed. One that begins again,
-! as in a loop, adds to its time. One thread calls these procedures.
+! as in a loop, adds to its time. One thread calls these routines.
 module fort_phase_clock
   use, intrinsic :: iso_fortran_env, only: int64, real64, output_unit
   implicit none

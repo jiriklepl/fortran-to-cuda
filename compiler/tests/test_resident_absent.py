@@ -3,7 +3,7 @@ One element stands for an array that nests read only under conditions and that
 is not there.
 """
 
-from compiler.tests.resident_absent_support import HEAT, PROCEDURES
+from compiler.tests.resident_absent_support import HEAT, ROUTINES
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
@@ -13,7 +13,7 @@ from compiler.tests.resident_application_support import (
 def test_array_without_element_that_nests_read_under_conditions_gets_stand_in(
     tmp_path,
 ):
-    prepared, prepared_texts = prepare_sources(tmp_path, (HEAT,), PROCEDURES)
+    prepared, prepared_texts = prepare_sources(tmp_path, (HEAT,), ROUTINES)
     assert prepared["selection"]["rejected"] == []
     text = prepared_texts["heat.f90"]
     step, spread, add = (

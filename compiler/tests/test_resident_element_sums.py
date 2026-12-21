@@ -23,7 +23,7 @@ do i = 1, n
 def test_sum_into_element_goes_through_partial_sum_of_each_outer_iteration():
     text, (record,) = lower_element_sums(SUMS, ["sums::exchange"])
     assert record == {
-        "procedure": "sums::exchange",
+        "routine": "sums::exchange",
         "line": 12,
         "arrays": ["profile"],
     }
@@ -152,7 +152,7 @@ def test_where_description_leaves_order_of_sums_free_nest_needs_no_directive():
         alone, ["sums::exchange"], unordered=["sums::exchange"]
     )
     assert records == [
-        {"procedure": "sums::exchange", "line": 11, "arrays": ["profile"]}
+        {"routine": "sums::exchange", "line": 11, "arrays": ["profile"]}
     ]
     assert "fort_sum1_p1(j, k) = fort_sum1_p1(j, k) + part\n" in text
     assert "!$fort" not in text.replace("!$fort release(fort_sum1_p1)", "")
@@ -198,7 +198,7 @@ def test_only_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
     # then.
     assert prepared["element_sums"] == [
         {
-            "procedure": "sums::exchange",
+            "routine": "sums::exchange",
             "line": 14,
             "arrays": ["profile"],
             "source": str(source),

@@ -62,7 +62,7 @@ def test_isl_error_rejects_failed_nest(
     patch_unreadable_model(monkeypatch)
     prepared = prepare_walls(tmp_path, OPENINGS["real_bound"], routines)
     (rejected,) = prepared["selection"]["rejected"]
-    assert rejected["procedure"] == "walls::fill"
+    assert rejected["routine"] == "walls::fill"
     assert "isl_union_map_read_from_str" in rejected["reason"]
     assert "syntax error" in rejected["reason"]
     assert prepared["selection"]["entries"] == entries

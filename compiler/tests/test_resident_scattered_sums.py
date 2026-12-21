@@ -73,12 +73,12 @@ def test_sum_that_value_of_nest_chooses_element_of_goes_into_copy_of_each_slot()
     )
     assert records == [
         {
-            "procedure": "kernels::stress_profiles",
+            "routine": "kernels::stress_profiles",
             "line": 44,
             "arrays": ["current_profiles%uwsgs"],
         },
         {
-            "procedure": "kernels::stress_profiles",
+            "routine": "kernels::stress_profiles",
             "line": 48,
             "arrays": ["current_profiles%uwsgs"],
         },
@@ -344,7 +344,7 @@ def test_histogram_that_does_more_stays_as_it_is(old, new):
             [],
         ),
         # The first nest names a component that the type does not define as
-        # data: a type-bound procedure, say.
+        # data: a type-bound routine, say.
         ("lower(l)%fluxp * dz(k)", "lower(l)%flux(1) * dz(k)", [48]),
     ],
 )
@@ -575,7 +575,7 @@ def test_nest_that_adds_to_elements_in_several_statements_is_split_in_one_nest_f
     )
     assert records == [
         {
-            "procedure": "forcing::sources",
+            "routine": "forcing::sources",
             "line": 13,
             "arrays": ["q"],
             "split": 2,

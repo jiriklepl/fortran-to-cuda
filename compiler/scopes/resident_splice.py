@@ -817,7 +817,9 @@ class _Bound:
         bounds = ", ".join(
             f"lbound({array},{axis})" for axis in range(1, rank + 1)
         )
-        origin = f"{self.entry_nests['procedure']}::{section.lower().replace(' ', '')}"
+        origin = (
+            f"{self.entry_nests['routine']}::{section.lower().replace(' ', '')}"
+        )
         self.registration.append(f"""\
         {handle}=resident%{method}({section}, &
           [{bounds}],.true., &
@@ -839,7 +841,7 @@ class _Bound:
         domain's copy of it.
         """
         handle = self._add_handle(dummy)
-        origin = self.entry_nests["procedure"] + "::" + binding["name"]
+        origin = self.entry_nests["routine"] + "::" + binding["name"]
         kind = _require_kind(binding, "field").field
         self.kinds.add(kind)
         owner = named.owner
@@ -877,7 +879,7 @@ class _Bound:
         it stands.
         """
         handle = self._add_handle(dummy)
-        origin = self.entry_nests["procedure"] + "::" + binding["name"]
+        origin = self.entry_nests["routine"] + "::" + binding["name"]
         kind = _require_kind(binding, "array")
         name, resource = named.name, dummy["resource"]
         bind = (

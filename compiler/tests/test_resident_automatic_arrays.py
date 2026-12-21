@@ -43,7 +43,7 @@ def write_columns(declared="real(8) :: az(0:n+1)", *, prefix="", marker=""):
 def test_array_is_allocated_with_bounds_of_call_and_kept():
     text, records = keep_automatic_arrays(write_columns(), ["columns::diffuse"])
     assert records == [
-        {"procedure": "columns::diffuse", "array": "az", "line": 9}
+        {"routine": "columns::diffuse", "array": "az", "line": 9}
     ]
 
     # It is allocated before the first statement, and anew where a call comes
@@ -157,8 +157,7 @@ def test_step_with_automatic_array_shorter_reference_and_mask_becomes_entries(
     summary = prepared["selection"]
     assert summary["rejected"] == []
     assert [
-        (record["procedure"], record["array"])
-        for record in prepared["automatic"]
+        (record["routine"], record["array"]) for record in prepared["automatic"]
     ] == [("transport::advect", "az")]
     assert [
         record["version"]
@@ -223,7 +222,7 @@ def test_function_result_stays_and_product_in_bound_is_no_assumed_size():
     text, records = keep_automatic_arrays(source, ["m::f", "m::s"])
 
     # The result is the caller's; w(2*n) is as automatic as v(1:2*n).
-    assert [(record["procedure"], record["array"]) for record in records] == [
+    assert [(record["routine"], record["array"]) for record in records] == [
         ("m::s", "w"),
         ("m::s", "v"),
     ]
@@ -264,7 +263,7 @@ def test_array_used_only_by_internal_routine_loop_is_kept():
     text, records = keep_automatic_arrays(
         STAGES, ["stages::stage", "stages::stage::advance"]
     )
-    assert records == [{"procedure": "stages::stage", "array": "g", "line": 7}]
+    assert records == [{"routine": "stages::stage", "array": "g", "line": 7}]
     assert "REAL(KIND = 8), allocatable, save :: g(:)\n" in text
 
     # A name that the internal routine declares for itself is not the host's

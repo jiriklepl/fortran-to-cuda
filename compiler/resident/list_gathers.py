@@ -169,19 +169,19 @@ from compiler.resident.names import (
     list_subscripts,
     read_path,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     INPUT_OUTPUT_STATEMENTS,
     LOOP,
     Declaration,
-    Procedure,
     Rewrite,
+    Routine,
     RoutinePatterns,
     collapse_blanks,
     find_declarations_end,
     is_derived_array_of_rank_one,
     list_dummy_names,
     list_names_in,
-    list_procedures,
+    list_routines,
     normalize,
     read_declarations,
     read_header,
@@ -223,7 +223,7 @@ class GatherRecord(TypedDict):
     copies of, or the ``reason`` it reads them as it did.
     """
 
-    procedure: str
+    routine: str
     line: int
     lists: NotRequired[list[str]]
     reason: NotRequired[str]
@@ -417,7 +417,7 @@ class _HelperCall(NamedTuple):
     """A resolved call to a routine inside a statement or helper."""
 
     name: str
-    callee: Procedure
+    callee: Routine
 
 
 class _ExtraArgs(NamedTuple):
@@ -433,7 +433,7 @@ class _HelperPlan(NamedTuple):
     lists its body or callees read.
     """
 
-    callee: Procedure
+    callee: Routine
 
     # Direct list reads in caller table spelling, keyed by reference text.
     reads: dict[str, _Read]
@@ -567,8 +567,8 @@ class _Reachable[Source: Hashable]:
         return self.read_text(source).splitlines(keepends=True)
 
     def find_called(
-        self, caller: Procedure, call: Base, name: str, resolver: Resolver
-    ) -> Procedure | None:
+        self, caller: Routine, call: Base, name: str, resolver: Resolver
+    ) -> Routine | None:
         """
         Find the routine that a call names, or None if it names none that the
         sources show.
@@ -640,13 +640,13 @@ def _gather_source[Source: Hashable](
     elsewhere: dict[Source, list[Edit]] = {}
     taken: dict[Source, set[str]] = {}
     records: list[GatherRecord] = []
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         names = Names(scope, modules)
         gatherings: list[_Gathering] = []
         uses: list[str] = []
         for nest in _list_outer_loops(execution):
             first, last = read_line_span(nest)
-            record: GatherRecord = {"procedure": scope.qualified, "line": first}
+            record: GatherRecord = {"routine": scope.qualified, "line": first}
             try:
                 planned = _plan_nest(
                     nest,
@@ -716,7 +716,7 @@ class _NestContext[Source: Hashable](NamedTuple):
 
 def _plan_nest[Source: Hashable](
     nest: Base,
-    scope: Procedure,
+    scope: Routine,
     context: _NestContext[Source],
     gatherer: str,
     record: GatherRecord,
@@ -896,7 +896,7 @@ class _CrossModuleCalls:
             for qualified in self.published
         )
 
-    def add_call(self, caller: Procedure, called: str, used: list[str]) -> None:
+    def add_call(self, caller: Routine, called: str, used: list[str]) -> None:
         """
         Add that ``caller`` calls the Version of the Helper ``called``, a
         **Routine key**, and add to ``used`` the USE statement that brings it
@@ -1001,7 +1001,7 @@ def _find_list_reads(
     return reads
 
 
-def _check_place(scope: Procedure, nest: Base) -> None:
+def _check_place(scope: Routine, nest: Base) -> None:
     """
     Check that the gathering, and the switch between the nests, can be written
     for a nest (see the module's description).
@@ -1026,7 +1026,7 @@ def _check_place(scope: Procedure, nest: Base) -> None:
 def _check_only_reads(
     nest: Base,
     reads: Mapping[str, _Read],
-    scope: Procedure,
+    scope: Routine,
     reachable: _Reachable[Any],
     names: Names,
     *,
@@ -1074,7 +1074,7 @@ def _check_only_reads(
 
 
 def _check_field_kinds(
-    reads: Iterable[_Read], scope: Procedure, names: Names
+    reads: Iterable[_Read], scope: Routine, names: Names
 ) -> None:
     """Check that the copies' type specs have their fields' kinds here."""
     for read in reads:
@@ -1103,7 +1103,7 @@ def _check_field_kinds(
             )
 
 
-def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
+def _is_call(item: Base, scope: Routine, names: Names) -> bool:
     """
     Tell whether a node of the routine ``scope`` calls a function.
 
@@ -1125,7 +1125,7 @@ def _is_call(item: Base, scope: Procedure, names: Names) -> bool:
 
 def _check_called(
     item: Base,
-    scope: Procedure,
+    scope: Routine,
     reachable: _Reachable[Any],
     names: Names,
     versioned_helpers: Collection[str],
@@ -1156,7 +1156,7 @@ def _check_called(
 
 
 def _may_read_lists(
-    function: Procedure, reachable: _Reachable[Any], modules: Modules
+    function: Routine, reachable: _Reachable[Any], modules: Modules
 ) -> bool:
     """
     Tell whether a function may read a list, itself or through the routines it
@@ -1234,7 +1234,7 @@ def _read_first_line(statement: Base) -> str:
     return str(statement).split("\n", 1)[0].strip()
 
 
-def _find_module_name(scope: Procedure) -> str | None:
+def _find_module_name(scope: Routine) -> str | None:
     """Find the name of the module that holds a routine, if one does."""
     return next(
         (
@@ -1246,7 +1246,7 @@ def _find_module_name(scope: Procedure) -> str | None:
     )
 
 
-def _read_kinds(spec: Base, scope: Procedure, names: Names) -> KindScope:
+def _read_kinds(spec: Base, scope: Routine, names: Names) -> KindScope:
     """
     Read named constants in a field's kind selector where the copy will stand.
 
@@ -1269,7 +1269,7 @@ def _read_kinds(spec: Base, scope: Procedure, names: Names) -> KindScope:
     return kinds
 
 
-def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
+def _evaluate_kind(name: str, scope: Routine, kinds: KindScope) -> int | None:
     """
     Evaluate the name of a kind as ``kinds`` give it; None where they do not.
     """
@@ -1281,7 +1281,7 @@ def _evaluate_kind(name: str, scope: Procedure, kinds: KindScope) -> int | None:
         return None
 
 
-def _is_entry_kind(spec: Base, scope: Procedure, kinds: KindScope) -> bool:
+def _is_entry_kind(spec: Base, scope: Routine, kinds: KindScope) -> bool:
     """
     Tell whether an entry binds an array of a REAL or INTEGER type spec, as the
     constants ``kinds`` of the selected routine give its kind (see the module's
@@ -1300,7 +1300,7 @@ def _check_assigned(
     target: Base,
     reads: Mapping[str, _Read],
     names: Names,
-    scope: Procedure,
+    scope: Routine,
 ) -> None:
     """
     Check that an assignment to ``target`` writes nothing of the lists that a
@@ -1719,7 +1719,7 @@ def _guard(lists: _Lists, block: str) -> str:
 
 def _declare_copies(
     rewrite: Rewrite,
-    scope: Procedure,
+    scope: Routine,
     gatherings: Iterable[_Gathering],
     version_uses: Sequence[str],
 ) -> None:
@@ -1774,9 +1774,7 @@ def _write_copy_declarations(gatherings: Iterable[_Gathering]) -> list[str]:
     return declarations
 
 
-def _write_gatherers(
-    scope: Procedure, gatherings: Sequence[_Gathering]
-) -> Edit:
+def _write_gatherers(scope: Routine, gatherings: Sequence[_Gathering]) -> Edit:
     """
     Write the routines that count and gather, as routines written inside the
     selected routine, before its END statement.
@@ -1963,7 +1961,7 @@ def _merge_reads(
 
 def _plan_helpers(
     nest: Base,
-    scope: Procedure,
+    scope: Routine,
     reachable: _Reachable[Any],
     caller_names: Names,
 ) -> dict[str, _HelperPlan]:
@@ -1993,7 +1991,7 @@ def _plan_helpers(
 
 def _collect_helper_calls(
     node: Base,
-    scope: Procedure,
+    scope: Routine,
     reachable: _Reachable[Any],
     names: Names,
 ) -> list[_HelperCall]:
@@ -2011,8 +2009,8 @@ def _collect_helper_calls(
 
 
 def _collect_helper_plan(
-    callee: Procedure,
-    root_scope: Procedure,
+    callee: Routine,
+    root_scope: Routine,
     reachable: _Reachable[Any],
     root_names: Names,
     plans: dict[str, _HelperPlan],
@@ -2129,7 +2127,7 @@ def _collect_helper_plan(
     )
 
 
-def _check_helper_versionable(callee: Procedure) -> None:
+def _check_helper_versionable(callee: Routine) -> None:
     """
     Raise ``Unchanged`` if a helper cannot receive a version with extra
     dummy arguments.
@@ -2191,7 +2189,7 @@ def _list_extra_args(
 
 def _find_called_version_map(
     node: Base,
-    scope: Procedure,
+    scope: Routine,
     reachable: _Reachable[Any],
     names: Names,
     helpers: Mapping[str, _HelperPlan],
@@ -2390,7 +2388,7 @@ def _collect_gathered_fields(
 
 
 def _collect_gathered_tables(
-    copies: Mapping[_Lists, _Copies], scope: Procedure, names: Names
+    copies: Mapping[_Lists, _Copies], scope: Routine, names: Names
 ) -> list[GatheredTable]:
     """Describe each table whose lists a gathering copies."""
     dummies = set(list_dummy_names(scope.node))
@@ -2448,21 +2446,21 @@ def guard_list_gathers(text: str, gathered: Iterable[Mapping[str, Any]]) -> str:
 
     tree = parse_fortran(text)
     lines = text.splitlines(keepends=True)
-    by_proc = {scope.qualified: scope for scope in list_procedures(tree)}
+    by_proc = {scope.qualified: scope for scope in list_routines(tree)}
     edits: list[Edit] = []
     for record in wanted:
         tag = record["tag"]
         routine = tag.removesuffix("_")
-        proc = by_proc.get(record["procedure"])
+        proc = by_proc.get(record["routine"])
         if proc is None:
             raise ValueError(
-                f"Routine {record['procedure']} missing for gather {tag}"
+                f"Routine {record['routine']} missing for gather {tag}"
             )
 
         span = _find_preparation_span(proc.node, tag, routine)
         if span is None:
             raise ValueError(
-                f"Preparation block for {tag} not found in {record['procedure']}"
+                f"Preparation block for {tag} not found in {record['routine']}"
             )
 
         first, last = span

@@ -84,19 +84,19 @@ from compiler.resident.editing import (
     rename_in_lines,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     Declaration,
     Loop,
-    Procedure,
     Rewrite,
+    Routine,
     Selected,
     collapse_blanks,
     find_do_variable,
     find_local_candidate,
     list_dummy_names,
     list_names_in,
-    list_procedures,
     list_referenced_names,
+    list_routines,
     normalize,
     read_called_name,
     read_constant_bounds,
@@ -145,7 +145,7 @@ class _Callee:
     says why it cannot.
     """
 
-    scope: Procedure
+    scope: Routine
     reason: str | None
 
     # The names of the dummy arguments, in their order.
@@ -171,7 +171,7 @@ class _Callee:
 
     execution: Base | None
 
-    def __init__(self, scope: Procedure):
+    def __init__(self, scope: Routine):
         self.scope, self.reason = scope, None
 
         # What a routine that cannot be taken in has: no dummies, declarations,
@@ -854,8 +854,8 @@ def _write_statements(
 def _keeps_nest_on_host(
     call: Base,
     arguments: Sequence[Base],
-    target: Procedure,
-    scope: Procedure,
+    target: Routine,
+    scope: Routine,
     lines: Sequence[str],
     constants: IntegerConstants,
 ) -> bool:
@@ -934,7 +934,7 @@ def _keeps_nest_on_host(
 
 
 def _check_names_keep_meaning(
-    callee: _Callee, call: Base, caller: Procedure, resolver: Resolver
+    callee: _Callee, call: Base, caller: Routine, resolver: Resolver
 ) -> None:
     """
     Refuse a call where a name that the callee takes from where it stands
@@ -1027,13 +1027,11 @@ def inline_calls(
 
     lines, edits = rewrite.lines, rewrite.edits
     modules = Modules.read(text, others)
-    procedures = {
-        scope.qualified: scope for scope in list_procedures(rewrite.tree)
-    }
+    routines = {scope.qualified: scope for scope in list_routines(rewrite.tree)}
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
-    for scope, execution in rewrite.list_procedures():
+    for scope, execution in rewrite.list_routines():
         if scope.qualified in inlined:
             continue
 
@@ -1047,7 +1045,7 @@ def inline_calls(
                 continue
 
             name = written.lower()
-            target = find_local_candidate(scope, name, procedures)
+            target = find_local_candidate(scope, name, routines)
             if target is None:
                 continue
 

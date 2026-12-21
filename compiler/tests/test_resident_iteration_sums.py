@@ -45,7 +45,7 @@ def test_sums_of_all_iterations_go_into_arrays_that_nest_adds_to():
         PROFILE, ["prof::planes"], unordered=["prof::planes"]
     )
     assert records == [
-        {"procedure": "prof::planes", "line": 11, "sums": ["m", "s"]}
+        {"routine": "prof::planes", "line": 11, "sums": ["m", "s"]}
     ]
     assert (
         """\
@@ -99,7 +99,7 @@ end do
         "s + u(i,j,k)", "s + kind_of(i,j,k)"
     )
     assert lower_iteration_sums(integers, ["prof::planes"])[1] == [
-        {"procedure": "prof::planes", "line": 11, "sums": ["m", "s"]}
+        {"routine": "prof::planes", "line": 11, "sums": ["m", "s"]}
     ]
 
 

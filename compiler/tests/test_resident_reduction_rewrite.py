@@ -86,7 +86,7 @@ def test_nest_that_only_accumulates_gets_partial_results_fold_and_its_original()
     limits, total = records
     assert "tag" in limits
     assert "tag" in total
-    assert (limits["procedure"], limits["line"], limits["variables"]) == (
+    assert (limits["routine"], limits["line"], limits["variables"]) == (
         "measures::limits",
         17,
         ["cells", "fastest", "nan"],
@@ -202,7 +202,7 @@ def test_single_loop_and_function_result_take_short_form():
     text, records = lower_reductions(LICENSED, ["measures::total"])
     (record,) = records
     assert "tag" in record
-    assert (record["procedure"], record["variables"]) == (
+    assert (record["routine"], record["variables"]) == (
         "measures::total",
         ["amount"],
     )
@@ -239,7 +239,7 @@ def test_loops_that_only_choose_array_run_every_sum_before_values_come_back():
     text, records = lower_reductions(LISTED, ["walls::through", "walls::whole"])
     assert [
         (
-            record["procedure"],
+            record["routine"],
             record.get("variables"),
             record.get("listed", False),
         )
@@ -420,7 +420,7 @@ def test_sum_of_reals_is_rewritten_only_where_order_is_free():
     )
     assert text == UNLICENSED
     (record,) = records
-    assert record["procedure"] == "measures::total"
+    assert record["routine"] == "measures::total"
     assert "tag" not in record
     assert "reason" in record
     assert (
@@ -644,7 +644,7 @@ def test_private_clause_supplies_information_missing_from_routine():
     )
     assert "reason" in records[0]
     assert (
-        "p is not local to the procedure and no private clause names it"
+        "p is not local to the routine and no private clause names it"
         in records[0]["reason"]
     )
     text, records = lower_reductions(
@@ -707,7 +707,7 @@ def test_nest_that_accumulates_beside_other_assignments_is_split_in_two():
     text, records = lower_reductions(RESIDUAL, ["solve::residual"])
     split, rewritten = records
     assert split == {
-        "procedure": "solve::residual",
+        "routine": "solve::residual",
         "line": 12,
         "split": ["bnorm"],
     }
@@ -1265,8 +1265,8 @@ def test_selected_routines_may_be_given_once_as_iterator():
         RESIDUAL, (name for name in ["solve::residual"])
     )
     assert [sorted(record) for record in records] == [
-        ["line", "procedure", "split"],
-        ["line", "procedure", "tag", "variables"],
+        ["line", "routine", "split"],
+        ["line", "routine", "tag", "variables"],
     ]
 
 
@@ -2457,8 +2457,7 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     )
     assert text.count("!$omp") == 1
     assert [
-        row["procedure"]
-        for row in record["sources"][0]["serialized_directives"]
+        row["routine"] for row in record["sources"][0]["serialized_directives"]
     ] == ["sums::total"] * 3
 
     prepared, prepared_texts = prepare_sources(
@@ -2466,14 +2465,14 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     )
     compiled, kept = prepared["reductions"]
     assert (
-        compiled["procedure"],
+        compiled["routine"],
         compiled["variables"],
         compiled["compiled"],
     ) == ("sums::total", ["amount"], True)
 
     # ERF is not among the functions a compiled nest may call, so that loop runs
     # on the host as before.
-    assert (kept["procedure"], kept["compiled"]) == ("sums::odd", False)
+    assert (kept["routine"], kept["compiled"]) == ("sums::odd", False)
     assert "erf" in kept["reason"].lower()
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (2, 3)
@@ -2481,7 +2480,7 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     # Its original nest stays with the host, for why its rewritten nests do not
     # compile.
     (rejected,) = summary["rejected"]
-    assert rejected["procedure"] == "sums::odd"
+    assert rejected["routine"] == "sums::odd"
     assert (
         rejected["reason"]
         == "its sums in parts do not compile: " + kept["reason"]
@@ -2490,9 +2489,9 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
     # The record of the entries the sources call holds none of the reduction
     # that stays on the host, though one of its nests compiled.
     (package,) = json.loads((tmp_path / "prepared/packages.json").read_text())
-    assert [
-        item["entry_nests"]["procedure"] for item in package["entries"]
-    ] == ["sums::total"] * 2
+    assert [item["entry_nests"]["routine"] for item in package["entries"]] == [
+        "sums::total"
+    ] * 2
     text = prepared_texts["sums.f90"]
     assert "logical, parameter :: fort_red1_compiled = .true.\n" in text
     assert "logical, parameter :: fort_red2_compiled = .false.\n" in text

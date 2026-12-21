@@ -83,7 +83,7 @@ def test_nest_that_chooses_element_reads_gathered_copies_of_its_list(
         for record in prepared["gathered_lists"]
     ] == [
         {
-            "procedure": "walls::interpolate",
+            "routine": "walls::interpolate",
             "lists": ["points%ip"],
             "compiled": True,
         }
@@ -1088,7 +1088,7 @@ def test_refuses_gather_when_another_entry_writes_gathered_field(tmp_path):
     # gathered field on the device, not because its statements choose its
     # list.
     assert [
-        (item["procedure"], item["reason"])
+        (item["routine"], item["reason"])
         for item in prepared["selection"]["rejected"]
     ] == [
         (
@@ -1683,7 +1683,7 @@ def test_nest_calling_element_helper_of_another_source_becomes_entry(
     assert prepared["selection"]["rejected"] == []
     assert prepared["selection"]["entries"] == 1
     assert [
-        (record["procedure"], record["lists"], record["compiled"])
+        (record["routine"], record["lists"], record["compiled"])
         for record in prepared["gathered_lists"]
     ] == [("driver::interpolate", ["pp%ip"], True)]
 
@@ -1794,7 +1794,7 @@ def test_elmm_immersed_boundary_nests_gather_lists_that_helpers_read(tmp_path):
     assert prepared["selection"]["entries"] == 7
     assert [
         (
-            record["procedure"],
+            record["routine"],
             record["lists"],
             record["compiled"],
             record["versions"],

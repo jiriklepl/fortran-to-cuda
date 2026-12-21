@@ -36,7 +36,7 @@ def make_package(tmp_path, *, rejected=()):
         "source": str(source),
         "first_line": 2,
         "last_line": 2,
-        "procedure": "example::update",
+        "routine": "example::update",
         "resources": [
             {"resource": "argument::u", "name": "u", "type": "real", "kind": 8},
             {
@@ -227,7 +227,7 @@ def test_rejected_span_publishes_first_unless_caller_supplies_its_text(
     source = str(tmp_path / "example.f90")
     rejected = [
         {
-            "procedure": "example::update",
+            "routine": "example::update",
             "source": source,
             "first_line": line,
             "last_line": line,
@@ -278,7 +278,7 @@ def test_changed_sources_overlaps_and_unknown_array_types_are_refused(tmp_path):
         **compiled,
         "rejected": [
             {
-                "procedure": "example::update",
+                "routine": "example::update",
                 "source": str(source),
                 "first_line": 2,
                 "last_line": 3,

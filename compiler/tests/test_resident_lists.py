@@ -44,7 +44,7 @@ def test_nests_over_one_list_become_entries_and_host_code_finds_lists_under_ever
     # The sum over the lists is lowered for each list: the loops over the table
     # only choose it.
     assert [
-        (item["procedure"], item["variables"], item["compiled"])
+        (item["routine"], item["variables"], item["compiled"])
         for item in prepared["reductions"]
     ] == [("lists::mean", ["n", "res"], True)]
     found = {
@@ -168,7 +168,7 @@ def test_what_one_binding_of_list_does_not_cover_stays_with_host(
     # A loop that picks a list in every iteration and holds no nest is one piece
     # of host code.
     assert [
-        (item["procedure"], item["reason"])
+        (item["routine"], item["reason"])
         for item in prepared["selection"]["rejected"]
     ] == [
         (
@@ -238,7 +238,7 @@ def test_list_helper_chooses_stays_with_host(tmp_path):
     # The version of interpolate takes the index of the point: its dummy
     # argument picks the list.
     assert [
-        (item["procedure"], item["reason"])
+        (item["routine"], item["reason"])
         for item in prepared["selection"]["rejected"]
     ] == [
         (

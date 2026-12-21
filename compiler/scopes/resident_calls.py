@@ -2,7 +2,7 @@
 Which routines of the sources a call may reach.
 
 A call names its routine, goes through a binding of a derived type, or through a
-dummy procedure. Each is resolved as far as the sources say, and never to less
+dummy routine. Each is resolved as far as the sources say, and never to less
 than the call reaches.
 """
 

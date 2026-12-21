@@ -69,7 +69,7 @@ def list_entry_routines(tmp_path: Path) -> list[str]:
     """List the routine of each entry that the preparation made."""
     packages = json.loads((tmp_path / "prepared/packages.json").read_text())
     return [
-        entry["entry_nests"]["procedure"]
+        entry["entry_nests"]["routine"]
         for package in packages
         for entry in package["entries"]
     ]

@@ -51,7 +51,7 @@ class Yield(TypedDict):
     gather_accesses: dict[str, int]
 
     # Host code that ends the stay on the device where it runs, as
-    # ``procedure: statement``.
+    # ``routine: statement``.
     leaves: list[str]
 
     # Host code that brings every value back first.
@@ -78,23 +78,23 @@ class Comparison(NamedTuple):
     added_sequential: list[str]
 
 
-def _drop_module(procedure: str) -> str:
+def _drop_module(routine: str) -> str:
     """
     Drop the module from the qualified name of a routine.
 
     A yield names ``flow::step`` as ``step``: a routine may leave its module for
     another.
     """
-    return procedure.split("::", 1)[-1]
+    return routine.split("::", 1)[-1]
 
 
-def _read_gather_owner(procedure: str) -> str | None:
+def _read_gather_owner(routine: str) -> str | None:
     """
     Return the owning routine of a generated gather routine, or None.
 
     Given ``scalar_ib::fort_gath1_count``, returns ``scalar_ib``.
     """
-    match = _GATHER_ROUTINE.match(procedure)
+    match = _GATHER_ROUTINE.match(routine)
     return match.group(1) if match is not None else None
 
 
@@ -112,40 +112,40 @@ def compute_yield(
     sequential: Counter[str] = Counter()
 
     # The host code that ends the stay on the device, and the host code that
-    # brings every value back, each as ``procedure: statement``.
+    # brings every value back, each as ``routine: statement``.
     found: dict[str, list[str]] = {"leave": [], "publish": []}
     for key, counts in entries.items():
-        procedure = _drop_module(key.routine)
-        compiled[procedure] += len(key.spans) * len(counts)
-        sequential[procedure] += sum(counts)
+        routine = _drop_module(key.routine)
+        compiled[routine] += len(key.spans) * len(counts)
+        sequential[routine] += sum(counts)
 
     for rejected in summary["rejected"]:
-        host[_drop_module(rejected["procedure"])] += 1
+        host[_drop_module(rejected["routine"])] += 1
         for access in found:
             if rejected.get(access):
                 found[access].append(
-                    f"{_drop_module(rejected['procedure'])}: {_NEST}"
+                    f"{_drop_module(rejected['routine'])}: {_NEST}"
                 )
 
     accesses: Counter[str] = Counter()
     gather_accesses: Counter[str] = Counter()
     for finding in audit:
-        procedure = _drop_module(finding["procedure"])
+        routine = _drop_module(finding["routine"])
         if finding["access"] in found:
             found[finding["access"]].append(
-                f"{procedure}: {' '.join(finding['text'].split())}"
+                f"{routine}: {' '.join(finding['text'].split())}"
             )
-        elif (owner := _read_gather_owner(procedure)) is not None:
+        elif (owner := _read_gather_owner(routine)) is not None:
             gather_accesses[owner] += 1
         else:
-            accesses[procedure] += 1
+            accesses[routine] += 1
 
     return {
         "compiled": dict(sorted(compiled.items())),
         "host": dict(sorted(host.items())),
         "sequential": {
-            procedure: loops
-            for procedure, loops in sorted(sequential.items())
+            routine: loops
+            for routine, loops in sorted(sequential.items())
             if loops
         },
         "accesses": dict(sorted(accesses.items())),
@@ -169,7 +169,7 @@ def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
             "",
             str(rejected["reason"]),
         )
-        known = reasons.setdefault(_drop_module(rejected["procedure"]), [])
+        known = reasons.setdefault(_drop_module(rejected["routine"]), [])
         if reason not in known:
             known.append(reason)
 
@@ -188,12 +188,12 @@ def _collect_access_statements(
         if finding["access"] in {"leave", "publish"}:
             continue
 
-        procedure = _drop_module(finding["procedure"])
-        owner = _read_gather_owner(procedure)
+        routine = _drop_module(finding["routine"])
+        owner = _read_gather_owner(routine)
         if gather != (owner is not None):
             continue
 
-        key = owner if owner is not None else procedure
+        key = owner if owner is not None else routine
         statements.setdefault(key, []).append(" ".join(finding["text"].split()))
 
     return statements
@@ -259,32 +259,30 @@ def compare(
         A higher count is worse unless the routine gained a gather cost.
         A lower count is always better.
         """
-        for procedure in sorted({*now, *earlier}):
+        for routine in sorted({*now, *earlier}):
             count, before_count = (
-                now.get(procedure, 0),
-                earlier.get(procedure, 0),
+                now.get(routine, 0),
+                earlier.get(routine, 0),
             )
             if count == before_count:
                 continue
 
-            message = f"{procedure}: " + sentence.format(
+            message = f"{routine}: " + sentence.format(
                 now=count, earlier=before_count
             )
             if count < before_count:
                 better.append(message)
-            elif procedure in gather_cost_in:
+            elif routine in gather_cost_in:
                 gather_costs.append(message)
             else:
-                worse.append(message + detail(procedure))
+                worse.append(message + detail(routine))
 
-    def write_reasons(procedure: str) -> str:
+    def write_reasons(routine: str) -> str:
         """Write the first three reasons of a routine, in parentheses."""
-        listed = "; ".join(reasons.get(procedure, ())[:3])
+        listed = "; ".join(reasons.get(routine, ())[:3])
         return f" ({listed})" if listed else ""
 
-    def format_statements(
-        source: Mapping[str, list[str]], procedure: str
-    ) -> str:
+    def format_statements(source: Mapping[str, list[str]], routine: str) -> str:
         """
         Write the first twelve statements of a routine, each on a line of its
         own.
@@ -292,8 +290,7 @@ def compare(
         # A yield keeps their number, not their text: which are new is for the
         # reader to tell.
         return "".join(
-            f"\n      {statement}"
-            for statement in source.get(procedure, ())[:12]
+            f"\n      {statement}" for statement in source.get(routine, ())[:12]
         )
 
     compare_counts(
@@ -327,20 +324,20 @@ def compare(
         now_sequential,
         earlier_sequential,
         "entries run {now} loops one iteration after another, {earlier} before",
-        lambda _procedure: "",
+        lambda _routine: "",
     )
     compare_counts(
         found["accesses"],
         before["accesses"],
         "{now} host statements take arrays from the device, {earlier} before",
-        lambda procedure: format_statements(statements, procedure),
+        lambda routine: format_statements(statements, routine),
     )
 
     compare_counts(
         found["gather_accesses"],
         before["gather_accesses"],
         "gather runs {now} host statements taking arrays from the device, {earlier} before",
-        lambda procedure: format_statements(gather_statements, procedure),
+        lambda routine: format_statements(gather_statements, routine),
         gather_cost_in=routines_with_added_entry,
     )
 
@@ -361,10 +358,10 @@ def compare(
             now,
             earlier,
             "{now} host statements " + effect + ", {earlier} before",
-            lambda procedure, unseen=unseen: "".join(
+            lambda routine, unseen=unseen: "".join(
                 f"\n      {statement.split(': ', 1)[1]}"
                 for statement in unseen
-                if statement.split(": ", 1)[0] == procedure
+                if statement.split(": ", 1)[0] == routine
             ),
         )
 
@@ -431,9 +428,9 @@ class _MatchedEntryCounts(NamedTuple):
 def _read_entry_key(item: Mapping[str, Any]) -> EntryKey:
     """Read the ``EntryKey`` of one package entry item."""
     nests = item["entry_nests"]
-    procedure = nests["procedure"]
+    routine = nests["routine"]
     spans = tuple((first, last) for first, last in nests["source_loop_spans"])
-    return EntryKey(procedure, spans)
+    return EntryKey(routine, spans)
 
 
 def _match_entry_counts(
@@ -562,25 +559,24 @@ def _compare_entry_sequential(
             *found_by_routine,
         }
     )
-    for procedure in routines:
-        if procedure in routines_with_removed_entry or (
-            procedure not in before_by_routine
-            and procedure not in found_by_routine
+    for routine in routines:
+        if routine in routines_with_removed_entry or (
+            routine not in before_by_routine and routine not in found_by_routine
         ):
-            now[procedure] = found_totals.get(procedure, 0)
-            earlier[procedure] = before_totals.get(procedure, 0)
+            now[routine] = found_totals.get(routine, 0)
+            earlier[routine] = before_totals.get(routine, 0)
             continue
 
         matched_now = 0
         matched_earlier = 0
-        for key in before_by_routine.get(procedure, ()):
+        for key in before_by_routine.get(routine, ()):
             matched = _match_entry_counts(
                 before_entries[key], found_entries.get(key, ())
             )
             matched_earlier += sum(matched.matched_before)
             matched_now += sum(matched.matched_found)
-        now[procedure] = matched_now
-        earlier[procedure] = matched_earlier
+        now[routine] = matched_now
+        earlier[routine] = matched_earlier
 
     added_sequential = [
         entry.format()

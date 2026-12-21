@@ -874,7 +874,7 @@ class _Lowerer:
         name = get_routine_name(statement)
         key = (module.lower(), (parent[1] + "::" if parent else "") + name)
         if key in self.routine_nodes:
-            raise self.make_error(f"duplicate procedure {name}", statement)
+            raise self.make_error(f"duplicate routine {name}", statement)
 
         self.routine_nodes[key] = (module, node)
         self.parents[key] = parent
@@ -2623,7 +2623,7 @@ class _Lowerer:
             and not callee.pure
         ):
             raise CompilationError(
-                f"PURE procedure cannot call non-pure helper {callee.name}",
+                f"PURE routine cannot call non-pure helper {callee.name}",
                 location,
             )
 

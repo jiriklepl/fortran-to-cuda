@@ -205,7 +205,7 @@ def test_host_code_that_reads_field_of_list_gets_that_field_and_one_that_changes
     # The statement of the routine itself, and the one of the routine it
     # calls, which is followed.
     assert [
-        (item["procedure"], item["text"], item["arrays"])
+        (item["routine"], item["text"], item["arrays"])
         for item in record["audit"]
     ] == [
         ("walls::relax", "total = points(1) % flux", ["points%flux"]),
@@ -408,7 +408,7 @@ def test_block_uses_own_name_for_module_array_of_called_routine(
     result, text = prepare_cells("private", "")
     summary = result["selection"]
     assert [item["reason"] for item in summary["rejected"]] == [
-        "a variable of a procedure the nest calls has no name here: cells::mask"
+        "a variable of a routine the nest calls has no name here: cells::mask"
     ]
     assert "fort_device_run" not in text
 

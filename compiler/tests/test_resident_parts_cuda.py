@@ -12,7 +12,7 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.resident_parts_support import (
     MAIN,
-    PROCEDURES,
+    ROUTINES,
     TRACERS_SOURCE,
 )
 
@@ -27,7 +27,7 @@ def test_tracers_kept_by_their_parts_are_native_ones(
         resident_builder,
         (TRACERS_SOURCE,),
         {"tracing": MAIN},
-        PROCEDURES,
+        ROUTINES,
     )
     assert not prepared["selection"]["rejected"]
 

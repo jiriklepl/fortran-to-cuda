@@ -140,10 +140,10 @@ from compiler.resident.names import (
     list_subscripts,
     read_path,
 )
-from compiler.resident.procedures import (
+from compiler.resident.routines import (
     LOOP,
     Declaration,
-    Procedure,
+    Routine,
     RoutinePatterns,
     Selected,
     collapse_blanks,
@@ -262,20 +262,20 @@ class AssociationRecord(TypedDict, total=False):
     written out, or the ``reason`` it stays.
     """
 
-    procedure: str
+    routine: str
     line: int
     names: list[str]
     reason: str
 
 
 def expand_associations(
-    text: str, procedures: RoutinePatterns, sources: Sequence[str] = ()
+    text: str, routines: RoutinePatterns, sources: Sequence[str] = ()
 ) -> tuple[str, list[AssociationRecord]]:
     """
     Write out the ASSOCIATE constructs in the loops of the selected routines of
     one source.
 
-    ``procedures`` are ``module::name`` values or globs, as in a selection.
+    ``routines`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, which a
     selector's names may come from through USE statements.
     Returns the new text and one record per construct looked at, with the
@@ -283,7 +283,7 @@ def expand_associations(
     time, and the text parsed again: a construct inside another is looked at
     with the names of the outer one written out.
     """
-    selected = Selected.make(procedures)
+    selected = Selected.make(routines)
     if "associate" not in text.lower() or not selected.may_hold(text):
         return text, []
 
@@ -314,7 +314,7 @@ def expand_associations(
                     kept.add((routine.qualified, line))
                     records.append(
                         {
-                            "procedure": routine.qualified,
+                            "routine": routine.qualified,
                             "line": line,
                             "reason": reason,
                         }
@@ -324,7 +324,7 @@ def expand_associations(
                 written = construct
                 records.append(
                     {
-                        "procedure": routine.qualified,
+                        "routine": routine.qualified,
                         "line": line,
                         "names": list_associate_names(construct),
                     }
@@ -354,7 +354,7 @@ def expand_associations(
 def _walk_constructs(
     top: Base,
     lines: Sequence[str],
-    routine: Procedure,
+    routine: Routine,
     modules: Modules,
     in_loops_only: bool,
 ) -> Iterator[tuple[Base, str | None]]:
@@ -381,7 +381,7 @@ def _walk_constructs(
             )
 
 
-def _find_routine(construct: Base, routine: Procedure) -> Procedure:
+def _find_routine(construct: Base, routine: Routine) -> Routine:
     """
     Find the routine that holds a construct of ``routine``.
 
@@ -399,7 +399,7 @@ def _find_routine(construct: Base, routine: Procedure) -> Procedure:
 
 
 def write_out_association(
-    top: Base, lines: Sequence[str], routine: Procedure, modules: Modules
+    top: Base, lines: Sequence[str], routine: Routine, modules: Modules
 ) -> Edit | None:
     """
     Make the edit that writes out the first ASSOCIATE construct in ``top`` that
@@ -801,7 +801,7 @@ class Scopes:
     """
 
     # The routine whose statements are being analyzed.
-    routine: Procedure
+    routine: Routine
 
     # What the names of the routine stand for.
     names: Names
@@ -1709,7 +1709,7 @@ class Changes(NamedTuple):
         return f"reads the namelist group {', '.join(self.unknown_groups)}, whose objects the sources do not show"
 
 
-def list_changes(statement: Base, routine: Procedure, names: Names) -> Changes:
+def list_changes(statement: Base, routine: Routine, names: Names) -> Changes:
     """
     List what a statement of ``routine``, whose names are ``names``, may
     change (see ``_list_changes``).

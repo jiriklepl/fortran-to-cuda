@@ -148,13 +148,13 @@ def test_scratch_array_is_read_as_what_defines_it_and_strips_are_joined():
     text, records = forward_scratch_arrays(serialize(STRIPS), ["tiles::diff"])
     assert records == [
         {
-            "procedure": "tiles::diff",
+            "routine": "tiles::diff",
             "array": "line",
             "line": 13,
             "forwarded": True,
         },
         {
-            "procedure": "tiles::diff",
+            "routine": "tiles::diff",
             "array": "wide",
             "line": 13,
             "forwarded": True,
@@ -174,8 +174,8 @@ def test_scratch_array_is_read_as_what_defines_it_and_strips_are_joined():
     assert "!$fort private(bi, i, li, sq)\n" in body
     text, records = join_strips(text, ["tiles::diff"])
     assert records == [
-        {"procedure": "tiles::diff", "line": 13, "loops": 1},
-        {"procedure": "tiles::diff", "line": 23, "loops": 1},
+        {"routine": "tiles::diff", "line": 13, "loops": 1},
+        {"routine": "tiles::diff", "line": 23, "loops": 1},
     ]
     body = text[text.index("integer :: bi") :]
 
@@ -324,7 +324,7 @@ def test_scratch_array_stays_where_read_is_not_shown_to_be_what_nest_assigned(
     assert source != serialize(STRIPS)
     text, records = forward_scratch_arrays(source, ["tiles::diff"])
     assert {
-        "procedure": "tiles::diff",
+        "routine": "tiles::diff",
         "array": "line",
         "reason": reason,
     } in records

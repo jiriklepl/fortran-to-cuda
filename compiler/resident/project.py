@@ -46,10 +46,6 @@ from compiler.resident.named_constants import (
     collect_integer_constants,
 )
 from compiler.resident.private_arrays import expand_private_arrays
-from compiler.resident.procedures import (
-    Selected,
-    collect_unit_names,
-)
 from compiler.resident.reductions import (
     LOWERED_NESTS,
     SplitSources,
@@ -59,6 +55,10 @@ from compiler.resident.reductions import (
     lower_reductions,
     lower_scattered_sums,
     write_original_marker,
+)
+from compiler.resident.routines import (
+    Selected,
+    collect_unit_names,
 )
 from compiler.resident.specialize import specialize
 from compiler.resident.storage import (
@@ -75,7 +75,7 @@ from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
     export_resident_entries,
-    list_reached_procedures,
+    list_reached_routines,
     make_compiling_pool,
     make_host_statement_id,
 )
@@ -155,7 +155,7 @@ class AuditFinding(TypedDict):
     """A host statement that touches an array an entry binds."""
 
     id: str
-    procedure: str
+    routine: str
     source: str
     first_line: int
     last_line: int
@@ -212,14 +212,14 @@ class Assumption:
 
     ``conditions`` are comparisons ``<expression> <relation> <integer
     constant>``, or LOGICAL variables and their negations. Each of the
-    ``procedures`` (exact names) gets a specialization, a second body with the
+    ``routines`` (exact names) gets a specialization, a second body with the
     branches they decide folded away, used while they hold, so that nests
     the branches kept apart can share an entry and a launch (see
     ``compiler.resident.specialize``). The routines are selected with the
     selection's own.
     """
 
-    procedures: tuple[str, ...]
+    routines: tuple[str, ...]
     conditions: tuple[str, ...]
 
 
@@ -229,7 +229,7 @@ class Selection:
     The routines whose nests become entries, and how their entries are
     compiled.
 
-    - ``procedures`` are ``module::name`` values or globs over them; an internal
+    - ``routines`` are ``module::name`` values or globs over them; an internal
       routine is ``host::name`` after its host's name, an external routine
       ``$external::name``. A pattern that begins with none of these, ``name`` or
       ``host::name``, names its routine in whichever module it stands, like
@@ -245,7 +245,7 @@ class Selection:
       compiled; fewer is an error, so lost coverage is not silent.
     - ``reach`` names routines that are selected with all that the selection
       reaches by calls where its entries run (see
-      ``resident_entries.list_reached_procedures``), so that the selection need
+      ``resident_entries.list_reached_routines``), so that the selection need
       not name it.
     - In the routines ``reorder_sums`` names, a sum of reals may be summed in
       parts, in an order of the compiler's, as if an OpenMP ``reduction`` clause
@@ -256,7 +256,7 @@ class Selection:
       ``change_summaries.summarize_changes``).
     """
 
-    procedures: tuple[str, ...]
+    routines: tuple[str, ...]
     inline: tuple[str, ...] = ()
     assumptions: tuple[Assumption, ...] = ()
     minimum_nests: int = 0
@@ -269,12 +269,8 @@ class Selection:
         """The selected routines, those of the assumptions among them."""
         return Selected.make(
             (
-                *self.procedures,
-                *(
-                    name
-                    for item in self.assumptions
-                    for name in item.procedures
-                ),
+                *self.routines,
+                *(name for item in self.assumptions for name in item.routines),
             )
         )
 
@@ -326,7 +322,7 @@ def _collect_launching(
     return set(
         compute_closure(
             {
-                item["entry_nests"]["procedure"]
+                item["entry_nests"]["routine"]
                 for package in packages
                 for item in package["entries"]
             },
@@ -363,7 +359,7 @@ class HostAudit:
         self.bound = collect_bound_resources(packages)
         gathered = [record for record in gathered if record.get("compiled")]
         self.gatherers = {
-            f"{record['procedure']}::{record['tag'].removesuffix('_')}"
+            f"{record['routine']}::{record['tag'].removesuffix('_')}"
             for record in gathered
         }
         self.gathered_tables = {
@@ -648,7 +644,7 @@ class HostAudit:
                     (
                         {
                             "id": statement["id"],
-                            "procedure": statement["procedure"],
+                            "routine": statement["routine"],
                             # Lines of the preprocessed source the entries were
                             # exported from.
                             "source": statement["source"],
@@ -662,8 +658,7 @@ class HostAudit:
                         {
                             **statement,
                             "arrays": need.records,
-                            "gathering": statement["procedure"]
-                            in self.gatherers,
+                            "gathering": statement["routine"] in self.gatherers,
                         },
                     )
                 )
@@ -776,7 +771,7 @@ def _qualify(
     return "*::" + name
 
 
-def _specialize_procedures(
+def _specialize_routines(
     sources: _Sources,
     assumption: Assumption,
     constants: IntegerConstants,
@@ -790,7 +785,7 @@ def _specialize_procedures(
     Raises ``ValueError`` for a name that does not name exactly one routine.
     """
     by_source: dict[Path, list[str]] = {}
-    for name in assumption.procedures:
+    for name in assumption.routines:
         # A pattern may name the routine, such as one for whichever module it
         # stands in, if it names one.
         named = Selected.make([name])
@@ -802,7 +797,7 @@ def _specialize_procedures(
         ]
         if len(found) != 1:
             raise ValueError(
-                f"Assumed conditions need the name of one procedure: {name} names {len(found)}"
+                f"Assumed conditions need the name of one routine: {name} names {len(found)}"
             )
 
         by_source.setdefault(found[0][0], []).append(found[0][1])
@@ -834,7 +829,7 @@ def _list_rewritten_spans(
     return [
         item
         for item in items
-        if item["procedure"] == record["procedure"]
+        if item["routine"] == record["routine"]
         and record["tag"]
         in "\n".join(lines[item["first_line"] - 1 : item["last_line"]])
     ]
@@ -860,7 +855,7 @@ def _settle_reductions(
     ``lowered`` is marked ``compiled``, or gets the ``reason`` it is not.
     """
     for record in lowered:
-        if record["procedure"] not in chosen:
+        if record["routine"] not in chosen:
             continue
 
         own = [
@@ -955,7 +950,7 @@ def _list_original_spans(
     return [
         item
         for item in items
-        if item["procedure"] == record["procedure"]
+        if item["routine"] == record["routine"]
         and marker
         in "\n".join(lines[item["first_line"] - 1 : item["last_line"]])
     ]
@@ -974,7 +969,7 @@ def _find_reduction(
         (
             record
             for record in lowered
-            if record["procedure"] == entry["procedure"]
+            if record["routine"] == entry["routine"]
             and any(
                 parameter["name"].startswith(record["tag"])
                 for parameter in entry["parameters"]
@@ -1001,7 +996,7 @@ def _settle_array_statements(
     nests of each such record, by the record's identity.
     """
     for record in array_statements:
-        if "tag" not in record or record["procedure"] not in chosen:
+        if "tag" not in record or record["routine"] not in chosen:
             continue
 
         mine = _list_rewritten_spans(sources, record, package["rejected"])
@@ -1065,7 +1060,7 @@ def _settle_gathers(
     """
     switches: list[_GatherSwitch] = []
     for record in gathered:
-        routine = record["procedure"]
+        routine = record["routine"]
         branches = find_switch_branches(
             sources.texts[record["source"]], record["tag"]
         )
@@ -1099,7 +1094,7 @@ def _settle_gathers(
             if any(
                 _stands_in(
                     entry_nests,
-                    switch.record["procedure"],
+                    switch.record["routine"],
                     switch.find_idle_span(),
                 )
                 for switch in switches
@@ -1136,7 +1131,7 @@ def _settle_gathers(
 
     piece_failures = []
     for switch in switches:
-        routine = switch.record["procedure"]
+        routine = switch.record["routine"]
         idle = switch.find_idle_span()
 
         if not switch.record["compiled"]:
@@ -1182,7 +1177,7 @@ def _give_original_reason(
         (
             item
             for item in rejected
-            if _stands_in(item, switch.record["procedure"], original)
+            if _stands_in(item, switch.record["routine"], original)
             and item["last_line"] == original[1]
         ),
         key=lambda item: item["first_line"],
@@ -1204,7 +1199,7 @@ def _report_piece(
     if isinstance(item.get("reason"), ListChoiceReason):
         for switch in failures:
             if _stands_in(
-                item, switch.record["procedure"], switch.branches.original
+                item, switch.record["routine"], switch.branches.original
             ):
                 reason = f"{item['reason']} ({switch.record['reason']})"
                 return {**item, "reason": reason}
@@ -1238,7 +1233,7 @@ def _stands_in(
     """
     first, last = span
     return (
-        item["procedure"] == routine
+        item["routine"] == routine
         and first <= item["first_line"]
         and item["last_line"] <= last
     )
@@ -1259,14 +1254,12 @@ def _compile(
     group = {
         **extracted,
         "entries": [
-            item
-            for item in extracted["entries"]
-            if item["procedure"] in selected
+            item for item in extracted["entries"] if item["routine"] in selected
         ],
         "rejected": [
             item
             for item in extracted["rejected"]
-            if item["procedure"] in selected
+            if item["routine"] in selected
         ],
     }
 
@@ -1276,7 +1269,7 @@ def _compile(
         its own.
         """
         return extracted["retry"](
-            entry_nests["procedure"],
+            entry_nests["routine"],
             entry_nests["first_line"],
             entry_nests["last_line"],
         )
@@ -1377,7 +1370,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         sources.texts.values(), selection.outside_code
     )
     for assumption in selection.assumptions:
-        _specialize_procedures(sources, assumption, constants, summaries)
+        _specialize_routines(sources, assumption, constants, summaries)
 
     passes: dict[str, _Outcome] = {}
 
@@ -1417,11 +1410,11 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     # Report successful forwarding.
     # If both passes refuse, keep the reason the array could not be expanded.
     scratch = {
-        (record["procedure"], record["array"]): record for record in forwarded
+        (record["routine"], record["array"]): record for record in forwarded
     }
     kept = []
     for record in passes["private_arrays"].records:
-        key = (record["procedure"], record["array"])
+        key = (record["routine"], record["array"])
         if "reason" not in record or key not in scratch:
             kept.append(record)
         elif "reason" in scratch[key]:
@@ -1445,8 +1438,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     # those of the routine, and become entries too.
     selection = replace(
         selection,
-        procedures=(
-            *selection.procedures,
+        routines=(
+            *selection.routines,
             *sorted(
                 {
                     record["callee"].rsplit("::", 1)[0]
@@ -1462,7 +1455,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     # Kept automatic arrays have the shape of their declaration.
     shaped = {
-        (record["procedure"], record["array"])
+        (record["routine"], record["array"])
         for record in passes["automatic"].records
     }
     unordered = selection.reorder_sums
@@ -1709,7 +1702,7 @@ def prepare(
     summary = _summarize(host.packages[0], piece_failures)
     result: PreparedProject
     result = {
-        "version": 1,
+        "version": 2,
         "kind": "resident_application",
         "defines": list(project.defines),
         "sources": records,
@@ -1731,7 +1724,7 @@ def prepare(
         ),
         "followed": followed,
         "temporaries": [
-            {"procedure": item["procedure"], "name": item["name"]}
+            {"routine": item["routine"], "name": item["name"]}
             for item in host.temporaries
         ],
         "copies": copies.records,
@@ -1768,10 +1761,10 @@ def _qualify_selection(project: ResidentProject) -> ResidentProject:
         project,
         selection=replace(
             selection,
-            procedures=qualify_all(selection.procedures),
+            routines=qualify_all(selection.routines),
             inline=qualify_all(selection.inline),
             assumptions=tuple(
-                replace(item, procedures=qualify_all(item.procedures))
+                replace(item, routines=qualify_all(item.routines))
                 for item in selection.assumptions
             ),
             reach=qualify_all(selection.reach),
@@ -1795,12 +1788,12 @@ def _select_reached(
         project,
         selection=replace(
             selection,
-            procedures=(*selection.procedures, *selection.reach),
+            routines=(*selection.routines, *selection.reach),
             reach=(),
         ),
     )
     sources = _configure(roots, directory / REACH, fortran=fortran, jobs=jobs)
-    reached = list_reached_procedures(
+    reached = list_reached_routines(
         list(sources.files.values()),
         roots.selection.selected.patterns,
         outside_code=roots.selection.outside_code,
@@ -1808,7 +1801,7 @@ def _select_reached(
     return replace(
         roots,
         selection=replace(
-            roots.selection, procedures=(*roots.selection.procedures, *reached)
+            roots.selection, routines=(*roots.selection.routines, *reached)
         ),
     )
 
@@ -1925,7 +1918,7 @@ def _build_final_texts(
     by_source: dict[str, dict[str, list[str]]] = {}
     for item in temporaries:
         by_source.setdefault(item["source"], {}).setdefault(
-            item["procedure"], []
+            item["routine"], []
         ).append(item["name"])
 
     for original in sources.files:
@@ -1942,7 +1935,7 @@ def _build_final_texts(
             if texts[record["source"]].count(write_switch(record["tag"])) != 1:
                 raise ValueError(
                     "Lost the switch of the rewritten nest in "
-                    + record["procedure"]
+                    + record["routine"]
                 )
 
             texts[record["source"]] = texts[record["source"]].replace(
@@ -2062,14 +2055,14 @@ def _list_lent_storage(
     generated: dict[str, set[int]] = {}
 
     def record_exit(item: Mapping[str, Any]) -> None:
-        generated.setdefault(item["procedure"], set()).add(item["first_line"])
+        generated.setdefault(item["routine"], set()).add(item["first_line"])
 
     for statement in accessed:
         if statement.get("leave"):
             record_exit(statement)
     for call in copies:
         if "leave" in call:
-            generated.setdefault(call["procedure"], set()).update(call["lines"])
+            generated.setdefault(call["routine"], set()).update(call["lines"])
     for package in packages:
         for item in package["entries"]:
             nests = item["entry_nests"]
@@ -2197,9 +2190,9 @@ def _find_host_access(
             findings.append(
                 {
                     "id": make_host_statement_id(
-                        record["procedure"], record["text"]
+                        record["routine"], record["text"]
                     ),
-                    "procedure": record["procedure"],
+                    "routine": record["routine"],
                     "source": str(sources.files[record["source"]]),
                     "first_line": record["line"],
                     "last_line": record["line"],

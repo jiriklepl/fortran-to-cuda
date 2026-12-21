@@ -56,7 +56,7 @@ def test_array_allocated_and_deallocated_in_each_call_is_lent_by_domain(
 ):
     result, text = prepare_source(tmp_path)
     assert result["temporaries"] == [
-        {"procedure": "smooth::twice", "name": "old"}
+        {"routine": "smooth::twice", "name": "old"}
     ]
 
     # A pointer takes what the domain lends; the two statements ask the domain.
@@ -226,7 +226,7 @@ def test_host_code_that_reads_lent_array_asks_whether_pointer_is_there(
 ):
     result, text = prepare_source(tmp_path, use="n = n + 0 * int(old(1,1,1))")
     assert result["temporaries"] == [
-        {"procedure": "smooth::twice", "name": "old"}
+        {"routine": "smooth::twice", "name": "old"}
     ]
     assert [
         (finding["text"], finding["access"]) for finding in result["audit"]
@@ -374,12 +374,7 @@ def test_arrays_that_share_statements_through_others_are_lent_together_or_not_at
             """)
     )
     analysis = SourceEffects([source])
-    assert (
-        _list_temporaries(
-            analysis, analysis.routines["chain::work"], "chain::work"
-        )
-        == []
-    )
+    assert _list_temporaries(analysis, analysis.routines["chain::work"]) == []
 
 
 def test_repeated_component_call_can_end_epoch_while_old_is_allocated(tmp_path):

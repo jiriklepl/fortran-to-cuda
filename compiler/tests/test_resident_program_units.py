@@ -46,31 +46,31 @@ def test_external_routine_is_prepared_like_module_routine(tmp_path):
     )
 
     # The stencil, and the three nests of the sum; the directives are gone as in
-    # a module procedure.
+    # a module routine.
     assert prepared["selection"] == {"entries": 3, "nests": 4, "rejected": []}
     text = prepared_texts["legacy.f90"]
     assert "!$omp" not in text
     assert text.count("call resident_require(fort_device_run(") == 3
     assert [
-        (row["procedure"], row["compiled"]) for row in prepared["reductions"]
+        (row["routine"], row["compiled"]) for row in prepared["reductions"]
     ] == [("$external::relax", True)]
 
 
 def test_passes_find_external_routines_and_named_main_programs():
     source = (RESIDENT / "program_units/named_main.f90").read_text()
 
-    def list_procedures_found(*patterns):
+    def list_routines_found(*patterns):
         return [
-            record["procedure"]
+            record["routine"]
             for record in lower_reductions(source, patterns)[1]
         ]
 
-    assert list_procedures_found("$program::drive") == ["$program::drive"]
-    assert list_procedures_found("$program::drive::inside") == [
+    assert list_routines_found("$program::drive") == ["$program::drive"]
+    assert list_routines_found("$program::drive::inside") == [
         "$program::drive::inside"
     ]
-    assert list_procedures_found("$external::*") == ["$external::apart"]
-    assert list_procedures_found("drive", "apart", "other::apart") == []
+    assert list_routines_found("$external::*") == ["$external::apart"]
+    assert list_routines_found("drive", "apart", "other::apart") == []
 
 
 def test_main_program_with_its_time_loop_is_prepared(tmp_path):
@@ -81,14 +81,13 @@ def test_main_program_with_its_time_loop_is_prepared(tmp_path):
     # scaling.
     assert prepared["selection"] == {"entries": 8, "nests": 12, "rejected": []}
     assert [
-        (row["procedure"], row["compiled"]) for row in prepared["reductions"]
+        (row["routine"], row["compiled"]) for row in prepared["reductions"]
     ] == [
         ("$external::damp", True),
         ("$program::relax", True),
     ]
     assert [
-        (row["procedure"], row["lowered"])
-        for row in prepared["array_statements"]
+        (row["routine"], row["lowered"]) for row in prepared["array_statements"]
     ] == [
         ("$external::damp", True),
         *[("$program::relax", True)] * 4,

@@ -73,7 +73,7 @@ def apply_edit_to_source(**fields):
 def test_edit_inserts_around_unique_anchor_in_routine():
     # "a = a + 1" occurs in both routines: confined to one, it is found once.
     text = apply_edit_to_source(
-        procedure="second",
+        routine="second",
         at="    a = a + 1\n",
         action="after",
         text="    a = 2 * a\n",
@@ -92,7 +92,7 @@ def test_edit_inserts_around_unique_anchor_in_routine():
 def test_replacement_keeps_what_it_replaces_where_it_says_original():
     # A CALL statement is replaced from the start of its line.
     text = apply_edit_to_source(
-        procedure="first",
+        routine="first",
         call="helper",
         action="replace",
         text="""\
@@ -109,7 +109,7 @@ def test_replacement_keeps_what_it_replaces_where_it_says_original():
         in text
     )
     text = apply_edit_to_source(
-        procedure="first",
+        routine="first",
         between=["call helper", "a = a + 1"],
         action="replace",
         text="! gone",
@@ -146,7 +146,7 @@ def test_between_keeps_source_layout_at_both_ends():
 
 def test_edit_adds_routine_before_another_or_at_module_end():
     text = apply_edit_to_source(
-        procedure="second",
+        routine="second",
         action="before",
         text=indent(
             dedent("""\
@@ -194,7 +194,7 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
     # Before the first line of the place, also where the place starts inside
     # that line.
     text = apply_edit_to_source(
-        procedure="first", at="a + 1", action="before", lines=("!$fort enter",)
+        routine="first", at="a + 1", action="before", lines=("!$fort enter",)
     )
     assert (
         """\
@@ -207,7 +207,7 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
 
     # After its last line.
     text = apply_edit_to_source(
-        procedure="first",
+        routine="first",
         call="helper",
         action="after",
         lines=("x = 1", "y = 2"),
@@ -224,7 +224,7 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
 
     # The END statement of a routine is a place.
     text = apply_edit_to_source(
-        procedure_end="first", action="before", lines=("!$fort end stay",)
+        routine_end="first", action="before", lines=("!$fort end stay",)
     )
     assert (
         """\
@@ -253,7 +253,7 @@ def test_what_compiler_writes_stands_on_lines_of_its_own_beside_place_and_indent
         Edit(
             file="m.f90",
             action="before",
-            procedure="f",
+            routine="f",
             function=True,
             call="helper",
             lines=("!$fort enter",),
@@ -348,17 +348,17 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
         tmp_path,
         place
         + dedent("""\
-            procedure = "work"
+            routine = "work"
             directive = "stay  if(on)"
             """),
     ).edits
-    assert [(edit.lines, edit.procedure_end) for edit in opened] == [
+    assert [(edit.lines, edit.routine_end) for edit in opened] == [
         (("!$fort stay if(on)",), None),
     ]
     ended = dedent("""\
         [[edit]]
         file = "m.f90"
-        procedure_end = "work"
+        routine_end = "work"
         directive = "end stay"
         """)
     assert (
@@ -367,7 +367,7 @@ def test_description_names_what_compiler_writes_at_place(tmp_path):
                 tmp_path,
                 place
                 + dedent("""\
-                    procedure = "work"
+                    routine = "work"
                     directive = "stay"
                     """)
                 + ended,
@@ -474,8 +474,8 @@ def prepare_stays(tmp_path, edits):
 @pytest.mark.parametrize(
     "closing",
     [
-        'procedure = "step"\ncall = "output"',
-        'file = "m.f90"\nprocedure = "step"\ncall = "output"',
+        'routine = "step"\ncall = "output"',
+        'file = "m.f90"\nroutine = "step"\ncall = "output"',
         'call = "output"',
         'at = "call output(a, n)"',
     ],
@@ -485,12 +485,12 @@ def test_stay_ends_once_in_routine_of_edit(tmp_path, closing):
         tmp_path,
         dedent("""\
             [[edit]]
-            procedure = "run"
+            routine = "run"
             at = "do t = 1, steps"
             directive = "stay"
             [[edit]]
             file = "m.f90"
-            procedure = "step"
+            routine = "step"
             call = "solve"
             directive = "stay"
             [[edit]]
@@ -515,7 +515,7 @@ def test_stay_ends_before_reduction_made_serial_in_another_routine(tmp_path):
         tmp_path,
         dedent("""\
             [[edit]]
-            procedure = "outer"
+            routine = "outer"
             call = "inner"
             directive = "stay"
             [[edit]]
@@ -537,13 +537,13 @@ def test_stay_ends_before_reduction_made_serial_in_another_routine(tmp_path):
     [
         ('call = "step"', "no edit ends it in m::step"),
         (
-            'file = "other.f90"\nprocedure_end = "step"',
+            'file = "other.f90"\nroutine_end = "step"',
             "no edit ends it in m::step",
         ),
         ('call = "output"', "in 2 sources"),
-        ('procedure_end = "step"', "in 2 sources"),
+        ('routine_end = "step"', "in 2 sources"),
         (
-            'file = "m.f90"\nprocedure_end = "step"\naction = "after"',
+            'file = "m.f90"\nroutine_end = "step"\naction = "after"',
             "outside any routine",
         ),
     ],
@@ -590,7 +590,7 @@ def test_automatic_end_uses_source_found_by_opening_call(tmp_path):
         tmp_path,
         dedent("""\
             [[edit]]
-            procedure = "step"
+            routine = "step"
             call = "solve"
             directive = "stay"
             [[edit]]
@@ -598,7 +598,7 @@ def test_automatic_end_uses_source_found_by_opening_call(tmp_path):
             directive = "stay"
             [[edit]]
             file = "other.f90"
-            procedure_end = "step"
+            routine_end = "step"
             directive = "end stay"
             """),
     )
@@ -613,11 +613,11 @@ def test_automatic_end_precedes_contains_and_stays_inside_internal_routine(
         tmp_path,
         dedent("""\
             [[edit]]
-            procedure = "outer"
+            routine = "outer"
             call = "inner"
             directive = "stay"
             [[edit]]
-            procedure = "outer"
+            routine = "outer"
             call = "compute"
             directive = "stay"
             """),
@@ -638,7 +638,7 @@ def test_explicit_end_requires_preceding_stay_in_same_routine(tmp_path, call):
             tmp_path,
             dedent(f"""\
                 [[edit]]
-                procedure = "step"
+                routine = "step"
                 call = "output"
                 directive = "stay"
                 [[edit]]
@@ -971,7 +971,7 @@ def test_edit_without_file_applies_to_source_its_place_is_in(tmp_path):
     edit = Edit(
         file="",
         action="before",
-        procedure="work",
+        routine="work",
         call="helper",
         lines=("!$fort enter",),
     )
@@ -1125,7 +1125,7 @@ def test_openmp_loops_that_sum_scalar_are_run_by_one_thread_on_request(
         """)
     text = apply_edit(
         source,
-        Edit(file="m.f90", action="replace", procedure="mean", serial=("S",)),
+        Edit(file="m.f90", action="replace", routine="mean", serial=("S",)),
     )
     assert text == source.replace(
         "  !$omp do reduction(+:s)\n",
@@ -1153,7 +1153,7 @@ def test_openmp_loops_that_sum_scalar_are_run_by_one_thread_on_request(
             [[edit]]
             builds = ["native", "gpu"]
             file = "m.f90"
-            procedure = "mean"
+            routine = "mean"
             serial_reductions = ["s"]
             """),
     )
@@ -1392,10 +1392,10 @@ def test_description_is_checked_where_it_is_read(tmp_path):
         write(
             dedent("""\
                 [selection]
-                procedures = ["step", "grid::*"]
+                routines = ["step", "grid::*"]
                 inline = ["halo"]
                 [[assume]]
-                procedures = ["walls"]
+                routines = ["walls"]
                 conditions = ["kind == 1"]
                 """)
         )
@@ -1443,9 +1443,29 @@ def test_description_is_checked_where_it_is_read(tmp_path):
     ("wrong", "message"),
     [
         pytest.param(
+            '[selection]\nprocedures = ["step"]\n',
+            "Unknown keys in selection: procedures",
+            id="old selection key",
+        ),
+        pytest.param(
+            '[[assume]]\nprocedures = ["step"]\nconditions = ["mode == 1"]\n',
+            "Unknown keys in assume: procedures",
+            id="old assumption key",
+        ),
+        pytest.param(
+            '[[edit]]\nprocedure = "step"\n',
+            "Unknown keys in edit: procedure",
+            id="old edit scope",
+        ),
+        pytest.param(
+            '[[edit]]\nprocedure_end = "step"\n',
+            "Unknown keys in edit: procedure_end",
+            id="old edit location",
+        ),
+        pytest.param(
             dedent("""\
                 [selection]
-                procedures = []
+                routines = []
                 floor = 3
                 """),
             "Unknown keys in selection",
@@ -1454,9 +1474,9 @@ def test_description_is_checked_where_it_is_read(tmp_path):
         pytest.param(
             dedent("""\
                 [[assume]]
-                procedures = ["step"]
+                routines = ["step"]
                 """),
-            "assume names procedures and the conditions",
+            "assume names routines and the conditions",
             id="missing conditions",
         ),
         pytest.param(
@@ -1501,10 +1521,10 @@ def test_description_is_checked_where_it_is_read(tmp_path):
         pytest.param(
             dedent("""\
                 [selection]
-                procedures = "step"
+                routines = "step"
                 """),
-            "selection: procedures is a list of strings",
-            id="procedures string",
+            "selection: routines is a list of strings",
+            id="routines string",
         ),
         pytest.param(
             dedent("""\
@@ -1721,7 +1741,7 @@ def test_routine_in_main_program_is_selected_alone_with_header_from_include_dire
             """)
     )
 
-    def describe(procedure, include='include = ["include"]\n'):
+    def describe(routine, include='include = ["include"]\n'):
         path = tmp_path / "scale.toml"
         path.write_text(
             f"""\
@@ -1730,7 +1750,7 @@ sources = ["main.F90"]
 program = "main.F90"
 [variants.default]
 [selection]
-procedures = ["{procedure}"]
+routines = ["{routine}"]
 minimum_nests = 1
 [build]
 {include}"""
@@ -1779,7 +1799,7 @@ minimum_nests = 1
         )
     assert (
         capsys.readouterr().err
-        == "error: Resident procedure is unavailable: $program::scale::thrice\n"
+        == "error: Resident routine is unavailable: $program::scale::thrice\n"
     )
 
     # Even with --compare the output must be new.

@@ -15,7 +15,7 @@ from compiler.resident.array_statements import (
     lower_section_operations,
 )
 from compiler.resident.names import Modules, Names
-from compiler.resident.procedures import list_procedures
+from compiler.resident.routines import list_routines
 from compiler.tests.resident_application_support import (
     build_programs,
     count_launches,
@@ -33,7 +33,7 @@ FLOWS = (RESIDENT / "section_operations/flows.f90").read_text()
 def test_reduction_of_run_time_extent_is_loop_that_adds_elements_in_order():
     text, records = lower_section_operations(FLOWS, ["flows::rate"])
     assert records == [
-        {"procedure": "flows::rate", "line": line, "loops": loops}
+        {"routine": "flows::rate", "line": line, "loops": loops}
         for line, loops in (
             (15, ["sum"]),
             (19, ["sum"]),
@@ -187,7 +187,7 @@ def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
     changed = FLOWS.replace(old, new)
     text, records = lower_section_operations(changed, ["flows::rate"])
     assert records[0] == {
-        "procedure": "flows::rate",
+        "routine": "flows::rate",
         "line": 15,
         "reason": reason,
     }
@@ -219,8 +219,8 @@ NORMS = NORMS_SOURCE.read_text()
 def test_maxval_and_minval_are_loops_that_start_from_what_no_element_gives():
     text, records = lower_section_operations(NORMS, ["norms::*"])
     assert records == [
-        {"procedure": procedure, "line": line, "loops": loops}
-        for procedure, line, loops in (
+        {"routine": routine, "line": line, "loops": loops}
+        for routine, line, loops in (
             ("norms::maxabs", 9, ["maxval"]),
             ("norms::solve", 20, ["maxval", "minval"]),
             ("norms::solve", 21, ["sum"]),
@@ -332,7 +332,7 @@ def test_maxval_of_reals_in_nest_stays_and_one_of_integers_is_its_loops():
     # value.
     text, records = lower_section_operations(nested, ["norms::solve"])
     assert records[0] == {
-        "procedure": "norms::solve",
+        "routine": "norms::solve",
         "line": 18,
         "reason": (
             "maxval of reals in a nest: its loops cannot give the NaN or the infinity it gives where it takes no other "
@@ -347,7 +347,7 @@ def test_maxval_of_reals_in_nest_stays_and_one_of_integers_is_its_loops():
     )
     text, records = lower_section_operations(integers, ["norms::solve"])
     assert records[0] == {
-        "procedure": "norms::solve",
+        "routine": "norms::solve",
         "line": 18,
         "loops": ["maxval"],
     }
@@ -392,7 +392,7 @@ def test_maxval_loops_could_not_compute_stays_with_its_reason(old, new, reason):
     changed = NORMS.replace(old, new)
     text, records = lower_section_operations(changed, ["norms::maxabs"])
     assert records == [
-        {"procedure": "norms::maxabs", "line": 9, "reason": reason}
+        {"routine": "norms::maxabs", "line": 9, "reason": reason}
     ]
     assert "res = " + new + "\n" in text
 
@@ -443,7 +443,7 @@ def test_flow_rate_through_planes_is_entry(tmp_path):
     # then.
     assert prepared["section_operations"] == [
         {
-            "procedure": "plane::flow",
+            "routine": "plane::flow",
             "line": 12,
             "loops": ["sum"],
             "source": str(module),
@@ -482,7 +482,7 @@ def test_bound_of_kind_and_one_that_names_constant_are_read_as_front_end_reads_t
         end subroutine
         end module
         """)
-    scope = next(list_procedures(parse_fortran(text)))
+    scope = next(list_routines(parse_fortran(text)))
     names = Names(scope, Modules.read(text, []))
 
     # The constant of a kind is its value: 1_8 is one, of kind 8.
@@ -539,7 +539,7 @@ def test_sum_keeps_double_precision_when_wp_is_shadowed(tmp_path, local):
     assert after == before == ["1.0000000030000000E+00"]
     assert "t = sum(x)" in rewritten
     (record,) = prepared["section_operations"]
-    assert record["procedure"] == "m::total"
+    assert record["routine"] == "m::total"
     assert "wp" in record["reason"]
 
 

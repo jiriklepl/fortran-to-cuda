@@ -71,7 +71,7 @@ def test_box_is_prepared_from_its_description(box):
     # The one array assignment outside a loop, in store, was written as its
     # nest.
     assert [
-        (Path(row["source"]).name, row["procedure"], row.get("lowered"))
+        (Path(row["source"]).name, row["routine"], row.get("lowered"))
         for row in prepared["array_statements"]
     ] == [("stepper.f90", "stepper::store", True)]
 
@@ -81,7 +81,7 @@ def test_box_is_prepared_from_its_description(box):
     # The report reads an element field of a module array, which an entry
     # writes.
     assert [
-        (row["procedure"], row["text"], row["access"], row["arrays"])
+        (row["routine"], row["text"], row["access"], row["arrays"])
         for row in prepared["audit"]
     ] == [
         (
@@ -252,21 +252,21 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
     directory, prepared = box
     assert prepared["reductions"] == [
         {
-            "procedure": "sources::range",
+            "routine": "sources::range",
             "line": 55,
             "variables": ["every", "lowest"],
             "source": str(BOX / "sources.f90"),
             "compiled": True,
         },
         {
-            "procedure": "diagnostics::summary",
+            "routine": "diagnostics::summary",
             "line": 38,
             "variables": ["broken", "warm", "weight"],
             "source": str(BOX / "diagnostics.f90"),
             "compiled": True,
         },
         {
-            "procedure": "diagnostics::peak",
+            "routine": "diagnostics::peak",
             "line": 61,
             "variables": ["peak"],
             "source": str(BOX / "diagnostics.f90"),
@@ -371,7 +371,7 @@ PAIR = dedent("""\
 
 def prepare_pair(tmp_path, *, between="", inside="", **selection):
     """
-    Prepare the module `pair` with its procedure `both` selected.
+    Prepare the module `pair` with its routine `both` selected.
 
     `between` is a line put between the first two nests of `both`, and `inside`
     one put inside its last nest.
@@ -569,11 +569,11 @@ AUDITED = dedent("""\
     """)
 
 
-def list_audit_findings(tmp_path, procedures, *, before=""):
+def list_audit_findings(tmp_path, routines, *, before=""):
     """
     Prepare the module `audited` and list the findings of its audit.
 
-    `procedures` are the selected ones, and `before` is a line put before the
+    `routines` are the selected ones, and `before` is a line put before the
     host statements of `step`.
     The OpenMP DO in `finish` keeps the audit at the call when only
     `step` is selected.
@@ -581,7 +581,7 @@ def list_audit_findings(tmp_path, procedures, *, before=""):
     prepared, _ = prepare_sources(
         tmp_path,
         {"audited.f90": AUDITED.format(before=before)},
-        procedures,
+        routines,
     )
     return prepared["audit"]
 
@@ -596,7 +596,7 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
     # No entry of this routine uses b, but b is a dummy argument: its array
     # may be one that an entry elsewhere keeps there.
     assert (
-        first["procedure"],
+        first["routine"],
         first["arrays"],
         first["text"],
         first["access"],
@@ -648,7 +648,7 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
     assert [
         (item["text"], item["arrays"])
         for item in everything
-        if item["procedure"] == "audited::untouched"
+        if item["routine"] == "audited::untouched"
     ] == [("c(1) = 0", ["c"])]
 
 
@@ -665,11 +665,11 @@ def test_wrapper_that_only_passes_arrays_on_counts_as_what_it_calls(tmp_path):
             subroutine untouched(c)"""),
     )
 
-    def list_finding_texts(directory, procedures, source):
+    def list_finding_texts(directory, routines, source):
         prepared, _ = prepare_sources(
             directory,
             {"audited.f90": source.format(before="")},
-            procedures,
+            routines,
         )
         return [item["text"] for item in prepared["audit"]]
 
@@ -1104,7 +1104,7 @@ MARCH = dedent("""\
 
 def prepare_march(tmp_path, more=""):
     """
-    Prepare the module `march` with its procedure `run` selected.
+    Prepare the module `march` with its routine `run` selected.
 
     `more` is Fortran put after the loops of `run`.
     Returns what `prepare` returned and the text of the prepared source.
@@ -1919,7 +1919,7 @@ GIVEN = dedent("""\
             end subroutine
             end interface"""),
     ],
-    ids=["procedure", "interface body"],
+    ids=["routine", "interface body"],
 )
 def test_call_through_dummy_argument_tracks_routines_passed_by_callers(
     tmp_path, boundary
@@ -2040,8 +2040,7 @@ def test_array_assignments_in_selected_versions_become_nests(tmp_path):
         ("sweeps::step", "sweeps::smooth"),
     )
     assert [
-        (row["procedure"], row["lowered"])
-        for row in prepared["array_statements"]
+        (row["routine"], row["lowered"]) for row in prepared["array_statements"]
     ] == [("sweeps::smooth", True), ("sweeps::smooth_fort_1", True)]
 
 
@@ -2075,7 +2074,7 @@ def test_calls_from_selected_routines_get_host_access_in_followed_routines(
     # array gets it where it stands, a nest like any other.
     assert "end_epoch" not in text
     assert [
-        (finding["procedure"], finding["text"], finding["access"])
+        (finding["routine"], finding["text"], finding["access"])
         for finding in result["audit"]
     ] == [
         (
@@ -2114,7 +2113,7 @@ def test_calls_from_selected_routines_get_host_access_in_followed_routines(
     result, text = prepare_followed("judged", threaded)
     assert result["followed"] == []
     assert [
-        (finding["procedure"], finding["text"], finding["access"])
+        (finding["routine"], finding["text"], finding["access"])
         for finding in result["audit"]
     ] == [("sweeps::step", "CALL sweep(a)", "leave")]
     assert "!$omp parallel do" in text
@@ -2186,7 +2185,7 @@ def test_routine_called_in_loop_over_points_or_threads_is_not_followed(
     assert "resident" not in weight
 
     found = {
-        (finding["procedure"], finding["text"]): (
+        (finding["routine"], finding["text"]): (
             finding["arrays"],
             finding["access"],
         )
@@ -2211,7 +2210,7 @@ def test_routine_called_in_loop_over_points_or_threads_is_not_followed(
         ["a", "weights"],
         "arrays",
     )
-    assert not any(procedure == "sweeps::weight" for procedure, _text in found)
+    assert not any(routine == "sweeps::weight" for routine, _text in found)
 
 
 def test_followed_routine_gets_arrays_once_around_all_loops_of_nest(
@@ -2315,7 +2314,7 @@ def test_branch_that_only_host_can_run_is_left_out_of_entry_and_guards_its_call(
     # A branch that the values of the grid decide stays where it is, and its
     # nest with the host.
     assert [
-        (item["procedure"], item["reason"]) for item in summary["rejected"]
+        (item["routine"], item["reason"]) for item in summary["rejected"]
     ] == [
         (
             "walls::checked",
@@ -2500,7 +2499,7 @@ def test_only_loop_in_which_entries_run_is_entered(tmp_path):
 
     assert "end_epoch" not in text
     assert [
-        (finding["procedure"], finding["text"]) for finding in result["audit"]
+        (finding["routine"], finding["text"]) for finding in result["audit"]
     ] == [
         ("passes::around", "a(1) = a(SIZE(a))"),
         (
@@ -2675,7 +2674,7 @@ def test_loop_through_table_or_through_fields_it_hands_on_is_run_by_host(
     )
 
     assert ("stages::start", "a(1) = weight * a(2)", "arrays") in [
-        (finding["procedure"], finding["text"], finding["access"])
+        (finding["routine"], finding["text"], finding["access"])
         for finding in result["audit"]
     ]
     assert not [
@@ -2742,7 +2741,7 @@ def test_field_read_through_lists_of_table_is_brought_up_to_date(
     # device.
     # The mean reaches the same arrays through the pointers of a table, which no
     # entry can bind: its loops stay on the host.
-    assert [region["procedure"] for region in summary["rejected"]] == [
+    assert [region["routine"] for region in summary["rejected"]] == [
         "walls::mean"
     ]
 

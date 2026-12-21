@@ -51,7 +51,7 @@ def prepare_step(tmp_path, action, *, declaration="", extra=""):
     return [
         item["text"]
         for item in report["audit"]
-        if item["access"] == "leave" and item["procedure"] == "work::step"
+        if item["access"] == "leave" and item["routine"] == "work::step"
     ]
 
 
