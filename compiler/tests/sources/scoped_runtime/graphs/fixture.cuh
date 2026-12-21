@@ -46,10 +46,10 @@ struct Fixture {
         tasks[1]={{1,0,reinterpret_cast<const void *>(consume),{1,1,1},{32,1,1},0,consume_args,6},consumer,2};
     }
     // Queue the tasks in order and submit them as one group.
-    int submit(const fort_scope_graph_task_v1 *list,size_t count,uint64_t key=17) {
+    int submit(const fort_scope_graph_task_v1 *list,size_t count) {
         size_t sizes[6]={sizeof(double *),sizeof(double *),sizeof(int),sizeof(int),sizeof(int),sizeof(double)};
         for(size_t i=0;i<count;++i)
-            if(const int status=fort_scope_graph_enqueue_v1(context,key+i,&list[i],sizes)) return status;
+            if(const int status=fort_scope_graph_enqueue_v1(context,17+i,&list[i],sizes)) return status;
         return fort_scope_graph_flush_v1(context);
     }
     void run() { check(submit(tasks,2)); }

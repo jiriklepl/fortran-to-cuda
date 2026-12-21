@@ -4,11 +4,11 @@
 #include "scoped_faults.hpp"
 #include "section_copy.hpp"
 #include "scoped_regions.hpp"
-#include "scoped_graphs.hpp"
 #include "floating_environment.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -36,7 +36,6 @@ struct BackendEvent {};
 #include "scoped_cuda_resources.hpp"
 using BackendEvent = cudaEvent_t;
 struct BackendResources : fort_scoped::cuda_resources::Resources {
-    fort_scoped::graphs::Cache graphs;
     std::vector<cudaEvent_t> completion_events, available_completion_events;
 };
 #endif
@@ -133,19 +132,40 @@ struct LaunchPlan {
     uint64_t buffers = 0;
 };
 struct QueuedTask {
-    uint64_t key;
     fort_scope_kernel_v1 kernel;
     // Numerical work may be submitted by a later native access. Retain its
     // original diagnostic position independently of that flush boundary.
     std::unique_ptr<fort_scope_trace_state_v1> provenance;
-    fort_scoped::graphs::ArgumentValues values;
+    // A single allocation with a suitably aligned start for every argument.
+    struct alignas(std::max_align_t) Word { unsigned char bytes[alignof(std::max_align_t)]; };
+    std::vector<Word> values;
     std::vector<void *> arguments;
     std::vector<QueuedBinding> bindings;
     // One bit per buffer handle, modulo 64: tasks with disjoint sets share no buffer.
     uint64_t buffers = 0;
-    fort_scope_kernel_v1 launch() {
+    uint64_t capture_arguments(const size_t *sizes) {
+        const auto count=kernel.argument_count;
+        require(!count || (sizes && kernel.arguments),FORT_SCOPE_ARGUMENT,"missing queued kernel arguments or sizes");
+        const auto words_for=[](size_t bytes) { return 1+(bytes-1)/sizeof(Word); };
+        size_t words=0;
+        uint64_t bytes=0;
+        for (size_t i=0;i<count;++i) {
+            require(kernel.arguments[i] && sizes[i],FORT_SCOPE_ARGUMENT,"invalid queued kernel argument");
+            const size_t width=words_for(sizes[i]);
+            require(width<=values.max_size()-words,FORT_SCOPE_ARGUMENT,"queued argument padding overflows size_t");
+            words+=width;
+            bytes+=sizes[i];
+        }
+        values.resize(words);
+        arguments.reserve(count);
+        size_t offset=0;
+        for (size_t i=0;i<count;++i) {
+            arguments.push_back(values.data()+offset);
+            std::memcpy(arguments.back(),kernel.arguments[i],sizes[i]);
+            offset+=words_for(sizes[i]);
+        }
         kernel.arguments=arguments.data();
-        return kernel;
+        return bytes;
     }
 };
 inline uint64_t add_work(uint64_t held, uint64_t work) noexcept {
@@ -162,26 +182,15 @@ inline uint64_t launch_work(const fort_scope_kernel_v1 &kernel) {
     }
     return threads;
 }
-struct KernelTracePositions {
-    const fort_scope_trace_state_v1 *const *values=nullptr;
-    const fort_scope_trace_state_v1 *fallback=nullptr;
-    const fort_scope_trace_state_v1 *at(size_t index) const noexcept {
-        return values ? values[index] : fallback;
-    }
-};
-bool trace_allocation_allowed(const char *stage) noexcept {
-    const auto *failure=injected("FORT_SCOPE_TEST_FAIL_TRACE_ALLOC");
-    return !failure || std::strcmp(failure,stage);
-}
+using LaunchBatch = std::vector<const QueuedTask *>;
 // One residency: the device copies of the registered buffers, their coherence
 // and exact completion dependencies, the external workspace claimed in its
-// budget, and the queue and graphs of the work that runs in it.
+// budget, and the queue of the work that runs in it.
 struct Context {
     explicit Context(int ordinal) : device(ordinal) {
         stats.version = FORT_SCOPE_ABI_VERSION;
-        const auto *queue = std::getenv("FORT_SCOPE_GRAPH_QUEUE"), *graphs = std::getenv("FORT_SCOPE_CUDA_GRAPHS");
+        const auto *queue = std::getenv("FORT_SCOPE_GRAPH_QUEUE");
         queue_enabled = !queue || std::strcmp(queue,"0");
-        graphs_enabled = !graphs || std::strcmp(graphs,"0");
         if (const auto *work = std::getenv("FORT_SCOPE_GRAPH_QUEUE_WORK")) {
             char *end = nullptr;
             const auto value = std::strtoull(work,&end,10);
@@ -200,7 +209,7 @@ struct Context {
     std::unordered_map<uint64_t, size_t> workspaces;
     size_t workspace_bytes = 0;
     fort_scope_stats_v2 stats{};
-    bool queue_enabled, graphs_enabled;
+    bool queue_enabled;
     uint64_t residency_clock = 0, submissions_prepared = 0, reservations = 0;
     // Advances at every write the context accepts; the buffer written takes its value as its write version.
     uint64_t write_clock = 0;
@@ -305,7 +314,6 @@ void initialize(Context &c);
 void mark_context_pending(Context &c) noexcept;
 void release(Context &c, Buffer &b);
 void seal_uploads(Context &c);
-using ArgumentValues = fort_scoped::graphs::ArgumentValues;
 
 bool wait_available() noexcept { return !injected("FORT_SCOPE_TEST_FAIL_WAIT"); }
 void check_wait(Context &c) {
@@ -350,13 +358,11 @@ struct Backend {
     }
     static void before_enqueue(Context &) {}
     template<class Prepare>
-    static void launch(Context &, uint64_t, const fort_scope_kernel_v1 *, size_t,
-                       KernelTracePositions, const ArgumentValues *const *, Prepare) {
+    static void launch(Context &, const LaunchBatch &, Prepare) {
         // Decline before reserving buffers or submitting uploads.
-        throw Error(FORT_SCOPE_RESOURCE,"CUDA graphs unavailable in the CPU reference backend");
+        throw Error(FORT_SCOPE_RESOURCE,"CUDA launches unavailable in the CPU reference backend");
     }
     static bool ordered_release(Context &) { return false; }
-    static void clear_graphs(Context &) {}
     static void close(Context &) {}
     static bool dispose_device(Context &c) noexcept {
         const bool settled = wait_available();
@@ -428,8 +434,7 @@ struct Backend {
         const auto status=cudaMemGetInfo(&free_bytes,&total_bytes);
         failed(restore_device(device,previous));
         failed(status);
-        // The driver, CUDA graphs and library plans allocate outside the
-        // budget: leave them a sixteenth of the device, at least 512 MiB.
+        // Leave the driver and library plans a sixteenth of the device, at least 512 MiB.
         const size_t reserve=std::max<size_t>(total_bytes/16,size_t(512)<<20);
         require(free_bytes>reserve,FORT_SCOPE_RESOURCE,"the device has no free memory for a residency domain");
         return free_bytes-reserve;
@@ -504,55 +509,23 @@ struct Backend {
         cuda_check(c, cudaStreamSynchronize(c.backend.stream));
     }
     static void before_enqueue(Context &c) { initialize(c); }
-    // A recoverable failure to build or update a graph runs its kernels directly.
     template<class Prepare>
-    static void launch(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, size_t count,
-                       KernelTracePositions positions, const ArgumentValues *const *values, Prepare prepare) {
+    static void launch(Context &c, const LaunchBatch &tasks, Prepare prepare) {
         prepare();
         seal_uploads(c);
         initialize(c);
         DeviceGuard guard(c);
-        bool launch_attempted = false;
-        if (c.graphs_enabled) {
-            bool warmup = false;
-            auto status = c.backend.graphs.observe(key,kernels,count,c.stats,warmup);
-            if (status == cudaSuccess && !warmup)
-                status = c.backend.graphs.submit(key,kernels,count,c.backend.stream,c.stats,launch_attempted,values);
-            if (status == cudaSuccess && !warmup) {
-                c.stats.launches += count; mark_context_pending(c);
-                trace(c,"graph_submit",nullptr,count);
-                // These are submitted logical graph members, not individual CUDA
-                // launch API calls or evidence of device completion.
-                if (trace_enabled())
-                    for (size_t i=0;i<count;++i)
-                        trace(c,"graph_kernel",nullptr,0,positions.at(i));
-                return;
-            }
-            if (status == cudaSuccess) trace(c,"graph_warmup_direct",nullptr,count);
-            else {
-                if (launch_attempted || (status != cudaErrorMemoryAllocation && status != cudaErrorNotSupported))
-                    cuda_check(c,status);
-                const auto pending = cudaGetLastError();
-                if (pending != cudaSuccess && pending != status) cuda_check(c,pending);
-                ++c.stats.graph_resource_fallbacks;
-            }
-        }
-        for (size_t i=0; i<count; ++i) {
-            const auto &kernel=kernels[i];
+        const fort_scope_trace_state_v1 unknown{};
+        for (const auto *task : tasks) {
+            const auto &kernel=task->kernel;
             cuda_check(c,cudaLaunchKernel(kernel.function,dim3(kernel.grid[0],kernel.grid[1],kernel.grid[2]),
                 dim3(kernel.block[0],kernel.block[1],kernel.block[2]),const_cast<void **>(kernel.arguments),kernel.shared_bytes,c.backend.stream));
             ++c.stats.launches; ++c.stats.direct_kernels; mark_context_pending(c);
-            trace(c,"launch",nullptr,0,positions.at(i));
+            trace(c,"launch",nullptr,0,task->provenance ? task->provenance.get() : &unknown);
         }
         ++c.stats.direct_submissions;
     }
     static bool ordered_release(Context &c) { return c.backend.pool != nullptr; }
-    static void clear_graphs(Context &c) {
-        if (c.stats.live_graphs) {
-            DeviceGuard guard(c);
-            cuda_check(c,c.backend.graphs.clear(c.stats));
-        }
-    }
     // Destroy the completion events, the pool and the stream of a context whose device is selected.
     // Each goes even where another fails to; returns the first failure.
     static cudaError_t free_device_resources(Context &c) noexcept {
@@ -578,7 +551,6 @@ struct Backend {
         int previous = c.device;
         const bool selected = select_device(c.device,previous)==cudaSuccess;
         const bool settled = wait_available() && cudaStreamSynchronize(c.backend.stream)==cudaSuccess;
-        (void)c.backend.graphs.clear(c.stats);
         for (auto &entry : c.buffers) {
             auto &b = *entry.second;
             if (!b.device) continue;
@@ -731,7 +703,7 @@ void statistics_trace(const Context &c) noexcept {
         const auto &s=c.stats;
         record << "FORT_SCOPED evidence {\"schema_version\":1,\"context\":" << c.handle
                << ",\"event\":\"statistics\",\"stats_version\":" << s.version << ",\"complete\":true"
-               << ",\"queue_enabled\":" << int(c.queue_enabled) << ",\"graphs_enabled\":" << int(c.graphs_enabled)
+               << ",\"queue_enabled\":" << int(c.queue_enabled) << ",\"graphs_enabled\":0"
                << ",\"device_budget\":" << c.device_budget;
 #define COUNTER(name) record << ",\"" #name "\":" << s.name
         COUNTER(uploads); COUNTER(downloads); COUNTER(upload_bytes); COUNTER(download_bytes);
@@ -1031,10 +1003,7 @@ void begin_accesses(Context &c, const fort_scope_plan_binding *bindings, size_t 
     }
     acquire_prepared_accesses(c,prepared,device,devices);
 }
-// Submit the queued tasks as one graph of the kernels (their launches).
-void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels, const QueuedTask *const *tasks,
-                   size_t count, KernelTracePositions positions,
-                   const fort_scoped::graphs::ArgumentValues *const *values) {
+void execute_batch(Context &c, const LaunchBatch &tasks) {
     struct Resource {
         Buffer *actual;
         // What the steps so far make of the buffer's state: none while they change nothing.
@@ -1046,15 +1015,15 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
     const uint64_t submission = ++c.submissions_prepared;
     // Each step sees preceding writes, but none of those definitions become
     // externally visible before the entire group has been submitted safely.
-    for (size_t i=0; i<count; ++i) {
-        const auto &task_bindings = tasks[i]->bindings;
+    for (const auto *task : tasks) {
+        const auto &task_bindings = task->bindings;
         for (size_t j=0; j<task_bindings.size(); ++j) {
             const auto handle = task_bindings[j].buffer;
             for (size_t k=0; k<j; ++k)
-                require(task_bindings[k].buffer != handle,FORT_SCOPE_ALIAS,"graph task repeats a canonical buffer");
+                require(task_bindings[k].buffer != handle,FORT_SCOPE_ALIAS,"queued task repeats a canonical buffer");
             auto &b = *task_bindings[j].resource;
             if (b.submission != submission) {
-                require(!b.prepared,FORT_SCOPE_STATE,"graph resource access already prepared");
+                require(!b.prepared,FORT_SCOPE_STATE,"queued resource access already prepared");
                 b.submission = submission; b.resource = resources.size();
                 resources.push_back({&b,std::nullopt,{},0});
             }
@@ -1066,14 +1035,14 @@ void execute_graph(Context &c, uint64_t key, const fort_scope_kernel_v1 *kernels
             for (auto &parts : prepared.copies) {
                 Budget budget;
                 require(difference(parts,resource.actual->state.host_current,budget).empty(),FORT_SCOPE_STATE,
-                        "graph external requirement has no current host source");
+                        "queued read has no current host source");
                 resource.uploads.push_back(std::move(parts));
             }
             *resource.state = std::move(prepared.prepared.after);
             if (prepared.reconciled) ++resource.reconciliations;
         }
     }
-    Backend::launch(c,key,kernels,count,positions,values,[&]() {
+    Backend::launch(c,tasks,[&]() {
         std::vector<fort_buffer_t> handles;
         handles.reserve(resources.size());
         for (const auto &resource : resources) handles.push_back(resource.actual->handle);
@@ -1155,28 +1124,12 @@ bool conflicts(const QueuedTask &earlier,const QueuedTask &later) {
 }
 void flush_commands(Context &c,const std::vector<bool> *selected,bool conflict) {
     if (c.commands.empty()) return;
-    std::vector<fort_scope_kernel_v1> kernels;
-    kernels.reserve(c.commands.size());
-    std::vector<const QueuedTask *> tasks;
+    LaunchBatch tasks;
     tasks.reserve(c.commands.size());
-    std::vector<const fort_scoped::graphs::ArgumentValues *> values;
-    values.reserve(c.commands.size());
-    const bool tracing=trace_enabled();
-    const fort_scope_trace_state_v1 unknown{};
-    std::unique_ptr<const fort_scope_trace_state_v1 *[]> positions;
-    if (tracing && trace_allocation_allowed("flush"))
-        positions.reset(new(std::nothrow) const fort_scope_trace_state_v1 *[c.commands.size()]);
-    uint64_t key=fnv_offset;
-    for (size_t i=0; i<c.commands.size(); ++i) if (!selected || (*selected)[i]) {
-        kernels.push_back(c.commands[i]->launch());
-        tasks.push_back(c.commands[i].get());
-        values.push_back(&c.commands[i]->values);
-        if (positions) positions[tasks.size()-1]=c.commands[i]->provenance ? c.commands[i]->provenance.get() : &unknown;
-        key=hash_word(key,c.commands[i]->key);
-    }
+    for (size_t i=0; i<c.commands.size(); ++i)
+        if (!selected || (*selected)[i]) tasks.push_back(c.commands[i].get());
     if (tasks.empty()) return;
-    // Diagnostic allocation failure loses attribution, never numerical work.
-    execute_graph(c,key?key:1,kernels.data(),tasks.data(),tasks.size(),{positions.get(),&unknown},values.data());
+    execute_batch(c,tasks);
     // No numerical work is replayable once submit has succeeded. Remove it
     // before any later source operation can ask for the state after the queue.
     for (const auto *task : tasks) unqueue(*task);
@@ -1292,25 +1245,21 @@ const LaunchPlan &launch_plan(Context &c,const fort_scope_graph_member_v1 *membe
     ++c.launch_plan_count;
     return bucket.back();
 }
-void enqueue_graph(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,const size_t *sizes,
+void enqueue_kernel(Context &c,uint64_t key,const fort_scope_kernel_v1 &kernel,const size_t *sizes,
                    const fort_scope_graph_member_v1 *members,size_t member_count) {
-    require(key && members && member_count,FORT_SCOPE_ARGUMENT,"missing queued graph task or code key");
-    const auto invalid=fort_scoped::graphs::invalid(&kernel,1);
-    require(!invalid,FORT_SCOPE_ARGUMENT,invalid?invalid:"invalid queued kernel");
-    require(!kernel.argument_count || sizes,FORT_SCOPE_ARGUMENT,"missing queued kernel argument sizes");
+    require(key && members && member_count,FORT_SCOPE_ARGUMENT,"missing queued task or code key");
+    require(kernel.version==FORT_SCOPE_GRAPH_ABI_VERSION && !kernel.reserved && kernel.function,
+            FORT_SCOPE_ARGUMENT,"invalid kernel descriptor version or function");
+    for (size_t axis=0; axis<3; ++axis)
+        require(kernel.grid[axis] && kernel.block[axis],FORT_SCOPE_ARGUMENT,"kernel dimensions must be positive");
+    require(kernel.shared_bytes<=std::numeric_limits<unsigned int>::max(),FORT_SCOPE_ARGUMENT,"kernel shared-memory size overflow");
     for (size_t m=0; m<member_count; ++m)
         require(!members[m].binding_count || members[m].bindings,FORT_SCOPE_ARGUMENT,"missing queued task effects");
-    auto owned=std::make_unique<QueuedTask>(); owned->key=key; owned->kernel=kernel;
-    if (trace_enabled() && trace_allocation_allowed("enqueue"))
+    auto owned=std::make_unique<QueuedTask>();
+    owned->kernel=kernel;
+    const auto bytes=owned->capture_arguments(sizes);
+    if (trace_enabled() && !injected("FORT_SCOPE_TEST_FAIL_TRACE_ALLOC"))
         owned->provenance.reset(new(std::nothrow) fort_scope_trace_state_v1(c.provenance));
-    owned->arguments.reserve(kernel.argument_count);
-    uint64_t bytes=0;
-    for (size_t i=0; i<kernel.argument_count; ++i) {
-        require(sizes[i] && sizes[i]<=std::numeric_limits<uint64_t>::max()-bytes,FORT_SCOPE_ARGUMENT,"invalid queued argument size");
-        bytes+=sizes[i];
-    }
-    require(owned->values.capture(kernel,sizes),FORT_SCOPE_ARGUMENT,"queued argument padding overflows size_t");
-    for (size_t i=0;i<kernel.argument_count;++i) owned->arguments.push_back(owned->values.argument(i));
     const auto &plan=launch_plan(c,members,member_count);
     for (const auto &binding : plan.bindings) {
         const auto &b=*binding.resource;
@@ -1902,17 +1851,17 @@ extern "C" int fort_scope_note_launch(fort_scope_t h) {
 extern "C" int fort_scope_graph_enqueue_v1(fort_scope_t h,uint64_t key,
                                             const fort_scope_graph_task_v1 *task,const size_t *sizes) {
     return with(h,[&](Context &c) {
-        require(task,FORT_SCOPE_ARGUMENT,"missing queued graph task or code key");
+        require(task,FORT_SCOPE_ARGUMENT,"missing queued task or code key");
         const fort_scope_graph_member_v1 member{task->bindings,task->binding_count};
-        enqueue_graph(c,key,task->kernel,sizes,&member,1);
+        enqueue_kernel(c,key,task->kernel,sizes,&member,1);
     });
 }
 extern "C" int fort_scope_graph_enqueue_members_v1(fort_scope_t h,uint64_t key,const fort_scope_kernel_v1 *kernel,
                                                     const size_t *sizes,const fort_scope_graph_member_v1 *members,
                                                     size_t member_count) {
     return with(h,[&](Context &c) {
-        require(kernel,FORT_SCOPE_ARGUMENT,"missing queued graph task or code key");
-        enqueue_graph(c,key,*kernel,sizes,members,member_count);
+        require(kernel,FORT_SCOPE_ARGUMENT,"missing queued task or code key");
+        enqueue_kernel(c,key,*kernel,sizes,members,member_count);
     });
 }
 extern "C" int fort_scope_graph_flush_v1(fort_scope_t h) {
@@ -2004,7 +1953,6 @@ extern "C" int fort_scope_close(fort_scope_t h) {
         for(const auto &entry:c.buffers) require(!entry.second->prepared,FORT_SCOPE_STATE,"unfinished buffer access at context close");
         require(c.workspaces.empty(),FORT_SCOPE_STATE,"context closed with outstanding workspace leases");
         flush_commands(c);
-        Backend::clear_graphs(c);
         const bool ordered_release = Backend::ordered_release(c);
         // Close has no intervening host consumer. Queue every publication and
         // retirement on the same stream before its one completion wait. Keep

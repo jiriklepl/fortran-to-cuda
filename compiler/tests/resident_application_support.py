@@ -392,8 +392,8 @@ def count_events(trace: Sequence[str], *kinds: str) -> int:
 
 
 def count_launches(trace: Sequence[str]) -> int:
-    """Count direct launches and kernels launched by graphs."""
-    return count_events(trace, "launch", "graph_kernel")
+    """Count kernel launches."""
+    return count_events(trace, "launch")
 
 
 def check_queue_modes(

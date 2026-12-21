@@ -176,7 +176,7 @@ The graph, external-call and trace interfaces retain their independent version 1
 | --- | --- |
 | `fort_scope_stats_get` and `fort_scope_stats` | `fort_scope_stats_get_v2` and `fort_scope_stats_v2` |
 | `fort_scope_completion_stats_get_v1` and `fort_scope_residency_stats_get_v1` | Read both groups of counters from `fort_scope_stats_v2`. |
-| `fort_scope_graph_stats_get_v1` and `fort_scope_graph_queue_stats_get_v1` | Read `graph_submissions` and `queue_submissions` separately in `fort_scope_stats_v2`. |
+| `fort_scope_graph_stats_get_v1` and `fort_scope_graph_queue_stats_get_v1` | Read `queue_submissions` and `direct_kernels` in `fort_scope_stats_v2`. |
 | `fort_scope_host_begin` | Pass one `fort_scope_plan_binding` to `fort_scope_access_begin_v1` with `device=0`. |
 | `fort_scope_device_begin` | Call `fort_scope_access_begin_v1` with one binding, `device=1` and one output pointer. |
 
@@ -237,7 +237,7 @@ See the [C API](../compiler/runtime/scoped_runtime.h) and [Fortran interface](..
   other side. Host writes wait for conflicting work and pending DMA reads. Independent CPU work need not wait.
 - `fort_scope_forget_definition` clears semantic coverage while preserving physical versions and storage.
   Exact writes define values. Retaining or registering storage does not define its contents.
-  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a graph owner.
+  A numeric `INTENT(OUT)` declaration alone does not erase existing physical coverage in a queue owner.
 - Close publishes values and releases the stream and pool.
 
 ### After execution failure
@@ -271,12 +271,17 @@ generated host loops can run even after previous operations have completed.
 
 ### Launch queue
 
+Each batch launches its kernels directly in order on the context stream. A merged launch counts as one
+kernel. The queue owns the argument values and section coordinates until submission or cancellation.
+
+The version 1 enqueue calls retain their `fort_scope_graph_` names. Each successful kernel submission
+emits one `launch` when tracing is enabled. In ABI 2, `direct_kernels` counts these launches and
+`direct_submissions` counts fully submitted batches. The graph counters remain zero.
+
 Set these policies before creating the context. A host access drains conflicting tasks and dependencies.
 An explicit flush trades batching for overlap. Cancellation only discards unsubmitted work.
 
 | Environment variable | Effect |
 | --- | --- |
 | `FORT_SCOPE_GRAPH_QUEUE_WORK` | Submit at 2¹⁸ device threads by default. Zero removes this threshold. |
-| `FORT_SCOPE_GRAPH_CACHE` | Keep the 1,024 most recent launch sequences by default. Use a positive count. |
 | `FORT_SCOPE_GRAPH_QUEUE=0` | Submit each task immediately. |
-| `FORT_SCOPE_CUDA_GRAPHS=0` | Use ordered direct launches. Recoverable prelaunch graph resource failures also take this path. |
