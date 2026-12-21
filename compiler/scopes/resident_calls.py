@@ -289,13 +289,11 @@ def _resolve_site_arguments(
             found = found._replace(routines=matches)
     # Some source bodies (e.g. external functions) have no array analysis.
     # Preserve the edge, but never assume such a body has no effects.
-    if any(
+    if found.reason is None and any(
         find_routine(facts.analysis, name) is None
         for name in site.list_source_targets()
     ):
-        found = found._replace(
-            reason=found.reason or "source body unavailable to export"
-        )
+        found = found._replace(unresolved="source body unavailable to export")
     return CallSite(site.node, call._replace(callees=found))
 
 

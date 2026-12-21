@@ -1833,6 +1833,34 @@ def test_bound_function_writes_through_visible_keyword_by_position():
     assert summaries["counters::clear"].variables == {Variable("counters", "x")}
 
 
+def test_outside_binding_passes_object_at_named_dummy():
+    source = dedent("""\
+        module work
+          type box
+          contains
+            procedure, pass(self) :: update => put
+          end type
+          interface
+            subroutine put(n, self, values)
+              import box
+              integer, intent(in) :: n
+              class(box), intent(inout) :: self
+              integer, intent(out) :: values
+            end subroutine
+          end interface
+          type(box) :: b
+          integer :: n, a
+        contains
+          subroutine step()
+            call b%update(n, values=a)
+          end subroutine
+        end module
+        """)
+    summary = summarize_changes([source], outside_code=["put"])["work::step"]
+    assert summary.is_known()
+    assert summary.variables == {Variable("work", "a"), Variable("work", "b")}
+
+
 def test_type_bound_call_runs_every_binding_of_its_name():
     source = dedent("""\
         module user

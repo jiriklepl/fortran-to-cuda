@@ -789,17 +789,20 @@ def test_missing_binding_interface_keeps_possible_external_writer(
     assert call["opaque"]
 
 
-def test_binding_keyword_excludes_outside_writer_with_visible_interface(
-    tmp_path,
+@pytest.mark.parametrize("binding", ["bind(c)", ""])
+def test_binding_keyword_excludes_writer_with_visible_interface(
+    tmp_path, binding
 ):
-    source = RESIDENT / "application/outside_binding.f90"
+    source = tmp_path / "work.f90"
+    template = RESIDENT / "application/outside_binding.f90"
+    source.write_text(template.read_text().replace("bind(c)", binding))
     result = export_resident_entries(
         [source], ["work::step"], tmp_path / "export"
     )
     keyword, positional = [
         item
         for item in result["host_statements"]
-        if item["procedure"] == "work::step"
+        if item["routine"] == "work::step"
     ]
     assert keyword["calls"] == ["work::get"]
     assert keyword["arrays"][0]["access"] == "read"
