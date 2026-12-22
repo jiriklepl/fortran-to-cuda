@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
-from itertools import product
+from itertools import chain, product
 from pathlib import Path
 from typing import Any, NamedTuple, TypeGuard
 
@@ -42,6 +42,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     require_part,
+    walk_ancestors,
     walk_parent_pairs,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
@@ -1505,25 +1506,25 @@ def _collect_undefined_scalars(
                 f"`{str(reads[root]).splitlines()[0]}`"
                 for root in incoming
             ),
-            SourceLocation(
-                FileLine(
-                    str(routine.scope.path),
-                    _read_first_line(reads[incoming[0]]),
-                ),
-                (),
-            ),
+            _locate_statement(routine, reads[incoming[0]]),
         )
 
     return undefined
 
 
-def _read_first_line(statement: Base) -> int:
-    """Read the first source line of a statement or a construct."""
-    return next(
-        line
-        for item in walk(statement)
-        if (line := get_first_line(item)) is not None
-    )
+def _locate_statement(
+    routine: Routine, statement: Base
+) -> SourceLocation | None:
+    """
+    Locate the first source line of a statement or a construct of a routine,
+    else that of the nearest node it stands in: a statement that a pass wrote
+    has none of its own. None where neither has one.
+    """
+    for item in chain(walk(statement), walk_ancestors(statement)):
+        line = get_first_line(item)
+        if line is not None:
+            return SourceLocation(FileLine(str(routine.scope.path), line), ())
+    return None
 
 
 def _check_private_arrays(
