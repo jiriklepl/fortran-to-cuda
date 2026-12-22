@@ -1956,9 +1956,10 @@ def test_pieces_of_nest_whose_gathered_copies_do_not_compile_keep_reasons(
     assert record["reason"] not in dependent["reason"]
 
     # Only the selection summary adds the failure of the whole gather.
-    assert sorted(native_reasons.values()) == sorted(
-        [choice, dependent["reason"]]
-    )
+    assert native_reasons == {
+        choosing["first_line"]: choice,
+        dependent["first_line"]: dependent["reason"],
+    }
 
 
 def test_piece_that_chooses_list_reports_device_writer(tmp_path):

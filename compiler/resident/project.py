@@ -305,8 +305,7 @@ class ResidentProject:
       Unknown paths raise ``ValueError``. Input files stay unchanged.
     - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
-      The record's lines are those of the text being written, its reason
-      names original lines.
+      The record names original lines, as the report does.
     - ``addressable`` lists the sources whose own arrays (module arrays,
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
       where a file name is unique, as names; None means every source. Dummy
@@ -1438,6 +1437,20 @@ def _summarize(
     return summary
 
 
+def _locate_native(
+    native: Callable[[dict[str, Any], str], str | None] | None, locate: Locate
+) -> Callable[[dict[str, Any], str], str | None] | None:
+    """
+    Hand the project's ``native`` the record of a rejected nest at the lines
+    where ``locate`` places it in the user's sources.
+    """
+    if native is None:
+        return None
+    return lambda rejected, original: native(
+        _locate_span(rejected, locate), original
+    )
+
+
 def _locate_summary(
     summary: SelectionSummary, locate: Locate
 ) -> SelectionSummary:
@@ -1882,7 +1895,7 @@ def prepare(
         spliced = splice_resident_entries(
             host.packages,
             directory / SPLICED,
-            native=project.native,
+            native=_locate_native(project.native, sources.locate),
             host=host.accessed,
             kept=host.kept,
         )
