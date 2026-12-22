@@ -577,13 +577,25 @@ def check_guarded_dispatch(
     return report
 
 
-def test_continued_dispatch_keeps_identity_test(tmp_path):
-    source = FORWARD.read_text().replace(
+def continue_dispatch(source):
+    """Spread the public dispatch over two lines."""
+    return source.replace(
         "call callback(x)",
         dedent("""\
             call callback( &
               x)"""),
     )
+
+
+def name_arguments(source):
+    """Pass the array arguments of both dispatches by keyword."""
+    return source.replace("call callback(x)", "call callback(x=x)").replace(
+        "call boundary(a)", "call boundary(x=a)"
+    )
+
+
+def test_continued_dispatch_keeps_identity_test(tmp_path):
+    source = continue_dispatch(FORWARD.read_text())
     check_guarded_dispatch(tmp_path, source, "CALL callback(x)")
 
 
@@ -602,11 +614,7 @@ def test_statement_sharing_dispatch_line_gets_own_line(tmp_path):
 
 
 def test_keyword_dispatch_pairs_through_interface(tmp_path):
-    source = (
-        FORWARD.read_text()
-        .replace("call callback(x)", "call callback(x=x)")
-        .replace("call boundary(a)", "call boundary(x=a)")
-    )
+    source = name_arguments(FORWARD.read_text())
     check_guarded_dispatch(tmp_path, source, "CALL callback(x = x)")
 
 
@@ -744,3 +752,28 @@ def test_open_scalar_input_keeps_exit(tmp_path, edits):
     ]
     assert call["access"] == "leave"
     assert "unless" not in call
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (continue_dispatch(FORWARD.read_text()), "3\n8\n"),
+        (name_arguments(FORWARD.read_text()), "3\n8\n"),
+        (rename_left(FORWARD.read_text()), "3\n8\n"),
+        (SCALAR.read_text(), "3\n13\n"),
+    ],
+    ids=["continued", "keywords", "renamed", "scalar"],
+)
+def test_equivalent_dispatch_launches_for_guarded_targets(
+    tmp_path, resident_builder, source, expected
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": source},
+        {"main": REENTRY / "main.f90"},
+        SELECTED,
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=6)
+    assert output == expected
