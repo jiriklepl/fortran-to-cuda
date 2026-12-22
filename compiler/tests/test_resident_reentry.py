@@ -640,7 +640,10 @@ def test_statement_sharing_dispatch_line_gets_own_line(tmp_path):
     report = check_guarded_dispatch(tmp_path, source, "CALL callback(x)")
     (call,) = find_audit(report, "CALL callback(x)")
     (other,) = find_audit(report, "x(1) = x(1) + 0")
-    assert other["first_line"] == call["last_line"] + 1
+
+    # The report names the user's lines: the statement split from the call's
+    # last line stands on that line.
+    assert other["first_line"] == other["last_line"] == call["last_line"]
 
 
 def test_keyword_dispatch_pairs_through_interface(tmp_path):
