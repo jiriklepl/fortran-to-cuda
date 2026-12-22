@@ -30,6 +30,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
 )
+from compiler.ir import FileLine
 from compiler.resident.editing import (
     normalize_line_ends,
     read_code,
@@ -38,6 +39,7 @@ from compiler.resident.editing import (
 )
 from compiler.resident.files import Identity, make_distinct_name, read_identity
 from compiler.resident.routines import RoutinePatterns, Selected, read_header
+from compiler.scopes.line_maps import LineMap, carry_line_map
 from compiler.scopes.segments import (
     parse_license,
     read_collapse,
@@ -55,6 +57,9 @@ class ConfiguredSource(TypedDict):
     original: Identity
     prepared: Identity
     command: list[str]
+
+    # Where each line of the prepared copy stands in the user's sources.
+    line_map: LineMap
 
     # The ``line``, text (``directive``) and ``routine`` of each OpenMP
     # directive line blanked.
@@ -84,6 +89,9 @@ class _Preprocessed(NamedTuple):
 
     # What the preprocessor printed: the preprocessed source.
     text: str
+
+    # Where each line of ``text`` stands in the user's sources.
+    line_map: LineMap
 
 
 # The directive that may promise that the iterations of its loops are
@@ -127,6 +135,10 @@ PREPROCESSOR_OPTIONS = (
     "-ffree-line-length-none",
     "-fopenmp",
 )
+
+# What the preprocessor prints, without ``-P``, where the lines that follow
+# come from another file or line: ``# 12 "/work/flow.F90" 2``.
+_LINE_MARKER = re.compile(r'# (\d+) "((?:[^"\\]|\\.)*)"(?: \d+)*')
 
 # Seconds the preprocessor may take for one source.
 PREPROCESSOR_TIMEOUT = 120
@@ -180,17 +192,36 @@ def configure_sources(
             *included,
             str(source),
         ]
-        result = subprocess.run(
-            command,
-            text=True,
-            capture_output=True,
-            timeout=PREPROCESSOR_TIMEOUT,
-        )
-        if result.returncode:
-            raise RuntimeError(
-                "Preprocessing failed: " + str(source) + "\n" + result.stderr
+
+        def run(arguments: list[str]) -> str:
+            result = subprocess.run(
+                arguments,
+                text=True,
+                capture_output=True,
+                timeout=PREPROCESSOR_TIMEOUT,
             )
-        return _Preprocessed(source, before, command, result.stdout)
+            if result.returncode:
+                raise RuntimeError(
+                    "Preprocessing failed: "
+                    + str(source)
+                    + "\n"
+                    + result.stderr
+                )
+            return result.stdout
+
+        # The copy is what ``command`` prints; the same run without ``-P``
+        # says where its lines come from.
+        text = run(command)
+        marked, line_map = read_line_markers(
+            run([item for item in command if item != "-P"])
+        )
+        return _Preprocessed(
+            source,
+            before,
+            command,
+            text,
+            carry_line_map(marked, line_map, text),
+        )
 
     records: list[ConfiguredSource] = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as threads:
@@ -214,10 +245,11 @@ def configure_sources(
         else frozenset()
     )
 
-    for source, before, command, preprocessed_text in outputs:
+    for source, before, command, preprocessed_text, line_map in outputs:
         # One statement to a line, so that an edit of the lines of a statement
         # changes no other, and lines that end where the parser's do.
         text = separate_statements(normalize_line_ends(preprocessed_text))
+        line_map = carry_line_map(preprocessed_text, line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
         if selected.may_hold(text):
@@ -240,6 +272,7 @@ def configure_sources(
 
         target = directory / make_distinct_name(source)
         target.write_text("".join(lines))
+        line_map = carry_line_map(text, line_map, "".join(lines))
         if read_identity(source) != before:
             raise ValueError(
                 "Source changed while it was preprocessed: " + str(source)
@@ -251,6 +284,7 @@ def configure_sources(
                 "prepared": read_identity(target),
                 "command": command,
                 "serialized_directives": removed,
+                "line_map": line_map,
             }
         )
     return {
@@ -260,6 +294,41 @@ def configure_sources(
         "routines": sorted(selected.patterns),
         "sources": records,
     }
+
+
+def read_line_markers(output: str) -> tuple[str, LineMap]:
+    """
+    Read what the preprocessor printed without ``-P``: the text without its
+    line markers, and where each of its lines comes from.
+
+    For
+
+        # 1 "/work/flow.F90"
+        module flow
+        # 1 "/work/sizes.h" 1
+        integer, parameter :: n = 8
+        # 3 "/work/flow.F90" 2
+        end module
+
+    the text is the three lines of code, from line 1 of ``flow.F90``, line 1
+    of ``sizes.h`` and line 3 of ``flow.F90``. A file is named by its resolved
+    path.
+    """
+    lines: list[str] = []
+    line_map: list[FileLine] = []
+    path, line = "", 1
+    for printed in output.splitlines(keepends=True):
+        marker = _LINE_MARKER.fullmatch(printed.rstrip("\r\n"))
+        if marker is not None:
+            name = re.sub(r"\\(.)", r"\1", marker[2])
+            path = name if name.startswith("<") else str(Path(name).resolve())
+            line = int(marker[1])
+            continue
+
+        lines.append(printed)
+        line_map.append(FileLine(path, line))
+        line += 1
+    return "".join(lines), tuple(line_map)
 
 
 def _find_construct_privates(

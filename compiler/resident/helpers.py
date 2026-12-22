@@ -97,7 +97,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from itertools import count
-from typing import Literal, NamedTuple, NotRequired, TypedDict
+from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
@@ -158,6 +158,7 @@ from compiler.resident.routines import (
     read_header,
     read_line_span,
 )
+from compiler.scopes.line_maps import carry_line_map
 from compiler.scopes.reach import compute_closure
 
 from .associations import write_out_association
@@ -2356,6 +2357,32 @@ def _make_record_key(
     return _RecordKey(outcome, counts[outcome])
 
 
+class _GivenLines:
+    """
+    The line of the text that a pass was given that each line of its text as
+    it stands now stands for.
+
+    A record of the pass names a line of the text as given, whichever of its
+    rounds made it.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.lines = tuple(range(1, len(text.splitlines()) + 1))
+
+    def follow(self, text: str) -> None:
+        """Follow the text to what a round made of it."""
+        if text != self.text:
+            self.lines = carry_line_map(self.text, self.lines, text)
+            self.text = text
+
+    def place[Record: Mapping[str, Any]](self, record: Record) -> Record:
+        """Write a record of the text as it stands with the line as given."""
+        if "line" not in record:
+            return record
+        return cast(Record, {**record, "line": self.lines[record["line"] - 1]})
+
+
 def prepare_helpers(
     text: str,
     routines: RoutinePatterns,
@@ -2395,13 +2422,18 @@ def prepare_helpers(
     if versions is None:
         versions = {}
 
+    given = _GivenLines(text)
     for _round in range(_ROUNDS):
         text, handing = _make_element_versions(
             text, selected, versions, also, others
         )
+        handing = [given.place(record) for record in handing]
+        given.follow(text)
         text, found = _make_optional_versions(
             text, selected, versions, also, others
         )
+        found = [given.place(record) for record in found]
+        given.follow(text)
 
         counts: Counter[str] = Counter()
         for element in handing:
@@ -2445,7 +2477,7 @@ def prepare_helpers(
             if made is None:
                 break
 
-            records.append(made.record)
+            records.append(given.place(made.record))
             if not made.edits:
                 break
 
@@ -2455,6 +2487,7 @@ def prepare_helpers(
                 moves.append(_Move(edit.first, edit.last, added))
                 last += added
             text, node = "".join(lines), None
+            given.follow(text)
         else:
             raise ValueError(
                 f"The routines that {qualified} calls take more than {_ROUNDS} rewrites"
@@ -2702,18 +2735,20 @@ def prepare_helpers_across[Source: Hashable](
     records: dict[Source, dict[_RecordKey, HelperRecord]] = {
         source: {} for source in texts
     }
+    given = {source: _GivenLines(text) for source, text in texts.items()}
 
     def keep(source: Source, found: Iterable[HelperRecord]) -> None:
         # A source is rewritten again when another reaches more of it: what
         # stays is found again, on a line that may have moved.
         for record in found:
             key = _make_record_key(record, counts[source], len(records[source]))
-            records[source].setdefault(key, record)
+            records[source].setdefault(key, given[source].place(record))
 
     pending = set(texts)
     for _round in range(_ROUNDS):
         counts = {source: Counter[str]() for source in texts}
         for source in [item for item in texts if item in pending]:
+            given[source].follow(texts[source])
             texts[source], found = prepare_helpers(
                 texts[source],
                 selected,
@@ -2729,6 +2764,8 @@ def prepare_helpers_across[Source: Hashable](
             text = texts[source]
             if not also[source] and not selected.may_hold(text):
                 continue
+
+            given[source].follow(text)
 
             lines = text.splitlines(keepends=True)
             scopes, reached = _find_reached(

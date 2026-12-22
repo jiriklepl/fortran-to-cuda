@@ -50,8 +50,7 @@ def test_two_calls_leaving_out_same_argument_share_version(tmp_path):
     source = RESIDENT / "helpers/repeated_calls/optional.f90"
     prepared, _ = prepare_sources(tmp_path, (source,), ("work::run",))
 
-    (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
-    lines = configured.read_text().splitlines()
+    lines = source.read_text().splitlines()
     assert [
         (lines[item["line"] - 1].strip(), item["absent"], item["version"])
         for item in prepared["helpers"]
@@ -69,6 +68,7 @@ def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
 
     # The local pruned copy moves both calls of move once.
     # Adding a USE for the other module's pruned copy moves both again.
+    # Each record still names the line of its call in the text as given.
     texts, records = prepare_helpers_across(
         {"work": work, "other": other}, ["work::run"]
     )
@@ -78,7 +78,7 @@ def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
     refused = [
         item for _, item in records if item.get("callee") == "work::move"
     ]
-    assert [item.get("line") for item in refused] == [26, 31]
+    assert [item.get("line") for item in refused] == [21, 26]
     assert all(
         item.get("reason", "").startswith("p of work::move is not only read")
         for item in refused
@@ -87,7 +87,7 @@ def test_two_refused_element_calls_keep_one_record_each_as_lines_move():
         item.get("line")
         for _, item in records
         if item.get("callee") == "other::add"
-    ] == [28, 32]
+    ] == [23, 27]
 
 
 def test_call_that_if_statement_guards_keeps_its_optional_arguments_absent():

@@ -253,21 +253,21 @@ def test_loops_that_only_accumulate_scalars_run_as_two_nests_and_host_fold(
     assert prepared["reductions"] == [
         {
             "routine": "sources::range",
-            "line": 55,
+            "line": 53,
             "variables": ["every", "lowest"],
             "source": str(BOX / "sources.f90"),
             "compiled": True,
         },
         {
             "routine": "diagnostics::summary",
-            "line": 38,
+            "line": 36,
             "variables": ["broken", "warm", "weight"],
             "source": str(BOX / "diagnostics.f90"),
             "compiled": True,
         },
         {
             "routine": "diagnostics::peak",
-            "line": 61,
+            "line": 59,
             "variables": ["peak"],
             "source": str(BOX / "diagnostics.f90"),
             "compiled": True,
@@ -1170,7 +1170,7 @@ def test_host_runs_sweep_through_planes_that_each_use_one_before(
     assert [
         (item["first_line"], item["last_line"])
         for item in summary.get("descended", [])
-    ] == [(11, 24), (18, 24)]
+    ] == [(9, 22), (16, 22)]
     assert [
         "sequential loops: 1" in plan for plan in read_execution_plans(prepared)
     ] == [True, False]
@@ -1200,13 +1200,13 @@ enddo""",
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (1, 1)
     (whole,) = summary["rejected"]
-    assert (whole["first_line"], whole["last_line"]) == (18, 24)
+    assert (whole["first_line"], whole["last_line"]) == (16, 22)
     assert len(whole["inside"]) >= 1
     assert all("Cannot parallelize" in reason for reason in whole["inside"])
     assert [
         (item["first_line"], item["last_line"])
         for item in summary.get("descended", [])
-    ] == [(11, 24)]
+    ] == [(9, 22)]
     assert text.count("call resident_require(fort_device_run(") == 1
 
 
@@ -1662,7 +1662,7 @@ def test_nests_left_to_host_together_get_their_arrays_only_where_one_of_them_run
     summary = prepared["selection"]
     assert [
         (item["first_line"], item["last_line"]) for item in summary["rejected"]
-    ] == [(14, 19), (21, 23)]
+    ] == [(12, 17), (19, 21)]
 
     # Two nests that share a rejection share their access: nothing moves when
     # neither has an iteration.
@@ -1868,9 +1868,9 @@ def test_nests_that_share_entry_with_one_that_does_not_compile_are_entries_of_th
     assert [
         (item["first_line"], item["last_line"])
         for item in summary.get("descended", [])
-    ] == [(9, 17)]
+    ] == [(7, 15)]
     (rejection,) = summary["rejected"]
-    assert (rejection["first_line"], rejection["last_line"]) == (12, 14)
+    assert (rejection["first_line"], rejection["last_line"]) == (10, 12)
 
     text = prepared_texts["three.f90"]
     assert text.count("call resident_require(fort_device_run(") == 2
@@ -2305,7 +2305,7 @@ def test_loop_in_which_nothing_becomes_entry_is_host_code_as_whole(
     assert [
         (item["first_line"], item["last_line"], item["reason"])
         for item in summary["rejected"]
-    ] == [(11, 26, "unsupported inline numerical statement: Stop_Stmt")]
+    ] == [(9, 24, "unsupported inline numerical statement: Stop_Stmt")]
     assert prepared["audit"] == []
 
     # The STOP leaves the loops: the array they change is taken by the host

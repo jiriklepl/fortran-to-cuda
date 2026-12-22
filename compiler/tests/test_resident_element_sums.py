@@ -194,12 +194,11 @@ def test_only_innermost_loop_is_left_to_run_inside_each_parallel_iteration(
         [],
     )
 
-    # The line is that of the text the preparation had made of the source by
-    # then.
+    # The line is that of the user's source.
     assert prepared["element_sums"] == [
         {
             "routine": "sums::exchange",
-            "line": 14,
+            "line": 12,
             "arrays": ["profile"],
             "source": str(source),
         }
