@@ -55,6 +55,17 @@ def test_rejected_nest_and_declined_reduction_name_original_lines(
         str(tmp_path / "m.f90"),
         10,
     )
+    _check_names_no_copy(prepared, tmp_path)
+
+
+def test_reduction_alone_names_its_loop_line(tmp_path: Path) -> None:
+    source = MIXED_REDUCTION.replace("    x(i) = x(i) + 1\n", "")
+    assert source != MIXED_REDUCTION
+    prepared = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+
+    (reduction,) = prepared.project["reductions"]
+    assert (Path(reduction["source"]).name, reduction["line"]) == ("m.f90", 10)
+    _check_names_no_copy(prepared.project, tmp_path)
 
 
 def _list_named_files(record) -> list[str]:
