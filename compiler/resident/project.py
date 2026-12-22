@@ -23,6 +23,7 @@ from typing import Any, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
+from compiler.ir import FileLine
 from compiler.resident.array_statements import (
     lower_array_statements,
     lower_section_operations,
@@ -71,6 +72,12 @@ from compiler.resident.switches import (
     find_switch_branches,
     write_switch,
 )
+from compiler.scopes.line_maps import (
+    LineMap,
+    Locate,
+    follow_line_map,
+    trace_changes,
+)
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -113,6 +120,11 @@ PREPARED = "prepared.json"
 # The packages of entries that the written sources call, as the preparation
 # settled them.
 PACKAGES = "packages.json"
+
+# The key under which a pass's record holds where its line stands in the
+# user's sources, beside the line of the text the pass read (see
+# ``_Sources.add_original_place``).
+_PLACE = "place"
 
 # The kinds of access the audit gives host code: to the arrays it touches, to
 # every value (all come back first), or none (the values stop being kept on the
@@ -293,6 +305,7 @@ class ResidentProject:
       Unknown paths raise ``ValueError``. Input files stay unchanged.
     - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
+      The record names original lines, as the report does.
     - ``addressable`` lists the sources whose own arrays (module arrays,
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
       where a file name is unique, as names; None means every source. Dummy
@@ -692,33 +705,93 @@ class HostAudit:
         return found
 
 
+class _SourceFile(NamedTuple):
+    """A project source, the file it was prepared into and its line map."""
+
+    original: Path
+    path: Path
+    line_map: LineMap
+
+
 class _Sources:
     """
-    The text of each project source as the passes leave it, and the file the
-    export reads it from.
+    The text of each project source as the passes leave it, the file the
+    export reads it from, and where each of its lines stands in the user's
+    sources.
 
     A text that a pass changes is written to ``rewritten/`` under the name of
     the file it was read from; ``changed`` are the sources that a pass changed.
     """
 
-    def __init__(
-        self, directory: Path, files: Iterable[tuple[Path, Path]]
-    ) -> None:
-        self.directory, self.files = directory, dict(files)
+    def __init__(self, directory: Path, files: Iterable[_SourceFile]) -> None:
+        self.directory = directory
+        self.files: dict[Path, Path] = {}
+        self.line_maps: dict[Path, LineMap] = {}
+        for item in files:
+            self.files[item.original] = item.path
+            self.line_maps[item.original] = item.line_map
         self.texts = {
             original: path.read_text() for original, path in self.files.items()
         }
         self.changed: set[Path] = set()
 
     def update(self, original: Path, text: str) -> None:
+        """
+        Take what a pass made of a source's text; where the changes it made are
+        traced (see ``line_maps.trace_changes``), its line map follows them.
+        """
         if text == self.texts[original]:
             return
 
         path = self.directory / REWRITTEN / self.files[original].name
         path.parent.mkdir(exist_ok=True)
         path.write_text(text)
+        self.line_maps[original] = follow_line_map(
+            self.texts[original], self.line_maps[original], text
+        )
         self.files[original], self.texts[original] = path, text
         self.changed.add(original)
+
+    def add_original_place(
+        self, original: Path, record: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """
+        Give a pass's record of a source its ``source`` and, where it names a
+        ``line`` of the source's text, the ``place`` of that line in the user's
+        sources (see ``_make_report_records``).
+        """
+        placed = {**record, "source": original}
+        if "line" in record:
+            placed[_PLACE] = self.line_maps[original][record["line"] - 1]
+        return placed
+
+    def name_lines(self, original: Path, text: str) -> Callable[[int], str]:
+        """
+        Name the lines of what became of a source's text, such as ``line 12 of
+        /work/flow.f90``, as they stand in the user's sources.
+        """
+        line_map: LineMap | None = None
+
+        def name_line(number: int) -> str:
+            nonlocal line_map
+            if line_map is None:
+                line_map = follow_line_map(
+                    self.texts[original], self.line_maps[original], text
+                )
+            place = line_map[number - 1]
+            return f"line {place.line} of {place.path}"
+
+        return name_line
+
+    def locate(self, file_line: FileLine) -> FileLine:
+        """
+        Find where a line of a file the export read stands in the user's
+        sources; a line of any other file stands where it is.
+        """
+        for original, path in self.files.items():
+            if file_line.path in {str(path), str(path.resolve())}:
+                return self.line_maps[original][file_line.line - 1]
+        return file_line
 
     def rewrite_across(
         self,
@@ -734,10 +807,15 @@ class _Sources:
         Each record comes with its source; returns them, each with its
         ``source``.
         """
-        texts, records = rewrite(self.texts)
-        for original, text in texts.items():
-            self.update(original, text)
-        return [{**record, "source": original} for original, record in records]
+        with trace_changes():
+            texts, records = rewrite(self.texts)
+            placed = [
+                self.add_original_place(original, record)
+                for original, record in records
+            ]
+            for original, text in texts.items():
+                self.update(original, text)
+        return placed
 
     def list_others(self, original: Path) -> list[str]:
         """
@@ -748,6 +826,26 @@ class _Sources:
             text for source, text in self.texts.items() if source != original
         ]
 
+    def rewrite(
+        self,
+        original: Path,
+        rewrite: Callable[[str], tuple[str, Iterable[Mapping[str, Any]]]],
+    ) -> list[dict[str, Any]]:
+        """
+        Apply ``rewrite(text) -> (text, records)`` to one source, tracing the
+        changes it makes.
+
+        Returns the records, each with its ``source`` and the place of its line
+        (see ``add_original_place``).
+        """
+        with trace_changes():
+            text, records = rewrite(self.texts[original])
+            placed = [
+                self.add_original_place(original, record) for record in records
+            ]
+            self.update(original, text)
+        return placed
+
     def rewrite_each(
         self,
         rewrite: Callable[[Path, str], tuple[str, Iterable[Mapping[str, Any]]]],
@@ -755,14 +853,14 @@ class _Sources:
         """
         Apply ``rewrite(original, text) -> (text, records)`` to every source.
 
-        Returns the records, each with its ``source``.
+        Returns the records, each with its ``source`` and the place of its line
+        (see ``add_original_place``).
         """
-        found: list[dict[str, Any]] = []
-        for original in self.files:
-            text, records = rewrite(original, self.texts[original])
-            self.update(original, text)
-            found += [{**record, "source": original} for record in records]
-        return found
+        return [
+            record
+            for original in list(self.files)
+            for record in self.rewrite(original, partial(rewrite, original))
+        ]
 
 
 def _qualify(
@@ -830,14 +928,13 @@ def _specialize_routines(
         by_source.setdefault(found[0][0], []).append(found[0][1])
 
     for original, names in by_source.items():
-        sources.update(
+        sources.rewrite(
             original,
-            specialize(
-                sources.texts[original],
-                names,
-                assumption.conditions,
-                constants,
-                summaries,
+            lambda text, names=names: (
+                specialize(
+                    text, names, assumption.conditions, constants, summaries
+                ),
+                (),
             ),
         )
 
@@ -1273,10 +1370,12 @@ def _compile(
     *,
     host_threads: int,
     pool: ProcessPoolExecutor | None,
+    locate: Locate,
 ) -> dict[str, Any]:
     """
     Compile the entries of the selected routines (see
-    ``compile_resident_entries``).
+    ``compile_resident_entries``); why one does not compile names lines as
+    ``locate`` places them in the user's sources.
     """
     group = {
         **extracted,
@@ -1307,6 +1406,7 @@ def _compile(
         host_threads=host_threads,
         expand=expand,
         pool=pool,
+        locate=locate,
     )
 
 
@@ -1337,6 +1437,80 @@ def _summarize(
     return summary
 
 
+def _locate_native(
+    native: Callable[[dict[str, Any], str], str | None] | None, locate: Locate
+) -> Callable[[dict[str, Any], str], str | None] | None:
+    """
+    Hand the project's ``native`` the record of a rejected nest at the lines
+    where ``locate`` places it in the user's sources.
+    """
+    if native is None:
+        return None
+    return lambda rejected, original: native(
+        _locate_span(rejected, locate), original
+    )
+
+
+def _locate_summary(
+    summary: SelectionSummary, locate: Locate
+) -> SelectionSummary:
+    """
+    Write the spans of a summary's rejected and descended nests as ``locate``
+    places them in the user's sources.
+    """
+    located = summary.copy()
+    located["rejected"] = [
+        _locate_span(item, locate) for item in summary["rejected"]
+    ]
+    if "descended" in summary:
+        located["descended"] = [
+            _locate_span(item, locate) for item in summary["descended"]
+        ]
+    return located
+
+
+def _locate_span(record: Mapping[str, Any], locate: Locate) -> dict[str, Any]:
+    """
+    Write the ``source``, ``first_line`` and ``last_line`` of a record, and the
+    spans of the loops it is an alternative of, as ``locate`` places them in
+    the user's sources.
+    """
+    source = record["source"]
+    located = {
+        **record,
+        **_locate_lines(
+            source, record["first_line"], record["last_line"], locate
+        ),
+    }
+    if "alternative_of" in record:
+        located["alternative_of"] = [
+            _locate_lines(source, first_line, last_line, locate)
+            for first_line, last_line in record["alternative_of"]
+        ]
+    return located
+
+
+def _locate_lines(
+    source: str, first_line: int, last_line: int, locate: Locate
+) -> dict[str, Any]:
+    """
+    Place the span of ``source`` from ``first_line`` to ``last_line`` in the
+    user's sources, as ``source``, ``first_line`` and ``last_line``.
+
+    A span whose last line stands elsewhere than its first, such as in another
+    file, ends where it begins.
+    """
+    begins = locate(FileLine(source, first_line))
+    ends = locate(FileLine(source, last_line))
+    return {
+        "source": begins.path,
+        "first_line": begins.line,
+        "last_line": ends.line
+        if ends.path == begins.path and ends.line >= begins.line
+        else begins.line,
+    }
+
+
 class _Rewrite(Protocol):
     """Rewrite one source with the others available for lookups."""
 
@@ -1360,7 +1534,9 @@ class _Outcome(NamedTuple):
 
 
 class _Rewrites(NamedTuple):
-    inlined: list[InlineRecord]
+    # The records of the inlined calls, each with its place (see
+    # ``_Sources.add_original_place``).
+    inlined: list[dict[str, Any]]
     passes: dict[str, _Outcome]
     selection: Selection
 
@@ -1379,17 +1555,15 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     # Calls are replaced first, so that assumed conditions also fold what the
     # calls brought in.
-    inlined: list[InlineRecord] = []
-    for original in list(sources.files):
-        text, records = inline_calls(
-            sources.texts[original],
+    inlined = sources.rewrite_each(
+        lambda original, text: inline_calls(
+            text,
             selected.patterns,
             selection.inline,
             constants,
             sources.list_others(original),
         )
-        sources.update(original, text)
-        inlined += records
+    )
 
     # Specialization changes nothing that a summary counts.
     # Summaries hold for each assumption and calls in private array loops.
@@ -1552,16 +1726,28 @@ def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
     Make the records for the report from those of a pass.
 
     They are without the keys that only the preparation uses, and have their
-    source as text.
+    source as text. The ``source`` and ``line`` of a record that names a line
+    are where the line stands in the user's sources.
     """
-    return [
-        {
-            key: str(value) if key == "source" else value
-            for key, value in record.items()
-            if key not in outcome.hidden
-        }
-        for record in outcome.records
-    ]
+    return [_write_place(record, outcome.hidden) for record in outcome.records]
+
+
+def _write_place(
+    record: Mapping[str, Any], hidden: Collection[str] = ()
+) -> dict[str, Any]:
+    """
+    Write a record with the ``place`` that ``_Sources.add_original_place`` gave
+    it as its ``source`` and ``line``, without the ``hidden`` keys.
+    """
+    written = {
+        key: str(value) if key == "source" else value
+        for key, value in record.items()
+        if key not in hidden and key != _PLACE
+    }
+    if _PLACE in record:
+        place: FileLine = record[_PLACE]
+        written.update(source=place.path, line=place.line)
+    return written
 
 
 def prepare(
@@ -1671,7 +1857,12 @@ def prepare(
     host_nests: dict[int, list[dict[str, Any]]] = {}
     with make_compiling_pool(jobs) or nullcontext() as pool:
         package = _compile(
-            selected, extracted, directory, host_threads=host_threads, pool=pool
+            selected,
+            extracted,
+            directory,
+            host_threads=host_threads,
+            pool=pool,
+            locate=sources.locate,
         )
         package = _settle_reductions(
             package, lowered, selected, sources, host_nests
@@ -1698,14 +1889,13 @@ def prepare(
             passes["array_statements"].records,
             lowered,
             host_nests,
-            sources,
             gathered=gathered,
         )
 
         spliced = splice_resident_entries(
             host.packages,
             directory / SPLICED,
-            native=project.native,
+            native=_locate_native(project.native, sources.locate),
             host=host.accessed,
             kept=host.kept,
         )
@@ -1723,10 +1913,18 @@ def prepare(
         # array is a target shows there.
         copies = CopyWriter(sources.files, host.copies, host.findings)
         records, directives = _write_sources(
-            project, directory / SOURCES, texts, touched, pool, copies
+            project,
+            directory / SOURCES,
+            texts,
+            touched,
+            pool,
+            copies,
+            sources.name_lines,
         )
 
-    summary = _summarize(host.packages[0], piece_failures)
+    summary = _locate_summary(
+        _summarize(host.packages[0], piece_failures), sources.locate
+    )
     result: PreparedProject
     result = {
         "version": 2,
@@ -1740,8 +1938,13 @@ def prepare(
         ],
         "selection": summary,
         "directives": directives,
-        "audit": copies.audit,
-        "inlined": inlined,
+        "audit": [
+            cast(AuditFinding, _locate_span(item, sources.locate))
+            for item in copies.audit
+        ],
+        "inlined": [
+            cast(InlineRecord, _write_place(record)) for record in inlined
+        ],
         **cast(
             _PassReport,
             {
@@ -1866,7 +2069,9 @@ def _configure(
     sources = _Sources(
         directory,
         (
-            (original, Path(item["prepared"]["path"]))
+            _SourceFile(
+                original, Path(item["prepared"]["path"]), item["line_map"]
+            )
             for item, original in zip(
                 configured["sources"], originals, strict=True
             )
@@ -2120,7 +2325,6 @@ def _find_host_access(
     array_statements: Iterable[dict[str, Any]],
     reductions: Iterable[dict[str, Any]],
     host_nests: Mapping[int, list[dict[str, Any]]],
-    sources: _Sources,
     *,
     gathered: Iterable[Mapping[str, Any]] = (),
 ) -> _HostAccess:
@@ -2213,16 +2417,16 @@ def _find_host_access(
             )
 
             # The same finding, with the same id, that the statement gives where
-            # it is not rewritten.
+            # it is not rewritten, at the lines of the nests that stand for it.
             findings.append(
                 {
                     "id": make_host_statement_id(
                         record["routine"], record["text"]
                     ),
                     "routine": record["routine"],
-                    "source": str(sources.files[record["source"]]),
-                    "first_line": record["line"],
-                    "last_line": record["line"],
+                    "source": needing[0]["source"],
+                    "first_line": min(nest["first_line"] for nest in needing),
+                    "last_line": max(nest["last_line"] for nest in needing),
                     "arrays": sorted(
                         {
                             item["name"]
@@ -2293,13 +2497,16 @@ def _write_sources(
     touched: Collection[Path],
     pool: ProcessPoolExecutor | None,
     finish: Callable[[Path, str], str],
+    name_lines: Callable[[Path, str], Callable[[int], str]],
 ) -> tuple[list[ResidentSource], int]:
     """
     Write each changed source into ``output``.
 
     Before that it expands the directives, adds TARGET where bindings need it,
     and has ``finish`` write the calls that copies would be handed to anew
-    (``finish`` gets a source's original path and its text).
+    (``finish`` gets a source's original path and its text). An error in a
+    directive names its line as ``name_lines(original, text)`` names the lines
+    of a source's text.
 
     Returns one record per source and the number of directives expanded. Each
     text is parsed for its arrays, in the processes of ``pool`` where there is
@@ -2318,7 +2525,11 @@ def _write_sources(
     directives = 0
     names: set[str] = set()
     expanded = {
-        original: expand_directives(text, origin=original.stem.lower())
+        original: expand_directives(
+            text,
+            origin=original.stem.lower(),
+            name_line=name_lines(original, text),
+        )
         for original, text in texts.items()
     }
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import (
     Callable,
     Collection,
@@ -21,7 +22,10 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from difflib import SequenceMatcher
 from typing import NamedTuple
+
+from compiler.scopes.line_maps import is_tracing, note_change
 
 # What a statement is indented by inside the construct or the routine that holds
 # it.
@@ -185,6 +189,10 @@ class Edit(NamedTuple):
     last: int
     lines: list[str]
 
+    # Whether lines put in belong to the line before them, such as an END IF
+    # after a nest, not to the one after them.
+    belongs_before: bool = False
+
     @classmethod
     def insert_before(cls, line: int, lines: list[str]) -> Edit:
         """Make the edit that puts ``lines`` in before a line."""
@@ -193,7 +201,144 @@ class Edit(NamedTuple):
     @classmethod
     def insert_after(cls, line: int, lines: list[str]) -> Edit:
         """Make the edit that puts ``lines`` in after a line."""
-        return cls(line + 1, line, lines)
+        return cls(line + 1, line, lines, belongs_before=True)
+
+
+# The fewest lines in a row that a line written elsewhere copies, for the
+# copy to keep their lines (see ``_Origins``).
+_COPIED_RUN = 3
+
+
+def _write_line_key(line: str) -> str:
+    """
+    Write a line as it compares with its copies: in lower case, without
+    blanks.
+    """
+    return "".join(line.lower().split())
+
+
+class _Origins:
+    """
+    Where the lines that edits write come from in the lines they were given.
+
+    A line that stays as it was, or that takes the place of one line, comes
+    from that line. So does a line of a copy of others, such as the body of a
+    **Specialization** or of a **Version**: the copy holds at least
+    ``_COPIED_RUN`` of their lines in a row, whatever their case and blanks,
+    one of which stands nowhere else, and a line between two such runs takes
+    the place of one line. Any other line comes from the first line the edit
+    replaces, the statement or construct that it was written for; a line put
+    in comes from the line it is put in before, or after
+    (``Edit.belongs_before``).
+
+    An item of the lines given or written may hold several lines of the text:
+    lines are counted in the text, from one.
+    """
+
+    def __init__(self, items: Sequence[str]) -> None:
+        self.text = "".join(items)
+        self.lines = self.text.splitlines()
+
+        # The line of the text that each item begins on, and that after the
+        # last.
+        self.starts = [1]
+        for item in items:
+            self.starts.append(self.starts[-1] + len(item.splitlines()))
+
+        keys = [_write_line_key(line) for line in self.lines]
+        self.once = {key for key, count in Counter(keys).items() if count == 1}
+        self.copies = SequenceMatcher(None)
+        self.copies.set_seq2(keys)
+
+    def list_given(self) -> list[list[int]]:
+        """List the lines of the text that each item given holds."""
+        return [
+            list(range(first, after))
+            for first, after in zip(self.starts, self.starts[1:], strict=False)
+        ]
+
+    def list_origins(self, edit: Edit) -> list[list[int]]:
+        """List where the lines of each item that ``edit`` writes come from."""
+        written = "".join(edit.lines).splitlines()
+        origins: list[int | None] = [None] * len(written)
+        first = self.starts[edit.first - 1]
+        if edit.last >= edit.first:
+            replaced = self.lines[first - 1 : self.starts[edit.last] - 1]
+            matcher = SequenceMatcher(None, replaced, written, autojunk=False)
+            for tag, old, old_end, new, new_end in matcher.get_opcodes():
+                if tag == "equal" or (
+                    tag == "replace" and old_end - old == new_end - new
+                ):
+                    origins[new:new_end] = range(first + old, first + old_end)
+        self._find_copied(written, origins)
+
+        anchor = (
+            first - 1
+            if edit.last < edit.first and edit.belongs_before
+            else first
+        )
+        anchor = min(max(anchor, 1), len(self.lines))
+        found = [anchor if origin is None else origin for origin in origins]
+        listed: list[list[int]] = []
+        for item in edit.lines:
+            count = len(item.splitlines())
+            listed.append(found[:count])
+            found = found[count:]
+        return listed
+
+    def _find_copied(
+        self, written: Sequence[str], origins: list[int | None]
+    ) -> None:
+        """
+        Give the lines of ``written`` that copy others those lines, where they
+        have none yet.
+
+        Each run of lines without one is looked at on its own, since a copy
+        and the lines it copies may both stand among those written.
+        """
+        start = 0
+        while start < len(written):
+            if origins[start] is not None:
+                start += 1
+                continue
+
+            end = start
+            while end < len(written) and origins[end] is None:
+                end += 1
+            self._find_copied_run(written, origins, start, end)
+            start = end
+
+    def _find_copied_run(
+        self,
+        written: Sequence[str],
+        origins: list[int | None],
+        start: int,
+        end: int,
+    ) -> None:
+        """Give lines ``start`` to ``end`` of ``written`` lines they copy."""
+        keys = [_write_line_key(line) for line in written[start:end]]
+        self.copies.set_seq1(keys)
+        runs = [
+            run
+            for run in self.copies.get_matching_blocks()
+            if run.size >= _COPIED_RUN
+            and not self.once.isdisjoint(keys[run.a : run.a + run.size])
+        ]
+        for run in runs:
+            origins[start + run.a : start + run.a + run.size] = range(
+                run.b + 1, run.b + run.size + 1
+            )
+
+        # Between two runs, as many lines as they hold in the copied text: the
+        # lines that the copy changed, such as a renamed header.
+        for before, after in zip(runs, runs[1:], strict=False):
+            written_first = before.a + before.size
+            copied_first = before.b + before.size
+            count = after.a - written_first
+            if count > 0 and count == after.b - copied_first:
+                origins[start + written_first : start + after.a] = range(
+                    copied_first + 1, copied_first + count + 1
+                )
 
 
 def apply_edits(
@@ -218,8 +363,21 @@ def apply_edits(
         )
     )
     _check_apart(ordered)
-    for first, last, replacement in ordered:
-        lines[first - 1 : last] = replacement
+
+    # While changes are traced, each line written says where it comes from.
+    tracing = is_tracing() and bool(lines)
+    given = _Origins(lines if tracing else ())
+    origins = given.list_given()
+    for edit in ordered:
+        if tracing:
+            origins[edit.first - 1 : edit.last] = given.list_origins(edit)
+        lines[edit.first - 1 : edit.last] = edit.lines
+    if tracing:
+        note_change(
+            given.text,
+            "".join(lines),
+            [origin for item in origins for origin in item],
+        )
     return lines
 
 
@@ -345,49 +503,63 @@ def separate_statements(text: str) -> str:
 
         a = 1
         b = 2  ! both
+
+    While changes are traced, both lines come from the line they shared.
     """
     output: list[str] = []
+    origins: list[int] = []
     quote = ""
-    for line in text.splitlines(keepends=True):
-        if not quote and line.lstrip().startswith("!"):
-            output.append(line)
-            continue
+    for number, line in enumerate(text.splitlines(keepends=True), 1):
+        written, quote = _separate_line(line, quote)
+        output += written
+        origins += [number] * len(written)
 
-        places, continued, comment = _scan(line, quote)
-        quote = continued
-        if not places:
-            output.append(line)
-            continue
+    separated = "".join(output)
+    note_change(text, separated, origins)
+    return separated
 
-        ending = line[len(line.rstrip("\r\n")) :]
-        bounds = [-1, *places, comment]
-        pieces = [
-            line[start + 1 : end]
-            for start, end in zip(bounds, bounds[1:], strict=False)
-        ]
-        indent = read_indent(line)
 
-        # The first statement keeps its place in the line, and the last one the
-        # blanks before the comment.
-        written = [
-            piece.rstrip() if index == 0 else indent + piece.strip()
-            for index, piece in enumerate(pieces)
-            if piece.strip()
-        ] or [indent]
+def _separate_line(line: str, quote: str) -> tuple[list[str], str]:
+    """
+    Separate the statements of one line (see ``separate_statements``).
 
-        remark = line[comment:].rstrip("\r\n")
-        if remark:
-            written[-1] = (
-                written[-1] + pieces[-1][len(pieces[-1].rstrip()) :]
-                if pieces[-1].strip()
-                else written[-1] + " "
-            ) + remark
+    ``quote`` is the quote of a character constant that a line before left
+    open, or empty. Returns the lines and the quote this line leaves open.
+    """
+    if not quote and line.lstrip().startswith("!"):
+        return [line], quote
 
-        output += [item + "\n" for item in written[:-1]] + [
-            written[-1] + ending
-        ]
+    places, continued, comment = _scan(line, quote)
+    if not places:
+        return [line], continued
 
-    return "".join(output)
+    ending = line[len(line.rstrip("\r\n")) :]
+    bounds = [-1, *places, comment]
+    pieces = [
+        line[start + 1 : end]
+        for start, end in zip(bounds, bounds[1:], strict=False)
+    ]
+    indent = read_indent(line)
+
+    # The first statement keeps its place in the line, and the last one the
+    # blanks before the comment.
+    written = [
+        piece.rstrip() if index == 0 else indent + piece.strip()
+        for index, piece in enumerate(pieces)
+        if piece.strip()
+    ] or [indent]
+
+    remark = line[comment:].rstrip("\r\n")
+    if remark:
+        written[-1] = (
+            written[-1] + pieces[-1][len(pieces[-1].rstrip()) :]
+            if pieces[-1].strip()
+            else written[-1] + " "
+        ) + remark
+
+    return [item + "\n" for item in written[:-1]] + [
+        written[-1] + ending
+    ], continued
 
 
 def read_indent(line: str) -> str:

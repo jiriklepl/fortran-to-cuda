@@ -84,7 +84,11 @@ def test_edits_of_one_place_are_applied_in_order_they_were_made():
         "b\n",
         "C\n",
     ]
-    assert Edit.insert_before(2, []) == Edit.insert_after(1, []) == (2, 1, [])
+
+    # Both put lines in at one place; those put in after a line belong to it.
+    before, after = Edit.insert_before(2, []), Edit.insert_after(1, [])
+    assert (before.first, before.last) == (after.first, after.last) == (2, 1)
+    assert (before.belongs_before, after.belongs_before) == (False, True)
 
 
 def test_edits_of_one_span_can_be_ordered_by_their_text():
@@ -367,10 +371,8 @@ def test_routine_declarations_and_calls_are_resolved():
     assert found["a"].bounds == "n,n"
     assert found["n"].bounds is None
     assert found["a"].dtype == "REAL"
-    assert declare(scope.node, lines, ["logical :: flag"]) == (
-        6,
-        5,
-        ["    logical :: flag\n"],
+    assert declare(scope.node, lines, ["logical :: flag"]) == Edit.insert_after(
+        5, ["    logical :: flag\n"]
     )
     assert find_local_candidate(scope, "s", {"m::s": 1}) == 1
     assert find_local_candidate(scope, "t", {"m::s": 1}) is None

@@ -49,7 +49,7 @@ with commas between them.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import NamedTuple, TypedDict
 
 from fparser.two.utils import Base
@@ -117,14 +117,15 @@ class _Directive(NamedTuple):
     clauses: dict[str, str | None]
 
 
-def _parse_directive(text: str, line: int) -> _Directive:
+def _parse_directive(text: str, line_name: str) -> _Directive:
     """
     Split the text of a directive into its name, its arguments and its clauses.
 
     For ``observe(u, v) if(flag)`` these are ``observe``, ``["u", "v"]`` and
-    ``{"if": "flag"}``. ``line`` is the line the directive stands on, which
-    the errors name: a ``ValueError`` is raised for a directive that is
-    malformed or unknown, and for a clause or arguments that it does not take.
+    ``{"if": "flag"}``. ``line_name`` names the line the directive stands on,
+    such as ``line 12``, which the errors name: a ``ValueError`` is raised for
+    a directive that is malformed or unknown, and for a clause or arguments
+    that it does not take.
     """
     # Each word of the text with what stands in parentheses after it, None where
     # nothing does.
@@ -134,7 +135,7 @@ def _parse_directive(text: str, line: int) -> _Directive:
         match = re.compile(r"\s*([A-Za-z_]\w*)\s*").match(text, position)
         if match is None:
             raise ValueError(
-                f"Malformed residency directive on line {line}: {text!r}"
+                f"Malformed residency directive on {line_name}: {text!r}"
             )
 
         word, position, value = match.group(1).lower(), match.end(), None
@@ -148,7 +149,7 @@ def _parse_directive(text: str, line: int) -> _Directive:
 
             if depth:
                 raise ValueError(
-                    f"Unbalanced parentheses in the residency directive on line {line}"
+                    f"Unbalanced parentheses in the residency directive on {line_name}"
                 )
 
             value = text[start + 1 : position - 1].strip()
@@ -156,14 +157,14 @@ def _parse_directive(text: str, line: int) -> _Directive:
         words.append((word, value))
 
     if not words:
-        raise ValueError(f"Empty residency directive on line {line}")
+        raise ValueError(f"Empty residency directive on {line_name}")
 
     if words == [("end", None), ("stay", None)]:
         words = [("end stay", None)]
 
     (name, arguments), clauses = words[0], dict(words[1:])
     if name not in _CLAUSES:
-        raise ValueError(f"Unknown residency directive on line {line}: {name}")
+        raise ValueError(f"Unknown residency directive on {line_name}: {name}")
 
     if (
         len(clauses) != len(words) - 1
@@ -171,12 +172,12 @@ def _parse_directive(text: str, line: int) -> _Directive:
         or any(value is None for value in clauses.values())
     ):
         raise ValueError(
-            f"Unsupported clause in the residency directive on line {line}: {text!r}"
+            f"Unsupported clause in the residency directive on {line_name}: {text!r}"
         )
 
     if (arguments is not None) != (name in _ARGUMENTS):
         raise ValueError(
-            f"The {name} directive on line {line} "
+            f"The {name} directive on {line_name} "
             + (
                 "needs a list of arrays"
                 if name in _ARGUMENTS
@@ -192,7 +193,7 @@ def _parse_directive(text: str, line: int) -> _Directive:
             for item in names
         ):
             raise ValueError(
-                f"The {name} directive on line {line} takes array names, not expressions"
+                f"The {name} directive on {line_name} takes array names, not expressions"
             )
 
     return _Directive(name, names, clauses)
@@ -209,7 +210,9 @@ def read_active_variable(comment: Base) -> str | None:
     if match is None or not re.match(r"(?i)active\b", match.group("body")):
         return None
 
-    directive = _parse_directive(match.group("body"), get_item_span(comment)[0])
+    directive = _parse_directive(
+        match.group("body"), _name_line(get_item_span(comment)[0])
+    )
     (variable,) = directive.arguments
     return variable.lower()
 
@@ -347,15 +350,24 @@ def _generate(
     )
 
 
+def _name_line(number: int) -> str:
+    """Name a line of the text as the errors do: ``line 12``."""
+    return f"line {number}"
+
+
 def expand_directives(
-    text: str, *, origin: str = "source"
+    text: str,
+    *,
+    origin: str = "source",
+    name_line: Callable[[int], str] = _name_line,
 ) -> tuple[str, list[DirectiveRecord]]:
     """
     Replace every residency directive in ``text`` by the code it stands for.
 
     ``origin`` labels the bindings an ``observe`` makes, for the runtime's
     diagnostics. Returns the new text and one record per directive. Raises
-    ``ValueError`` for a directive that is malformed. For example,
+    ``ValueError`` for a directive that is malformed, naming its line as
+    ``name_line`` does (``line 12`` by default). For example,
 
         !$fort leave
 
@@ -384,7 +396,7 @@ def expand_directives(
                 and not parse_license(match.group("body"))[0]
             ):
                 raise ValueError(
-                    f"Malformed residency directive on line {number}: {match.group('body')!r}"
+                    f"Malformed residency directive on {name_line(number)}: {match.group('body')!r}"
                 )
 
             records.append(
@@ -392,13 +404,14 @@ def expand_directives(
             )
             continue
 
-        name, names, clauses = _parse_directive(match.group("body"), number)
+        line_name = name_line(number)
+        name, names, clauses = _parse_directive(match.group("body"), line_name)
         try:
             output.append(
                 _generate(name, names, clauses, match.group("indent"), origin)
             )
         except ValueError as error:
-            raise ValueError(f"{error} (line {number})") from error
+            raise ValueError(f"{error} ({line_name})") from error
 
         records.append(
             {

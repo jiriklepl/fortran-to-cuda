@@ -301,6 +301,12 @@ class ExportSetting:
     # (see ``export_split``).
     groups: dict[_GroupKey, _Group] = field(default_factory=lambda: {})
 
+    # The entries written so far, by the resolved path of their source, for
+    # where a line of a source was written from (see ``EntryNestsExtraction``).
+    extractions: dict[str, EntryNestsExtraction] = field(
+        default_factory=lambda: {}
+    )
+
 
 @dataclass
 class _Group:
@@ -997,6 +1003,7 @@ class _SelectedRoutine(_RoutineScan):
             return None
 
         path = extracted.write(self.setting.directory)
+        self.setting.extractions[str(path.resolve())] = extracted
         public = extracted.make_record()
         fields = collect_structure_fields(
             self.analysis, self.routine.scope, selected

@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_argument_list,
     get_designator,
+    get_first_line,
     get_header_prefix,
     get_parent,
     get_reference_name,
@@ -44,7 +45,7 @@ from compiler.frontend.syntax import (
     parse_alone,
     require_part,
 )
-from compiler.ir import CompilationError
+from compiler.ir import CompilationError, FileLine
 from compiler.ir.integers import fits_integer
 from compiler.scopes.constant_parameters import (
     ConstantParameters,
@@ -55,6 +56,7 @@ from compiler.scopes.helper_closure import (
     is_same_named,
     resolve_helper_actuals,
 )
+from compiler.scopes.line_maps import map_printed_lines
 from compiler.scopes.numerical import (
     ARRAY_INQUIRIES,
     DEFAULT_INTEGER,
@@ -305,6 +307,30 @@ class _Flag(NamedTuple):
     intent: str
 
 
+@dataclass
+class WrittenLines:
+    """Lines of an **Entry**'s source, each with the line it came from."""
+
+    lines: list[str] = field(default_factory=lambda: [])
+    line_map: list[FileLine] = field(default_factory=lambda: [])
+
+    def add(self, text: str, place: FileLine) -> None:
+        """Add the lines of ``text``, all written from ``place``."""
+        added = text.split("\n")
+        self.add_lines(added, [place] * len(added))
+
+    def add_lines(
+        self, lines: Sequence[str], line_map: Sequence[FileLine]
+    ) -> None:
+        """Add ``lines``, each written from its place in ``line_map``."""
+        self.lines.extend(lines)
+        self.line_map.extend(line_map)
+
+    def extend(self, other: WrittenLines) -> None:
+        """Add the lines of ``other`` with their places."""
+        self.add_lines(other.lines, other.line_map)
+
+
 class Rewriter:
     """
     Writes the loops of entry nests and the helpers they call as an entry
@@ -489,9 +515,12 @@ class Rewriter:
             else rewritten
         )
 
-    def write_helper_source(self, qualified: str, helper: Routine) -> list[str]:
+    def write_helper_source(
+        self, qualified: str, helper: Routine
+    ) -> WrittenLines:
         """
-        Write the lines of a helper's copy in the entry.
+        Write the lines of a helper's copy in the entry, each with the line of
+        the helper it was written from.
 
         They are its SUBROUTINE or FUNCTION statement, its declarations, its
         statements and its END. The statement has the name of the copy and
@@ -520,25 +549,32 @@ class Rewriter:
             *statement.items[2:],
         )
 
-        declarations: list[str] = []
+        path = str(helper.scope.path)
+        line = get_first_line(statement) or 1
+        written = WrittenLines()
+        written.add(str(header), FileLine(path, line))
         for declaration in list_children(
             find_part(helper.scope.node, "Specification_Part")
         ):
             text = self._write_helper_declaration(declaration, helper)
             if text is not None:
-                declarations.append(text)
+                written.add(
+                    text, FileLine(path, get_first_line(declaration) or line)
+                )
 
-        ending = (
+        execution = self.rewrite(helper.execution, helper)
+        written.add_lines(
+            str(execution).split("\n"), map_printed_lines(execution, path, line)
+        )
+        written.add(
             "end function"
             if kind_of(statement) == "Function_Stmt"
-            else "end subroutine"
+            else "end subroutine",
+            FileLine(
+                path, get_first_line(helper.scope.node.content[-1]) or line
+            ),
         )
-        return [
-            str(header),
-            *declarations,
-            str(self.rewrite(helper.execution, helper)),
-            ending,
-        ]
+        return written
 
     def _write_helper_declaration(
         self, declaration: Base, helper: Routine

@@ -158,6 +158,7 @@ from compiler.resident.routines import (
     read_header,
     read_line_span,
 )
+from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.reach import compute_closure
 
 from .associations import write_out_association
@@ -2395,13 +2396,17 @@ def prepare_helpers(
     if versions is None:
         versions = {}
 
+    # Each record names a line of the text as given.
+    given = GivenLines(text)
     for _round in range(_ROUNDS):
         text, handing = _make_element_versions(
             text, selected, versions, also, others
         )
+        handing = given.write_given_lines_and_follow(handing, text)
         text, found = _make_optional_versions(
             text, selected, versions, also, others
         )
+        found = given.write_given_lines_and_follow(found, text)
 
         counts: Counter[str] = Counter()
         for element in handing:
@@ -2445,7 +2450,7 @@ def prepare_helpers(
             if made is None:
                 break
 
-            records.append(made.record)
+            records.append(given.write_given_line(made.record))
             if not made.edits:
                 break
 
@@ -2455,6 +2460,7 @@ def prepare_helpers(
                 moves.append(_Move(edit.first, edit.last, added))
                 last += added
             text, node = "".join(lines), None
+            given.follow(text)
         else:
             raise ValueError(
                 f"The routines that {qualified} calls take more than {_ROUNDS} rewrites"
@@ -2702,18 +2708,22 @@ def prepare_helpers_across[Source: Hashable](
     records: dict[Source, dict[_RecordKey, HelperRecord]] = {
         source: {} for source in texts
     }
+    given = {source: GivenLines(text) for source, text in texts.items()}
 
     def keep(source: Source, found: Iterable[HelperRecord]) -> None:
         # A source is rewritten again when another reaches more of it: what
         # stays is found again, on a line that may have moved.
         for record in found:
             key = _make_record_key(record, counts[source], len(records[source]))
-            records[source].setdefault(key, record)
+            records[source].setdefault(
+                key, given[source].write_given_line(record)
+            )
 
     pending = set(texts)
     for _round in range(_ROUNDS):
         counts = {source: Counter[str]() for source in texts}
         for source in [item for item in texts if item in pending]:
+            given[source].follow(texts[source])
             texts[source], found = prepare_helpers(
                 texts[source],
                 selected,
@@ -2729,6 +2739,8 @@ def prepare_helpers_across[Source: Hashable](
             text = texts[source]
             if not also[source] and not selected.may_hold(text):
                 continue
+
+            given[source].follow(text)
 
             lines = text.splitlines(keepends=True)
             scopes, reached = _find_reached(

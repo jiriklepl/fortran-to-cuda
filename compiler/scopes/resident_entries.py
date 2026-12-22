@@ -389,6 +389,10 @@ def export_resident_entries(
 
     ``list_temporaries`` takes the lines of generated epoch exits by routine
     and returns the temporary arrays eligible for Lent storage.
+
+    ``extractions`` holds each entry written, by the path of its source, so that
+    a line of the source can be traced to the lines it was written from, also
+    for those that ``retry`` writes later.
     """
     paths = tuple(paths)
     stays = stays or Stays()
@@ -520,6 +524,7 @@ def export_resident_entries(
         ],
         "list_temporaries": list_temporaries,
         "retry": retry,
+        "extractions": setting.extractions,
         "followed": followed,
         "reaching": reaching,
         "callees": _list_callees_of(facts, asking),

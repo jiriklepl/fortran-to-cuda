@@ -439,12 +439,11 @@ def test_flow_rate_through_planes_is_entry(tmp_path):
     )
     assert prepared["selection"]["rejected"] == []
 
-    # The line is that of the text the preparation had made of the source by
-    # then.
+    # The line is that of the user's source.
     assert prepared["section_operations"] == [
         {
             "routine": "plane::flow",
-            "line": 12,
+            "line": 10,
             "loops": ["sum"],
             "source": str(module),
         }
