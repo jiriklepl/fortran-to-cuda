@@ -36,10 +36,14 @@ def test_local_finalizes_at_return_and_fallthrough(tmp_path):
     ]
 
 
-def prepare_step(tmp_path, action, *, declaration="", extra=""):
+def prepare_step(tmp_path, action, *, declaration="", extra="", types=""):
     """Run the same increment before the statement under test."""
     source = (
         FINAL.read_text()
+        .replace(
+            "contains\n  subroutine finish",
+            types + "contains\n  subroutine finish",
+        )
         .replace("type(token) :: obj", declaration)
         .replace("    obj%id = k", "")
         .replace("if (k==1) return", action)
@@ -340,6 +344,123 @@ def test_parameterized_destination_finalizes_component(tmp_path):
     assert [
         item["text"] for item in report["audit"] if item["access"] == "leave"
     ] == ["y = z"]
+
+
+@pytest.mark.parametrize(
+    ("types", "finalizes"),
+    [
+        ("type, extends(base) :: probe\nend type", False),
+        ("type, extends(token) :: probe\nend type", True),
+        ("type probe\n  type(token) :: t\nend type", True),
+        ("type probe\n  type(token), allocatable :: t\nend type", True),
+        ("type probe\n  type(wrap) :: w\nend type", True),
+        ("type probe\n  type(token), pointer :: t\nend type", False),
+        ("type probe\n  type(probe), allocatable :: next\nend type", False),
+        (
+            dedent("""\
+                type probe
+                  type(probe), allocatable :: next
+                  type(token) :: t
+                end type"""),
+            True,
+        ),
+    ],
+)
+def test_type_finalizes_through_parent_and_components(
+    tmp_path, types, finalizes
+):
+    shared = dedent("""\
+        type base
+          integer :: n
+        end type
+        type wrap
+          type(token) :: t
+        end type
+        """)
+    assert prepare_step(
+        tmp_path,
+        "obj = src",
+        declaration="type(probe) :: obj, src",
+        types=shared + types + "\n",
+    ) == (["obj = src", "END SUBROUTINE"] if finalizes else [])
+
+
+PLAIN = dedent("""\
+    type base
+      integer :: n
+    end type
+    type, extends(base) :: plain
+    end type
+    """)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "field", "finalizes"),
+    [("plain", "n", False), ("token", "id", True)],
+)
+def test_block_local_finalizes_only_with_final_binding(
+    tmp_path, dtype, field, finalizes
+):
+    action = dedent(f"""\
+        block
+          type({dtype}) :: obj
+          obj%{field} = k
+        end block""")
+    assert prepare_step(tmp_path, action, types=PLAIN) == (
+        ["END BLOCK"] if finalizes else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("dtype", "finalizes"), [("plain", False), ("token", True)]
+)
+def test_output_argument_finalizes_only_with_final_binding(
+    tmp_path, dtype, finalizes
+):
+    extra = dedent(f"""\
+        subroutine reset(x)
+          type({dtype}), intent(out) :: x
+        end subroutine
+        """)
+    assert prepare_step(
+        tmp_path,
+        "call reset(obj)",
+        declaration=f"type({dtype}), save :: obj",
+        extra=extra,
+        types=PLAIN,
+    ) == (["CALL reset(obj)"] if finalizes else [])
+
+
+def test_interoperable_pointer_finalizes_nothing(tmp_path):
+    source = FINAL.read_text().replace(
+        "implicit none", "use iso_c_binding, only: c_ptr\n  implicit none"
+    )
+    report, _ = prepare_sources(
+        tmp_path,
+        {
+            "work.f90": source.replace(
+                "type(token) :: obj", "type(c_ptr) :: p, q"
+            )
+            .replace("obj%id = k", "")
+            .replace("if (k==1) return", "p = q")
+        },
+        ("work::step",),
+    )
+    assert report["audit"] == []
+
+
+def test_unresolved_type_finalizes(tmp_path):
+    source = (
+        FINAL.read_text()
+        .replace("implicit none", "use elsewhere, only: probe\n  implicit none")
+        .replace("type(token) :: obj", "type(probe) :: obj, src")
+        .replace("obj%id = k", "")
+        .replace("if (k==1) return", "obj = src")
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+    assert [
+        item["text"] for item in report["audit"] if item["access"] == "leave"
+    ] == ["obj = src", "END SUBROUTINE"]
 
 
 def test_implicit_integer_assignment_keeps_unrelated_arrays_on_device(tmp_path):

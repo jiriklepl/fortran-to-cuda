@@ -574,6 +574,18 @@ def _join_elsewhere(
     return replace(declared, bounds=normalize(bounds))
 
 
+def is_interoperable_pointer(origins: Origins | None) -> bool:
+    """
+    Tell whether a type name means only ``c_ptr`` or ``c_funptr`` of an
+    intrinsic module: types without FINAL bindings.
+    """
+    return (
+        origins is not None
+        and not (origins.declared or origins.outside or origins.cyclic)
+        and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
+    )
+
+
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
     """
     Read the derived types that a scope defines, by lower-case name.
@@ -2022,13 +2034,7 @@ class Names(VisibleNames):
 
         found = self._find_derived_type(None, name)
         if found is None:
-            # The interoperable pointer types have no FINAL bindings.
-            origins = self.find_origins(name)
-            return (
-                origins is not None
-                and not (origins.declared or origins.outside or origins.cyclic)
-                and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
-            )
+            return is_interoperable_pointer(self.find_origins(name))
 
         return (
             found.value.parent is None

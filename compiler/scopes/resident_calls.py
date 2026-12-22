@@ -123,6 +123,14 @@ def find_declared_type(
 
         dtype, scope = member.dtype.replace(" ", ""), member.scope
 
+    return read_declared_type(scope, dtype)
+
+
+def read_declared_type(scope: Scope, dtype: str) -> DeclaredType:
+    """
+    Read a type as a scope writes it, lower case and without blanks:
+    ``type(token)`` names ``token``.
+    """
     found = DERIVED_TYPE.fullmatch(dtype)
     return DeclaredType(found[1] if found else None, scope, dtype)
 

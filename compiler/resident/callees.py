@@ -1388,19 +1388,36 @@ def has_implicit_intrinsic_type(name: Base, scopes: Scopes) -> bool:
     )
 
 
-def finalizes_locals(scope: Base, names: Names) -> bool:
-    """Can leaving this scope finalize an unsaved local?"""
+def finalizes_locals(
+    scope: Base, names: Names, may_run_final: Callable[[Declaration], bool]
+) -> bool:
+    """
+    Can leaving this scope finalize an unsaved local?
+
+    ``may_run_final`` tells whether finalizing a declared local of the scope
+    can run a FINAL binding.
+    """
     return _may_have_implicit_objects((scope, *names.chain)) or any(
-        kind_of(scope) == "Block_Construct"
-        or not names.has_trivial_finalization(declared)
-        for declared in _list_finalized(scope, names.modules, where="exit")
+        map(
+            may_run_final,
+            _list_finalized(scope, names.modules, where="exit"),
+        )
     )
 
 
 def finalizes_at_call(
-    node: Base, modules: Modules, *, hosts: Sequence[Base] = ()
+    node: Base,
+    modules: Modules,
+    *,
+    hosts: Sequence[Base] = (),
+    may_run_final: Callable[[Declaration], bool] = lambda declared: True,
 ) -> bool:
-    """Check INTENT(OUT) before the body and temporary results after it."""
+    """
+    Check INTENT(OUT) before the body and temporary results after it.
+
+    ``may_run_final`` tells whether finalizing a declared dummy argument or
+    result can run a FINAL binding.
+    """
     if _has_derived_result(node):
         result = get_result_name(read_header(node))
         if result not in modules.read_scope(node).pointers:
@@ -1419,7 +1436,7 @@ def finalizes_at_call(
             ):
                 return True
 
-    return any(_list_finalized(node, modules, where="call"))
+    return any(map(may_run_final, _list_finalized(node, modules, where="call")))
 
 
 def list_lifetime_and_io_sites(
