@@ -9,6 +9,7 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.resident.project import Assumption
 from compiler.tests.resident_application_support import prepare_sources
 
 # A loop that accumulates a maximum and also updates the array: no pass
@@ -450,3 +451,69 @@ def test_malformed_directive_names_original_line(tmp_path: Path):
         match=re.escape(f"Unknown residency directive on {place}: sync"),
     ):
         prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+
+
+def test_nest_of_specialization_names_lines_it_copies(tmp_path: Path):
+    source = dedent("""\
+        module m
+        implicit none
+        integer, parameter :: periodic = 1
+        contains
+        subroutine step(u, n, bc)
+          real(8), intent(inout) :: u(0:)
+          integer, intent(in) :: n, bc
+          integer :: i
+          if (bc == periodic) then
+            u(0) = u(n)
+          else
+            u(0) = 0
+          end if
+          do i = 2, n
+            u(i) = u(i - 1) + 1
+          end do
+        end subroutine
+        end module
+        """)
+    assumption = Assumption(("m::step",), ("bc == periodic",))
+    project = prepare_sources(
+        tmp_path, {"m.f90": source}, ("m::step",), assumptions=(assumption,)
+    ).project
+
+    # The nest stands in the body and in its specialization.
+    assert [_read_span(item) for item in project["selection"]["rejected"]] == [
+        ("m.f90", 14, 16)
+    ] * 2
+    _assert_names_no_prepared_file(project, tmp_path)
+
+
+def test_nest_of_pruned_copy_names_lines_it_copies(tmp_path: Path):
+    source = dedent("""\
+        module m
+        implicit none
+        contains
+        subroutine scale(x, f)
+          real(8), intent(inout) :: x(:)
+          real(8), optional, intent(in) :: f
+          integer :: i
+          do i = 2, size(x)
+            x(i) = x(i - 1) + 1
+          end do
+          if (present(f)) x = x * f
+        end subroutine
+        subroutine run(x)
+          real(8), intent(inout) :: x(:)
+          call scale(x)
+        end subroutine
+        end module
+        """)
+    project = prepare_sources(
+        tmp_path, {"m.f90": source}, ("m::run", "m::scale")
+    ).project
+
+    assert [
+        (item["routine"], *_read_span(item))
+        for item in project["selection"]["rejected"]
+    ] == [
+        ("m::scale", "m.f90", 8, 10),
+        ("m::scale_fort_1", "m.f90", 8, 10),
+    ]
