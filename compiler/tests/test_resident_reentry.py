@@ -700,3 +700,47 @@ def test_ambiguous_renamed_target_keeps_exit(tmp_path, edit):
         "boundaries::right",
     ]
     assert "unless" not in call
+
+
+SCALAR = REENTRY / "scalar.f90"
+
+
+def test_scalar_input_keeps_identity_test(tmp_path):
+    check_guarded_dispatch(tmp_path, SCALAR.read_text(), "CALL callback(x, n)")
+
+
+# Each passes a scalar that may need evaluation or change.
+OPEN_SCALARS = {
+    "expression": [("call callback(x, n)", "call callback(x, n + 1)")],
+    "pointer": [
+        (
+            "    integer, intent(in) :: n\n    call callback(x, n)",
+            dedent("""\
+                integer, intent(in) :: n
+                integer, pointer :: m
+                allocate(m)
+                m = n
+                call callback(x, m)"""),
+        )
+    ],
+    "inout": [
+        ("integer, intent(in) :: n", "integer, intent(inout) :: n"),
+        ("integer, intent(in) :: k", "integer :: k"),
+    ],
+}
+
+
+@pytest.mark.parametrize("edits", OPEN_SCALARS.values(), ids=OPEN_SCALARS)
+def test_open_scalar_input_keeps_exit(tmp_path, edits):
+    source = SCALAR.read_text()
+    for old, new in edits:
+        assert old in source
+        source = source.replace(old, new)
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = [
+        item
+        for item in report["audit"]
+        if item["text"].startswith("CALL callback(x, ")
+    ]
+    assert call["access"] == "leave"
+    assert "unless" not in call

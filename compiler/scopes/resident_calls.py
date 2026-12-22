@@ -8,7 +8,8 @@ than the call reaches.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+import re
+from collections.abc import Iterable, Iterator, Sequence
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -55,12 +56,13 @@ from compiler.resident.callees import (
     find_declared_interface,
     join_callees,
     list_calls,
+    list_changed_dummies,
     list_hidden_calls,
     pair_call_arguments,
     resolve_name_at,
 )
 from compiler.resident.calls import find_reason_in_caller
-from compiler.resident.routines import list_dummy_names
+from compiler.resident.routines import list_dummy_names, normalize
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_syntax import DERIVED_TYPE
@@ -213,12 +215,56 @@ def _names_safe_callback(
     )
 
 
-def _passes_plain_arguments(
-    facts: ExportFacts, routine: Routine, site: CallSite
+# What lets a scalar change or move apart from its name.
+_SHARED_SCALARS = frozenset(
+    {"pointer", "allocatable", "volatile", "asynchronous"}
+)
+_SHARED_SCALAR = re.compile(rf"\b(?:{'|'.join(sorted(_SHARED_SCALARS))})\b")
+
+
+def _is_scalar_input(
+    facts: ExportFacts,
+    routine: Routine,
+    value: Base,
+    dummy: int,
+    targets: Sequence[str],
 ) -> bool:
     """
-    Check that a callback call passes whole arrays requiring no copy or
-    evaluation, by position or by the keywords of its declared interface.
+    Check that a scalar needs no copy or evaluation, and that no target can
+    change it through the dummy at that position.
+    """
+    declared = (
+        facts.get_call_model().scopes[routine.qualified].names.find(str(value))
+    )
+    # No declaration is known where a separate statement gives attributes.
+    if declared is None or _SHARED_SCALAR.search(
+        normalize(declared.attributes)
+    ):
+        return False
+
+    for target in targets:
+        callee = facts.analysis.routines.get(target)
+        if callee is None or dummy >= len(callee.arguments):
+            return False
+        binding = callee.scope.bindings.get(callee.arguments[dummy])
+        if (
+            binding is None
+            or binding.intent != "in"
+            or binding.attributes & _SHARED_SCALARS
+        ):
+            return False
+    return True
+
+
+def _passes_plain_arguments(
+    facts: ExportFacts, routine: Routine, site: CallSite, targets: Sequence[str]
+) -> bool:
+    """
+    Check that a callback call passes whole arrays and scalar inputs requiring
+    no copy or evaluation, by position or by the keywords of its declared
+    interface.
+
+    A scalar input is read by the interface and by each of ``targets``.
     """
     body = (
         _find_callback_body(facts, routine, site)
@@ -228,21 +274,23 @@ def _passes_plain_arguments(
     if body is None:
         return False
 
+    dummies = list_dummy_names(body)
     try:
-        paired = match_actuals_to_dummies(
-            list_dummy_names(body), site.call.actuals
-        )
+        paired = match_actuals_to_dummies(dummies, site.call.actuals)
     except MisplacedArgument:
         return False
-    for value in paired.values():
+    changed = list_changed_dummies(body, facts.get_call_model().modules)
+    for dummy, value in paired.items():
         if kind_of(value) != "Name":
             return False
         binding = facts.analysis._find_binding(routine.scope, value)
-        if (
-            binding is None
-            or not binding.rank
-            or not binding.contiguous
-            or binding.dtype.startswith(("type", "class"))
+        if binding is None or binding.dtype.startswith(("type", "class")):
+            return False
+        if binding.rank:
+            if not binding.contiguous:
+                return False
+        elif dummy in changed or not _is_scalar_input(
+            facts, routine, value, dummies.index(dummy), targets
         ):
             return False
     return True
@@ -309,7 +357,9 @@ def find_testable_callback(
     if len(sites) != 1 or sites[0].node is not node:
         return None
     site = sites[0]
-    if not _passes_plain_arguments(facts, routine, site):
+    if not _passes_plain_arguments(
+        facts, routine, site, site.list_source_targets()
+    ):
         return None
 
     # Only use names that denote the same specific module routine here.
@@ -614,7 +664,12 @@ def _resolve_site_arguments(
         if (
             key in facts.complete_callbacks
             and found.dummies == (key,)
-            and _passes_plain_arguments(facts, routine, site)
+            and _passes_plain_arguments(
+                facts,
+                routine,
+                site,
+                [target.routine for target in given[key].routines],
+            )
         ):
             # Every dummy that forwards to this one is complete as well, and
             # its targets are among these.
