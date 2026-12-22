@@ -5,6 +5,7 @@ Compile exported entries for the device, and settle which of them are used.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -18,7 +19,8 @@ from compiler.driver.options import (
     CheckedTuples,
     IndependentLoop,
 )
-from compiler.ir import CompilationError
+from compiler.ir import CompilationError, FileLine
+from compiler.scopes.line_maps import locate_mentions
 from compiler.scopes.resident_records import (
     CompiledEntry,
     EntryNests,
@@ -32,6 +34,8 @@ from compiler.scopes.resident_syntax import ID_LENGTH
 
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
+
+    from compiler.scopes.regions import EntryNestsExtraction
 
 # The threads of the host that an entry is compiled for unless the caller says
 # how many.
@@ -249,6 +253,80 @@ class _Compiled:
     expanded_host_statements: list[HostStatement] = field(default_factory=list)
 
 
+# A routine's name in an inlined-through chain: the caller after "through"
+# or the callee after "->".
+_CHAIN_NAME = re.compile(r"(?:(?<=through )|(?<=-> ))(\w+)")
+
+
+class _Locator:
+    """
+    Writes why an entry does not compile with the lines it names as they stand
+    in the user's sources.
+
+    A line of an entry's source is the line it was written from (see
+    ``EntryNestsExtraction``), and ``locate`` places that line in the user's
+    sources. An inlined-through chain names routines, not their copies in the
+    entry.
+    """
+
+    def __init__(
+        self,
+        extractions: Mapping[str, EntryNestsExtraction],
+        locate: Callable[[FileLine], FileLine],
+    ) -> None:
+        self.extractions, self.locate = extractions, locate
+
+    def locate_reason(self, reason: str) -> str:
+        """
+        Write a reason as it stands in the user's sources; one that names no
+        line stays as it is.
+        """
+        names = {
+            written: name
+            for path, extraction in self.extractions.items()
+            if path in reason
+            for written, name in extraction.names
+        }
+        located = locate_mentions(
+            re.sub(
+                r"\(inlined through [^)]*\)",
+                lambda chain: _CHAIN_NAME.sub(
+                    lambda name: names.get(name[1], name[1]), chain[0]
+                ),
+                reason,
+            ),
+            self._locate_line,
+        )
+        return reason if located == reason else located
+
+    def locate_failure[Failure: Mapping[str, Any]](
+        self, failure: Failure
+    ) -> Failure:
+        """
+        Write the reason of a rejection, and those of its regions, as they
+        stand in the user's sources.
+        """
+        located: dict[str, Any] = dict(failure)
+        if "reason" in failure:
+            located["reason"] = self.locate_reason(failure["reason"])
+        if "regions" in failure:
+            located["regions"] = [
+                {**region, "reason": self.locate_reason(region["reason"])}
+                if "reason" in region
+                else region
+                for region in failure["regions"]
+            ]
+        return cast(Failure, located)
+
+    def _locate_line(self, file_line: FileLine) -> FileLine:
+        extraction = self.extractions.get(file_line.path)
+        if extraction is not None and 0 < file_line.line <= len(
+            extraction.line_map
+        ):
+            file_line = extraction.line_map[file_line.line - 1]
+        return self.locate(file_line)
+
+
 def _counts(item: Mapping[str, Any], opened: Collection[_Span]) -> bool:
     """
     Tell whether a record counts: it is no alternative, or one of spans that
@@ -333,6 +411,7 @@ def _compile_pending(
     host_threads: int,
     expand: Callable[[EntryNests], Mapping[str, Any]] | None,
     attempts: _Attempts,
+    locator: _Locator,
 ) -> _Compiled:
     """
     Compile the exported entries in their order, each unless a span it is an
@@ -368,6 +447,8 @@ def _compile_pending(
 
         report, reason = attempts.wait_for_result(job)
         failure = _judge(report, reason)
+        if failure is not None:
+            failure = locator.locate_failure(failure)
         if failure is None:
             # A kept entry compiled, and so has its report.
             assert report is not None
@@ -395,7 +476,9 @@ def _compile_pending(
             for item in more["entries"]:
                 attempts.start(_make_job(item, directory, host_threads))
 
-            compiled.expanded_rejected += more["rejected"]
+            compiled.expanded_rejected += [
+                locator.locate_failure(item) for item in more["rejected"]
+            ]
             compiled.expanded_host_statements += more["host_statements"]
         else:
             compiled.rejected.append(
@@ -504,6 +587,7 @@ def compile_resident_entries(
     host_threads: int = HOST_THREADS,
     expand: Callable[[EntryNests], Mapping[str, Any]] | None = None,
     pool: ProcessPoolExecutor | None = None,
+    locate: Callable[[FileLine], FileLine] = lambda file_line: file_line,
 ) -> dict[str, Any]:
     """
     Compile every exported entry and keep those whose regions all run on the
@@ -527,16 +611,28 @@ def compile_resident_entries(
     the ``retry`` of an export), and returns their entries, rejections and host
     statements.
 
+    Why a span does not compile names lines as they stand in the user's
+    sources: those of an entry's source are the lines they were written from
+    (the export's ``extractions``), which ``locate`` places, once the entry
+    fails.
+
     Writes and returns ``device-entries.json``. With a ``pool`` (see
     ``make_compiling_pool``), its processes compile entries at the same time.
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
 
+    locator = _Locator(extracted.get("extractions", {}), locate)
+    extracted = {
+        **extracted,
+        "rejected": [
+            locator.locate_failure(item) for item in extracted["rejected"]
+        ],
+    }
     attempts = _Attempts(pool)
     try:
         compiled = _compile_pending(
-            extracted, directory, host_threads, expand, attempts
+            extracted, directory, host_threads, expand, attempts, locator
         )
     finally:
         attempts.close()

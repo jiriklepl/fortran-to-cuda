@@ -94,8 +94,9 @@ Open `out/app/resident/prepared.json` before changing the source.
 | Where can values move? | `audit`, `followed`, `copies` and `temporaries` |
 | Which files should I inspect? | `sources` maps original files to build inputs. `entries` lists generated Entry directories. |
 
-For a reported span (`first_line` to `last_line`), open `source`.
-This may point to `rewritten/`. Inserted calls shift line numbers in `sources/`.
+For a reported span (`first_line` to `last_line`) or `line`, open `source`: your file, or the included file
+the line comes from. A reason that begins with `file:line`, and its inlined-through chain, name your files too.
+Lines a pass wrote count as the statement they came from. The build inputs in `sources/` have other line numbers.
 
 ### Python API
 

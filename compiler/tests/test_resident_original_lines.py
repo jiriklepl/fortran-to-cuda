@@ -55,3 +55,201 @@ def test_rejected_nest_and_declined_reduction_name_original_lines(
         str(tmp_path / "m.f90"),
         10,
     )
+
+
+def _list_named_files(record) -> list[str]:
+    """
+    List what a report names as a file: each ``source`` of a record, and each
+    reason, which may begin with a file and line.
+    """
+    if isinstance(record, list):
+        return [name for item in record for name in _list_named_files(item)]
+    if not isinstance(record, dict):
+        return []
+    named = [
+        str(value)
+        for key, value in record.items()
+        if key in {"source", "reason"}
+    ]
+    named += [str(reason) for reason in record.get("inside", ())]
+    return named + [
+        name
+        for key, value in record.items()
+        if key not in {"sources", "entries"}
+        for name in _list_named_files(value)
+    ]
+
+
+def _check_names_no_copy(prepared, directory: Path) -> None:
+    """Check that no record or reason names a file the preparation wrote."""
+    copies = str(directory / "prepared")
+    assert [
+        name for name in _list_named_files(prepared) if copies in name
+    ] == []
+
+
+# A nest whose iterations each read what the one before wrote: it stays on the
+# host.
+INCLUDING = dedent("""\
+    module m
+    implicit none
+    #include "sizes.h"
+    contains
+    subroutine step(x)
+      real(8), intent(inout) :: x(:)
+      integer :: i
+      do i = 2, size(x)
+        x(i) = x(i - 1) + a
+      end do
+    end subroutine
+    #include "shift.h"
+    end module
+    """)
+SIZES = dedent("""\
+    integer, parameter :: a = 1
+    integer, parameter :: b = 2
+    integer, parameter :: c = 3
+    """)
+SHIFT = dedent("""\
+    subroutine shift(y)
+      real(8), intent(inout) :: y(:)
+      integer :: i
+      do i = 2, size(y)
+        y(i) = y(i - 1) * b
+      end do
+    end subroutine
+    """)
+
+
+def test_nests_stand_at_lines_of_their_files_around_includes(tmp_path: Path):
+    tmp_path.mkdir(exist_ok=True)
+    (tmp_path / "sizes.h").write_text(SIZES)
+    (tmp_path / "shift.h").write_text(SHIFT)
+    prepared = prepare_sources(
+        tmp_path, {"m.f90": INCLUDING}, ("m::step", "m::shift")
+    ).project
+
+    assert sorted(
+        _read_span(item) for item in prepared["selection"]["rejected"]
+    ) == [("m.f90", 8, 10), ("shift.h", 4, 6)]
+    _check_names_no_copy(prepared, tmp_path)
+
+
+def test_lines_that_preprocessor_removes_leave_nest_at_its_line(
+    tmp_path: Path,
+):
+    source = dedent("""\
+        module m
+        implicit none
+        #define SCALE 2
+        contains
+        subroutine step(x)
+          real(8), intent(inout) :: x(:)
+          integer :: i
+        #ifdef UNUSED
+          x = 0
+          x = 1
+        #endif
+          do i = 2, size(x)
+            x(i) = x(i - 1) * SCALE
+          end do
+        end subroutine
+        end module
+        """)
+    prepared = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+    (rejected,) = prepared.project["selection"]["rejected"]
+    assert _read_span(rejected) == ("m.f90", 12, 14)
+    _check_names_no_copy(prepared.project, tmp_path)
+
+
+def test_statements_of_shared_line_keep_it_and_lines_after_it(
+    tmp_path: Path,
+):
+    source = dedent("""\
+        module m
+        implicit none
+        contains
+        subroutine step(x, y)
+          real(8), intent(inout) :: x(:), y(:)
+          integer :: i
+          real(8) :: a, b
+          a = 1; b = 2; y = a
+          do i = 2, size(x)
+            x(i) = x(i - 1) + a + b
+          end do
+        end subroutine
+        end module
+        """)
+    prepared = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+    project = prepared.project
+
+    (rejected,) = project["selection"]["rejected"]
+    assert _read_span(rejected) == ("m.f90", 9, 11)
+    assert [
+        (Path(item["source"]).name, item["line"])
+        for item in project["array_statements"]
+    ] == [("m.f90", 8)]
+    _check_names_no_copy(project, tmp_path)
+
+
+def test_nest_after_compiled_reduction_keeps_its_lines(tmp_path: Path):
+    source = dedent("""\
+        module r
+        implicit none
+        contains
+        subroutine step(x, y)
+          real(8), intent(inout) :: x(:), y(:)
+          real(8) :: s
+          integer :: i
+          s = 0
+          !$omp parallel do reduction(+:s)
+          do i = 1, size(x)
+            s = s + x(i)
+          end do
+          !$omp end parallel do
+          do i = 2, size(y)
+            y(i) = y(i - 1) + s
+          end do
+          print *, s
+        end subroutine
+        end module
+        """)
+    project = prepare_sources(tmp_path, {"r.f90": source}, ("r::step",)).project
+
+    (reduction,) = project["reductions"]
+    assert (Path(reduction["source"]).name, reduction["line"]) == ("r.f90", 10)
+    assert reduction["compiled"] is True
+    (rejected,) = project["selection"]["rejected"]
+    assert _read_span(rejected) == ("r.f90", 14, 16)
+    _check_names_no_copy(project, tmp_path)
+
+
+def test_error_in_inlined_helper_names_its_line_and_call(tmp_path: Path):
+    source = dedent("""\
+        module h
+        implicit none
+        contains
+        subroutine bump(v)
+          real(8), intent(inout) :: v
+          integer :: k
+          v = v + 1; k = 2
+          v = v * missing
+        end subroutine
+        subroutine step(x)
+          real(8), intent(inout) :: x(:)
+          integer :: i
+          do i = 1, size(x)
+            call bump(x(i))
+          end do
+        end subroutine
+        end module
+        """)
+    project = prepare_sources(tmp_path, {"h.f90": source}, ("h::step",)).project
+
+    (rejected,) = project["selection"]["rejected"]
+    path = tmp_path / "h.f90"
+    assert _read_span(rejected) == ("h.f90", 13, 15)
+    assert rejected["reason"] == (
+        f"{path}:8 (inlined through step at {path}:14 -> bump): "
+        "unknown or undeclared variable missing"
+    )

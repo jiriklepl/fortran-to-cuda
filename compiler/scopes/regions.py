@@ -43,7 +43,7 @@ from compiler.frontend.syntax import (
     require_part,
     walk_parent_pairs,
 )
-from compiler.ir import CompilationError
+from compiler.ir import CompilationError, FileLine
 from compiler.ir.integers import INTEGER_MAX, fits_integer
 from compiler.scopes.constant_parameters import (
     ConstantParameters,
@@ -56,6 +56,11 @@ from compiler.scopes.helper_closure import (
     is_intrinsic_shadowed,
     read_helper_lower,
     resolve_helper_actuals,
+)
+from compiler.scopes.line_maps import (
+    LineMap,
+    carry_line_map,
+    map_printed_lines,
 )
 from compiler.scopes.liveness import collect_upward_reads, write_loop_control
 from compiler.scopes.numerical import (
@@ -78,6 +83,7 @@ from compiler.scopes.region_rewrite import (
     Rewriter,
     Valued,
     ValuedElement,
+    WrittenLines,
     has_logical_words,
     is_element_count,
     is_logical_field,
@@ -217,6 +223,14 @@ class EntryNestsExtraction:
     # The loops whose OpenMP directive promised that their iterations are
     # independent, by their lines in ``source``.
     independent: tuple[IndependentLoop, ...] = ()
+
+    # Where each line of ``source`` was written from.
+    line_map: LineMap = ()
+
+    # The names that ``source`` gives the entry and the copies of its helpers,
+    # each with the name of the routine it stands for, such as
+    # ``("fort_helper_0", "scale")``.
+    names: tuple[tuple[str, str], ...] = ()
 
     def write(self, directory: Path) -> Path:
         """
@@ -2231,16 +2245,18 @@ def _write_module_source(
     routine: str,
     parameters: Sequence[DummyArgument],
     declarations: Sequence[str],
-    body: Sequence[str],
-    helper_sources: Sequence[str],
-) -> str:
+    body: WrittenLines,
+    helper_sources: WrittenLines,
+    place: FileLine,
+) -> tuple[str, LineMap]:
     """
     Write the text of the module that holds an entry and the copies of its
-    helpers.
+    helpers, and where each of its lines was written from.
 
-    ``routine`` is the name of the entry, ``body`` the texts of its loops
-    and ``helper_sources`` the lines of the copies. Lines that are too long
-    are wrapped. For one loop and one helper:
+    ``routine`` is the name of the entry, ``body`` the lines of its loops
+    and ``helper_sources`` the lines of the copies. A line written for the
+    module itself stands at ``place``, the first line of the entry nests.
+    Lines that are too long are wrapped. For one loop and one helper:
 
         module fort_inline_0123456789ab
         implicit none
@@ -2261,30 +2277,33 @@ def _write_module_source(
         end subroutine
         end module
     """
-    return (
-        "\n".join(
-            wrap_fortran_lines(
-                [
-                    f"module {module}",
-                    "implicit none",
-                    "contains",
-                    f"subroutine {routine}("
-                    + ",".join(item.name for item in parameters)
-                    + ")",
-                    *declarations,
-                    *"\n".join(body).splitlines(),
-                    *(
-                        ["contains", *"\n".join(helper_sources).splitlines()]
-                        if helper_sources
-                        else []
-                    ),
-                    "end subroutine",
-                    "end module",
-                ]
-            )
-        )
-        + "\n"
-    )
+    written = WrittenLines([], [])
+    for text in (
+        f"module {module}",
+        "implicit none",
+        "contains",
+        f"subroutine {routine}("
+        + ",".join(item.name for item in parameters)
+        + ")",
+        *declarations,
+    ):
+        written.add(text, place)
+    for part in (body, helper_sources):
+        if part is helper_sources and part.lines:
+            written.add("contains", place)
+        written.lines.extend(part.lines)
+        written.line_map.extend(part.line_map)
+    written.add("end subroutine", place)
+    written.add("end module", place)
+
+    # A line that is too long goes on as many as it takes, from one place.
+    lines: list[str] = []
+    line_map: list[FileLine] = []
+    for text, origin in zip(written.lines, written.line_map, strict=True):
+        wrapped = wrap_fortran_lines([text])
+        lines += wrapped
+        line_map += [origin] * len(wrapped)
+    return "\n".join(lines) + "\n", tuple(line_map)
 
 
 def extract_entry_nests(
@@ -2343,15 +2362,25 @@ def extract_entry_nests(
     runtime_guards = tuple(
         dict.fromkeys(guard for _, guards in normalized for guard in guards)
     )
-    body: list[str] = []
+    path, first = str(routine.scope.path), selection.span[0]
+    body = WrittenLines([], [])
     for (loop, _), original in zip(normalized, loops, strict=True):
-        body.append(
-            _set_iteration_inputs(
-                str(rewriter.rewrite(loop, routine)),
-                original,
-                routine,
-                interface,
-                privacy.undefined.get(id(original), ()),
+        rewritten = rewriter.rewrite(loop, routine)
+        text = _set_iteration_inputs(
+            str(rewritten),
+            original,
+            routine,
+            interface,
+            privacy.undefined.get(id(original), ()),
+        )
+        body.lines.extend(text.split("\n"))
+        body.line_map.extend(
+            carry_line_map(
+                str(rewritten),
+                map_printed_lines(
+                    rewritten, path, read_statement_span(original)[0]
+                ),
+                text,
             )
         )
 
@@ -2364,13 +2393,19 @@ def extract_entry_nests(
         dict.fromkeys((*runtime_guards, *rewriter.section_guards))
     )
 
-    helper_sources = [
-        line
-        for qualified, helper in effects.helpers.items()
-        for line in rewriter.write_helper_source(qualified, helper)
-    ]
-    source = _write_module_source(
-        module, _ENTRY, parameters, declarations, body, helper_sources
+    helper_sources = WrittenLines([], [])
+    for qualified, helper in effects.helpers.items():
+        written = rewriter.write_helper_source(qualified, helper)
+        helper_sources.lines.extend(written.lines)
+        helper_sources.line_map.extend(written.line_map)
+    source, line_map = _write_module_source(
+        module,
+        _ENTRY,
+        parameters,
+        declarations,
+        body,
+        helper_sources,
+        FileLine(path, first),
     )
 
     # A tile nest made a nest through the cells is no loop of the directive's:
@@ -2397,4 +2432,15 @@ def extract_entry_nests(
         independent=_locate_promised_loops(source, promises)
         if any(promises)
         else (),
+        line_map=line_map,
+        names=(
+            (_ENTRY, routine.qualified.rsplit("::", 1)[-1]),
+            *(
+                (
+                    interface.helper_names[qualified],
+                    qualified.rsplit("::", 1)[-1],
+                )
+                for qualified in effects.helpers
+            ),
+        ),
     )

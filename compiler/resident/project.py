@@ -1311,10 +1311,12 @@ def _compile(
     *,
     host_threads: int,
     pool: ProcessPoolExecutor | None,
+    locate: Callable[[FileLine], FileLine],
 ) -> dict[str, Any]:
     """
     Compile the entries of the selected routines (see
-    ``compile_resident_entries``).
+    ``compile_resident_entries``); why one does not compile names lines as
+    ``locate`` places them in the user's sources.
     """
     group = {
         **extracted,
@@ -1345,6 +1347,7 @@ def _compile(
         host_threads=host_threads,
         expand=expand,
         pool=pool,
+        locate=locate,
     )
 
 
@@ -1764,7 +1767,12 @@ def prepare(
     host_nests: dict[int, list[dict[str, Any]]] = {}
     with make_compiling_pool(jobs) or nullcontext() as pool:
         package = _compile(
-            selected, extracted, directory, host_threads=host_threads, pool=pool
+            selected,
+            extracted,
+            directory,
+            host_threads=host_threads,
+            pool=pool,
+            locate=sources.locate,
         )
         package = _settle_reductions(
             package, lowered, selected, sources, host_nests

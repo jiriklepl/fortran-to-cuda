@@ -14,6 +14,9 @@ import re
 from collections.abc import Callable, Sequence
 from difflib import SequenceMatcher
 
+from fparser.two.utils import Base
+
+from compiler.frontend.syntax import get_first_line
 from compiler.ir import FileLine
 
 # The file and line in the user's sources of each line of a text, the first line
@@ -101,6 +104,34 @@ def _find_neighbour[Place](
         (index for index in around if lines[index].strip()), around[0]
     )
     return line_map[chosen]
+
+
+def map_printed_lines(node: Base, path: str, line: int) -> LineMap:
+    """
+    Map the lines of ``str(node)`` to the lines of the file ``path`` that the
+    statements and comments printed on them were read from.
+
+    A statement made anew, which no line was read for, stands at the line of
+    the construct around it, and one outside any at ``line``. Where the
+    printed lines are not one per statement, all stand at ``line``.
+    """
+
+    def map_part(part: Base, around: int) -> list[int]:
+        content = getattr(part, "content", None)
+        if not isinstance(content, list):
+            own = get_first_line(part) or around
+            return [own] * (str(part).count("\n") + 1)
+
+        first = next(
+            (found for item in content if (found := get_first_line(item))),
+            around,
+        )
+        return [found for item in content for found in map_part(item, first)]
+
+    lines = map_part(node, line)
+    if len(lines) != str(node).count("\n") + 1:
+        lines = [line] * (str(node).count("\n") + 1)
+    return tuple(FileLine(path, found) for found in lines)
 
 
 def locate_mentions(text: str, locate: Callable[[FileLine], FileLine]) -> str:
