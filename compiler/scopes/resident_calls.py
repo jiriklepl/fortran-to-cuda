@@ -15,6 +15,8 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import (
     Actual,
+    MisplacedArgument,
+    match_actuals_to_dummies,
 )
 from compiler.frontend.call_bindings import (
     has_separate_shape,
@@ -49,6 +51,7 @@ from compiler.resident.callees import (
     Callee,
     Callees,
     DummyRoutine,
+    find_declared_interface,
     join_callees,
     list_calls,
     list_hidden_calls,
@@ -56,6 +59,7 @@ from compiler.resident.callees import (
     resolve_name_at,
 )
 from compiler.resident.calls import find_reason_in_caller
+from compiler.resident.routines import list_dummy_names
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_syntax import DERIVED_TYPE
@@ -131,10 +135,10 @@ def find_routine(analysis: SourceEffects, name: str | None) -> Routine | None:
     )
 
 
-def find_callback_interface(
+def _find_callback_declaration(
     analysis: SourceEffects, routine: Routine, site: CallSite
-) -> str | None:
-    """Find the explicit interface of a local non-pointer callback."""
+) -> Base | None:
+    """Find the PROCEDURE declaration of a local non-pointer callback."""
     if not site.call.callees.dummies or site.call.implicit_binding:
         return None
 
@@ -150,8 +154,29 @@ def find_callback_interface(
             and not list_attributes(statement)
             and name in list_declared_names(statement)
         ):
-            return get_routine_interface(statement)
+            return statement
     return None
+
+
+def find_callback_interface(
+    analysis: SourceEffects, routine: Routine, site: CallSite
+) -> str | None:
+    """Find the explicit interface of a local non-pointer callback."""
+    declaration = _find_callback_declaration(analysis, routine, site)
+    return (
+        get_routine_interface(declaration) if declaration is not None else None
+    )
+
+
+def _find_callback_body(
+    facts: ExportFacts, routine: Routine, site: CallSite
+) -> Base | None:
+    """Find the interface body of a local non-pointer callback."""
+    declaration = _find_callback_declaration(facts.analysis, routine, site)
+    if declaration is None or get_routine_interface(declaration) is None:
+        return None
+    names = facts.get_call_model().scopes[routine.qualified].names
+    return find_declared_interface(declaration, names.look_at(site.node))
 
 
 def _names_safe_callback(
@@ -187,20 +212,31 @@ def _names_safe_callback(
     )
 
 
-def _calls_with_whole_arrays(
-    analysis: SourceEffects, routine: Routine, site: CallSite
+def _passes_plain_arguments(
+    facts: ExportFacts, routine: Routine, site: CallSite
 ) -> bool:
-    """Check for whole arrays requiring no copy or evaluation."""
-    if (
-        kind_of(site.node) != "Call_Stmt"
-        or find_callback_interface(analysis, routine, site) is None
-    ):
+    """
+    Check that a callback call passes whole arrays requiring no copy or
+    evaluation, by position or by the keywords of its declared interface.
+    """
+    body = (
+        _find_callback_body(facts, routine, site)
+        if kind_of(site.node) == "Call_Stmt"
+        else None
+    )
+    if body is None:
         return False
 
-    for value in site.call.actuals:
+    try:
+        paired = match_actuals_to_dummies(
+            list_dummy_names(body), site.call.actuals
+        )
+    except MisplacedArgument:
+        return False
+    for value in paired.values():
         if kind_of(value) != "Name":
             return False
-        binding = analysis._find_binding(routine.scope, value)
+        binding = facts.analysis._find_binding(routine.scope, value)
         if (
             binding is None
             or not binding.rank
@@ -226,7 +262,7 @@ def find_testable_callback(
     if len(sites) != 1 or sites[0].node is not node:
         return None
     site = sites[0]
-    if not _calls_with_whole_arrays(facts.analysis, routine, site):
+    if not _passes_plain_arguments(facts, routine, site):
         return None
 
     # Only use names that denote the same specific module routine here.
@@ -533,7 +569,7 @@ def _resolve_site_arguments(
         if (
             key in facts.complete_callbacks
             and found.dummies == (key,)
-            and _calls_with_whole_arrays(facts.analysis, routine, site)
+            and _passes_plain_arguments(facts, routine, site)
         ):
             # Every dummy that forwards to this one is complete as well, and
             # its targets are among these.

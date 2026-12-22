@@ -599,3 +599,22 @@ def test_statement_sharing_dispatch_line_gets_own_line(tmp_path):
     (call,) = find_audit(report, "CALL callback(x)")
     (other,) = find_audit(report, "x(1) = x(1) + 0")
     assert other["first_line"] == call["last_line"] + 1
+
+
+def test_keyword_dispatch_pairs_through_interface(tmp_path):
+    source = (
+        FORWARD.read_text()
+        .replace("call callback(x)", "call callback(x=x)")
+        .replace("call boundary(a)", "call boundary(x=a)")
+    )
+    check_guarded_dispatch(tmp_path, source, "CALL callback(x = x)")
+
+
+def test_unknown_keyword_keeps_exit(tmp_path):
+    source = FORWARD.read_text().replace(
+        "call callback(x)", "call callback(y=x)"
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = find_audit(report, "CALL callback(y = x)")
+    assert call["access"] == "leave"
+    assert "unless" not in call
