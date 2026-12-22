@@ -110,6 +110,10 @@ class Yield(HostCode):
 # to show.
 _NEST = "(a loop nest)"
 
+# Matches the folders of an absolute path in a reason, but not the slashes of
+# a division such as ``a/b/c`` or of an array constructor such as ``(/1, 2/)``.
+_FOLDERS = re.compile(r"(?<![\w)\]()])/(?:[\w.+-]+/){2,}")
+
 # Matches a generated gather routine name after dropping its module prefix:
 # ``<owner>::fort_gath1`` or ``<owner>::fort_gath1_count``.
 _GATHER_ROUTINE = re.compile(
@@ -197,22 +201,26 @@ def _pair_exits(
     return _PairedExits(paired, added, removed)
 
 
-def _format_exit(item: HostExit) -> str:
+def _format_exit(item: HostExit, *, condition: bool = False) -> str:
     """
     Write host code as ``CALL cb(x) (flow.f90, line 12)``, or without the
-    place where the record does not say.
+    place where the record does not say; with ``condition``, followed by
+    ``unless cb is bump`` where it has one.
     """
+    written = item["text"]
     first, last = item["first_line"], item["last_line"]
-    if first is None:
-        return item["text"]
+    if first is not None:
+        lines = (
+            f"line {first}"
+            if last is None or last == first
+            else f"lines {first}-{last}"
+        )
+        place = f"{item['source']}, {lines}" if item["source"] else lines
+        written += f" ({place})"
 
-    lines = (
-        f"line {first}"
-        if last is None or last == first
-        else f"lines {first}-{last}"
-    )
-    place = f"{item['source']}, {lines}" if item["source"] else lines
-    return f"{item['text']} ({place})"
+    if condition and item["unless"] is not None:
+        written += f" unless {item['unless']}"
+    return written
 
 
 def _list_host_code(
@@ -240,9 +248,8 @@ def _list_host_code(
 
     def describe(item: HostExit) -> str:
         """Write host code and whether it always has the effect."""
-        if item["unless"] is None:
-            return f"unconditional: {_format_exit(item)}"
-        return f"conditional: {_format_exit(item)} unless {item['unless']}"
+        kind = "unconditional" if item["unless"] is None else "conditional"
+        return f"{kind}: {_format_exit(item, condition=True)}"
 
     # The lines of each routine, by its name within its module, and the
     # routine's key as the newer side has it.
@@ -296,11 +303,19 @@ def _list_host_nests(
         return None if first is None or last is None else (first, last)
 
     def format_nest(nest: HostNest) -> str:
-        """Write a nest as ``lines 10-20: why``, or its reason alone."""
+        """
+        Write a nest as ``lines 10-20: why``, or its reason alone, with the
+        first clause of the reason: the rest can be a dependence relation of
+        thousands of characters.
+        """
+        reason, cut, _rest = nest["reason"].partition("; ")
+        if cut:
+            reason += "; ..."
+
         span = read_span(nest)
         if span is None:
-            return nest["reason"]
-        return f"lines {span[0]}-{span[1]}: {nest['reason']}"
+            return reason
+        return f"lines {span[0]}-{span[1]}: {reason}"
 
     def find_container(
         nest: HostNest, candidates: Sequence[HostNest]
@@ -517,9 +532,14 @@ def _read_source_name(source: object) -> str | None:
 
 
 def _drop_files(reason: str) -> str:
-    """Drop the file and line that a reason of an entry's compilation names."""
+    """
+    Drop the file and line that a reason of an entry's compilation begins
+    with, and the folders of the files it names further on, which depend on
+    where the preparation is.
+    """
     # Such a reason begins with the file and line it was compiled from.
-    return re.sub(r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ", "", reason)
+    reason = re.sub(r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ", "", reason)
+    return _FOLDERS.sub("", reason)
 
 
 def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -715,7 +735,7 @@ def compare(
             _count_by_routine(before[key]),
             "{now} host statements " + effect.plural + ", {earlier} before",
             lambda routine, added=pairs.added: "".join(
-                f"\n      {item['text']}"
+                f"\n      {_format_exit(item, condition=True)}"
                 for item in added
                 if _drop_module(item["routine"]) == routine
             ),

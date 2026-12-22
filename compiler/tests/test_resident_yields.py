@@ -946,7 +946,7 @@ def test_exits_of_one_text_pair_by_order_and_third_shows_as_added():
     ]
     assert comparison.worse == [
         "step: 3 host statements end the stay on the device, 2 before"
-        "\n      CALL cb(x)"
+        "\n      CALL cb(x) (step.f90, line 30) unless cb is bump"
     ]
 
     # Paired the other way, the first would have lost its condition.
@@ -1055,3 +1055,24 @@ def test_nest_overlapping_no_single_earlier_nest_is_listed_without_note(
 
     (listed,) = compare(before, found, {}).host_nests
     assert listed.endswith("\n    now: lines 120-180: now")
+
+
+def test_nest_reasons_compare_without_folders_and_show_first_clause():
+    def conflict(folder):
+        return (
+            f"{folder}/inline_1.f90:3: Cannot parallelize: RAW conflict on u; "
+            f"accesses at {folder}/inline_1.f90:99; relation [p1] -> {{ S1 }}"
+        )
+
+    before = make_nest_yield(("m::step", conflict("/out/a/extracted"), 10, 20))
+    found = make_nest_yield(("m::step", conflict("/tmp/b/extracted"), 10, 20))
+    assert compare(before, found, {}).host_nests == []
+
+    # Divisions and array constructors keep their slashes.
+    moved = make_nest_yield(("m::step", "(/1, 2/) and a/b/c(i)", 12, 20))
+    assert compare(found, moved, {}).host_nests == [
+        "m::step:"
+        "\n    before: lines 10-20: Cannot parallelize: RAW conflict on u; ..."
+        "\n    now: lines 12-20: (/1, 2/) and a/b/c(i) (inside lines 10-20 "
+        "before)"
+    ]
