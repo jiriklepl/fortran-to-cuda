@@ -21,6 +21,7 @@ from compiler.resident.yields import (
     compare,
     compare_entries,
     list_added_entries,
+    locate_host_code,
 )
 
 
@@ -77,12 +78,26 @@ def _read_record(path: Path) -> Any:
         raise ValueError(f"{path} does not read: {error}") from None
 
 
+def _locates_host_code(yielded: Mapping[str, Any]) -> bool:
+    """
+    Tell whether a yield says where its host code is, which those of earlier
+    preparations do not.
+    """
+    return "rejected" in yielded and all(
+        isinstance(item, Mapping)
+        for key in ("leaves", "publishes")
+        for item in yielded[key]
+    )
+
+
 def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
     """
     Read a preparation for comparison.
 
     Only --compare accepts an earlier yield without packages.json and
-    without the records explaining why the yield changed.
+    without the records explaining why the yield changed. A yield that does
+    not say where its host code is takes it from the preparation's selection
+    and audit.
     """
     record = folder / PREPARED
     packages = folder / PACKAGES
@@ -97,6 +112,13 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
             raise ValueError(
                 f"{record} lacks gather_accesses: prepare it again with the current compiler"
             )
+
+        # Each preparation keeps the records that say where its host code is,
+        # in case its yield does not.
+        resident = folder / RESIDENT / PREPARED
+        if not _locates_host_code(yielded):
+            raw = _read_record(resident)
+            yielded.update(locate_host_code(raw["selection"], raw["audit"]))
 
         if earlier and not packages.is_file():
             return collect_preparation(yielded, None)
@@ -115,7 +137,6 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
         if earlier:
             return collect_preparation(yielded, entries)
 
-        resident = folder / RESIDENT / PREPARED
         selection = _read_record(resident)["selection"]
         if not isinstance(selection, Mapping):
             raise ValueError(f"{resident} has no selection record")

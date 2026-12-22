@@ -352,6 +352,40 @@ def test_leave_in_gather_routine_exits_1(tmp_path, capsys):
     )
 
 
+# A call that ends the stay on the device, as an audit finds it.
+CALL_CB = {
+    "routine": "m::step",
+    "source": "/out/rewritten/0f3a91c2b7d4_step.f90",
+    "first_line": 14,
+    "last_line": 14,
+    "text": "CALL cb(x)",
+    "access": "leave",
+}
+
+
+def test_base_before_located_host_code_is_read_from_its_records(
+    tmp_path, capsys
+):
+    base = write_preparation(
+        tmp_path / "base", ENTRIES, audit=[{**CALL_CB, "unless": "cb is bump"}]
+    )
+
+    # The yield as preparations wrote it before it said where host code is.
+    record = base.preparation / "prepared.json"
+    prepared = json.loads(record.read_text())
+    prepared["yields"]["leaves"] = ["step: CALL cb(x)"]
+    del prepared["yields"]["rejected"]
+    record.write_text(json.dumps(prepared))
+    head = write_preparation(tmp_path / "head", ENTRIES, audit=[CALL_CB])
+
+    assert compare_sides(base, head) == WORSE
+    assert (
+        "Worse than base:\n"
+        "  m::step: CALL cb(x) (step.f90, line 14) now ends the stay on the "
+        "device unconditionally, before only unless cb is bump\n"
+    ) in capsys.readouterr().out
+
+
 def test_incomplete_preparation_names_revision_and_report(tmp_path):
     base = write_preparation(tmp_path / "base", ENTRIES)
     record = base.preparation / "prepared.json"
