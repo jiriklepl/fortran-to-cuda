@@ -219,6 +219,18 @@ def is_described(host_code: HostCode | dict[str, Any]) -> TypeGuard[HostCode]:
     return bool(host_code)
 
 
+class CallbackTest(TypedDict):
+    """A callback whose known targets a dispatch can test by name."""
+
+    # The callback's own name: ``callback`` of ``call callback(x)``.
+    name: str
+
+    # The name that denotes each known target where the call stands, by its
+    # qualified name: ``inc`` for ``boundaries::left`` after
+    # ``use boundaries, only: inc => left``.
+    targets: dict[str, str]
+
+
 class HostStatement(HostCode):
     """
     Statements of an exported routine that stay host code and touch arrays.
@@ -231,10 +243,7 @@ class HostStatement(HostCode):
     text: str
     id: str
     acknowledged: bool
-    callback: NotRequired[str]
-    # The name that tests each known target of the callback, by its qualified
-    # name.
-    callback_targets: NotRequired[dict[str, str]]
+    callback: NotRequired[CallbackTest]
     opens: NotRequired[int]
     alternative_of: NotRequired[LineSpans]
 

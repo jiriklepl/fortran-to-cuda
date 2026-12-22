@@ -1987,7 +1987,9 @@ def write_host_access_block(
         # uses the same arrays: no hand-over of arrays covers that.
         # The values come back and stay until the application enters again.
         body = (
-            _write_callback_guard(margin, code["callback"], code["targets"])
+            _write_callback_guard(
+                margin, code["callback"]["name"], code["targets"]
+            )
             if code.get("targets")
             else _write_domain_block(margin, active, "end_epoch", False)
         )

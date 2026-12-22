@@ -62,9 +62,11 @@ from compiler.resident.callees import (
     resolve_name_at,
 )
 from compiler.resident.calls import find_reason_in_caller
+from compiler.resident.names import VisibleNames
 from compiler.resident.routines import list_dummy_names, normalize
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_records import CallbackTest
 from compiler.scopes.resident_syntax import DERIVED_TYPE
 
 
@@ -171,15 +173,26 @@ def find_callback_interface(
     )
 
 
-def _find_callback_body(
+def _look_at(facts: ExportFacts, routine: Routine, node: Base) -> VisibleNames:
+    """Look up names where a node of a routine stands."""
+    return facts.get_call_model().scopes[routine.qualified].names.look_at(node)
+
+
+def _find_callback_interface_node(
     facts: ExportFacts, routine: Routine, site: CallSite
 ) -> Base | None:
-    """Find the interface body of a local non-pointer callback."""
+    """
+    Find the interface that a local non-pointer callback declares: an
+    interface body or a routine of the sources.
+    """
     declaration = _find_callback_declaration(facts.analysis, routine, site)
-    if declaration is None or get_routine_interface(declaration) is None:
-        return None
-    names = facts.get_call_model().scopes[routine.qualified].names
-    return find_declared_interface(declaration, names.look_at(site.node))
+    return (
+        find_declared_interface(
+            declaration, _look_at(facts, routine, site.node)
+        )
+        if declaration is not None
+        else None
+    )
 
 
 def _names_safe_callback(
@@ -215,42 +228,41 @@ def _names_safe_callback(
     )
 
 
-# What lets a scalar change or move apart from its name.
-_SHARED_SCALARS = frozenset(
-    {"pointer", "allocatable", "volatile", "asynchronous"}
-)
-_SHARED_SCALAR = re.compile(rf"\b(?:{'|'.join(sorted(_SHARED_SCALARS))})\b")
+# What lets a variable's storage change apart from its name.
+_POINTER_OR_ALLOCATABLE = re.compile(r"\b(?:allocatable|pointer)\b")
 
 
 def _is_scalar_input(
     facts: ExportFacts,
     routine: Routine,
     value: Base,
-    dummy: int,
+    position: int,
     targets: Sequence[str],
 ) -> bool:
     """
-    Check that a scalar needs no copy or evaluation, and that no target can
-    change it through the dummy at that position.
+    Tell whether a scalar variable needs no copy or evaluation, and no target
+    can change it through its dummy at ``position``.
     """
-    declared = (
-        facts.get_call_model().scopes[routine.qualified].names.find(str(value))
-    )
-    # No declaration is known where a separate statement gives attributes.
-    if declared is None or _SHARED_SCALAR.search(
-        normalize(declared.attributes)
+    names = facts.get_call_model().scopes[routine.qualified].names
+    name = str(value).lower()
+    declared = names.find(name)
+    # No declaration is known where a separate statement shapes or stores
+    # the variable. VOLATILE and ASYNCHRONOUS expose it, however given.
+    if (
+        declared is None
+        or _POINTER_OR_ALLOCATABLE.search(normalize(declared.attributes))
+        or names.look_at(value).find_exposure(name) is not None
     ):
         return False
 
+    modules = facts.get_call_model().modules
     for target in targets:
         callee = facts.analysis.routines.get(target)
-        if callee is None or dummy >= len(callee.arguments):
-            return False
-        binding = callee.scope.bindings.get(callee.arguments[dummy])
         if (
-            binding is None
-            or binding.intent != "in"
-            or binding.attributes & _SHARED_SCALARS
+            callee is None
+            or position >= len(callee.arguments)
+            or callee.arguments[position]
+            in list_changed_dummies(callee.scope.node, modules)
         ):
             return False
     return True
@@ -260,26 +272,26 @@ def _passes_plain_arguments(
     facts: ExportFacts, routine: Routine, site: CallSite, targets: Sequence[str]
 ) -> bool:
     """
-    Check that a callback call passes whole arrays and scalar inputs requiring
-    no copy or evaluation, by position or by the keywords of its declared
-    interface.
+    Tell whether a callback call passes only whole arrays and scalar inputs
+    that need no copy or evaluation, by position or by the keywords of its
+    declared interface.
 
-    A scalar input is read by the interface and by each of ``targets``.
+    The interface and each of ``targets`` must only read a scalar input.
     """
-    body = (
-        _find_callback_body(facts, routine, site)
+    interface = (
+        _find_callback_interface_node(facts, routine, site)
         if kind_of(site.node) == "Call_Stmt"
         else None
     )
-    if body is None:
+    if interface is None:
         return False
 
-    dummies = list_dummy_names(body)
+    dummies = list_dummy_names(interface)
     try:
         paired = match_actuals_to_dummies(dummies, site.call.actuals)
     except MisplacedArgument:
         return False
-    changed = list_changed_dummies(body, facts.get_call_model().modules)
+    changed = list_changed_dummies(interface, facts.get_call_model().modules)
     for dummy, value in paired.items():
         if kind_of(value) != "Name":
             return False
@@ -296,18 +308,6 @@ def _passes_plain_arguments(
     return True
 
 
-class TestableCallback(NamedTuple):
-    """A callback whose known targets a dispatch can test by name."""
-
-    # The callback's own name: ``callback`` of ``call callback(x)``.
-    name: str
-
-    # The name that denotes each known target where the call stands, by its
-    # qualified name: ``inc`` for ``boundaries::left`` after
-    # ``use boundaries, only: inc => left``.
-    targets: dict[str, str]
-
-
 def _find_target_name(
     facts: ExportFacts, routine: Routine, node: Base, target: str
 ) -> str | None:
@@ -322,14 +322,12 @@ def _find_target_name(
     if _names_safe_callback(facts, routine.qualified, node, short, target):
         return short
 
-    lookup = (
-        facts.get_call_model().scopes[routine.qualified].names.look_at(node)
-    )
+    lookup = _look_at(facts, routine, node)
     scope = find_source_scope(facts.analysis, node, routine.scope)
     denoting = {
         local
-        for each in lookup.list_scopes()
-        for local in list_listed_names(lookup.modules.read_scope(each).imports)
+        for unit in lookup.list_scopes()
+        for local in list_listed_names(lookup.modules.read_scope(unit).imports)
         if target in facts.analysis._list_candidates(scope, local)
     }
     if len(denoting) != 1:
@@ -344,7 +342,7 @@ def _find_target_name(
 
 def find_testable_callback(
     facts: ExportFacts, routine: Routine, node: Base
-) -> TestableCallback | None:
+) -> CallbackTest | None:
     """Find a callback whose known targets can be tested at dispatch."""
     if (
         kind_of(node) != "Call_Stmt"
@@ -357,9 +355,8 @@ def find_testable_callback(
     if len(sites) != 1 or sites[0].node is not node:
         return None
     site = sites[0]
-    if not _passes_plain_arguments(
-        facts, routine, site, site.list_source_targets()
-    ):
+    known = site.list_source_targets()
+    if not _passes_plain_arguments(facts, routine, site, known):
         return None
 
     # Only use names that denote the same specific module routine here.
@@ -368,7 +365,7 @@ def find_testable_callback(
     if name in reserved:
         return None
     targets: dict[str, str] = {}
-    for target in site.list_source_targets():
+    for target in known:
         callee = facts.analysis.routines.get(target)
         local = (
             _find_target_name(facts, routine, node, target)
@@ -378,7 +375,7 @@ def find_testable_callback(
         if local is None or local in reserved:
             return None
         targets[target] = local
-    return TestableCallback(name, targets) if targets else None
+    return CallbackTest(name=name, targets=targets) if targets else None
 
 
 def calls_pure_scalar_function(
@@ -516,7 +513,8 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     # The direct calls of internal routines that pass a proven specific
     # routine, or another **Dummy argument**, by their designators.
     proven: dict[DummyRoutine, set[int]] = {}
-    forwarded: dict[DummyRoutine, list[tuple[int, DummyRoutine]]] = {}
+    # Each forwarding call's source dummy, by the call's designator.
+    forwarded: dict[DummyRoutine, dict[int, DummyRoutine]] = {}
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         for site in _list_direct_sites(facts, name):
@@ -545,8 +543,8 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                     if len(given.dummies) == 1 and given == Callees(
                         unresolved=given.unresolved, dummies=given.dummies
                     ):
-                        forwarded.setdefault(key, []).append(
-                            (designator, given.dummies[0])
+                        forwarded.setdefault(key, {})[designator] = (
+                            given.dummies[0]
                         )
                     elif (
                         len(given.routines) == 1
@@ -575,7 +573,7 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                 proven.get(key, set())
                 | {
                     designator
-                    for designator, source in forwarded.get(key, ())
+                    for designator, source in forwarded.get(key, {}).items()
                     if source in complete
                 },
             )

@@ -409,6 +409,14 @@ def find_audit(report, statement):
     return [item for item in report["audit"] if item["text"] == statement]
 
 
+def apply_edits(source, edits):
+    """Replace each old text, which must occur, with its new text."""
+    for old, new in edits:
+        assert old in source
+        source = source.replace(old, new)
+    return source
+
+
 @pytest.mark.parametrize("actual", ["f", "bump"])
 @pytest.mark.parametrize("unselected", ["call step()", "continue"])
 def test_internal_forwarding_keeps_complete_targets(
@@ -482,10 +490,7 @@ OPEN_FORWARDING = {
 
 @pytest.mark.parametrize("edits", OPEN_FORWARDING.values(), ids=OPEN_FORWARDING)
 def test_open_forwarding_keeps_guard(tmp_path, edits):
-    source = RELAY.read_text()
-    for old, new in edits:
-        assert old in source
-        source = source.replace(old, new)
+    source = apply_edits(RELAY.read_text(), edits)
     report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
     (call,) = find_audit(report, "CALL g")
     assert call["access"] == "leave"
@@ -532,7 +537,10 @@ def test_forwarded_callback_launches_with_native_result(
     if unseen:
         # An unselected callback launches an Entry and reads its result.
         source = source.replace(
-            "    call stage(bump)", "    call stage(bump)\n    call pick()"
+            "    call stage(bump)",
+            dedent("""\
+                call stage(bump)
+                call pick()"""),
         ).replace(
             "    subroutine bump()",
             dedent("""\
@@ -713,8 +721,17 @@ def test_ambiguous_renamed_target_keeps_exit(tmp_path, edit):
 SCALAR = REENTRY / "scalar.f90"
 
 
-def test_scalar_input_keeps_identity_test(tmp_path):
-    check_guarded_dispatch(tmp_path, SCALAR.read_text(), "CALL callback(x, n)")
+@pytest.mark.parametrize(
+    ("dispatch", "statement"),
+    [
+        ("call callback(x, n)", "CALL callback(x, n)"),
+        ("call callback(n=n, x=x)", "CALL callback(n = n, x = x)"),
+    ],
+    ids=["position", "keywords"],
+)
+def test_scalar_input_keeps_identity_test(tmp_path, dispatch, statement):
+    source = SCALAR.read_text().replace("call callback(x, n)", dispatch)
+    check_guarded_dispatch(tmp_path, source, statement)
 
 
 # Each passes a scalar that may need evaluation or change.
@@ -722,14 +739,31 @@ OPEN_SCALARS = {
     "expression": [("call callback(x, n)", "call callback(x, n + 1)")],
     "pointer": [
         (
-            "    integer, intent(in) :: n\n    call callback(x, n)",
+            "    call callback(x, n)",
             dedent("""\
-                integer, intent(in) :: n
                 integer, pointer :: m
                 allocate(m)
                 m = n
                 call callback(x, m)"""),
-        )
+        ),
+    ],
+    "volatile statement": [
+        (
+            "    call callback(x, n)",
+            dedent("""\
+                integer :: m
+                volatile :: m
+                m = n
+                call callback(x, m)"""),
+        ),
+    ],
+    "asynchronous statement": [
+        (
+            "    call callback(x, n)",
+            dedent("""\
+                asynchronous :: n
+                call callback(x, n)"""),
+        ),
     ],
     "inout": [
         ("integer, intent(in) :: n", "integer, intent(inout) :: n"),
@@ -740,10 +774,7 @@ OPEN_SCALARS = {
 
 @pytest.mark.parametrize("edits", OPEN_SCALARS.values(), ids=OPEN_SCALARS)
 def test_open_scalar_input_keeps_exit(tmp_path, edits):
-    source = SCALAR.read_text()
-    for old, new in edits:
-        assert old in source
-        source = source.replace(old, new)
+    source = apply_edits(SCALAR.read_text(), edits)
     report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
     (call,) = [
         item
