@@ -46,6 +46,23 @@ def make_distinct_name(path: Path) -> str:
     )
 
 
+def read_copied_name(name: str) -> str:
+    """
+    Read the name of the file that ``make_distinct_name`` named a copy of, as
+    ``flow.f90`` of ``0f3a91c2b7d4_flow.f90``; return any other name as it is.
+    """
+    digits, separator, rest = name.partition("_")
+    if (
+        separator
+        and rest
+        and len(digits) == _NAME_DIGITS
+        and all(digit in "0123456789abcdef" for digit in digits)
+    ):
+        return rest
+
+    return name
+
+
 def write_record(path: Path, value: object) -> None:
     """Write a record as JSON that a person can read."""
     path.write_text(json.dumps(value, indent=2) + "\n")

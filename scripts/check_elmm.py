@@ -28,8 +28,24 @@ It prints the two commits, the report's folder, the totals of **Entries** and
 of the **Nests** they cover on each revision, then:
 - what the head yields better and worse than the base, as `--compare` of
   `python -m compiler.resident` says it;
+- how many host statements end the stay on the device or bring every value
+  back on each side, and how many of them do so unconditionally; then, by
+  routine, those that changed, each with its file, lines and condition;
 - the **Entries** that the head has and the base has not, and the reverse, each
-  by the **Routine key** of its routine and the lines of its **Nests**.
+  by the **Routine key** of its routine and the lines of its **Nests**;
+- the **Nests** on the host of each routine where they differ, on both sides,
+  with their reasons. A head **Nest** that lies inside one base **Nest**, and
+  overlaps no other, says so.
+
+A host statement of the head pairs with one of the base in its routine by its
+text, and by order where the text repeats; one without a partner shows as added
+or removed. A routine with more host statements that end the stay or bring
+every value back, or with more **Nests** on the host, yields worse, whatever
+their conditions or wherever the **Nests** lie. So does a paired statement that
+ended the stay only under a condition and now does always. A condition that
+changes otherwise grades nothing.
+A base prepared before its yield said where its host code is takes that from
+the records of its preparation.
 
 Each side of the report has an export, preparation and log. Links point
 into the cache. Treat those files as shared across reports.

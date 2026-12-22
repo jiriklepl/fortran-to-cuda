@@ -10,10 +10,12 @@ device wherever it runs. None of these stops a build, and the results stay
 right.
 
 ``compute_yield`` says what a preparation made of the selected routines, in
-terms that do not depend on where the sources are, on their line numbers or on
+counts that do not depend on where the sources are, on their line numbers or on
 the module a routine stands in. Every preparation writes it down; ``compare``
 tells what one has worse or better than another, such as the one made before the
-sources or the compiler changed.
+sources or the compiler changed. A yield also says where the host code that
+costs the stay on the device is, and under what condition: ``compare`` lists
+what changed there for the reader, and grades only a condition that was lost.
 
 Two preparations can match in every count and still cover other **Nests**:
 ``compare_entries`` tells which **Entries** one has that the other does not.
@@ -24,13 +26,66 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from pathlib import PurePath
 from types import MappingProxyType
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, Literal, NamedTuple, TypedDict
 
 from compiler.resident.editing import Prefix
+from compiler.resident.files import read_copied_name
 
 
-class Yield(TypedDict):
+class HostExit(TypedDict):
+    """
+    Host code that ends the stay on the device where it runs, or brings every
+    value back first: a statement, or a **Nest** that stays on the host.
+    """
+
+    # The **Routine key** of its routine.
+    routine: str
+
+    # The name of the file its lines are in, without the digits that tell
+    # copies apart, and the lines; None where the record does not say.
+    source: str | None
+    first_line: int | None
+    last_line: int | None
+
+    # The statement, or ``_NEST`` for a **Nest**.
+    text: str
+
+    # Where it does not end the stay: such as ``cb is bump`` for a call
+    # through ``cb``. None where it always does.
+    unless: str | None
+
+
+class HostNest(TypedDict):
+    """A **Nest** of the selected routines that stays on the host, and why."""
+
+    # The **Routine key** of its routine.
+    routine: str
+
+    # None where the record does not say.
+    first_line: int | None
+    last_line: int | None
+
+    # Without the files it names.
+    reason: str
+
+
+class HostCode(TypedDict):
+    """Where host code costs the stay on the device, and why."""
+
+    # Host code that ends the stay on the device where it runs, sorted by
+    # routine and lines.
+    leaves: list[HostExit]
+
+    # Host code that brings every value back first, sorted alike.
+    publishes: list[HostExit]
+
+    # **Nests** that stay on the host, sorted alike.
+    rejected: list[HostNest]
+
+
+class Yield(HostCode):
     """What a preparation made of the selected routines."""
 
     # Source nests that entries cover, by routine.
@@ -50,23 +105,298 @@ class Yield(TypedDict):
     # device, by owning routine.
     gather_accesses: dict[str, int]
 
-    # Host code that ends the stay on the device where it runs, as
-    # ``routine: statement``.
-    leaves: list[str]
-
-    # Host code that brings every value back first.
-    publishes: list[str]
-
 
 # What stands for a nest that stays on the host, which has no one statement
 # to show.
 _NEST = "(a loop nest)"
+
+# Matches the folders of an absolute path in a reason, but not the slashes of
+# a division such as ``a/b/c`` or of an array constructor such as ``(/1, 2/)``.
+_FOLDERS = re.compile(r"(?<![\w)\]()])/(?:[\w.+-]+/){2,}")
 
 # Matches a generated gather routine name after dropping its module prefix:
 # ``<owner>::fort_gath1`` or ``<owner>::fort_gath1_count``.
 _GATHER_ROUTINE = re.compile(
     rf"^(.+)::{re.escape(Prefix.GATHER)}\d+(?:_count)?\Z"
 )
+
+
+class _Effect(NamedTuple):
+    """What host code does to the stay on the device, as a report says it."""
+
+    singular: str
+    plural: str
+    gerund: str
+
+
+# The effects of the code of a yield's ``leaves`` and ``publishes``.
+_EFFECTS: dict[Literal["leaves", "publishes"], _Effect] = {
+    "leaves": _Effect(
+        "ends the stay on the device",
+        "end the stay on the device",
+        "ending the stay on the device",
+    ),
+    "publishes": _Effect(
+        "brings every value back",
+        "bring every value back",
+        "bringing every value back",
+    ),
+}
+
+
+class _Span(NamedTuple):
+    """The first and the last line of host code."""
+
+    first: int
+    last: int
+
+    def overlaps(self, other: _Span) -> bool:
+        """Tell whether the two spans share a line."""
+        return self.first <= other.last and other.first <= self.last
+
+    def holds(self, other: _Span) -> bool:
+        """Tell whether ``other`` lies inside this span."""
+        return self.first <= other.first and other.last <= self.last
+
+    def format(self) -> str:
+        """Write the span as ``line 12`` or ``lines 12-20``."""
+        if self.first == self.last:
+            return f"line {self.first}"
+        return f"lines {self.first}-{self.last}"
+
+
+def _read_span(item: HostExit | HostNest) -> _Span | None:
+    """Read the lines of host code, where its record says them."""
+    first, last = item["first_line"], item["last_line"]
+    if first is None:
+        return None
+    return _Span(first, first if last is None else last)
+
+
+def _group[Item, Key](
+    items: Iterable[Item], key: Callable[[Item], Key]
+) -> dict[Key, list[Item]]:
+    """Group items by ``key``, keeping their order."""
+    grouped: dict[Key, list[Item]] = {}
+    for item in items:
+        grouped.setdefault(key(item), []).append(item)
+    return grouped
+
+
+def _read_routine(item: HostExit | HostNest) -> str:
+    """Read the name of the routine of host code within its module."""
+    return _drop_module(item["routine"])
+
+
+def _list_by_routine(
+    routines: Mapping[str, str], lines: Mapping[str, list[str]], title: str = ""
+) -> list[str]:
+    """
+    Write the ``lines`` of each routine under its key in ``routines``, as
+    ``m::step, <title>:`` and a line each.
+    """
+    suffix = f", {title}" if title else ""
+    return [
+        f"{routines[routine]}{suffix}:"
+        + "".join(f"\n    {line}" for line in lines[routine])
+        for routine in sorted(lines)
+    ]
+
+
+class _Pair(NamedTuple):
+    """Host code of a yield and what it was before."""
+
+    before: HostExit
+    now: HostExit
+
+
+class _PairedExits(NamedTuple):
+    """
+    The host code of two yields, each paired with what it was before, and what
+    has no partner.
+    """
+
+    paired: list[_Pair]
+    added: list[HostExit]
+    removed: list[HostExit]
+
+
+def _pair_exits(
+    before: Sequence[HostExit], found: Sequence[HostExit]
+) -> _PairedExits:
+    """
+    Pair host code ``found`` with that ``before`` by routine and text, and by
+    order within the routine where a text repeats.
+
+    A routine goes by its name within its module, as in counts.
+    """
+
+    def key(item: HostExit) -> tuple[str, str]:
+        return _read_routine(item), item["text"]
+
+    earlier, now = _group(before, key), _group(found, key)
+    paired: list[_Pair] = []
+    added: list[HostExit] = []
+    removed: list[HostExit] = []
+    for text in sorted({*earlier, *now}):
+        earlier_items, now_items = earlier.get(text, []), now.get(text, [])
+        paired += map(_Pair, earlier_items, now_items)
+        removed += earlier_items[len(now_items) :]
+        added += now_items[len(earlier_items) :]
+
+    return _PairedExits(paired, added, removed)
+
+
+def _format_exit(item: HostExit, *, condition: bool = False) -> str:
+    """
+    Write host code as ``CALL cb(x) (flow.f90, line 12)``, or without its
+    file and lines where the record does not say; with ``condition``, followed
+    by ``unless cb is bump`` where it has one.
+    """
+    written = item["text"]
+    span = _read_span(item)
+    if span is not None:
+        lines = span.format()
+        written += (
+            f" ({item['source']}, {lines})" if item["source"] else f" ({lines})"
+        )
+
+    if condition and item["unless"] is not None:
+        written += f" unless {item['unless']}"
+    return written
+
+
+def _list_host_code(
+    before: Sequence[HostExit],
+    found: Sequence[HostExit],
+    pairs: _PairedExits,
+    effect: _Effect,
+) -> list[str]:
+    """
+    Note how much host code has an ``effect`` on each side and how much of it
+    always does, then, by routine and in the order of lines, the code that has
+    no partner on the other side or whose condition changed.
+    """
+    if not before and not found:
+        return []
+
+    def count_unconditional(items: Sequence[HostExit]) -> int:
+        return sum(item["unless"] is None for item in items)
+
+    notes = [
+        f"{len(found)} {effect.plural}, "
+        f"{count_unconditional(found)} of them unconditionally; "
+        f"{len(before)} before, {count_unconditional(before)} unconditionally"
+    ]
+
+    def describe(item: HostExit) -> str:
+        """Write host code and whether it always has the effect."""
+        kind = "unconditional" if item["unless"] is None else "conditional"
+        return f"{kind}: {_format_exit(item, condition=True)}"
+
+    # Each changed item, the newer where paired, with its line of the report.
+    changed = [
+        (
+            pair.now,
+            f"{describe(pair.now)}, before "
+            + (
+                "unconditional"
+                if pair.before["unless"] is None
+                else f"unless {pair.before['unless']}"
+            ),
+        )
+        for pair in pairs.paired
+        if pair.before["unless"] != pair.now["unless"]
+    ]
+    changed += [(item, f"added, {describe(item)}") for item in pairs.added]
+    changed += [(item, f"removed, {describe(item)}") for item in pairs.removed]
+    changed.sort(key=lambda change: change[0]["first_line"] or 0)
+
+    by_routine = _group(changed, lambda change: _read_routine(change[0]))
+    return notes + _list_by_routine(
+        {
+            routine: items[0][0]["routine"]
+            for routine, items in by_routine.items()
+        },
+        {
+            routine: [line for _item, line in items]
+            for routine, items in by_routine.items()
+        },
+        effect.gerund,
+    )
+
+
+def _list_host_nests(
+    before: Sequence[HostNest], found: Sequence[HostNest]
+) -> list[str]:
+    """
+    List the **Nests** on the host of each routine where they changed, as
+    ``m::step:`` and a line for each nest before and now.
+
+    A nest now that lies inside one nest before of its routine, and overlaps no
+    other, says so: a nest that was split may cost what it did, or not.
+    """
+
+    def format_nest(nest: HostNest) -> str:
+        """
+        Write a nest as ``lines 10-20: why``, or its reason alone, with the
+        first clause of the reason: the rest can be a dependence relation of
+        thousands of characters.
+        """
+        reason, cut, _rest = nest["reason"].partition("; ")
+        if cut:
+            reason += "; ..."
+
+        span = _read_span(nest)
+        return reason if span is None else f"{span.format()}: {reason}"
+
+    def find_container(
+        nest: HostNest, candidates: Sequence[HostNest]
+    ) -> _Span | None:
+        """
+        Find the lines of the one candidate the nest overlaps, if it lies
+        inside it.
+        """
+        span = _read_span(nest)
+        if span is None:
+            return None
+
+        overlapping = [
+            other
+            for other in map(_read_span, candidates)
+            if other is not None and other.overlaps(span)
+        ]
+        if len(overlapping) == 1 and overlapping[0].holds(span):
+            return overlapping[0]
+        return None
+
+    def identify(nests: Sequence[HostNest]) -> list[tuple[_Span | None, str]]:
+        """Identify nests by their lines and reasons, for comparison."""
+        return [(_read_span(nest), nest["reason"]) for nest in nests]
+
+    earlier, now = _group(before, _read_routine), _group(found, _read_routine)
+    keys: dict[str, str] = {}
+    lines: dict[str, list[str]] = {}
+    for routine in sorted({*earlier, *now}):
+        earlier_nests, now_nests = (
+            earlier.get(routine, []),
+            now.get(routine, []),
+        )
+        if identify(earlier_nests) == identify(now_nests):
+            continue
+
+        keys[routine] = (now_nests or earlier_nests)[0]["routine"]
+        listed = lines[routine] = [
+            f"before: {format_nest(nest)}" for nest in earlier_nests
+        ]
+        for nest in now_nests:
+            line = f"now: {format_nest(nest)}"
+            container = find_container(nest, earlier_nests)
+            if container is not None:
+                line += f" (inside {container.format()} before)"
+            listed.append(line)
+
+    return _list_by_routine(keys, lines)
 
 
 class Comparison(NamedTuple):
@@ -76,6 +406,16 @@ class Comparison(NamedTuple):
     better: list[str]
     gather_costs: list[str]
     added_sequential: list[str]
+
+    # How much host code ends the stay on the device or brings every value
+    # back, on each side, and where it changed by routine. Notes that grade
+    # nothing.
+    host_code: list[str]
+
+    # The **Nests** on the host of each routine where they changed, on each
+    # side, noting those that lie inside one of before. Notes that grade
+    # nothing.
+    host_nests: list[str]
 
 
 def _drop_module(routine: str) -> str:
@@ -110,10 +450,6 @@ def compute_yield(
     compiled: Counter[str] = Counter()
     host: Counter[str] = Counter()
     sequential: Counter[str] = Counter()
-
-    # The host code that ends the stay on the device, and the host code that
-    # brings every value back, each as ``routine: statement``.
-    found: dict[str, list[str]] = {"leave": [], "publish": []}
     for key, counts in entries.items():
         routine = _drop_module(key.routine)
         compiled[routine] += len(key.spans) * len(counts)
@@ -121,21 +457,15 @@ def compute_yield(
 
     for rejected in summary["rejected"]:
         host[_drop_module(rejected["routine"])] += 1
-        for access in found:
-            if rejected.get(access):
-                found[access].append(
-                    f"{_drop_module(rejected['routine'])}: {_NEST}"
-                )
 
     accesses: Counter[str] = Counter()
     gather_accesses: Counter[str] = Counter()
     for finding in audit:
         routine = _drop_module(finding["routine"])
-        if finding["access"] in found:
-            found[finding["access"]].append(
-                f"{routine}: {' '.join(finding['text'].split())}"
-            )
-        elif (owner := _read_gather_owner(routine)) is not None:
+        if finding["access"] in {"leave", "publish"}:
+            continue
+
+        if (owner := _read_gather_owner(routine)) is not None:
             gather_accesses[owner] += 1
         else:
             accesses[routine] += 1
@@ -150,9 +480,100 @@ def compute_yield(
         },
         "accesses": dict(sorted(accesses.items())),
         "gather_accesses": dict(sorted(gather_accesses.items())),
-        "leaves": sorted(found["leave"]),
-        "publishes": sorted(found["publish"]),
+        **locate_host_code(summary, audit),
     }
+
+
+def locate_host_code(
+    summary: Mapping[str, Any], audit: Iterable[Mapping[str, Any]]
+) -> HostCode:
+    """
+    Locate the host code that costs the stay on the device, from a selection's
+    summary and an audit.
+
+    Every preparation writes both, including those whose yields do not say
+    where their host code is.
+    """
+    found: dict[str, list[HostExit]] = {"leave": [], "publish": []}
+    rejected: list[HostNest] = []
+    for nest in summary["rejected"]:
+        first_line, last_line = nest.get("first_line"), nest.get("last_line")
+        rejected.append(
+            {
+                "routine": nest["routine"],
+                "first_line": first_line,
+                "last_line": last_line,
+                "reason": _drop_files(str(nest["reason"])),
+            }
+        )
+        for access, exits in found.items():
+            if nest.get(access):
+                exits.append(
+                    {
+                        "routine": nest["routine"],
+                        "source": _read_source_name(nest.get("source")),
+                        "first_line": first_line,
+                        "last_line": last_line,
+                        "text": _NEST,
+                        "unless": None,
+                    }
+                )
+
+    for finding in audit:
+        exits = found.get(finding["access"])
+        if exits is not None:
+            exits.append(
+                {
+                    "routine": finding["routine"],
+                    "source": _read_source_name(finding.get("source")),
+                    "first_line": finding.get("first_line"),
+                    "last_line": finding.get("last_line"),
+                    "text": " ".join(finding["text"].split()),
+                    "unless": finding.get("unless") or None,
+                }
+            )
+
+    def order(
+        item: HostExit | HostNest, last: str
+    ) -> tuple[str, int, int, str]:
+        """Order by routine, then by lines, where known, then by ``last``."""
+        return (
+            item["routine"],
+            item["first_line"] or 0,
+            item["last_line"] or 0,
+            last,
+        )
+
+    return {
+        "leaves": sorted(
+            found["leave"], key=lambda item: order(item, item["text"])
+        ),
+        "publishes": sorted(
+            found["publish"], key=lambda item: order(item, item["text"])
+        ),
+        "rejected": sorted(
+            rejected, key=lambda item: order(item, item["reason"])
+        ),
+    }
+
+
+def _read_source_name(source: object) -> str | None:
+    """Read the name of the file of a record's ``source``, if it has one."""
+    if not isinstance(source, str) or not source:
+        return None
+
+    return read_copied_name(PurePath(source).name)
+
+
+def _drop_files(reason: str) -> str:
+    """
+    Drop the file and line that a reason of an entry's compilation begins
+    with, and the folders of the files it names further on, which depend on
+    where the preparation is.
+    """
+    # Such a reason begins with the file and line it was compiled from.
+    reason = re.sub(r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ", "", reason)
+    return _FOLDERS.sub("", reason)
 
 
 def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
@@ -162,13 +583,7 @@ def collect_reasons(summary: Mapping[str, Any]) -> dict[str, list[str]]:
     """
     reasons: dict[str, list[str]] = {}
     for rejected in summary["rejected"]:
-        # A reason of the entry's compilation begins with the file and line it
-        # was compiled from.
-        reason = re.sub(
-            r"^/\S+:\d+(?: \(inlined through [^)]*\))?: ",
-            "",
-            str(rejected["reason"]),
-        )
+        reason = _drop_files(str(rejected["reason"]))
         known = reasons.setdefault(_drop_module(rejected["routine"]), [])
         if reason not in known:
             known.append(reason)
@@ -243,6 +658,7 @@ def compare(
     better: list[str] = []
     gather_costs: list[str] = []
     added_sequential: list[str] = []
+    host_code: list[str] = []
 
     def compare_counts(
         now: Mapping[str, int],
@@ -341,31 +757,44 @@ def compare(
         gather_cost_in=routines_with_added_entry,
     )
 
-    for key, effect in (
-        ("leaves", "end the stay on the device"),
-        ("publishes", "bring every value back"),
-    ):
+    for key, effect in _EFFECTS.items():
+        pairs = _pair_exits(before[key], found[key])
+
         # By routine and number, like the others: a statement whose text
         # changed, such as a call with one more argument, is the statement it
         # was.
-        # Where there are more, those not seen before are shown.
-        now, earlier = (
-            Counter(statement.split(": ", 1)[0] for statement in yielded[key])
-            for yielded in (found, before)
-        )
-        unseen = sorted((Counter(found[key]) - Counter(before[key])).elements())
+        # Where there are more, those not paired with one before are shown.
         compare_counts(
-            now,
-            earlier,
-            "{now} host statements " + effect + ", {earlier} before",
-            lambda routine, unseen=unseen: "".join(
-                f"\n      {statement.split(': ', 1)[1]}"
-                for statement in unseen
-                if statement.split(": ", 1)[0] == routine
+            Counter(map(_read_routine, found[key])),
+            Counter(map(_read_routine, before[key])),
+            "{now} host statements " + effect.plural + ", {earlier} before",
+            lambda routine, added=pairs.added: "".join(
+                f"\n      {_format_exit(item, condition=True)}"
+                for item in added
+                if _drop_module(item["routine"]) == routine
             ),
         )
 
-    return Comparison(worse, better, gather_costs, added_sequential)
+        host_code += _list_host_code(before[key], found[key], pairs, effect)
+
+        # Code that ended the stay only under a condition, and now does always.
+        # A condition that changed otherwise grades nothing.
+        worse += [
+            f"{pair.now['routine']}: {_format_exit(pair.now)} now "
+            f"{effect.singular} unconditionally, before only unless "
+            f"{pair.before['unless']}"
+            for pair in pairs.paired
+            if pair.before["unless"] is not None and pair.now["unless"] is None
+        ]
+
+    return Comparison(
+        worse,
+        better,
+        gather_costs,
+        added_sequential,
+        host_code,
+        _list_host_nests(before["rejected"], found["rejected"]),
+    )
 
 
 class EntryKey(NamedTuple):

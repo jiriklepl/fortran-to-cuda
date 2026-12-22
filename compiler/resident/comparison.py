@@ -21,6 +21,7 @@ from compiler.resident.yields import (
     compare,
     compare_entries,
     list_added_entries,
+    locate_host_code,
 )
 
 
@@ -77,12 +78,24 @@ def _read_record(path: Path) -> Any:
         raise ValueError(f"{path} does not read: {error}") from None
 
 
+def _locates_host_code(yielded: Mapping[str, Any]) -> bool:
+    """Tell whether a yield says where its host code is."""
+    return "rejected" in yielded and all(
+        isinstance(item, Mapping)
+        for key in ("leaves", "publishes")
+        for item in yielded[key]
+    )
+
+
 def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
     """
     Read a preparation for comparison.
 
     Only --compare accepts an earlier yield without packages.json and
-    without the records explaining why the yield changed.
+    without the host statements and reasons of the records that explain why
+    the yield changed. A yield of a preparation made before yields said where
+    host code is takes that from the selection and audit in ``resident/``,
+    which every preparation writes.
     """
     record = folder / PREPARED
     packages = folder / PACKAGES
@@ -97,6 +110,11 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
             raise ValueError(
                 f"{record} lacks gather_accesses: prepare it again with the current compiler"
             )
+
+        resident = folder / RESIDENT / PREPARED
+        if not _locates_host_code(yielded):
+            raw = _read_record(resident)
+            yielded.update(locate_host_code(raw["selection"], raw["audit"]))
 
         if earlier and not packages.is_file():
             return collect_preparation(yielded, None)
@@ -115,7 +133,6 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
         if earlier:
             return collect_preparation(yielded, entries)
 
-        resident = folder / RESIDENT / PREPARED
         selection = _read_record(resident)["selection"]
         if not isinstance(selection, Mapping):
             raise ValueError(f"{resident} has no selection record")
@@ -172,6 +189,10 @@ def print_comparison(
     if not raise_on_worse:
         _print_lines(f"Worse than {base}", comparison.worse)
     _print_lines("Gather cost", comparison.gather_costs)
+    _print_lines(
+        "Host code that ends the stay or brings every value back",
+        comparison.host_code,
+    )
 
     if (
         before.entry_sequential is not None
@@ -188,6 +209,10 @@ def print_comparison(
             f"Entries removed ({len(removed)})",
             [key.format() for key in removed],
         )
+
+    _print_lines(
+        f"Nests on the host that differ from {base}", comparison.host_nests
+    )
 
     if raise_on_worse and comparison.worse:
         raise ValueError(

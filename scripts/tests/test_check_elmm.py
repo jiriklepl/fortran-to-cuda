@@ -68,7 +68,8 @@ def make_entry(routine, *spans, directory="/out", sequential=0):
 def write_preparation(folder, entries, rejected=(), audit=()):
     """
     Write the records of a preparation of `entries` into `folder`, where
-    `rejected` are the routines of **Nests** that stay on the host.
+    `rejected` are the routines of **Nests** that stay on the host, or their
+    records.
 
     Returns the side whose preparation it is.
     """
@@ -76,8 +77,10 @@ def write_preparation(folder, entries, rejected=(), audit=()):
     packages = [{"entries": entries}]
     selection = {
         "rejected": [
-            {"routine": routine, "reason": "Cannot parallelize"}
-            for routine in rejected
+            {"routine": nest, "reason": "Cannot parallelize"}
+            if isinstance(nest, str)
+            else nest
+            for nest in rejected
         ]
     }
     audit_list = list(audit)
@@ -188,6 +191,9 @@ def test_worse_yield_exits_1_and_lists_entries_too(tmp_path, capsys):
         "  step: 1 loop nests stay on the host, 0 before (Cannot parallelize)\n"
         "Entries removed (1):\n"
         "  m::step, lines 10-20\n"
+        "Nests on the host that differ from base:\n"
+        "  m::step:\n"
+        "    now: Cannot parallelize\n"
         "head yields less than base.\n"
     )
 
@@ -349,6 +355,107 @@ def test_leave_in_gather_routine_exits_1(tmp_path, capsys):
     assert (
         "ib::fort_gath1: 1 host statements end the stay on the device, "
         "0 before" in capsys.readouterr().out
+    )
+
+
+# A call that ends the stay on the device, as an audit finds it.
+CALL_CB = {
+    "routine": "m::step",
+    "source": "/out/rewritten/0f3a91c2b7d4_step.f90",
+    "first_line": 14,
+    "last_line": 14,
+    "text": "CALL cb(x)",
+    "access": "leave",
+}
+
+
+def test_base_before_located_host_code_is_read_from_its_records(
+    tmp_path, capsys
+):
+    base = write_preparation(
+        tmp_path / "base", ENTRIES, audit=[{**CALL_CB, "unless": "cb is bump"}]
+    )
+
+    # The yield as preparations wrote it before it said where host code is.
+    record = base.preparation / "prepared.json"
+    prepared = json.loads(record.read_text())
+    prepared["yields"]["leaves"] = ["step: CALL cb(x)"]
+    del prepared["yields"]["rejected"]
+    record.write_text(json.dumps(prepared))
+    head = write_preparation(tmp_path / "head", ENTRIES, audit=[CALL_CB])
+
+    assert compare_sides(base, head) == WORSE
+    assert (
+        "Worse than base:\n"
+        "  m::step: CALL cb(x) (step.f90, line 14) now ends the stay on the "
+        "device unconditionally, before only unless cb is bump\n"
+    ) in capsys.readouterr().out
+
+
+def test_report_lists_changed_host_code_with_lines_and_conditions(
+    tmp_path, capsys
+):
+    calls = [
+        {**CALL_CB, "first_line": line, "last_line": line} for line in (14, 30)
+    ]
+    base = write_preparation(
+        tmp_path / "base",
+        ENTRIES,
+        audit=[{**call, "access": "publish"} for call in calls],
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        ENTRIES,
+        audit=[{**call, "unless": "cb is bump"} for call in calls],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    out = capsys.readouterr().out
+    assert (
+        "Host code that ends the stay or brings every value back:\n"
+        "  2 end the stay on the device, 0 of them unconditionally; "
+        "0 before, 0 unconditionally\n"
+        "  m::step, ending the stay on the device:\n"
+        "    added, conditional: CALL cb(x) (step.f90, line 14) unless cb is "
+        "bump\n"
+        "    added, conditional: CALL cb(x) (step.f90, line 30) unless cb is "
+        "bump\n"
+        "  0 bring every value back, 0 of them unconditionally; "
+        "2 before, 2 unconditionally\n"
+        "  m::step, bringing every value back:\n"
+        "    removed, unconditional: CALL cb(x) (step.f90, line 14)\n"
+        "    removed, unconditional: CALL cb(x) (step.f90, line 30)\n"
+    ) in out
+
+
+def test_report_notes_split_nest_inside_one_of_base_beside_entries(
+    tmp_path, capsys
+):
+    def nest(first, last, reason):
+        return {
+            "routine": "m::step",
+            "first_line": first,
+            "last_line": last,
+            "reason": f"/out/extracted/fort_inline_1.f90:3: {reason}",
+        }
+
+    base = write_preparation(
+        tmp_path / "base", ENTRIES, rejected=[nest(30, 90, "unresolved helper")]
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        ENTRIES,
+        rejected=[nest(32, 40, "needs a definition"), nest(85, 95, "too wide")],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    assert capsys.readouterr().out.endswith(
+        "Nests on the host that differ from base:\n"
+        "  m::step:\n"
+        "    before: lines 30-90: unresolved helper\n"
+        "    now: lines 32-40: needs a definition (inside lines 30-90 before)\n"
+        "    now: lines 85-95: too wide\n"
+        "head yields less than base.\n"
     )
 
 

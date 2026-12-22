@@ -17,6 +17,8 @@ from compiler.resident.yields import (
     AddedEntry,
     Comparison,
     EntryKey,
+    HostExit,
+    HostNest,
     Yield,
     collect_entry_sequential,
     collect_gather_statements,
@@ -65,6 +67,30 @@ def make_rejection(routine, reason, **flags):
     return {"routine": routine, "reason": reason, **flags}
 
 
+def make_exit(
+    routine, text, first=None, last=None, *, source=None, unless=None
+) -> HostExit:
+    """Make host code of a yield, at lines `first` to `last` where given."""
+    return {
+        "routine": routine,
+        "source": source,
+        "first_line": first,
+        "last_line": last,
+        "text": text,
+        "unless": unless,
+    }
+
+
+def make_nest(routine, reason, first=None, last=None) -> HostNest:
+    """Make a **Nest** of a yield that stays on the host."""
+    return {
+        "routine": routine,
+        "first_line": first,
+        "last_line": last,
+        "reason": reason,
+    }
+
+
 def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
     summary = {
         "rejected": [
@@ -96,8 +122,17 @@ def test_yield_counts_nests_by_routine_and_names_statements_leaving_device():
         "sequential": {"walls": 2},
         "accesses": {"step": 1},
         "gather_accesses": {},
-        "leaves": ["step: (a loop nest)", "step: CALL finish(a)"],
-        "publishes": ["walls: CALL peek"],
+        "leaves": [
+            make_exit("m::step", "(a loop nest)"),
+            make_exit("m::step", "CALL finish(a)"),
+        ],
+        "publishes": [make_exit("m::walls", "CALL peek")],
+        "rejected": [
+            make_nest("m::step", "Cannot parallelize"),
+            make_nest(
+                "m::step", "unsupported inline numerical statement: Exit_Stmt"
+            ),
+        ],
     }
 
     # A routine goes by its name within its module, which it may leave for
@@ -130,8 +165,9 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         "sequential": {"m::walls": 2},
         "gather_accesses": {},
         "accesses": {"m::step": 1, "m::walls": 2},
-        "leaves": ["m::step: CALL finish(a)"],
+        "leaves": [make_exit("m::step", "CALL finish(a)")],
         "publishes": [],
+        "rejected": [],
     }
     found: Yield = {
         "compiled": {"m::step": 2, "m::walls": 2},
@@ -139,8 +175,9 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         "sequential": {"m::step": 2, "m::walls": 1},
         "gather_accesses": {},
         "accesses": {"m::step": 4, "m::walls": 1},
-        "leaves": ["m::walls: IF (masked) CALL correct(a)"],
-        "publishes": ["m::step: CALL peek"],
+        "leaves": [make_exit("m::walls", "IF (masked) CALL correct(a)")],
+        "publishes": [make_exit("m::step", "CALL peek")],
+        "rejected": [],
     }
     comparison = compare(
         before,
@@ -157,21 +194,40 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         "m::step: entries run 2 loops one iteration after another, 0 before",
         "m::step: 4 host statements take arrays from the device, 1 before"
         "\n      CALL show(a)\n      IF (kinds(1) == 3) THEN",
-        "m::walls: 1 host statements end the stay on the device, 0 before\n      IF (masked) CALL correct(a)",
-        "m::step: 1 host statements bring every value back, 0 before\n      CALL peek",
+        "walls: 1 host statements end the stay on the device, 0 before\n      IF (masked) CALL correct(a)",
+        "step: 1 host statements bring every value back, 0 before\n      CALL peek",
     ]
     assert comparison.better == [
         "m::walls: 0 loop nests stay on the host, 1 before",
         "m::walls: entries run 1 loops one iteration after another, 2 before",
         "m::walls: 1 host statements take arrays from the device, 2 before",
-        "m::step: 0 host statements end the stay on the device, 1 before",
+        "step: 0 host statements end the stay on the device, 1 before",
     ]
-    assert compare(before, before, {}) == Comparison([], [], [], [])
+    totals = [
+        "1 end the stay on the device, 1 of them unconditionally; "
+        "1 before, 1 unconditionally"
+    ]
+    assert compare(before, before, {}) == Comparison([], [], [], [], totals, [])
 
-    # A statement that ends the stay as it did, with another text, is the
-    # statement it was.
-    reworded: Yield = {**before, "leaves": ["m::step: CALL finish(a, rows)"]}
-    assert compare(before, reworded, {}) == Comparison([], [], [], [])
+    # A statement that ends the stay as it did, with another text, costs what
+    # it did. It shows, though not as the statement it was.
+    reworded: Yield = {
+        **before,
+        "leaves": [make_exit("m::step", "CALL finish(a, rows)")],
+    }
+    assert compare(before, reworded, {}) == Comparison(
+        [],
+        [],
+        [],
+        [],
+        [
+            *totals,
+            "m::step, ending the stay on the device:"
+            "\n    added, unconditional: CALL finish(a, rows)"
+            "\n    removed, unconditional: CALL finish(a)",
+        ],
+        [],
+    )
 
 
 def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular():
@@ -215,9 +271,11 @@ def test_gather_accesses_filed_under_owner_and_other_gather_names_stay_regular()
         "interp_fort_gath1": 1,
     }
     assert found.get("gather_accesses") == {"scalar_ib": 2}
-    assert found["leaves"] == ["scalar_ib::fort_gath2: CALL bad_gather(a)"]
+    assert found["leaves"] == [
+        make_exit("immersed::scalar_ib::fort_gath2", "CALL bad_gather(a)")
+    ]
     assert found["publishes"] == [
-        "scalar_ib::fort_gath2_count: CALL flush_gather"
+        make_exit("immersed::scalar_ib::fort_gath2_count", "CALL flush_gather")
     ]
     assert collect_statements(audit) == {
         "interp_fort_gath1": ["s = s + c"],
@@ -240,6 +298,7 @@ def test_gather_accesses_compare_without_entries():
         "gather_accesses": {"ib": 2},
         "leaves": [],
         "publishes": [],
+        "rejected": [],
     }
 
     grown: Yield = {**older, "gather_accesses": {"ib": 3}}
@@ -273,6 +332,7 @@ def test_leave_or_publish_in_gather_routine_is_worse_even_with_added_entry():
         "gather_accesses": {},
         "leaves": [],
         "publishes": [],
+        "rejected": [],
     }
     found: Yield = {
         "compiled": {"ib": 1},
@@ -280,8 +340,9 @@ def test_leave_or_publish_in_gather_routine_is_worse_even_with_added_entry():
         "sequential": {},
         "accesses": {},
         "gather_accesses": {"ib": 2},
-        "leaves": ["ib::fort_gath1: CALL bad(a)"],
-        "publishes": ["ib::fort_gath1_count: CALL flush"],
+        "leaves": [make_exit("m::ib::fort_gath1", "CALL bad(a)")],
+        "publishes": [make_exit("m::ib::fort_gath1_count", "CALL flush")],
+        "rejected": [],
     }
 
     comparison = compare(
@@ -822,3 +883,201 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
             fortran=require_fortran(),
             earlier=old,
         )
+
+
+def test_conditional_exit_that_becomes_unconditional_is_worse():
+    call = {"routine": "m::forward", "text": "CALL cb(x)", "access": "leave"}
+    conditional = compute_yield(
+        {}, {"rejected": []}, [{**call, "unless": "cb is bump"}]
+    )
+    unconditional = compute_yield({}, {"rejected": []}, [call])
+
+    assert conditional != unconditional
+    assert compare(conditional, unconditional, {}).worse == [
+        "m::forward: CALL cb(x) now ends the stay on the device "
+        "unconditionally, before only unless cb is bump"
+    ]
+
+    # The reverse is not worse, and graded neither way: it shows with both.
+    reverse = compare(unconditional, conditional, {})
+    assert reverse.worse == reverse.better == []
+    assert reverse.host_code[1:] == [
+        "m::forward, ending the stay on the device:"
+        "\n    conditional: CALL cb(x) unless cb is bump, before unconditional"
+    ]
+    assert compare(conditional, unconditional, {}).host_code[1:] == [
+        "m::forward, ending the stay on the device:"
+        "\n    unconditional: CALL cb(x), before unless cb is bump"
+    ]
+
+
+def make_exit_yield(*leaves) -> Yield:
+    """Make a yield whose host code ends the stay at `leaves` alone."""
+    return {
+        "compiled": {},
+        "host": {},
+        "sequential": {},
+        "accesses": {},
+        "gather_accesses": {},
+        "leaves": list(leaves),
+        "publishes": [],
+        "rejected": [],
+    }
+
+
+def test_exits_of_one_text_pair_by_order_and_third_shows_as_added():
+    def call(line, unless=None):
+        return make_exit(
+            "m::step",
+            "CALL cb(x)",
+            line,
+            line,
+            source="step.f90",
+            unless=unless,
+        )
+
+    before = make_exit_yield(call(10, "cb is bump"), call(20))
+    found = make_exit_yield(
+        call(12, "cb is bump"), call(22), call(30, "cb is bump")
+    )
+
+    comparison = compare(before, found, {})
+    assert comparison.host_code == [
+        "3 end the stay on the device, 1 of them unconditionally; "
+        "2 before, 1 unconditionally",
+        "m::step, ending the stay on the device:"
+        "\n    added, conditional: CALL cb(x) (step.f90, line 30) "
+        "unless cb is bump",
+    ]
+    assert comparison.worse == [
+        "step: 3 host statements end the stay on the device, 2 before"
+        "\n      CALL cb(x) (step.f90, line 30) unless cb is bump"
+    ]
+
+    # Paired the other way, the first would have lost its condition.
+    assert not any("unconditionally" in line for line in comparison.worse)
+
+
+def test_changed_condition_shows_both_and_grades_nothing():
+    def call(unless):
+        return make_exit("m::step", "CALL cb(x)", 10, 10, unless=unless)
+
+    comparison = compare(
+        make_exit_yield(call("cb is bump")),
+        make_exit_yield(call("cb is fill")),
+        {},
+    )
+    assert comparison.worse == comparison.better == []
+    assert comparison.host_code == [
+        "1 end the stay on the device, 0 of them unconditionally; "
+        "1 before, 0 unconditionally",
+        "m::step, ending the stay on the device:"
+        "\n    conditional: CALL cb(x) (line 10) unless cb is fill, before "
+        "unless cb is bump",
+    ]
+
+
+def test_removed_exit_shows_as_removed_and_unchanged_exit_lists_only_totals():
+    nest = make_exit("m::step", "(a loop nest)", 191, 316, source="step.f90")
+    before = make_exit_yield(nest, make_exit("m::walls", "CALL show(a)"))
+    found = make_exit_yield(make_exit("m::walls", "CALL show(a)"))
+
+    assert compare(before, found, {}).host_code == [
+        "1 end the stay on the device, 1 of them unconditionally; "
+        "2 before, 2 unconditionally",
+        "m::step, ending the stay on the device:"
+        "\n    removed, unconditional: (a loop nest) (step.f90, lines 191-316)",
+    ]
+    assert compare(found, found, {}).host_code == [
+        "1 end the stay on the device, 1 of them unconditionally; "
+        "1 before, 1 unconditionally",
+    ]
+    assert compare(make_exit_yield(), make_exit_yield(), {}).host_code == []
+
+
+def make_nest_yield(*nests) -> Yield:
+    """
+    Make the yield of a preparation whose **Nests** on the host are `nests`,
+    each a routine, a reason and its lines.
+    """
+    rejected = [
+        {
+            **make_rejection(routine, reason),
+            "first_line": first,
+            "last_line": last,
+        }
+        for routine, reason, first, last in nests
+    ]
+    return compute_yield({}, {"rejected": rejected}, [])
+
+
+def test_split_nest_inside_one_earlier_nest_is_noted_beside_spans():
+    helper = "unsupported inline numerical statement: unresolved source helper"
+    scalar = "inline private scalar reads require a definition"
+    before = make_nest_yield(
+        ("m::step", helper, 191, 316),
+        ("m::walls", "Cannot parallelize", 10, 20),
+    )
+    found = make_nest_yield(
+        ("other::step", scalar, 198, 222),
+        ("other::step", scalar, 255, 277),
+        ("m::walls", "Cannot parallelize", 10, 20),
+    )
+
+    comparison = compare(before, found, {"step": [scalar]})
+    assert comparison.host_nests == [
+        "other::step:"
+        f"\n    before: lines 191-316: {helper}"
+        f"\n    now: lines 198-222: {scalar} (inside lines 191-316 before)"
+        f"\n    now: lines 255-277: {scalar} (inside lines 191-316 before)"
+    ]
+
+    # Still more nests on the host: still worse.
+    assert comparison.worse == [
+        f"step: 2 loop nests stay on the host, 1 before ({scalar})"
+    ]
+    assert compare(found, found, {}).host_nests == []
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        # Two that it overlaps.
+        [(100, 150), (151, 200)],
+        # One that it overlaps without lying inside it.
+        [(130, 200)],
+        # None that it overlaps.
+        [(10, 20), (300, 310)],
+    ],
+)
+def test_nest_overlapping_no_single_earlier_nest_is_listed_without_note(
+    earlier,
+):
+    before = make_nest_yield(
+        *(("m::step", "earlier", first, last) for first, last in earlier)
+    )
+    found = make_nest_yield(("m::step", "now", 120, 180))
+
+    (listed,) = compare(before, found, {}).host_nests
+    assert listed.endswith("\n    now: lines 120-180: now")
+
+
+def test_nest_reasons_compare_without_folders_and_show_first_clause():
+    def conflict(folder):
+        return (
+            f"{folder}/inline_1.f90:3: Cannot parallelize: RAW conflict on u; "
+            f"accesses at {folder}/inline_1.f90:99; relation [p1] -> {{ S1 }}"
+        )
+
+    before = make_nest_yield(("m::step", conflict("/out/a/extracted"), 10, 20))
+    found = make_nest_yield(("m::step", conflict("/tmp/b/extracted"), 10, 20))
+    assert compare(before, found, {}).host_nests == []
+
+    # Divisions and array constructors keep their slashes.
+    moved = make_nest_yield(("m::step", "(/1, 2/) and a/b/c(i)", 12, 20))
+    assert compare(found, moved, {}).host_nests == [
+        "m::step:"
+        "\n    before: lines 10-20: Cannot parallelize: RAW conflict on u; ..."
+        "\n    now: lines 12-20: (/1, 2/) and a/b/c(i) (inside lines 10-20 "
+        "before)"
+    ]
