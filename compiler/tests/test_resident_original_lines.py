@@ -237,7 +237,11 @@ def test_nest_after_compiled_reduction_keeps_its_lines(tmp_path: Path):
     _assert_names_no_prepared_file(project, tmp_path)
 
 
-def test_error_in_inlined_helper_names_its_line_and_call(tmp_path: Path):
+@pytest.mark.parametrize("folder", ["plain", "with blank"])
+def test_error_in_inlined_helper_names_its_line_and_call(
+    tmp_path: Path, folder: str
+):
+    tmp_path = tmp_path / folder
     source = dedent("""\
         module h
         implicit none
@@ -516,4 +520,53 @@ def test_nest_of_pruned_copy_names_lines_it_copies(tmp_path: Path):
     ] == [
         ("m::scale", "m.f90", 8, 10),
         ("m::scale_fort_1", "m.f90", 8, 10),
+    ]
+
+
+def test_nest_of_included_file_is_alternative_of_lines_around_include(
+    tmp_path: Path,
+):
+    (tmp_path / "nest.h").write_text(
+        dedent("""\
+            do i = 2, size(x)
+              x(i) = x(i - 1) + 1
+            end do
+            """)
+    )
+    source = dedent("""\
+        module m
+        implicit none
+        contains
+        subroutine step(x, y)
+          real(8), intent(inout) :: x(:), y(:)
+          integer :: i
+          y = 0
+        #include "nest.h"
+          do i = 2, size(y)
+            y(i) = y(i - 1) + 1
+          end do
+        end subroutine
+        end module
+        """)
+    project = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",)).project
+
+    # The nests were one entry first, from ``y = 0`` to the last END DO; each
+    # rejection is an alternative of it, in the file that holds it.
+    rejected = project["selection"]["rejected"]
+    assert [
+        (
+            *_read_span(item),
+            [
+                (
+                    Path(span["source"]).name,
+                    span["first_line"],
+                    span["last_line"],
+                )
+                for span in item.get("alternative_of", ())
+            ],
+        )
+        for item in rejected
+    ] == [
+        ("nest.h", 1, 3, [("m.f90", 7, 11)]),
+        ("m.f90", 9, 11, [("m.f90", 7, 11)]),
     ]

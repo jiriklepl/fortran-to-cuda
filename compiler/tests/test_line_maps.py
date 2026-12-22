@@ -137,3 +137,16 @@ def test_traced_edits_give_written_lines_their_statements():
         after = "".join(apply_edits(before.splitlines(keepends=True), edits))
         followed = follow_line_map(before, (11, 12, 13), after)
     assert followed == (11, 11, 11, 12, 12, 13)
+
+
+def test_mentions_of_paths_with_blanks_are_located():
+    text = "/work/a b/x.f90:8: accesses at /work/a b/x.f90:9 and /other.f90:3"
+    moved = locate_mentions(
+        text,
+        lambda place: (
+            FileLine("/src/x.f90", place.line - 5)
+            if place.path == "/work/a b/x.f90"
+            else place
+        ),
+    )
+    assert moved == "/src/x.f90:3: accesses at /src/x.f90:4 and /other.f90:3"

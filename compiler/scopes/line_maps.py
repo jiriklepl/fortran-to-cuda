@@ -33,8 +33,9 @@ type LineMap = tuple[FileLine, ...]
 # What places a line in the user's sources.
 type Locate = Callable[[FileLine], FileLine]
 
-# A line of a file as a message names it, such as ``/work/flow.f90:12``.
-_MENTION = re.compile(r"(?P<path>/[^\s:()]+):(?P<line>\d+)")
+# The line that a message names after a file's path, such as ``:12`` in
+# ``/work/flow.f90:12``.
+_LINE_NUMBER = re.compile(r":(?P<line>\d+)")
 
 
 class Change(NamedTuple):
@@ -321,10 +322,24 @@ def locate_mentions(text: str, locate: Locate) -> str:
     """
     Write each line of a file that ``text`` names, such as ``/work/a.f90:12``,
     as ``locate`` places it.
+
+    A path may hold blanks: of the paths that may end before ``:12``, the
+    longest that ``locate`` places elsewhere is taken, and none where it
+    places none.
     """
+    written: list[str] = []
+    start = 0
+    for number in _LINE_NUMBER.finditer(text):
+        line = int(number["line"])
+        for begin in range(start, number.start()):
+            if text[begin] != "/":
+                continue
 
-    def write_located(match: re.Match[str]) -> str:
-        found = locate(FileLine(match["path"], int(match["line"])))
-        return f"{found.path}:{found.line}"
-
-    return _MENTION.sub(write_located, text)
+            named = FileLine(text[begin : number.start()], line)
+            found = locate(named)
+            if found != named:
+                written += [text[start:begin], f"{found.path}:{found.line}"]
+                start = number.end()
+                break
+    written.append(text[start:])
+    return "".join(written)

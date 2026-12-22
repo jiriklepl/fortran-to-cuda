@@ -1433,45 +1433,46 @@ def _locate_summary(
     return located
 
 
-def _locate_span(item: Mapping[str, Any], locate: Locate) -> dict[str, Any]:
+def _locate_span(record: Mapping[str, Any], locate: Locate) -> dict[str, Any]:
     """
     Write the ``source``, ``first_line`` and ``last_line`` of a record, and the
     spans of the loops it is an alternative of, as ``locate`` places them in
     the user's sources.
     """
-    source = item["source"]
-    first, last = _locate_lines(
-        source, item["first_line"], item["last_line"], locate
-    )
+    source = record["source"]
     located = {
-        **item,
-        "source": locate(FileLine(source, item["first_line"])).path,
-        "first_line": first,
-        "last_line": last,
+        **record,
+        **_locate_lines(
+            source, record["first_line"], record["last_line"], locate
+        ),
     }
-    if "alternative_of" in item:
+    if "alternative_of" in record:
         located["alternative_of"] = [
-            list(_locate_lines(source, first_line, last_line, locate))
-            for first_line, last_line in item["alternative_of"]
+            _locate_lines(source, first_line, last_line, locate)
+            for first_line, last_line in record["alternative_of"]
         ]
     return located
 
 
 def _locate_lines(
-    source: str, first: int, last: int, locate: Locate
-) -> tuple[int, int]:
+    source: str, first_line: int, last_line: int, locate: Locate
+) -> dict[str, Any]:
     """
-    Place the first and the last line of a span of ``source`` in the user's
-    sources.
+    Place the span of ``source`` from ``first_line`` to ``last_line`` in the
+    user's sources, as ``source``, ``first_line`` and ``last_line``.
 
     A span whose last line stands elsewhere than its first, such as in another
     file, ends where it begins.
     """
-    begins = locate(FileLine(source, first))
-    ends = locate(FileLine(source, last))
-    if ends.path != begins.path or ends.line < begins.line:
-        return begins.line, begins.line
-    return begins.line, ends.line
+    begins = locate(FileLine(source, first_line))
+    ends = locate(FileLine(source, last_line))
+    return {
+        "source": begins.path,
+        "first_line": begins.line,
+        "last_line": ends.line
+        if ends.path == begins.path and ends.line >= begins.line
+        else begins.line,
+    }
 
 
 class _Rewrite(Protocol):

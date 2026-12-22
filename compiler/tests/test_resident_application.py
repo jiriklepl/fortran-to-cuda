@@ -1202,7 +1202,10 @@ enddo""",
     assert (whole["first_line"], whole["last_line"]) == (16, 22)
 
     # It stands for its part of the loop the host runs, as the user's lines say.
-    assert whole["alternative_of"] == [[9, 22]]
+    assert [
+        (Path(span["source"]).name, span["first_line"], span["last_line"])
+        for span in whole["alternative_of"]
+    ] == [("march.f90", 9, 22)]
     assert len(whole["inside"]) >= 1
     assert all("Cannot parallelize" in reason for reason in whole["inside"])
     assert [
