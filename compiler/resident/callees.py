@@ -1301,7 +1301,7 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
     uncertain = (
         implicit
         or bool(finalizing)
-        or _has_derived_result(routine.node)
+        or _find_derived_result(routine.node) is not None
         or any(
             not scopes.names.has_trivial_finalization(item) for item in objects
         )
@@ -1319,12 +1319,18 @@ def _may_have_implicit_objects(chain: Iterable[Base]) -> bool:
     )
 
 
-def _has_derived_result(node: Base) -> bool:
-    """Does the Header give a function result a derived type?"""
+def _find_derived_result(node: Base) -> Base | None:
+    """Find the **Type spec** of a derived function result in the Header."""
     header = find_part(node, "Function_Stmt")
-    return header is not None and any(
-        kind_of(spec) == "Declaration_Type_Spec"
-        for spec in list_children(get_header_prefix(header))
+    if header is None:
+        return None
+    return next(
+        (
+            spec
+            for spec in list_children(get_header_prefix(header))
+            if kind_of(spec) == "Declaration_Type_Spec"
+        ),
+        None,
     )
 
 
@@ -1388,22 +1394,42 @@ def has_implicit_intrinsic_type(name: Base, scopes: Scopes) -> bool:
     )
 
 
-def finalizes_locals(scope: Base, names: Names) -> bool:
-    """Can leaving this scope finalize an unsaved local?"""
+def finalizes_locals(
+    scope: Base, names: Names, finalizable: Callable[[Declaration], bool]
+) -> bool:
+    """
+    Can leaving this scope finalize an unsaved local?
+
+    ``finalizable`` tells whether finalizing a declared local of the scope
+    can run a FINAL binding.
+    """
     return _may_have_implicit_objects((scope, *names.chain)) or any(
-        kind_of(scope) == "Block_Construct"
-        or not names.has_trivial_finalization(declared)
-        for declared in _list_finalized(scope, names.modules, where="exit")
+        map(
+            finalizable,
+            _list_finalized(scope, names.modules, where="exit"),
+        )
     )
 
 
 def finalizes_at_call(
-    node: Base, modules: Modules, *, hosts: Sequence[Base] = ()
+    node: Base,
+    modules: Modules,
+    *,
+    hosts: Sequence[Base] = (),
+    finalizable: Callable[[Declaration], bool],
 ) -> bool:
-    """Check INTENT(OUT) before the body and temporary results after it."""
-    if _has_derived_result(node):
+    """
+    Check INTENT(OUT) before the body and temporary results after it.
+
+    ``finalizable`` tells whether finalizing a declared dummy argument or
+    result can run a FINAL binding.
+    """
+    result_type = _find_derived_result(node)
+    if result_type is not None:
         result = get_result_name(read_header(node))
-        if result not in modules.read_scope(node).pointers:
+        if result not in modules.read_scope(node).pointers and finalizable(
+            Declaration(str(result_type), "", None, initialized=False)
+        ):
             return True
 
     # An IMPLICIT statement can also type a dummy with a separate INTENT.
@@ -1419,7 +1445,7 @@ def finalizes_at_call(
             ):
                 return True
 
-    return any(_list_finalized(node, modules, where="call"))
+    return any(map(finalizable, _list_finalized(node, modules, where="call")))
 
 
 def list_lifetime_and_io_sites(

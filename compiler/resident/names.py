@@ -574,6 +574,29 @@ def _join_elsewhere(
     return replace(declared, bounds=normalize(bounds))
 
 
+def is_interoperable_pointer(origins: Origins | None) -> bool:
+    """
+    Tell whether the meanings of a type name are only ``c_ptr`` or
+    ``c_funptr`` of an intrinsic module: types without FINAL bindings.
+    """
+    return (
+        origins is not None
+        and not (origins.declared or origins.outside or origins.cyclic)
+        and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
+    )
+
+
+def may_declare_final(definition: Base) -> bool:
+    """
+    Tell whether a derived type definition may declare a FINAL binding: one it
+    shows, or one that an INCLUDE line may bring.
+    """
+    return any(
+        kind_of(node) in {"Final_Binding", "Include_Stmt"}
+        for node in walk(definition)
+    )
+
+
 def read_derived_types(node: Base) -> dict[str, DerivedType]:
     """
     Read the derived types that a scope defines, by lower-case name.
@@ -2022,13 +2045,7 @@ class Names(VisibleNames):
 
         found = self._find_derived_type(None, name)
         if found is None:
-            # The interoperable pointer types have no FINAL bindings.
-            origins = self.find_origins(name)
-            return (
-                origins is not None
-                and not (origins.declared or origins.outside or origins.cyclic)
-                and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
-            )
+            return is_interoperable_pointer(self.find_origins(name))
 
         return (
             found.value.parent is None
@@ -2036,10 +2053,7 @@ class Names(VisibleNames):
                 _INTRINSIC_TYPE.match(normalize(component.dtype))
                 for component in found.value.components.values()
             )
-            and not any(
-                kind_of(node) in {"Final_Binding", "Include_Stmt"}
-                for node in walk(found.value.definition)
-            )
+            and not may_declare_final(found.value.definition)
         )
 
     def has_fixed_binding(self, receiver: Located, name: str) -> bool:

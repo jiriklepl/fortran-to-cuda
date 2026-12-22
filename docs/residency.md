@@ -100,7 +100,9 @@ Fortran runs the finalizer only when the old target was allocated.
 Other potential finalizations also end the epoch before host execution. Look for an access at
 assignment, deallocation, calls with `INTENT(OUT)` or temporary results, and exits from a Routine
 or `BLOCK`. A jump can bypass the closing statement, so the transfer can need its own access.
-An unrelated INTEGER assignment needs no handover for a visible FINAL binding.
+A jump whose every target stays inside the `BLOCK` needs none, as does `EXIT` or `CYCLE` of a
+construct inside it. An object can finalize only when its type, its parent or a component that is
+not a pointer has a FINAL binding. An unrelated INTEGER assignment needs no handover.
 
 - **Callbacks.** Publishing before a callback lets it launch another Entry. If a Routine without
   its own Host access can call back into guarded code and then read or deallocate an array,

@@ -1,22 +1,39 @@
 """Where Fortran may run a FINAL binding during a resident epoch."""
 
+from collections.abc import Callable, Iterator
+
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.source_effects import Routine
+from compiler.frontend.component_bindings import find_source_scope
+from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_part,
     get_assignment_target,
+    get_construct_name,
+    get_label,
+    get_left_construct_name,
     get_specifier,
     kind_of,
     list_children,
     require_part,
+    walk_ancestors,
 )
+from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
     finalizes_at_call,
     finalizes_locals,
     has_implicit_intrinsic_type,
 )
-from compiler.scopes.resident_calls import find_declared_type, list_call_sites
+from compiler.resident.names import is_interoperable_pointer, may_declare_final
+from compiler.resident.routines import Declaration, normalize
+from compiler.scopes.resident_calls import (
+    DeclaredType,
+    find_declared_type,
+    find_routine,
+    list_call_sites,
+    list_scope_nodes,
+    read_declared_type,
+)
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import LEAVING
 
@@ -39,16 +56,46 @@ def list_host_nodes(facts: ExportFacts, routine: Routine) -> tuple[Base, ...]:
     return nodes
 
 
-def _may_exit_block(node: Base) -> bool:
-    """Include transfers that can bypass END BLOCK, even on an I/O error."""
-    kind = kind_of(node)
-    if kind in LEAVING or kind in {"Arithmetic_If_Stmt", "Alt_Return_Spec"}:
-        return True
-    if kind == "End_Block_Stmt":
-        return True
+def _list_block_exits(block: Base) -> Iterator[Base]:
+    """
+    List the statements and I/O branches of a BLOCK that may leave it, even on
+    an I/O error, and its END BLOCK.
 
+    A branch stays inside when every label it names is in the BLOCK, and EXIT
+    or CYCLE when the construct it leaves is.
+    """
+    opening = list_children(block)[0]
+    labels = {get_label(item) for item in walk(block) if item is not opening}
+
+    for node in walk(block):
+        kind = kind_of(node)
+        if kind in _LABELLED:
+            targets = [item for item in walk(node) if kind_of(item) == "Label"]
+        elif kind in {"Exit_Stmt", "Cycle_Stmt"}:
+            if not _leaves_within(node, block):
+                yield node
+            continue
+        elif kind in LEAVING or kind == "Alt_Return_Spec":
+            yield node
+            continue
+        elif _names_io_branch(node):
+            targets = [get_specifier(node).value]
+        else:
+            continue
+
+        if any(int(str(target)) not in labels for target in targets):
+            yield node
+    yield list_children(block)[-1]
+
+
+# The statements that branch to the labels they name.
+_LABELLED = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
+
+
+def _names_io_branch(node: Base) -> bool:
+    """Is a node an ERR=, END= or EOR= specifier that names a label?"""
     # Unlike a keyword argument named err, an I/O branch names a label.
-    if not kind.endswith("_Spec") or len(list_children(node)) != 2:
+    if not kind_of(node).endswith("_Spec") or len(list_children(node)) != 2:
         return False
 
     spec = get_specifier(node)
@@ -57,6 +104,28 @@ def _may_exit_block(node: Base) -> bool:
         "END",
         "EOR",
     )
+
+
+def _leaves_within(node: Base, block: Base) -> bool:
+    """
+    Does an EXIT or CYCLE leave a construct inside the BLOCK?
+
+    It leaves the construct it names or, unnamed, the DO loop around it.
+    """
+    name = get_left_construct_name(node)
+    for construct in walk_ancestors(node):
+        if construct is block:
+            return False
+        if name is None:
+            if kind_of(construct).endswith("_Do_Construct"):
+                return True
+            continue
+
+        parts = list_children(construct)
+        given = get_construct_name(parts[0]) if parts else None
+        if given is not None and given.lower() == name:
+            return True
+    return False
 
 
 def may_finalize(
@@ -70,23 +139,80 @@ def may_finalize(
     if declared is None:
         scopes = facts.get_call_model().scopes[routine.qualified]
         return not has_implicit_intrinsic_type(destination, scopes)
+    return may_run_final(facts.analysis, declared)
+
+
+def may_run_final(
+    analysis: SourceEffects,
+    declared: DeclaredType,
+    seen: frozenset[int] = frozenset(),
+) -> bool:
+    """
+    Can finalizing an object of this declared type run a FINAL binding?
+
+    It can where its type has one, or where its parent or a component that is
+    not a pointer can: Fortran finalizes those with the object. A type that
+    the sources do not show may, but for ``c_ptr`` and ``c_funptr``.
+    ``seen`` holds the types this check is already inside, by identity.
+    """
     if declared.dtype.startswith("class"):
         return True
     if declared.name is None:
         # Parameterized types can contain finalizable components.
         return declared.dtype.startswith("type")
 
-    # A parent or a component may itself have a FINAL binding.
-    schema = facts.analysis.derived_types.resolve(declared.scope, declared.name)
-    return (
-        schema is None
-        or schema.reason is not None
-        or schema.parent is not None
-        or any(kind_of(item) == "Final_Binding" for item in walk(schema.node))
-        or any(
-            kind_of(member.dtype) != "Intrinsic_Type_Spec"
-            for member in schema.members.values()
+    schema = analysis.derived_types.resolve(declared.scope, declared.name)
+    if schema is None:
+        origins = analysis.resolver.find_origins(
+            list_scope_nodes(declared.scope), declared.name
         )
+        return not is_interoperable_pointer(origins)
+
+    if id(schema.node) in seen:
+        # What a cycle reaches is checked where it starts.
+        return False
+
+    if schema.reason is not None or may_declare_final(schema.node):
+        return True
+
+    type_specs = [f"type({schema.parent})"] if schema.parent else []
+    type_specs += [
+        normalize(member.dtype)
+        for member in schema.members.values()
+        if "pointer" not in member.flags
+    ]
+    return any(
+        may_run_final(
+            analysis,
+            read_declared_type(schema.scope, type_spec),
+            seen | {id(schema.node)},
+        )
+        for type_spec in type_specs
+    )
+
+
+def _make_final_check(
+    facts: ExportFacts, scopes: Scopes, node: Base
+) -> Callable[[Declaration], bool]:
+    """
+    Make the check of whether finalizing what a routine, or one of its BLOCK
+    constructs, declares can run a FINAL binding (see ``may_run_final``).
+
+    Where the analysis has no scope for it, anything may.
+    """
+    routine = find_routine(facts.analysis, scopes.routine.qualified)
+    if routine is None:
+        return lambda declared: True
+
+    scope = routine.scope
+    if kind_of(node) == "Block_Construct":
+        # A BLOCK without specifications declares nothing.
+        spec = find_part(node, "Specification_Part")
+        if spec is None:
+            return lambda declared: True
+        scope = find_source_scope(facts.analysis, spec, scope)
+    return lambda declared: may_run_final(
+        facts.analysis, read_declared_type(scope, normalize(declared.dtype))
     )
 
 
@@ -99,7 +225,9 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
     sites: set[int] = set()
     for scopes in model.scopes.values():
         routine = scopes.routine.node
-        finalizes_on_exit = finalizes_locals(routine, scopes.names)
+        finalizes_on_exit = finalizes_locals(
+            routine, scopes.names, _make_final_check(facts, scopes, routine)
+        )
         if finalizes_on_exit:
             sites.add(id(find_fallthrough(routine)))
 
@@ -107,17 +235,18 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
             if finalizes_on_exit and kind_of(node) == "Return_Stmt":
                 sites.add(id(node))
             if kind_of(node) == "Block_Construct" and finalizes_locals(
-                node, scopes.names
+                node, scopes.names, _make_final_check(facts, scopes, node)
             ):
-                sites.update(
-                    id(item) for item in walk(node) if _may_exit_block(item)
-                )
+                sites.update(map(id, _list_block_exits(node)))
 
     at_call = {
         name
         for name, scopes in model.scopes.items()
         if finalizes_at_call(
-            scopes.routine.node, model.modules, hosts=scopes.routine.chain[1:]
+            scopes.routine.node,
+            model.modules,
+            hosts=scopes.routine.chain[1:],
+            finalizable=_make_final_check(facts, scopes, scopes.routine.node),
         )
     }
 
@@ -126,7 +255,11 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
             found = site.call.callees
             if not at_call.isdisjoint(site.list_source_targets()) or any(
                 code.interface is not None
-                and finalizes_at_call(code.interface, model.modules)
+                and finalizes_at_call(
+                    code.interface,
+                    model.modules,
+                    finalizable=lambda declared: True,
+                )
                 for code in found.outside
             ):
                 sites.add(id(site.node))
