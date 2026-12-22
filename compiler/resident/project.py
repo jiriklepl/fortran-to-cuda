@@ -672,14 +672,21 @@ class HostAudit:
                     "reentrant": False,
                     "opaque": False,
                 }
+                # Every call must be to a target that the test names.
+                local = callback["targets"]
                 if (
                     need.access == LEAVE
-                    and all(name in self.selected for name in calls)
+                    and all(
+                        name in self.selected and name in local
+                        for name in calls
+                    )
                     and self.find_need(known) is None
                 ):
-                    targets = [name.rsplit("::", 1)[-1] for name in calls]
+                    targets = [local[name] for name in calls]
                     code["targets"] = targets
-                    finding["unless"] = f"{callback} is {' or '.join(targets)}"
+                    finding["unless"] = (
+                        f"{callback['name']} is {' or '.join(targets)}"
+                    )
 
             found.append((finding, code))
         return found

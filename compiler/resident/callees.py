@@ -2337,15 +2337,7 @@ def _resolve_declared_routine(
     ``_resolve_interface``).
     No binding label of that interface is the routine's.
     """
-    interface = get_routine_interface(declaration)
-    found = None if interface is None else lookup.find_meaning(interface)
-    body = (
-        _find_interface_named(
-            lookup.modules.resolver.find_declaring_node(found), found.name
-        )
-        if isinstance(found, Declared)
-        else None
-    )
+    body = find_declared_interface(declaration, lookup)
     binding = get_declared_binding(declaration)
     if binding is not None:
         label = read_binding_label(binding, name)
@@ -2372,6 +2364,24 @@ def _resolve_declared_routine(
             body, f"calls {name}, which no source defines"
         )
     return _resolve_interface(name, body, routines)
+
+
+def find_declared_interface(
+    declaration: Base, lookup: VisibleNames
+) -> Base | None:
+    """
+    Find the interface that a PROCEDURE declaration names, as ``lookup`` sees
+    it: an interface body, also an abstract one, or a routine of the sources.
+
+    None for ``procedure() :: work`` and where the sources do not show it.
+    """
+    interface = get_routine_interface(declaration)
+    found = None if interface is None else lookup.find_meaning(interface)
+    if not isinstance(found, Declared):
+        return None
+    return _find_interface_named(
+        lookup.modules.resolver.find_declaring_node(found), found.name
+    )
 
 
 def _find_interface_named(node: Base, name: str) -> Base | None:

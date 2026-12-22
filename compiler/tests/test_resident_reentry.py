@@ -398,3 +398,435 @@ def test_callback_can_deallocate_before_its_first_statement(
         for item in report["audit"]
         if item["access"] == access and "unless" not in item
     } >= {"CALL f(a)", "CALL callback(a)"}
+
+
+RELAY = REENTRY / "relay.f90"
+RELAYED = ("m::step", "m::step::stage", "m::step::relay", "m::step::bump")
+
+
+def find_audit(report, statement):
+    """Find the audit entries of one statement."""
+    return [item for item in report["audit"] if item["text"] == statement]
+
+
+def apply_edits(source, edits):
+    """Replace each old text, which must occur, with its new text."""
+    for old, new in edits:
+        assert old in source
+        source = source.replace(old, new)
+    return source
+
+
+@pytest.mark.parametrize("actual", ["f", "bump"])
+@pytest.mark.parametrize("unselected", ["call step()", "continue"])
+def test_internal_forwarding_keeps_complete_targets(
+    tmp_path, actual, unselected
+):
+    source = (
+        RELAY.read_text()
+        .replace("call relay(f)", f"call relay({actual})")
+        .replace("    call step()", f"    {unselected}")
+    )
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
+    assert not find_audit(report, "CALL g")
+
+
+# Forward g back to stage, around a cycle.
+CYCLE = [
+    ("    subroutine stage", "    recursive subroutine stage"),
+    ("    subroutine relay", "    recursive subroutine relay"),
+    (
+        "      call g()",
+        dedent("""\
+                  call g()
+                  if (a(1) < 0) call stage(g)"""),
+    ),
+]
+
+
+def test_grounded_cycle_keeps_complete_targets(tmp_path):
+    source = apply_edits(RELAY.read_text(), CYCLE)
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
+    assert not find_audit(report, "CALL g")
+
+
+# Each keeps a target of relay's dummy unproven.
+OPEN_FORWARDING = {
+    "pointer": [
+        (
+            "    call stage(bump)",
+            dedent("""\
+                call stage(bump)
+                call pick()"""),
+        ),
+        (
+            "    subroutine bump()",
+            dedent("""\
+                subroutine pick()
+                  procedure(tick), pointer :: p
+                  p => bump
+                  call stage(p)
+                end subroutine
+                subroutine bump()"""),
+        ),
+    ],
+    "pointer to relay": [
+        (
+            "    subroutine bump()",
+            dedent("""\
+                subroutine pick()
+                  procedure(tick), pointer :: p
+                  p => relay
+                end subroutine
+                subroutine bump()"""),
+        ),
+    ],
+    "relay passed on": [
+        (
+            "    subroutine bump()",
+            dedent("""\
+                subroutine hand()
+                  call pass(relay)
+                end subroutine
+                subroutine pass(r)
+                  external :: r
+                end subroutine
+                subroutine bump()"""),
+        ),
+    ],
+}
+
+
+# A pointer passed into the cycle leaves it without proof.
+OPEN_FORWARDING["cycle"] = [*CYCLE, *OPEN_FORWARDING["pointer"]]
+
+
+@pytest.mark.parametrize("edits", OPEN_FORWARDING.values(), ids=OPEN_FORWARDING)
+def test_open_forwarding_keeps_guard(tmp_path, edits):
+    source = apply_edits(RELAY.read_text(), edits)
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
+    (call,) = find_audit(report, "CALL g")
+    assert call["access"] == "leave"
+    assert call["calls"] == ["$unresolved", "m::step::bump"]
+
+
+def test_module_routine_in_forwarding_keeps_guard(tmp_path):
+    source = (
+        RELAY.read_text()
+        .replace("call relay(f)", "call mid(f)")
+        .replace(
+            "  subroutine other()",
+            dedent("""\
+              subroutine mid(h)
+                procedure(tick) :: h
+                call relay(h)
+              contains
+                subroutine relay(g)
+                  procedure(tick) :: g
+                  call g()
+                end subroutine
+              end subroutine
+              subroutine other()"""),
+        )
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"m.f90": source}, (*RELAYED, "m::mid", "m::mid::relay")
+    )
+    (call,) = [
+        item
+        for item in find_audit(report, "CALL g")
+        if item["routine"] == "m::mid::relay"
+    ]
+    assert call["access"] == "leave"
+    assert call["calls"] == ["$unresolved", "m::step::bump"]
+
+
+# An unselected callback launches an Entry and reads its result.
+UNSEEN = [
+    (
+        "    call stage(bump)",
+        dedent("""\
+            call stage(bump)
+            call pick()"""),
+    ),
+    (
+        "    subroutine bump()",
+        dedent("""\
+            subroutine pick()
+              procedure(tick), pointer :: p
+              p => peek
+              call stage(p)
+            end subroutine
+            subroutine peek()
+              call bump()
+              print '(i0)', a(1)
+            end subroutine
+            subroutine bump()"""),
+    ),
+]
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("edits", "launches", "expected"),
+    [
+        ([], 1, "1\n"),
+        (CYCLE, 1, "1\n"),
+        # The epoch ends before each call of g where it may be unseen.
+        (UNSEEN, 0, "2\n2\n"),
+    ],
+    ids=["forwarded", "cycle", "unseen"],
+)
+def test_forwarded_callback_launches_with_native_result(
+    tmp_path, resident_builder, edits, launches, expected
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"m.f90": apply_edits(RELAY.read_text(), edits)},
+        {"main": REENTRY / "relay_main.f90"},
+        RELAYED,
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=launches)
+    assert output == expected
+
+
+def check_guarded_dispatch(
+    tmp_path, source, statement, targets="left or right"
+):
+    """Test the callback's identity at a public dispatch, none inside."""
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    assert not [
+        item
+        for item in report["audit"]
+        if item["routine"] == "work::step::stage"
+    ]
+    (call,) = find_audit(report, statement)
+    assert call["access"] == "leave"
+    assert call.get("unless") == f"callback is {targets}"
+    return report
+
+
+def continue_dispatch(source):
+    """Spread the public dispatch over two lines."""
+    return source.replace(
+        "call callback(x)",
+        dedent("""\
+            call callback( &
+              x)"""),
+    )
+
+
+def name_arguments(source):
+    """Pass the array arguments of both dispatches by keyword."""
+    return source.replace("call callback(x)", "call callback(x=x)").replace(
+        "call boundary(a)", "call boundary(x=a)"
+    )
+
+
+def test_continued_dispatch_keeps_identity_test(tmp_path):
+    source = continue_dispatch(FORWARD.read_text())
+    check_guarded_dispatch(tmp_path, source, "CALL callback(x)")
+
+
+def test_statement_sharing_dispatch_line_gets_own_line(tmp_path):
+    # Configuration splits the line, so the test goes around the call alone.
+    source = FORWARD.read_text().replace(
+        "call callback(x)",
+        dedent("""\
+            call callback( &
+              x); x(1) = x(1) + 0"""),
+    )
+    report = check_guarded_dispatch(tmp_path, source, "CALL callback(x)")
+    (call,) = find_audit(report, "CALL callback(x)")
+    (other,) = find_audit(report, "x(1) = x(1) + 0")
+    assert other["first_line"] == call["last_line"] + 1
+
+
+def test_keyword_dispatch_pairs_through_interface(tmp_path):
+    source = name_arguments(FORWARD.read_text())
+    check_guarded_dispatch(tmp_path, source, "CALL callback(x = x)")
+
+
+def test_unknown_keyword_keeps_exit(tmp_path):
+    source = FORWARD.read_text().replace(
+        "call callback(x)", "call callback(y=x)"
+    )
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = find_audit(report, "CALL callback(y = x)")
+    assert call["access"] == "leave"
+    assert "unless" not in call
+
+
+def rename_left(source):
+    """Import left as inc and refer to it by that name throughout work."""
+    return (
+        source.replace(
+            "  use boundaries\n",
+            "  use boundaries, only: face, inc => left, right\n",
+        )
+        .replace("call left(", "call inc(")
+        .replace("stage(left, extra)", "stage(inc, extra)")
+    )
+
+
+def test_renamed_target_tests_identity_by_local_name(tmp_path):
+    report = check_guarded_dispatch(
+        tmp_path,
+        rename_left(FORWARD.read_text()),
+        "CALL callback(x)",
+        targets="inc or right",
+    )
+    (call,) = find_audit(report, "CALL callback(x)")
+    assert call["calls"] == [
+        "$unresolved",
+        "boundaries::left",
+        "boundaries::right",
+    ]
+
+
+def rename_generic(source):
+    """See left in work only through a generic name, but pass it from step."""
+    return (
+        source.replace(
+            "  abstract interface",
+            dedent("""\
+                interface generic
+                  module procedure left
+                end interface
+                abstract interface"""),
+        )
+        .replace(
+            "  use boundaries, only: face, inc => left, right\n",
+            "  use boundaries, only: face, inc => generic, right\n",
+        )
+        .replace(
+            "    integer, intent(in) :: k\n",
+            dedent("""\
+                use boundaries, only: specific => left
+                integer, intent(in) :: k
+                """),
+        )
+        .replace("stage(inc, extra)", "stage(specific, extra)")
+    )
+
+
+def shadow_rename(source):
+    """Give inc a meaning of its own where the callback is called."""
+    return source.replace(
+        "    procedure(face) :: callback\n",
+        dedent("""\
+            procedure(face) :: callback
+            integer :: inc
+            """),
+    )
+
+
+@pytest.mark.parametrize(
+    "edit", [rename_generic, shadow_rename], ids=["generic", "shadowed"]
+)
+def test_ambiguous_renamed_target_keeps_exit(tmp_path, edit):
+    source = rename_left(FORWARD.read_text())
+    assert edit(source) != source
+    source = edit(source)
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = find_audit(report, "CALL callback(x)")
+    assert call["access"] == "leave"
+    assert call["calls"] == [
+        "$unresolved",
+        "boundaries::left",
+        "boundaries::right",
+    ]
+    assert "unless" not in call
+
+
+SCALAR = REENTRY / "scalar.f90"
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "statement"),
+    [
+        ("call callback(x, n)", "CALL callback(x, n)"),
+        ("call callback(n=n, x=x)", "CALL callback(n = n, x = x)"),
+    ],
+    ids=["position", "keywords"],
+)
+def test_scalar_input_keeps_identity_test(tmp_path, dispatch, statement):
+    source = SCALAR.read_text().replace("call callback(x, n)", dispatch)
+    check_guarded_dispatch(tmp_path, source, statement)
+
+
+# Each passes a scalar that may need evaluation or change.
+OPEN_SCALARS = {
+    "expression": [("call callback(x, n)", "call callback(x, n + 1)")],
+    "pointer": [
+        (
+            "    call callback(x, n)",
+            dedent("""\
+                integer, pointer :: m
+                allocate(m)
+                m = n
+                call callback(x, m)"""),
+        ),
+    ],
+    "volatile statement": [
+        (
+            "    call callback(x, n)",
+            dedent("""\
+                integer :: m
+                volatile :: m
+                m = n
+                call callback(x, m)"""),
+        ),
+    ],
+    "asynchronous statement": [
+        (
+            "    call callback(x, n)",
+            dedent("""\
+                asynchronous :: n
+                call callback(x, n)"""),
+        ),
+    ],
+    "inout": [
+        ("integer, intent(in) :: n", "integer, intent(inout) :: n"),
+        ("integer, intent(in) :: k", "integer :: k"),
+    ],
+}
+
+
+@pytest.mark.parametrize("edits", OPEN_SCALARS.values(), ids=OPEN_SCALARS)
+def test_open_scalar_input_keeps_exit(tmp_path, edits):
+    source = apply_edits(SCALAR.read_text(), edits)
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = [
+        item
+        for item in report["audit"]
+        if item["text"].startswith("CALL callback(x, ")
+    ]
+    assert call["access"] == "leave"
+    assert "unless" not in call
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (continue_dispatch(FORWARD.read_text()), "3\n8\n"),
+        (name_arguments(FORWARD.read_text()), "3\n8\n"),
+        (rename_left(FORWARD.read_text()), "3\n8\n"),
+        (SCALAR.read_text(), "3\n13\n"),
+    ],
+    ids=["continued", "keywords", "renamed", "scalar"],
+)
+def test_equivalent_dispatch_launches_for_guarded_targets(
+    tmp_path, resident_builder, source, expected
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": source},
+        {"main": REENTRY / "main.f90"},
+        SELECTED,
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=6)
+    assert output == expected
