@@ -191,7 +191,7 @@ class Edit(NamedTuple):
 
     # Whether lines put in belong to the line before them, such as an END IF
     # after a nest, not to the one after them.
-    after: bool = False
+    belongs_before: bool = False
 
     @classmethod
     def insert_before(cls, line: int, lines: list[str]) -> Edit:
@@ -201,7 +201,7 @@ class Edit(NamedTuple):
     @classmethod
     def insert_after(cls, line: int, lines: list[str]) -> Edit:
         """Make the edit that puts ``lines`` in after a line."""
-        return cls(line + 1, line, lines, after=True)
+        return cls(line + 1, line, lines, belongs_before=True)
 
 
 # The fewest lines in a row that a line written elsewhere copies, for the
@@ -228,7 +228,8 @@ class _Origins:
     one of which stands nowhere else, and a line between two such runs takes
     the place of one line. Any other line comes from the first line the edit
     replaces, the statement or construct that it was written for; a line put
-    in comes from the line it is put in before, or after (``Edit.after``).
+    in comes from the line it is put in before, or after
+    (``Edit.belongs_before``).
 
     An item of the lines given or written may hold several lines of the text:
     lines are counted in the text, from one.
@@ -271,7 +272,11 @@ class _Origins:
                     origins[new:new_end] = range(first + old, first + old_end)
         self._find_copied(written, origins)
 
-        anchor = first - 1 if edit.last < edit.first and edit.after else first
+        anchor = (
+            first - 1
+            if edit.last < edit.first and edit.belongs_before
+            else first
+        )
         anchor = min(max(anchor, 1), len(self.lines))
         found = [anchor if origin is None else origin for origin in origins]
         listed: list[list[int]] = []

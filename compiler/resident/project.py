@@ -305,6 +305,8 @@ class ResidentProject:
       Unknown paths raise ``ValueError``. Input files stay unchanged.
     - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
+      The record's lines are those of the text being written, its reason
+      names original lines.
     - ``addressable`` lists the sources whose own arrays (module arrays,
       allocatable locals) get the TARGET attribute a binding needs, as paths or,
       where a file name is unique, as names; None means every source. Dummy
@@ -704,6 +706,14 @@ class HostAudit:
         return found
 
 
+class _SourceFile(NamedTuple):
+    """A project source, the file it was prepared into and its line map."""
+
+    original: Path
+    path: Path
+    line_map: LineMap
+
+
 class _Sources:
     """
     The text of each project source as the passes leave it, the file the
@@ -714,14 +724,13 @@ class _Sources:
     the file it was read from; ``changed`` are the sources that a pass changed.
     """
 
-    def __init__(
-        self, directory: Path, files: Iterable[tuple[Path, Path, LineMap]]
-    ) -> None:
+    def __init__(self, directory: Path, files: Iterable[_SourceFile]) -> None:
         self.directory = directory
         self.files: dict[Path, Path] = {}
         self.line_maps: dict[Path, LineMap] = {}
-        for original, path, line_map in files:
-            self.files[original], self.line_maps[original] = path, line_map
+        for item in files:
+            self.files[item.original] = item.path
+            self.line_maps[item.original] = item.line_map
         self.texts = {
             original: path.read_text() for original, path in self.files.items()
         }
@@ -818,6 +827,26 @@ class _Sources:
             text for source, text in self.texts.items() if source != original
         ]
 
+    def rewrite(
+        self,
+        original: Path,
+        rewrite: Callable[[str], tuple[str, Iterable[Mapping[str, Any]]]],
+    ) -> list[dict[str, Any]]:
+        """
+        Apply ``rewrite(text) -> (text, records)`` to one source, tracing the
+        changes it makes.
+
+        Returns the records, each with its ``source`` and the place of its line
+        (see ``add_original_place``).
+        """
+        with trace_changes():
+            text, records = rewrite(self.texts[original])
+            placed = [
+                self.add_original_place(original, record) for record in records
+            ]
+            self.update(original, text)
+        return placed
+
     def rewrite_each(
         self,
         rewrite: Callable[[Path, str], tuple[str, Iterable[Mapping[str, Any]]]],
@@ -825,18 +854,14 @@ class _Sources:
         """
         Apply ``rewrite(original, text) -> (text, records)`` to every source.
 
-        Returns the records, each with its ``source``.
+        Returns the records, each with its ``source`` and the place of its line
+        (see ``add_original_place``).
         """
-        found: list[dict[str, Any]] = []
-        for original in self.files:
-            with trace_changes():
-                text, records = rewrite(original, self.texts[original])
-                found += [
-                    self.add_original_place(original, record)
-                    for record in records
-                ]
-                self.update(original, text)
-        return found
+        return [
+            record
+            for original in list(self.files)
+            for record in self.rewrite(original, partial(rewrite, original))
+        ]
 
 
 def _qualify(
@@ -904,17 +929,15 @@ def _specialize_routines(
         by_source.setdefault(found[0][0], []).append(found[0][1])
 
     for original, names in by_source.items():
-        with trace_changes():
-            sources.update(
-                original,
+        sources.rewrite(
+            original,
+            lambda text, names=names: (
                 specialize(
-                    sources.texts[original],
-                    names,
-                    assumption.conditions,
-                    constants,
-                    summaries,
+                    text, names, assumption.conditions, constants, summaries
                 ),
-            )
+                (),
+            ),
+        )
 
 
 def _list_rewritten_spans(
@@ -1498,7 +1521,9 @@ class _Outcome(NamedTuple):
 
 
 class _Rewrites(NamedTuple):
-    inlined: list[InlineRecord]
+    # The records of the inlined calls, each with its place (see
+    # ``_Sources.add_original_place``).
+    inlined: list[dict[str, Any]]
     passes: dict[str, _Outcome]
     selection: Selection
 
@@ -1517,24 +1542,15 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     # Calls are replaced first, so that assumed conditions also fold what the
     # calls brought in.
-    inlined: list[InlineRecord] = []
-    for original in list(sources.files):
-        with trace_changes():
-            text, records = inline_calls(
-                sources.texts[original],
-                selected.patterns,
-                selection.inline,
-                constants,
-                sources.list_others(original),
-            )
-            inlined += [
-                cast(
-                    InlineRecord,
-                    _write_place(sources.add_original_place(original, record)),
-                )
-                for record in records
-            ]
-            sources.update(original, text)
+    inlined = sources.rewrite_each(
+        lambda original, text: inline_calls(
+            text,
+            selected.patterns,
+            selection.inline,
+            constants,
+            sources.list_others(original),
+        )
+    )
 
     # Specialization changes nothing that a summary counts.
     # Summaries hold for each assumption and calls in private array loops.
@@ -1913,7 +1929,9 @@ def prepare(
             cast(AuditFinding, _locate_span(item, sources.locate))
             for item in copies.audit
         ],
-        "inlined": inlined,
+        "inlined": [
+            cast(InlineRecord, _write_place(record)) for record in inlined
+        ],
         **cast(
             _PassReport,
             {
@@ -2038,7 +2056,9 @@ def _configure(
     sources = _Sources(
         directory,
         (
-            (original, Path(item["prepared"]["path"]), item["line_map"])
+            _SourceFile(
+                original, Path(item["prepared"]["path"]), item["line_map"]
+            )
             for item, original in zip(
                 configured["sources"], originals, strict=True
             )

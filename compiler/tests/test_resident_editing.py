@@ -88,7 +88,7 @@ def test_edits_of_one_place_are_applied_in_order_they_were_made():
     # Both put lines in at one place; those put in after a line belong to it.
     before, after = Edit.insert_before(2, []), Edit.insert_after(1, [])
     assert (before.first, before.last) == (after.first, after.last) == (2, 1)
-    assert (before.after, after.after) == (False, True)
+    assert (before.belongs_before, after.belongs_before) == (False, True)
 
 
 def test_edits_of_one_span_can_be_ordered_by_their_text():

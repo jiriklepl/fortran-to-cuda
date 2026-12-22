@@ -201,7 +201,7 @@ def configure_sources(
             str(source),
         ]
 
-        def run(arguments: list[str]) -> str:
+        def run_preprocessor(arguments: list[str]) -> str:
             result = subprocess.run(
                 arguments,
                 text=True,
@@ -219,9 +219,11 @@ def configure_sources(
 
         # The copy is what ``command`` prints; the same run without ``-P``
         # says where its lines come from, counted by their line feeds.
-        text = run(command)
+        text = run_preprocessor(command)
         marked, line_map = read_line_markers(
-            normalize_line_ends(run([item for item in command if item != "-P"]))
+            normalize_line_ends(
+                run_preprocessor([item for item in command if item != "-P"])
+            )
         )
         return _Preprocessed(
             source,
@@ -333,6 +335,9 @@ def read_line_markers(output: str) -> tuple[str, LineMap]:
         marker = _LINE_MARKER.fullmatch(printed.rstrip("\r\n"))
         if marker is not None:
             name = re.sub(r"\\(.)", r"\1", marker["name"])
+
+            # The preprocessor's own names, such as ``<built-in>``, are no
+            # files to resolve.
             path = name if name.startswith("<") else str(Path(name).resolve())
             line = int(marker["line"])
             continue

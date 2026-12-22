@@ -3,9 +3,8 @@ Where each line of a text that preparation made stands in the user's sources.
 
 Preparation reads the user's sources through copies: what the preprocessor
 printed, and the texts that passes make of it. A ``LineMap`` gives each line of
-such a copy the file and line it came from, so that what the preparation
-reports names the user's sources: a line inside an included file names that
-file.
+such a copy its **Original line**, so that what the preparation reports names
+the user's sources: a line inside an included file names that file.
 
 A pass changes a text with edits (see ``editing.apply_edits``). While
 ``trace_changes`` traces them, each says which line of the text it was given
@@ -21,6 +20,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from difflib import SequenceMatcher
+from operator import attrgetter
 from typing import Any, NamedTuple, cast
 
 from compiler.frontend.syntax import get_first_line
@@ -104,7 +104,9 @@ def follow_line_map[Place](
     leading: list[Change] = []
     text, start = before, 0
     while text != after:
-        index = _find_last(changes, start, len(changes), _read_before, text)
+        index = _find_last(
+            changes, start, len(changes), attrgetter("before"), text
+        )
         if index is None:
             break
 
@@ -116,7 +118,7 @@ def follow_line_map[Place](
     reached = after
     end = len(changes)
     while reached != text:
-        index = _find_last(changes, start, end, _read_after, reached)
+        index = _find_last(changes, start, end, attrgetter("after"), reached)
         if index is None:
             break
 
@@ -154,16 +156,6 @@ def _find_last(
     )
 
 
-def _read_before(change: Change) -> str:
-    """Read the text that a change was given."""
-    return change.before
-
-
-def _read_after(change: Change) -> str:
-    """Read the text that a change made."""
-    return change.after
-
-
 def _follow_change[Place](
     line_map: tuple[Place, ...], change: Change
 ) -> tuple[Place, ...]:
@@ -177,7 +169,7 @@ class GivenLines:
     stands for now.
 
     A pass that changes a text in rounds names in its records lines of the
-    text as a round left it; ``write_given_lines`` writes them as lines of the
+    text as a round left it; ``write_given_line`` writes them as lines of the
     text as given.
     """
 
@@ -203,7 +195,7 @@ class GivenLines:
             Record, {**record, "line": self.given_lines[record["line"] - 1]}
         )
 
-    def write_given_lines[Record: Mapping[str, Any]](
+    def write_given_lines_and_follow[Record: Mapping[str, Any]](
         self, records: Sequence[Record], text: str
     ) -> list[Record]:
         """
@@ -272,20 +264,20 @@ def carry_line_map[Place](
 
 
 def _find_neighbour[Place](
-    lines: Sequence[str], line_map: Sequence[Place], place: int
+    lines: Sequence[str], line_map: Sequence[Place], index: int
 ) -> Place:
     """
-    Find the place that lines inserted before ``lines[place]`` take.
+    Find the place that lines inserted before ``lines[index]`` take.
 
     It is that of the line after them or of the one before them, whichever is
     not blank, the one after them first.
     """
-    around = [index for index in (place, place - 1) if 0 <= index < len(lines)]
+    around = [found for found in (index, index - 1) if 0 <= found < len(lines)]
     if not around:
         raise ValueError("lines inserted into an empty text have no place")
 
     chosen = next(
-        (index for index in around if lines[index].strip()), around[0]
+        (found for found in around if lines[found].strip()), around[0]
     )
     return line_map[chosen]
 
@@ -312,9 +304,10 @@ def map_printed_lines(node: object, path: str, line: int) -> LineMap:
         )
         return [found for item in content for found in map_part(item, first)]
 
+    printed = str(node).count("\n") + 1
     lines = map_part(node, line)
-    if len(lines) != str(node).count("\n") + 1:
-        lines = [line] * (str(node).count("\n") + 1)
+    if len(lines) != printed:
+        lines = [line] * printed
     return tuple(FileLine(path, found) for found in lines)
 
 

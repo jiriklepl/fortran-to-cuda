@@ -230,7 +230,7 @@ class EntryNestsExtraction:
     # The name of the routine that the entry or each of its **Embedded
     # helpers** stands for, by the name ``source`` gives it, such as
     # ``scale`` for ``fort_helper_0``.
-    names: Mapping[str, str] = field(default_factory=lambda: {})
+    routine_names: Mapping[str, str] = field(default_factory=lambda: {})
 
     def write(self, directory: Path) -> Path:
         """
@@ -2426,7 +2426,7 @@ def extract_entry_nests(
         if any(promises)
         else (),
         line_map=line_map,
-        names={
+        routine_names={
             _ENTRY: routine.qualified.rsplit("::", 1)[-1],
             **{
                 interface.helper_names[qualified]: qualified.rsplit("::", 1)[-1]

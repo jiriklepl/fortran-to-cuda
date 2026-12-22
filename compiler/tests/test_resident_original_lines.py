@@ -11,6 +11,7 @@ import pytest
 
 from compiler.resident.project import Assumption
 from compiler.tests.resident_application_support import prepare_sources
+from compiler.tests.source_paths import RESIDENT
 
 # A loop that accumulates a maximum and also updates the array: no pass
 # rewrites the reduction, and the nest stays on the host.
@@ -42,6 +43,11 @@ def _read_span(record) -> tuple[str, int, int]:
         record["first_line"],
         record["last_line"],
     )
+
+
+def _read_line(record) -> tuple[str, int]:
+    """Read a record's file name and line."""
+    return Path(record["source"]).name, record["line"]
 
 
 def _list_named_files(value) -> list[str]:
@@ -99,7 +105,7 @@ def test_reduction_alone_names_its_loop_line(tmp_path: Path) -> None:
     prepared = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
 
     (reduction,) = prepared.project["reductions"]
-    assert (Path(reduction["source"]).name, reduction["line"]) == ("m.f90", 10)
+    assert _read_line(reduction) == ("m.f90", 10)
     _assert_names_no_prepared_file(prepared.project, tmp_path)
 
 
@@ -198,10 +204,9 @@ def test_statements_of_shared_line_keep_it_and_lines_after_it(
 
     (rejected,) = project["selection"]["rejected"]
     assert _read_span(rejected) == ("m.f90", 9, 11)
-    assert [
-        (Path(item["source"]).name, item["line"])
-        for item in project["array_statements"]
-    ] == [("m.f90", 8)]
+    assert [_read_line(item) for item in project["array_statements"]] == [
+        ("m.f90", 8)
+    ]
     _assert_names_no_prepared_file(project, tmp_path)
 
 
@@ -230,7 +235,7 @@ def test_nest_after_compiled_reduction_keeps_its_lines(tmp_path: Path):
     project = prepare_sources(tmp_path, {"r.f90": source}, ("r::step",)).project
 
     (reduction,) = project["reductions"]
-    assert (Path(reduction["source"]).name, reduction["line"]) == ("r.f90", 10)
+    assert _read_line(reduction) == ("r.f90", 10)
     assert reduction["compiled"] is True
     (rejected,) = project["selection"]["rejected"]
     assert _read_span(rejected) == ("r.f90", 14, 16)
@@ -365,57 +370,10 @@ def test_reduction_whose_parts_do_not_compile_stays_at_its_lines(
     _assert_names_no_prepared_file(project, tmp_path)
 
 
-# A nest that reads the lists of points through a routine of another source:
-# gathering it changes that source before the nest there is gathered.
-GATHERING = dedent("""\
-    module user
-    use walls
-    implicit none
-    contains
-    subroutine interpolate()
-      integer :: i
-      do i = 1, size(points)
-        w(i) = interp(i)
-      end do
-    end subroutine
-    end module
-    """)
-# The routine that the nest above calls, and a nest of its own beside it.
-WALLS = dedent("""\
-    module walls
-    implicit none
-    type stencil_point
-      integer :: xi
-      real(8) :: coef
-    end type
-    type point
-      integer :: n
-      type(stencil_point), allocatable :: ip(:)
-    end type
-    type(point), allocatable :: points(:)
-    real(8), allocatable :: u(:), w(:)
-    contains
-    pure real(8) function interp(p) result(s)
-      integer, intent(in) :: p
-      integer :: j
-      s = 0
-      do j = 1, points(p)%n
-        s = s + points(p)%ip(j)%coef * u(points(p)%ip(j)%xi)
-      end do
-    end function
-    subroutine local()
-      integer :: i, j
-      real(8) :: s
-      do i = 1, size(points)
-        s = 0
-        do j = 1, points(i)%n
-          s = s + points(i)%ip(j)%coef * u(points(i)%ip(j)%xi)
-        end do
-        w(i) = s
-      end do
-    end subroutine
-    end module
-    """)
+# A nest that reads the lists of points through a routine of another source,
+# and a nest beside that routine: gathering the first changes the other source
+# before the second is gathered.
+GATHERING = RESIDENT / "original_lines/gathering"
 
 
 def test_gathers_name_lines_of_sources_another_gather_changed(
@@ -423,14 +381,14 @@ def test_gathers_name_lines_of_sources_another_gather_changed(
 ):
     project = prepare_sources(
         tmp_path,
-        {"user.f90": GATHERING, "walls.f90": WALLS},
+        (GATHERING / "user.f90", GATHERING / "walls.f90"),
         ("user::interpolate", "walls::local"),
     ).project
 
-    assert sorted(
-        (Path(item["source"]).name, item["line"])
-        for item in project["gathered_lists"]
-    ) == [("user.f90", 7), ("walls.f90", 25)]
+    assert sorted(_read_line(item) for item in project["gathered_lists"]) == [
+        ("user.f90", 7),
+        ("walls.f90", 25),
+    ]
     _assert_names_no_prepared_file(project, tmp_path)
 
 

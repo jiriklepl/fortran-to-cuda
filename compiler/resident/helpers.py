@@ -2402,11 +2402,11 @@ def prepare_helpers(
         text, handing = _make_element_versions(
             text, selected, versions, also, others
         )
-        handing = given.write_given_lines(handing, text)
+        handing = given.write_given_lines_and_follow(handing, text)
         text, found = _make_optional_versions(
             text, selected, versions, also, others
         )
-        found = given.write_given_lines(found, text)
+        found = given.write_given_lines_and_follow(found, text)
 
         counts: Counter[str] = Counter()
         for element in handing:

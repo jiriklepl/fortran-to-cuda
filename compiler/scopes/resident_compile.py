@@ -283,7 +283,7 @@ class _Locator:
         names: dict[str, str] = {}
         for path, extraction in self.extractions.items():
             if path in reason:
-                names.update(extraction.names)
+                names.update(extraction.routine_names)
 
         def name_routines(chain: re.Match[str]) -> str:
             return _CHAIN_NAME.sub(
@@ -303,8 +303,8 @@ class _Locator:
         self, failure: Failure
     ) -> Failure:
         """
-        Write the reason of a rejection, and those of its regions, as they
-        stand in the user's sources.
+        Write the reason of a rejection, and those of its **Parallel regions**,
+        as they stand in the user's sources.
         """
         located: dict[str, Any] = dict(failure)
         if "reason" in failure:
@@ -383,18 +383,19 @@ def _make_job(
 
 
 def _judge(
-    report: dict[str, Any] | None, reason: str | None
+    report: dict[str, Any] | None, reason: str | None, locator: _Locator
 ) -> Rejection | None:
     """
     Judge whether an entry is kept, from what came of compiling it.
 
-    Returns why it is not kept: it does not compile, or would leave a region
-    on the host. Returns None where it is kept.
+    Returns why it is not kept, as ``locator`` writes it: it does not compile,
+    or would leave a **Parallel region** on the host. Returns None where it is
+    kept.
     """
     if report is None:
         # An entry that does not compile comes with why.
         assert reason is not None
-        return {"reason": reason}
+        return {"reason": locator.locate_reason(reason)}
 
     unavailable = [
         item
@@ -403,10 +404,12 @@ def _judge(
     ]
     if not unavailable:
         return None
-    return {
-        "reason": "Resident GPU entry contains native-only regions",
-        "regions": unavailable,
-    }
+    return locator.locate_failure(
+        {
+            "reason": "Resident GPU entry contains native-only regions",
+            "regions": unavailable,
+        }
+    )
 
 
 def _compile_pending(
@@ -450,9 +453,7 @@ def _compile_pending(
         )
 
         report, reason = attempts.wait_for_result(job)
-        failure = _judge(report, reason)
-        if failure is not None:
-            failure = locator.locate_failure(failure)
+        failure = _judge(report, reason, locator)
         if failure is None:
             # A kept entry compiled, and so has its report.
             assert report is not None

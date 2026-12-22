@@ -128,6 +128,11 @@ _Avoid_: version (a **Version** is a copy beside the routine)
 
 ## Fortran source
 
+**Original line**:
+The file and line in the user's sources that a line of a text that the compiler prepared from them stands for:
+the line in an included file, the line that statements shared, or the line of the statement that the compiler
+wrote lines for. A report names original lines.
+
 **Type spec**:
 A type as the Fortran source writes it, such as `integer`, `real(kind=8)` or `double precision`. Several type specs
 can mean one type: `real(8)`, `real*8` and `double precision` all mean a REAL of kind 8.
