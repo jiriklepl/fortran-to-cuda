@@ -112,6 +112,11 @@ An unrelated INTEGER assignment needs no handover for a visible FINAL binding.
   For a simple call through a subroutine argument, FTC can check the actual target with
   `associated`. The audit lists a conditional `leave` with `unless` naming the targets that
   handle their own arrays. An unfamiliar callback still ends the epoch before dispatch.
+  A simple call passes whole contiguous arrays and INTENT(IN) scalar variables, by position or
+  by the keywords of the declared interface. It may span continuation lines, and it names
+  each target as the calling scope sees it, also through a USE rename.
+  An internal subroutine needs no check when its direct callers pass known routines or
+  forward their own such arguments.
 - **Guards.** Access occurs inside the branch that needs it. For host loops, FTC skips access when
   it can safely determine that no iteration runs. Empty, unallocated and unregistered arrays cost no transfer.
   An Entry declined by a binding, Index check, scalar condition or branch uses the same host access rules.
