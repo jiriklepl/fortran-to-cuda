@@ -120,15 +120,27 @@ class _Effect(NamedTuple):
 
     singular: str
     plural: str
+    gerund: str
 
 
 # The effects of the code of a yield's ``leaves`` and ``publishes``.
 _EFFECTS: tuple[tuple[Literal["leaves", "publishes"], _Effect], ...] = (
     (
         "leaves",
-        _Effect("ends the stay on the device", "end the stay on the device"),
+        _Effect(
+            "ends the stay on the device",
+            "end the stay on the device",
+            "ending the stay on the device",
+        ),
     ),
-    ("publishes", _Effect("brings every value back", "bring every value back")),
+    (
+        "publishes",
+        _Effect(
+            "brings every value back",
+            "bring every value back",
+            "bringing every value back",
+        ),
+    ),
 )
 
 
@@ -201,6 +213,63 @@ def _format_exit(item: HostExit) -> str:
     return f"{item['text']} ({place})"
 
 
+def _list_host_code(
+    before: Sequence[HostExit],
+    found: Sequence[HostExit],
+    pairs: _PairedExits,
+    effect: _Effect,
+) -> list[str]:
+    """
+    Note how much host code has an ``effect`` on each side and how much of it
+    always does, then, by routine, the code that has no partner on the other
+    side or whose condition changed.
+    """
+    if not before and not found:
+        return []
+
+    def count_unconditional(items: Sequence[HostExit]) -> int:
+        return sum(item["unless"] is None for item in items)
+
+    notes = [
+        f"{len(found)} {effect.plural}, "
+        f"{count_unconditional(found)} of them unconditionally; "
+        f"{len(before)} before, {count_unconditional(before)} unconditionally"
+    ]
+
+    def describe(item: HostExit) -> str:
+        """Write host code and whether it always has the effect."""
+        if item["unless"] is None:
+            return f"unconditional: {_format_exit(item)}"
+        return f"conditional: {_format_exit(item)} unless {item['unless']}"
+
+    # The lines of each routine, by its name within its module, and the
+    # routine's key as the newer side has it.
+    changed: dict[str, list[str]] = {}
+    keys: dict[str, str] = {}
+
+    def note(item: HostExit, line: str) -> None:
+        routine = _drop_module(item["routine"])
+        changed.setdefault(routine, []).append(line)
+        keys.setdefault(routine, item["routine"])
+
+    for earlier, now in pairs.paired:
+        if earlier["unless"] != now["unless"] and None not in (
+            earlier["unless"],
+            now["unless"],
+        ):
+            note(now, f"{describe(now)}, before unless {earlier['unless']}")
+    for item in pairs.added:
+        note(item, f"added, {describe(item)}")
+    for item in pairs.removed:
+        note(item, f"removed, {describe(item)}")
+
+    return notes + [
+        f"{keys[routine]}, {effect.gerund}:"
+        + "".join(f"\n    {line}" for line in changed[routine])
+        for routine in sorted(changed)
+    ]
+
+
 class Comparison(NamedTuple):
     """What one preparation yields worse or better than another, and notes."""
 
@@ -208,6 +277,11 @@ class Comparison(NamedTuple):
     better: list[str]
     gather_costs: list[str]
     added_sequential: list[str]
+
+    # How much host code ends the stay on the device or brings every value
+    # back, on each side, and where it changed by routine. Notes that grade
+    # nothing.
+    host_code: list[str]
 
 
 def _drop_module(routine: str) -> str:
@@ -441,6 +515,7 @@ def compare(
     better: list[str] = []
     gather_costs: list[str] = []
     added_sequential: list[str] = []
+    host_code: list[str] = []
 
     def compare_counts(
         now: Mapping[str, int],
@@ -557,6 +632,8 @@ def compare(
             ),
         )
 
+        host_code += _list_host_code(before[key], found[key], pairs, effect)
+
         # Code that ended the stay only under a condition, and now does always.
         for earlier, now in pairs.paired:
             if earlier["unless"] is not None and now["unless"] is None:
@@ -572,7 +649,7 @@ def compare(
                     "unconditionally"
                 )
 
-    return Comparison(worse, better, gather_costs, added_sequential)
+    return Comparison(worse, better, gather_costs, added_sequential, host_code)
 
 
 class EntryKey(NamedTuple):

@@ -386,6 +386,42 @@ def test_base_before_located_host_code_is_read_from_its_records(
     ) in capsys.readouterr().out
 
 
+def test_report_lists_changed_host_code_with_lines_and_conditions(
+    tmp_path, capsys
+):
+    calls = [
+        {**CALL_CB, "first_line": line, "last_line": line} for line in (14, 30)
+    ]
+    base = write_preparation(
+        tmp_path / "base",
+        ENTRIES,
+        audit=[{**call, "access": "publish"} for call in calls],
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        ENTRIES,
+        audit=[{**call, "unless": "cb is bump"} for call in calls],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    out = capsys.readouterr().out
+    assert (
+        "Host code that ends the stay or brings every value back:\n"
+        "  2 end the stay on the device, 0 of them unconditionally; "
+        "0 before, 0 unconditionally\n"
+        "  m::step, ending the stay on the device:\n"
+        "    added, conditional: CALL cb(x) (step.f90, line 14) unless cb is "
+        "bump\n"
+        "    added, conditional: CALL cb(x) (step.f90, line 30) unless cb is "
+        "bump\n"
+        "  0 bring every value back, 0 of them unconditionally; "
+        "2 before, 2 unconditionally\n"
+        "  m::step, bringing every value back:\n"
+        "    removed, unconditional: CALL cb(x) (step.f90, line 14)\n"
+        "    removed, unconditional: CALL cb(x) (step.f90, line 30)\n"
+    ) in out
+
+
 def test_incomplete_preparation_names_revision_and_report(tmp_path):
     base = write_preparation(tmp_path / "base", ENTRIES)
     record = base.preparation / "prepared.json"

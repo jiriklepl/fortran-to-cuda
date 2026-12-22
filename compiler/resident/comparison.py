@@ -193,6 +193,10 @@ def print_comparison(
     if not raise_on_worse:
         _print_lines(f"Worse than {base}", comparison.worse)
     _print_lines("Gather cost", comparison.gather_costs)
+    _print_lines(
+        "Host code that ends the stay or brings every value back",
+        comparison.host_code,
+    )
 
     if (
         before.entry_sequential is not None
