@@ -130,29 +130,84 @@ class _Effect(NamedTuple):
 
 
 # The effects of the code of a yield's ``leaves`` and ``publishes``.
-_EFFECTS: tuple[tuple[Literal["leaves", "publishes"], _Effect], ...] = (
-    (
-        "leaves",
-        _Effect(
-            "ends the stay on the device",
-            "end the stay on the device",
-            "ending the stay on the device",
-        ),
+_EFFECTS: dict[Literal["leaves", "publishes"], _Effect] = {
+    "leaves": _Effect(
+        "ends the stay on the device",
+        "end the stay on the device",
+        "ending the stay on the device",
     ),
-    (
-        "publishes",
-        _Effect(
-            "brings every value back",
-            "bring every value back",
-            "bringing every value back",
-        ),
+    "publishes": _Effect(
+        "brings every value back",
+        "bring every value back",
+        "bringing every value back",
     ),
-)
+}
 
 
-def _count_by_routine(items: Iterable[HostExit]) -> Counter[str]:
-    """Count host code by the name of its routine within its module."""
-    return Counter(_drop_module(item["routine"]) for item in items)
+class _Span(NamedTuple):
+    """The first and the last line of host code."""
+
+    first: int
+    last: int
+
+    def overlaps(self, other: _Span) -> bool:
+        """Tell whether the two spans share a line."""
+        return self.first <= other.last and other.first <= self.last
+
+    def holds(self, other: _Span) -> bool:
+        """Tell whether ``other`` lies inside this span."""
+        return self.first <= other.first and other.last <= self.last
+
+    def format(self) -> str:
+        """Write the span as ``line 12`` or ``lines 12-20``."""
+        if self.first == self.last:
+            return f"line {self.first}"
+        return f"lines {self.first}-{self.last}"
+
+
+def _read_span(item: HostExit | HostNest) -> _Span | None:
+    """Read the lines of host code, where its record says them."""
+    first, last = item["first_line"], item["last_line"]
+    if first is None:
+        return None
+    return _Span(first, first if last is None else last)
+
+
+def _group[Item, Key](
+    items: Iterable[Item], key: Callable[[Item], Key]
+) -> dict[Key, list[Item]]:
+    """Group items by ``key``, keeping their order."""
+    grouped: dict[Key, list[Item]] = {}
+    for item in items:
+        grouped.setdefault(key(item), []).append(item)
+    return grouped
+
+
+def _read_routine(item: HostExit | HostNest) -> str:
+    """Read the name of the routine of host code within its module."""
+    return _drop_module(item["routine"])
+
+
+def _list_by_routine(
+    routines: Mapping[str, str], lines: Mapping[str, list[str]], title: str = ""
+) -> list[str]:
+    """
+    Write the ``lines`` of each routine under its key in ``routines``, as
+    ``m::step, <title>:`` and a line each.
+    """
+    suffix = f", {title}" if title else ""
+    return [
+        f"{routines[routine]}{suffix}:"
+        + "".join(f"\n    {line}" for line in lines[routine])
+        for routine in sorted(lines)
+    ]
+
+
+class _Pair(NamedTuple):
+    """Host code of a yield and what it was before."""
+
+    before: HostExit
+    now: HostExit
 
 
 class _PairedExits(NamedTuple):
@@ -161,9 +216,7 @@ class _PairedExits(NamedTuple):
     has no partner.
     """
 
-    # Before, then now.
-    paired: list[tuple[HostExit, HostExit]]
-
+    paired: list[_Pair]
     added: list[HostExit]
     removed: list[HostExit]
 
@@ -178,45 +231,35 @@ def _pair_exits(
     A routine goes by its name within its module, as in counts.
     """
 
-    def group(
-        items: Sequence[HostExit],
-    ) -> dict[tuple[str, str], list[HostExit]]:
-        """Group items by routine and text, keeping their order."""
-        grouped: dict[tuple[str, str], list[HostExit]] = {}
-        for item in items:
-            key = (_drop_module(item["routine"]), item["text"])
-            grouped.setdefault(key, []).append(item)
-        return grouped
+    def key(item: HostExit) -> tuple[str, str]:
+        return _read_routine(item), item["text"]
 
-    earlier, now = group(before), group(found)
-    paired: list[tuple[HostExit, HostExit]] = []
+    earlier, now = _group(before, key), _group(found, key)
+    paired: list[_Pair] = []
     added: list[HostExit] = []
     removed: list[HostExit] = []
-    for key in sorted({*earlier, *now}):
-        those, these = earlier.get(key, []), now.get(key, [])
-        paired += zip(those, these, strict=False)
-        removed += those[len(these) :]
-        added += these[len(those) :]
+    for text in sorted({*earlier, *now}):
+        earlier_items, now_items = earlier.get(text, []), now.get(text, [])
+        paired += map(_Pair, earlier_items, now_items)
+        removed += earlier_items[len(now_items) :]
+        added += now_items[len(earlier_items) :]
 
     return _PairedExits(paired, added, removed)
 
 
 def _format_exit(item: HostExit, *, condition: bool = False) -> str:
     """
-    Write host code as ``CALL cb(x) (flow.f90, line 12)``, or without the
-    place where the record does not say; with ``condition``, followed by
-    ``unless cb is bump`` where it has one.
+    Write host code as ``CALL cb(x) (flow.f90, line 12)``, or without its
+    file and lines where the record does not say; with ``condition``, followed
+    by ``unless cb is bump`` where it has one.
     """
     written = item["text"]
-    first, last = item["first_line"], item["last_line"]
-    if first is not None:
-        lines = (
-            f"line {first}"
-            if last is None or last == first
-            else f"lines {first}-{last}"
+    span = _read_span(item)
+    if span is not None:
+        lines = span.format()
+        written += (
+            f" ({item['source']}, {lines})" if item["source"] else f" ({lines})"
         )
-        place = f"{item['source']}, {lines}" if item["source"] else lines
-        written += f" ({place})"
 
     if condition and item["unless"] is not None:
         written += f" unless {item['unless']}"
@@ -231,8 +274,8 @@ def _list_host_code(
 ) -> list[str]:
     """
     Note how much host code has an ``effect`` on each side and how much of it
-    always does, then, by routine, the code that has no partner on the other
-    side or whose condition changed.
+    always does, then, by routine and in the order of lines, the code that has
+    no partner on the other side or whose condition changed.
     """
     if not before and not found:
         return []
@@ -251,32 +294,36 @@ def _list_host_code(
         kind = "unconditional" if item["unless"] is None else "conditional"
         return f"{kind}: {_format_exit(item, condition=True)}"
 
-    # The lines of each routine, by its name within its module, and the
-    # routine's key as the newer side has it.
-    changed: dict[str, list[str]] = {}
-    keys: dict[str, str] = {}
-
-    def note(item: HostExit, line: str) -> None:
-        routine = _drop_module(item["routine"])
-        changed.setdefault(routine, []).append(line)
-        keys.setdefault(routine, item["routine"])
-
-    for earlier, now in pairs.paired:
-        if earlier["unless"] != now["unless"] and None not in (
-            earlier["unless"],
-            now["unless"],
-        ):
-            note(now, f"{describe(now)}, before unless {earlier['unless']}")
-    for item in pairs.added:
-        note(item, f"added, {describe(item)}")
-    for item in pairs.removed:
-        note(item, f"removed, {describe(item)}")
-
-    return notes + [
-        f"{keys[routine]}, {effect.gerund}:"
-        + "".join(f"\n    {line}" for line in changed[routine])
-        for routine in sorted(changed)
+    # Each changed item, the newer where paired, with its line of the report.
+    changed = [
+        (
+            pair.now,
+            f"{describe(pair.now)}, before "
+            + (
+                "unconditional"
+                if pair.before["unless"] is None
+                else f"unless {pair.before['unless']}"
+            ),
+        )
+        for pair in pairs.paired
+        if pair.before["unless"] != pair.now["unless"]
     ]
+    changed += [(item, f"added, {describe(item)}") for item in pairs.added]
+    changed += [(item, f"removed, {describe(item)}") for item in pairs.removed]
+    changed.sort(key=lambda change: change[0]["first_line"] or 0)
+
+    by_routine = _group(changed, lambda change: _read_routine(change[0]))
+    return notes + _list_by_routine(
+        {
+            routine: items[0][0]["routine"]
+            for routine, items in by_routine.items()
+        },
+        {
+            routine: [line for _item, line in items]
+            for routine, items in by_routine.items()
+        },
+        effect.gerund,
+    )
 
 
 def _list_host_nests(
@@ -290,18 +337,6 @@ def _list_host_nests(
     other, says so: a nest that was split may cost what it did, or not.
     """
 
-    def group(nests: Sequence[HostNest]) -> dict[str, list[HostNest]]:
-        """Group nests by the name of their routine within its module."""
-        grouped: dict[str, list[HostNest]] = {}
-        for nest in nests:
-            grouped.setdefault(_drop_module(nest["routine"]), []).append(nest)
-        return grouped
-
-    def read_span(nest: HostNest) -> tuple[int, int] | None:
-        """Read the first and last line of a nest, where known."""
-        first, last = nest["first_line"], nest["last_line"]
-        return None if first is None or last is None else (first, last)
-
     def format_nest(nest: HostNest) -> str:
         """
         Write a nest as ``lines 10-20: why``, or its reason alone, with the
@@ -312,61 +347,56 @@ def _list_host_nests(
         if cut:
             reason += "; ..."
 
-        span = read_span(nest)
-        if span is None:
-            return reason
-        return f"lines {span[0]}-{span[1]}: {reason}"
+        span = _read_span(nest)
+        return reason if span is None else f"{span.format()}: {reason}"
 
     def find_container(
         nest: HostNest, candidates: Sequence[HostNest]
-    ) -> tuple[int, int] | None:
+    ) -> _Span | None:
         """
         Find the lines of the one candidate the nest overlaps, if it lies
         inside it.
         """
-        span = read_span(nest)
+        span = _read_span(nest)
         if span is None:
             return None
 
-        first, last = span
         overlapping = [
             other
-            for other in map(read_span, candidates)
-            if other is not None and other[0] <= last and first <= other[1]
+            for other in map(_read_span, candidates)
+            if other is not None and other.overlaps(span)
         ]
-        if len(overlapping) != 1:
-            return None
-
-        ((outer_first, outer_last),) = overlapping
-        if outer_first <= first and last <= outer_last:
-            return outer_first, outer_last
+        if len(overlapping) == 1 and overlapping[0].holds(span):
+            return overlapping[0]
         return None
 
-    earlier, now = group(before), group(found)
-    listed: list[str] = []
+    def identify(nests: Sequence[HostNest]) -> list[tuple[_Span | None, str]]:
+        """Identify nests by their lines and reasons, for comparison."""
+        return [(_read_span(nest), nest["reason"]) for nest in nests]
+
+    earlier, now = _group(before, _read_routine), _group(found, _read_routine)
+    keys: dict[str, str] = {}
+    lines: dict[str, list[str]] = {}
     for routine in sorted({*earlier, *now}):
-        those, these = earlier.get(routine, []), now.get(routine, [])
-        if [
-            (nest["first_line"], nest["last_line"], nest["reason"])
-            for nest in those
-        ] == [
-            (nest["first_line"], nest["last_line"], nest["reason"])
-            for nest in these
-        ]:
+        earlier_nests, now_nests = (
+            earlier.get(routine, []),
+            now.get(routine, []),
+        )
+        if identify(earlier_nests) == identify(now_nests):
             continue
 
-        lines = [f"before: {format_nest(nest)}" for nest in those]
-        for nest in these:
+        keys[routine] = (now_nests or earlier_nests)[0]["routine"]
+        listed = lines[routine] = [
+            f"before: {format_nest(nest)}" for nest in earlier_nests
+        ]
+        for nest in now_nests:
             line = f"now: {format_nest(nest)}"
-            container = find_container(nest, those)
+            container = find_container(nest, earlier_nests)
             if container is not None:
-                line += f" (inside lines {container[0]}-{container[1]} before)"
-            lines.append(line)
+                line += f" (inside {container.format()} before)"
+            listed.append(line)
 
-        key = (these or those)[0]["routine"]
-        listed.append(f"{key}:" + "".join(f"\n    {line}" for line in lines))
-
-    return listed
+    return _list_by_routine(keys, lines)
 
 
 class Comparison(NamedTuple):
@@ -461,7 +491,8 @@ def locate_host_code(
     Locate the host code that costs the stay on the device, from a selection's
     summary and an audit.
 
-    A preparation made before its yield said where writes all it takes.
+    Every preparation writes both, including those whose yields do not say
+    where their host code is.
     """
     found: dict[str, list[HostExit]] = {"leave": [], "publish": []}
     rejected: list[HostNest] = []
@@ -502,23 +533,26 @@ def locate_host_code(
                 }
             )
 
-    def order(item: HostExit | HostNest) -> tuple[str, int, int]:
-        """Order by routine, then by lines, where known."""
+    def order(
+        item: HostExit | HostNest, last: str
+    ) -> tuple[str, int, int, str]:
+        """Order by routine, then by lines, where known, then by ``last``."""
         return (
             item["routine"],
             item["first_line"] or 0,
             item["last_line"] or 0,
+            last,
         )
 
     return {
         "leaves": sorted(
-            found["leave"], key=lambda item: (*order(item), item["text"])
+            found["leave"], key=lambda item: order(item, item["text"])
         ),
         "publishes": sorted(
-            found["publish"], key=lambda item: (*order(item), item["text"])
+            found["publish"], key=lambda item: order(item, item["text"])
         ),
         "rejected": sorted(
-            rejected, key=lambda item: (*order(item), item["reason"])
+            rejected, key=lambda item: order(item, item["reason"])
         ),
     }
 
@@ -723,7 +757,7 @@ def compare(
         gather_cost_in=routines_with_added_entry,
     )
 
-    for key, effect in _EFFECTS:
+    for key, effect in _EFFECTS.items():
         pairs = _pair_exits(before[key], found[key])
 
         # By routine and number, like the others: a statement whose text
@@ -731,8 +765,8 @@ def compare(
         # was.
         # Where there are more, those not paired with one before are shown.
         compare_counts(
-            _count_by_routine(found[key]),
-            _count_by_routine(before[key]),
+            Counter(map(_read_routine, found[key])),
+            Counter(map(_read_routine, before[key])),
             "{now} host statements " + effect.plural + ", {earlier} before",
             lambda routine, added=pairs.added: "".join(
                 f"\n      {_format_exit(item, condition=True)}"
@@ -744,19 +778,14 @@ def compare(
         host_code += _list_host_code(before[key], found[key], pairs, effect)
 
         # Code that ended the stay only under a condition, and now does always.
-        for earlier, now in pairs.paired:
-            if earlier["unless"] is not None and now["unless"] is None:
-                worse.append(
-                    f"{now['routine']}: {_format_exit(now)} now "
-                    f"{effect.singular} unconditionally, before only unless "
-                    f"{earlier['unless']}"
-                )
-            elif earlier["unless"] is None and now["unless"] is not None:
-                better.append(
-                    f"{now['routine']}: {_format_exit(now)} now "
-                    f"{effect.singular} only unless {now['unless']}, before "
-                    "unconditionally"
-                )
+        # A condition that changed otherwise grades nothing.
+        worse += [
+            f"{pair.now['routine']}: {_format_exit(pair.now)} now "
+            f"{effect.singular} unconditionally, before only unless "
+            f"{pair.before['unless']}"
+            for pair in pairs.paired
+            if pair.before["unless"] is not None and pair.now["unless"] is None
+        ]
 
     return Comparison(
         worse,

@@ -191,7 +191,7 @@ def test_worse_yield_exits_1_and_lists_entries_too(tmp_path, capsys):
         "  step: 1 loop nests stay on the host, 0 before (Cannot parallelize)\n"
         "Entries removed (1):\n"
         "  m::step, lines 10-20\n"
-        "Loop nests on the host that differ from base:\n"
+        "Nests on the host that differ from base:\n"
         "  m::step:\n"
         "    now: Cannot parallelize\n"
         "head yields less than base.\n"
@@ -450,7 +450,7 @@ def test_report_notes_split_nest_inside_one_of_base_beside_entries(
 
     assert compare_sides(base, head) == WORSE
     assert capsys.readouterr().out.endswith(
-        "Loop nests on the host that differ from base:\n"
+        "Nests on the host that differ from base:\n"
         "  m::step:\n"
         "    before: lines 30-90: unresolved helper\n"
         "    now: lines 32-40: needs a definition (inside lines 30-90 before)\n"

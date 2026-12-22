@@ -67,9 +67,10 @@ def make_rejection(routine, reason, **flags):
     return {"routine": routine, "reason": reason, **flags}
 
 
-def make_exit(routine, text, *lines, source=None, unless=None) -> HostExit:
-    """Make host code of a yield, at `lines` (first and last) where given."""
-    first, last = lines or (None, None)
+def make_exit(
+    routine, text, first=None, last=None, *, source=None, unless=None
+) -> HostExit:
+    """Make host code of a yield, at lines `first` to `last` where given."""
     return {
         "routine": routine,
         "source": source,
@@ -885,11 +886,11 @@ def test_compare_allows_added_entry_sequential_loops_and_falls_back_without_pack
 
 
 def test_conditional_exit_that_becomes_unconditional_is_worse():
-    site = {"routine": "m::forward", "text": "CALL cb(x)", "access": "leave"}
+    call = {"routine": "m::forward", "text": "CALL cb(x)", "access": "leave"}
     conditional = compute_yield(
-        {}, {"rejected": []}, [{**site, "unless": "cb is bump"}]
+        {}, {"rejected": []}, [{**call, "unless": "cb is bump"}]
     )
-    unconditional = compute_yield({}, {"rejected": []}, [site])
+    unconditional = compute_yield({}, {"rejected": []}, [call])
 
     assert conditional != unconditional
     assert compare(conditional, unconditional, {}).worse == [
@@ -897,12 +898,16 @@ def test_conditional_exit_that_becomes_unconditional_is_worse():
         "unconditionally, before only unless cb is bump"
     ]
 
-    # The reverse is better, not worse.
+    # The reverse is not worse, and graded neither way: it shows with both.
     reverse = compare(unconditional, conditional, {})
-    assert reverse.worse == []
-    assert reverse.better == [
-        "m::forward: CALL cb(x) now ends the stay on the device only unless "
-        "cb is bump, before unconditionally"
+    assert reverse.worse == reverse.better == []
+    assert reverse.host_code[1:] == [
+        "m::forward, ending the stay on the device:"
+        "\n    conditional: CALL cb(x) unless cb is bump, before unconditional"
+    ]
+    assert compare(conditional, unconditional, {}).host_code[1:] == [
+        "m::forward, ending the stay on the device:"
+        "\n    unconditional: CALL cb(x), before unless cb is bump"
     ]
 
 

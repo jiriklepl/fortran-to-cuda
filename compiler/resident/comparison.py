@@ -79,10 +79,7 @@ def _read_record(path: Path) -> Any:
 
 
 def _locates_host_code(yielded: Mapping[str, Any]) -> bool:
-    """
-    Tell whether a yield says where its host code is, which those of earlier
-    preparations do not.
-    """
+    """Tell whether a yield says where its host code is."""
     return "rejected" in yielded and all(
         isinstance(item, Mapping)
         for key in ("leaves", "publishes")
@@ -95,9 +92,10 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
     Read a preparation for comparison.
 
     Only --compare accepts an earlier yield without packages.json and
-    without the records explaining why the yield changed. A yield that does
-    not say where its host code is takes it from the preparation's selection
-    and audit.
+    without the host statements and reasons of the records that explain why
+    the yield changed. A yield of a preparation made before yields said where
+    host code is takes that from the selection and audit in ``resident/``,
+    which every preparation writes.
     """
     record = folder / PREPARED
     packages = folder / PACKAGES
@@ -113,8 +111,6 @@ def read_preparation(folder: Path, *, earlier: bool = False) -> Preparation:
                 f"{record} lacks gather_accesses: prepare it again with the current compiler"
             )
 
-        # Each preparation keeps the records that say where its host code is,
-        # in case its yield does not.
         resident = folder / RESIDENT / PREPARED
         if not _locates_host_code(yielded):
             raw = _read_record(resident)
@@ -215,7 +211,7 @@ def print_comparison(
         )
 
     _print_lines(
-        f"Loop nests on the host that differ from {base}", comparison.host_nests
+        f"Nests on the host that differ from {base}", comparison.host_nests
     )
 
     if raise_on_worse and comparison.worse:

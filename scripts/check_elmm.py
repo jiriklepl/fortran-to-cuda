@@ -33,16 +33,17 @@ of the **Nests** they cover on each revision, then:
   routine, those that changed, each with its file, lines and condition;
 - the **Entries** that the head has and the base has not, and the reverse, each
   by the **Routine key** of its routine and the lines of its **Nests**;
-- the loop nests on the host of each routine where they differ, on both sides,
-  with their reasons. A head nest that lies inside one base nest, and overlaps
-  no other, says so.
+- the **Nests** on the host of each routine where they differ, on both sides,
+  with their reasons. A head **Nest** that lies inside one base **Nest**, and
+  overlaps no other, says so.
 
 A host statement of the head pairs with one of the base in its routine by its
 text, and by order where the text repeats; one without a partner shows as added
 or removed. A routine with more host statements that end the stay or bring
-every value back, or with more loop nests on the host, yields worse, whatever
-their conditions or wherever the nests lie. So does a paired statement that
-ended the stay only under a condition and now does always.
+every value back, or with more **Nests** on the host, yields worse, whatever
+their conditions or wherever the **Nests** lie. So does a paired statement that
+ended the stay only under a condition and now does always. A condition that
+changes otherwise grades nothing.
 A base prepared before its yield said where its host code is takes that from
 the records of its preparation.
 
