@@ -214,6 +214,10 @@ def print_comparison(
             [key.format() for key in removed],
         )
 
+    _print_lines(
+        f"Loop nests on the host that differ from {base}", comparison.host_nests
+    )
+
     if raise_on_worse and comparison.worse:
         raise ValueError(
             f"{head} yields less than {base}:\n"

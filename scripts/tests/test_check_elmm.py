@@ -68,7 +68,8 @@ def make_entry(routine, *spans, directory="/out", sequential=0):
 def write_preparation(folder, entries, rejected=(), audit=()):
     """
     Write the records of a preparation of `entries` into `folder`, where
-    `rejected` are the routines of **Nests** that stay on the host.
+    `rejected` are the routines of **Nests** that stay on the host, or their
+    records.
 
     Returns the side whose preparation it is.
     """
@@ -76,8 +77,10 @@ def write_preparation(folder, entries, rejected=(), audit=()):
     packages = [{"entries": entries}]
     selection = {
         "rejected": [
-            {"routine": routine, "reason": "Cannot parallelize"}
-            for routine in rejected
+            {"routine": nest, "reason": "Cannot parallelize"}
+            if isinstance(nest, str)
+            else nest
+            for nest in rejected
         ]
     }
     audit_list = list(audit)
@@ -188,6 +191,9 @@ def test_worse_yield_exits_1_and_lists_entries_too(tmp_path, capsys):
         "  step: 1 loop nests stay on the host, 0 before (Cannot parallelize)\n"
         "Entries removed (1):\n"
         "  m::step, lines 10-20\n"
+        "Loop nests on the host that differ from base:\n"
+        "  m::step:\n"
+        "    now: Cannot parallelize\n"
         "head yields less than base.\n"
     )
 
@@ -420,6 +426,37 @@ def test_report_lists_changed_host_code_with_lines_and_conditions(
         "    removed, unconditional: CALL cb(x) (step.f90, line 14)\n"
         "    removed, unconditional: CALL cb(x) (step.f90, line 30)\n"
     ) in out
+
+
+def test_report_notes_split_nest_inside_one_of_base_beside_entries(
+    tmp_path, capsys
+):
+    def nest(first, last, reason):
+        return {
+            "routine": "m::step",
+            "first_line": first,
+            "last_line": last,
+            "reason": f"/out/extracted/fort_inline_1.f90:3: {reason}",
+        }
+
+    base = write_preparation(
+        tmp_path / "base", ENTRIES, rejected=[nest(30, 90, "unresolved helper")]
+    )
+    head = write_preparation(
+        tmp_path / "head",
+        ENTRIES,
+        rejected=[nest(32, 40, "needs a definition"), nest(85, 95, "too wide")],
+    )
+
+    assert compare_sides(base, head) == WORSE
+    assert capsys.readouterr().out.endswith(
+        "Loop nests on the host that differ from base:\n"
+        "  m::step:\n"
+        "    before: lines 30-90: unresolved helper\n"
+        "    now: lines 32-40: needs a definition (inside lines 30-90 before)\n"
+        "    now: lines 85-95: too wide\n"
+        "head yields less than base.\n"
+    )
 
 
 def test_incomplete_preparation_names_revision_and_report(tmp_path):

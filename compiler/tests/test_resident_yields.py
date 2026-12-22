@@ -206,7 +206,7 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
         "1 end the stay on the device, 1 of them unconditionally; "
         "1 before, 1 unconditionally"
     ]
-    assert compare(before, before, {}) == Comparison([], [], [], [], totals)
+    assert compare(before, before, {}) == Comparison([], [], [], [], totals, [])
 
     # A statement that ends the stay as it did, with another text, costs what
     # it did. It shows, though not as the statement it was.
@@ -225,6 +225,7 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
             "\n    added, unconditional: CALL finish(a, rows)"
             "\n    removed, unconditional: CALL finish(a)",
         ],
+        [],
     )
 
 
@@ -987,3 +988,70 @@ def test_removed_exit_shows_as_removed_and_unchanged_exit_lists_only_totals():
         "1 before, 1 unconditionally",
     ]
     assert compare(make_exit_yield(), make_exit_yield(), {}).host_code == []
+
+
+def make_nest_yield(*nests) -> Yield:
+    """
+    Make the yield of a preparation whose **Nests** on the host are `nests`,
+    each a routine, a reason and its lines.
+    """
+    rejected = [
+        {
+            **make_rejection(routine, reason),
+            "first_line": first,
+            "last_line": last,
+        }
+        for routine, reason, first, last in nests
+    ]
+    return compute_yield({}, {"rejected": rejected}, [])
+
+
+def test_split_nest_inside_one_earlier_nest_is_noted_beside_spans():
+    helper = "unsupported inline numerical statement: unresolved source helper"
+    scalar = "inline private scalar reads require a definition"
+    before = make_nest_yield(
+        ("m::step", helper, 191, 316),
+        ("m::walls", "Cannot parallelize", 10, 20),
+    )
+    found = make_nest_yield(
+        ("other::step", scalar, 198, 222),
+        ("other::step", scalar, 255, 277),
+        ("m::walls", "Cannot parallelize", 10, 20),
+    )
+
+    comparison = compare(before, found, {"step": [scalar]})
+    assert comparison.host_nests == [
+        "other::step:"
+        f"\n    before: lines 191-316: {helper}"
+        f"\n    now: lines 198-222: {scalar} (inside lines 191-316 before)"
+        f"\n    now: lines 255-277: {scalar} (inside lines 191-316 before)"
+    ]
+
+    # Still more nests on the host: still worse.
+    assert comparison.worse == [
+        f"step: 2 loop nests stay on the host, 1 before ({scalar})"
+    ]
+    assert compare(found, found, {}).host_nests == []
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        # Two that it overlaps.
+        [(100, 150), (151, 200)],
+        # One that it overlaps without lying inside it.
+        [(130, 200)],
+        # None that it overlaps.
+        [(10, 20), (300, 310)],
+    ],
+)
+def test_nest_overlapping_no_single_earlier_nest_is_listed_without_note(
+    earlier,
+):
+    before = make_nest_yield(
+        *(("m::step", "earlier", first, last) for first, last in earlier)
+    )
+    found = make_nest_yield(("m::step", "now", 120, 180))
+
+    (listed,) = compare(before, found, {}).host_nests
+    assert listed.endswith("\n    now: lines 120-180: now")

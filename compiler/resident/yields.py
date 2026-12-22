@@ -10,10 +10,12 @@ device wherever it runs. None of these stops a build, and the results stay
 right.
 
 ``compute_yield`` says what a preparation made of the selected routines, in
-terms that do not depend on where the sources are, on their line numbers or on
+counts that do not depend on where the sources are, on their line numbers or on
 the module a routine stands in. Every preparation writes it down; ``compare``
 tells what one has worse or better than another, such as the one made before the
-sources or the compiler changed.
+sources or the compiler changed. A yield also says where the host code that
+costs the stay on the device is, and under what condition: ``compare`` lists
+what changed there for the reader, and grades only a condition that was lost.
 
 Two preparations can match in every count and still cover other **Nests**:
 ``compare_entries`` tells which **Entries** one has that the other does not.
@@ -270,6 +272,88 @@ def _list_host_code(
     ]
 
 
+def _list_host_nests(
+    before: Sequence[HostNest], found: Sequence[HostNest]
+) -> list[str]:
+    """
+    List the **Nests** on the host of each routine where they changed, as
+    ``m::step:`` and a line for each nest before and now.
+
+    A nest now that lies inside one nest before of its routine, and overlaps no
+    other, says so: a nest that was split may cost what it did, or not.
+    """
+
+    def group(nests: Sequence[HostNest]) -> dict[str, list[HostNest]]:
+        """Group nests by the name of their routine within its module."""
+        grouped: dict[str, list[HostNest]] = {}
+        for nest in nests:
+            grouped.setdefault(_drop_module(nest["routine"]), []).append(nest)
+        return grouped
+
+    def read_span(nest: HostNest) -> tuple[int, int] | None:
+        """Read the first and last line of a nest, where known."""
+        first, last = nest["first_line"], nest["last_line"]
+        return None if first is None or last is None else (first, last)
+
+    def format_nest(nest: HostNest) -> str:
+        """Write a nest as ``lines 10-20: why``, or its reason alone."""
+        span = read_span(nest)
+        if span is None:
+            return nest["reason"]
+        return f"lines {span[0]}-{span[1]}: {nest['reason']}"
+
+    def find_container(
+        nest: HostNest, candidates: Sequence[HostNest]
+    ) -> tuple[int, int] | None:
+        """
+        Find the lines of the one candidate the nest overlaps, if it lies
+        inside it.
+        """
+        span = read_span(nest)
+        if span is None:
+            return None
+
+        first, last = span
+        overlapping = [
+            other
+            for other in map(read_span, candidates)
+            if other is not None and other[0] <= last and first <= other[1]
+        ]
+        if len(overlapping) != 1:
+            return None
+
+        ((outer_first, outer_last),) = overlapping
+        if outer_first <= first and last <= outer_last:
+            return outer_first, outer_last
+        return None
+
+    earlier, now = group(before), group(found)
+    listed: list[str] = []
+    for routine in sorted({*earlier, *now}):
+        those, these = earlier.get(routine, []), now.get(routine, [])
+        if [
+            (nest["first_line"], nest["last_line"], nest["reason"])
+            for nest in those
+        ] == [
+            (nest["first_line"], nest["last_line"], nest["reason"])
+            for nest in these
+        ]:
+            continue
+
+        lines = [f"before: {format_nest(nest)}" for nest in those]
+        for nest in these:
+            line = f"now: {format_nest(nest)}"
+            container = find_container(nest, those)
+            if container is not None:
+                line += f" (inside lines {container[0]}-{container[1]} before)"
+            lines.append(line)
+
+        key = (these or those)[0]["routine"]
+        listed.append(f"{key}:" + "".join(f"\n    {line}" for line in lines))
+
+    return listed
+
+
 class Comparison(NamedTuple):
     """What one preparation yields worse or better than another, and notes."""
 
@@ -282,6 +366,11 @@ class Comparison(NamedTuple):
     # back, on each side, and where it changed by routine. Notes that grade
     # nothing.
     host_code: list[str]
+
+    # The **Nests** on the host of each routine where they changed, on each
+    # side, noting those that lie inside one of before. Notes that grade
+    # nothing.
+    host_nests: list[str]
 
 
 def _drop_module(routine: str) -> str:
@@ -649,7 +738,14 @@ def compare(
                     "unconditionally"
                 )
 
-    return Comparison(worse, better, gather_costs, added_sequential, host_code)
+    return Comparison(
+        worse,
+        better,
+        gather_costs,
+        added_sequential,
+        host_code,
+        _list_host_nests(before["rejected"], found["rejected"]),
+    )
 
 
 class EntryKey(NamedTuple):
