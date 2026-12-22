@@ -76,7 +76,7 @@ outside_code = ["MPI_*", "gesvx", "[sd]gesvx", "getr[fis]", "[sd]getr[fis]"]
 generated = ["BuildInfo"]
 
 # The head of ELMM's branch momentum-cut-cells on 2026-12-04, 40 commits after the head of compact-filters that
-# dev.toml pins (fb4342d), and the PoisFFT master it needs.
+# dev.toml pins (fb4342d), and the head of PoisFFT's branch unit_testing on 2026-10-29.
 [inputs.elmm]
 url = "https://bitbucket.org/LadaF/elmm.git"
 revision = "e6cba55bd590a600ae8ea124ff77a656e20c19eb"
@@ -86,7 +86,7 @@ names = ["SConstruct"]
 
 [inputs.PoisFFT]
 url = "https://github.com/LadaF/PoisFFT.git"
-revision = "7e7ebcd75130553ef2cf58548ec519933a3d3426"
+revision = "2ed17ffd2a62c324cd2d484dc9765fdc653749d5"
 copy = ["src"]
 suffixes = [".f90", ".f", ".c", ".h", ".cc", ".cpp"]
 names = ["SConstruct"]
