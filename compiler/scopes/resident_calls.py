@@ -382,7 +382,10 @@ def _has_only_direct_calls(
 def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     """A caller can supply targets without proving completeness."""
     supplied: dict[DummyRoutine, list[Callees]] = {}
-    direct: dict[DummyRoutine, set[int]] = {}
+    # The direct calls of internal routines that pass a proven specific
+    # routine, or another **Dummy argument**, by their designators.
+    proven: dict[DummyRoutine, set[int]] = {}
+    forwarded: dict[DummyRoutine, list[tuple[int, DummyRoutine]]] = {}
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         for site in _list_direct_sites(facts, name):
@@ -400,12 +403,22 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                         continue
                     key = DummyRoutine(target.routine, dummy)
                     supplied.setdefault(key, []).append(given)
-                    if (
+                    if not (
                         kind_of(site.node) == "Call_Stmt"
                         and site.call.callees == Callees((Callee(key.routine),))
                         and key.routine in model.scopes
                         and model.scopes[key.routine].routine.is_internal()
-                        and len(given.routines) == 1
+                    ):
+                        continue
+                    designator = id(get_designator(site.node))
+                    if len(given.dummies) == 1 and given == Callees(
+                        unresolved=given.unresolved, dummies=given.dummies
+                    ):
+                        forwarded.setdefault(key, []).append(
+                            (designator, given.dummies[0])
+                        )
+                    elif (
+                        len(given.routines) == 1
                         and given == Callees(given.routines)
                         and _names_safe_callback(
                             facts,
@@ -415,15 +428,31 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                             given.routines[0].routine,
                         )
                     ):
-                        direct.setdefault(key, set()).add(
-                            id(get_designator(site.node))
-                        )
+                        proven.setdefault(key, set()).add(designator)
 
-    facts.complete_callbacks = {
-        key
-        for key, sites in direct.items()
-        if _has_only_direct_calls(facts, key.routine, sites)
-    }
+    # Start from no complete dummy, so that a forwarding cycle never proves
+    # itself.
+    complete: set[DummyRoutine] = set()
+    while True:
+        found = {
+            key
+            for key in proven.keys() | forwarded.keys()
+            if key not in complete
+            and _has_only_direct_calls(
+                facts,
+                key.routine,
+                proven.get(key, set())
+                | {
+                    designator
+                    for designator, source in forwarded.get(key, ())
+                    if source in complete
+                },
+            )
+        }
+        if not found:
+            break
+        complete |= found
+    facts.complete_callbacks = complete
 
     def list_forwarded(key: DummyRoutine) -> Iterator[DummyRoutine]:
         for given in supplied.get(key, ()):
@@ -506,7 +535,9 @@ def _resolve_site_arguments(
             and found.dummies == (key,)
             and _calls_with_whole_arrays(facts.analysis, routine, site)
         ):
-            found = given[key]
+            # Every dummy that forwards to this one is complete as well, and
+            # its targets are among these.
+            found = given[key]._replace(dummies=(), unresolved=None)
         else:
             found = join_callees(
                 [

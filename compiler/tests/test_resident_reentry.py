@@ -398,3 +398,164 @@ def test_callback_can_deallocate_before_its_first_statement(
         for item in report["audit"]
         if item["access"] == access and "unless" not in item
     } >= {"CALL f(a)", "CALL callback(a)"}
+
+
+RELAY = REENTRY / "relay.f90"
+RELAYED = ("m::step", "m::step::stage", "m::step::relay", "m::step::bump")
+
+
+def find_audit(report, statement):
+    """Find the audit entries of one statement."""
+    return [item for item in report["audit"] if item["text"] == statement]
+
+
+@pytest.mark.parametrize("actual", ["f", "bump"])
+@pytest.mark.parametrize("unselected", ["call step()", "continue"])
+def test_internal_forwarding_keeps_complete_targets(
+    tmp_path, actual, unselected
+):
+    source = (
+        RELAY.read_text()
+        .replace("call relay(f)", f"call relay({actual})")
+        .replace("    call step()", f"    {unselected}")
+    )
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
+    assert not find_audit(report, "CALL g")
+
+
+# Each keeps a target of relay's dummy unproven.
+OPEN_FORWARDING = {
+    "cycle": [
+        ("    subroutine stage", "    recursive subroutine stage"),
+        ("    subroutine relay", "    recursive subroutine relay"),
+        (
+            "      call g()",
+            dedent("""\
+                  call g()
+                  if (a(1) < 0) call stage(g)"""),
+        ),
+    ],
+    "pointer": [
+        (
+            "    call stage(bump)",
+            dedent("""\
+                call stage(bump)
+                call pick()"""),
+        ),
+        (
+            "    subroutine bump()",
+            dedent("""\
+                subroutine pick()
+                  procedure(tick), pointer :: p
+                  p => bump
+                  call stage(p)
+                end subroutine
+                subroutine bump()"""),
+        ),
+    ],
+    "pointer to relay": [
+        (
+            "    subroutine bump()",
+            dedent("""\
+                subroutine pick()
+                  procedure(tick), pointer :: p
+                  p => relay
+                end subroutine
+                subroutine bump()"""),
+        ),
+    ],
+    "relay passed on": [
+        (
+            "    subroutine bump()",
+            dedent("""\
+                subroutine hand()
+                  call pass(relay)
+                end subroutine
+                subroutine pass(r)
+                  external :: r
+                end subroutine
+                subroutine bump()"""),
+        ),
+    ],
+}
+
+
+@pytest.mark.parametrize("edits", OPEN_FORWARDING.values(), ids=OPEN_FORWARDING)
+def test_open_forwarding_keeps_guard(tmp_path, edits):
+    source = RELAY.read_text()
+    for old, new in edits:
+        assert old in source
+        source = source.replace(old, new)
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
+    (call,) = find_audit(report, "CALL g")
+    assert call["access"] == "leave"
+    assert call["calls"] == ["$unresolved", "m::step::bump"]
+
+
+def test_module_routine_in_forwarding_keeps_guard(tmp_path):
+    source = (
+        RELAY.read_text()
+        .replace("call relay(f)", "call mid(f)")
+        .replace(
+            "  subroutine other()",
+            dedent("""\
+              subroutine mid(h)
+                procedure(tick) :: h
+                call relay(h)
+              contains
+                subroutine relay(g)
+                  procedure(tick) :: g
+                  call g()
+                end subroutine
+              end subroutine
+              subroutine other()"""),
+        )
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"m.f90": source}, (*RELAYED, "m::mid", "m::mid::relay")
+    )
+    (call,) = [
+        item
+        for item in find_audit(report, "CALL g")
+        if item["routine"] == "m::mid::relay"
+    ]
+    assert call["access"] == "leave"
+    assert call["calls"] == ["$unresolved", "m::step::bump"]
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("unseen", [False, True])
+def test_forwarded_callback_launches_with_native_result(
+    tmp_path, resident_builder, unseen
+):
+    source = RELAY.read_text()
+    if unseen:
+        # An unselected callback launches an Entry and reads its result.
+        source = source.replace(
+            "    call stage(bump)", "    call stage(bump)\n    call pick()"
+        ).replace(
+            "    subroutine bump()",
+            dedent("""\
+                subroutine pick()
+                  procedure(tick), pointer :: p
+                  p => peek
+                  call stage(p)
+                end subroutine
+                subroutine peek()
+                  call bump()
+                  print '(i0)', a(1)
+                end subroutine
+                subroutine bump()"""),
+        )
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"m.f90": source},
+        {"main": REENTRY / "relay_main.f90"},
+        RELAYED,
+    )
+    # The epoch ends before each call of g where an unseen target is possible.
+    output = check_queue_modes(
+        binaries, "main", tmp_path, launches=0 if unseen else 1
+    )
+    assert output == ("2\n2\n" if unseen else "1\n")
