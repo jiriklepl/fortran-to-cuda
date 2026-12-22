@@ -11,8 +11,8 @@ from compiler.resident.yields import collect_reasons, compare, compute_yield
 from compiler.tests.resident_application_support import prepare_sources
 from compiler.tests.test_resident_original_lines import MIXED_REDUCTION
 
-# Each iteration reads the ``s`` that the one before left, the first one that
-# of the statement before the loop.
+# Each iteration reads the ``s`` that the one before left; the first reads
+# that of the statement before the loop.
 RECURRENCE = dedent("""\
     module m
     implicit none
@@ -68,14 +68,23 @@ def test_reason_adds_why_reduction_pass_declined_nest(
 
 
 def test_reason_names_renamed_scalar(tmp_path: Path) -> None:
-    source = (
-        RECURRENCE.replace(":: s\n", ":: err\n")
-        .replace("s = 0", "err = 0")
-        .replace("0.5d0*s", "0.5d0*err")
-        .replace("print *, s", "print *, err")
-    )
-    assert "err = 0.5d0*err + x(i)" in source
-    assert "print *, err" in source
+    source = dedent("""\
+        module m
+        implicit none
+        contains
+        subroutine step(x)
+          real(8), contiguous, intent(inout) :: x(:)
+          real(8) :: err
+          integer :: i
+          err = 0
+          do i = 1, size(x)
+            err = 0.5d0*err + x(i)
+            x(i) = x(i) + 1
+          end do
+          print *, err
+        end subroutine
+        end module
+        """)
 
     (rejected,) = _prepare_rejected(tmp_path, source)
 
@@ -107,6 +116,7 @@ TWO_RECURRENCES = dedent("""\
 
 
 def test_reason_names_every_scalar_in_name_order(tmp_path: Path) -> None:
+    # Two runs name them alike.
     (first,) = _prepare_rejected(tmp_path / "first", TWO_RECURRENCES)
     (second,) = _prepare_rejected(tmp_path / "second", TWO_RECURRENCES)
 
@@ -149,8 +159,23 @@ def test_scalar_set_before_read_compiles(tmp_path: Path) -> None:
 def test_scalar_set_before_read_and_read_after_loop_stays(
     tmp_path: Path,
 ) -> None:
-    source = SET_BEFORE_READ.replace("  end do\n", "  end do\n  print *, s\n")
-    assert "print *, s" in source
+    source = dedent("""\
+        module m
+        implicit none
+        contains
+        subroutine step(x)
+          real(8), contiguous, intent(inout) :: x(:)
+          real(8) :: s
+          integer :: i
+          s = 0
+          do i = 1, size(x)
+            s = x(i)
+            x(i) = 0.5d0*s
+          end do
+          print *, s
+        end subroutine
+        end module
+        """)
 
     (rejected,) = _prepare_rejected(tmp_path, source)
 

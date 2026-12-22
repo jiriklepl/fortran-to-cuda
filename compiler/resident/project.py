@@ -1476,9 +1476,8 @@ def _add_declined_reductions(
     summary: SelectionSummary, reductions: Sequence[Mapping[str, Any]]
 ) -> SelectionSummary:
     """
-    Add why the scalar reduction pass declined a nest to the reason of a
-    rejected nest an iteration of which may read a scalar it did not set
-    (``IncomingReadReason``).
+    Add to each ``IncomingReadReason`` why the scalar reduction pass declined
+    its nest, where it did.
 
     The pass declined the nest where one of its ``reductions`` records has a
     ``reason``, and its routine, source and line are those of a line of the

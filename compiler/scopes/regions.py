@@ -1448,8 +1448,8 @@ class _Privacy:
     final_iterators: tuple[str, ...]
 
 
-# What the reason of ``IncomingScalarReads`` begins with.
-INCOMING_READ = (
+# What the message of ``IncomingScalarReads`` says before the scalars.
+_INCOMING_READ_REASON = (
     "an iteration would read a value it did not set, an earlier iteration's "
     "or the one from before the loop: "
 )
@@ -1492,15 +1492,17 @@ def _collect_undefined_scalars(
             if effects.used[root].name.lower() in private[id(loop)]:
                 undefined.setdefault(id(loop), []).append(effects.used[root])
 
-    given = {binding.root for items in undefined.values() for binding in items}
+    given_values = {
+        binding.root for items in undefined.values() for binding in items
+    }
     reads = find_upward_reads(analysis, routine, loops)
     incoming = sorted(
-        effects.scalar_writes & reads.keys() - given,
+        effects.scalar_writes & reads.keys() - given_values,
         key=lambda root: (effects.used[root].name.lower(), root),
     )
     if incoming:
         raise IncomingScalarReads(
-            INCOMING_READ
+            _INCOMING_READ_REASON
             + ", ".join(
                 f"{effects.used[root].name} in "
                 f"`{str(reads[root]).splitlines()[0]}`"

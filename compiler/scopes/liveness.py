@@ -23,7 +23,12 @@ from compiler.frontend.component_bindings import (
     find_source_scope,
 )
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
-from compiler.frontend.syntax import find_part, kind_of, list_children
+from compiler.frontend.syntax import (
+    find_part,
+    kind_of,
+    list_children,
+    require_part,
+)
 from compiler.ir import CompilationError
 from compiler.scopes.helper_closure import (
     find_helper_of,
@@ -303,9 +308,8 @@ def _collect_reads_and_sets(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
 ) -> tuple[dict[str, Base], set[str]]:
     """
-    Collect the variables statements may read before they set them, each with
-    the first statement that may read it so, and those they set whichever way
-    they run.
+    Find the variables statements may read before they set them (see
+    ``find_upward_reads``), and collect those they set whichever way they run.
 
     An array counts as set where it is assigned whole or a helper's INTENT(OUT)
     or INTENT(INOUT) dummy is associated with it whole; setting its elements
@@ -321,8 +325,8 @@ def _collect_reads_and_sets(
             if root not in defined:
                 reads.setdefault(root, statement)
 
-    def expose_found(found: Mapping[str, Base]) -> None:
-        """Add what statements found may read, each with its statement."""
+    def expose_each(found: Mapping[str, Base]) -> None:
+        """Add what inner statements may read, each with its statement."""
         for root, statement in found.items():
             expose((root,), statement)
 
@@ -362,14 +366,14 @@ def _collect_reads_and_sets(
                         for bound in bounds
                     )
                 ),
-                node.content[0],
+                require_part(node, "Nonlabel_Do_Stmt"),
             )
 
             index = _find_defined_binding(analysis, routine, name, node)
             if index:
                 defined.add(index.root)
 
-            expose_found(
+            expose_each(
                 find_upward_reads(analysis, routine, list_loop_body(node))
             )
         elif kind == "Call_Stmt":
@@ -435,7 +439,7 @@ def _collect_reads_and_sets(
                         exposed, known = _collect_reads_and_sets(
                             analysis, routine, body
                         )
-                        expose_found(exposed)
+                        expose_each(exposed)
                         branches.append(known)
                     body = []
                     expose(_collect_reads(analysis, routine, child), child)

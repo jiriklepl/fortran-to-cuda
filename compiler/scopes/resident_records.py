@@ -258,8 +258,7 @@ class ListChoiceReason(str):
 
 class IncomingReadReason(str):
     """
-    The reason for rejecting nests an iteration of which may read a scalar it
-    did not set (see ``regions.IncomingScalarReads``).
+    The reason of a ``regions.IncomingScalarReads`` rejection.
 
     The type distinguishes these reasons in memory. JSON keeps just the text.
     """
