@@ -2002,6 +2002,15 @@ def get_label(statement: Base) -> int | None:
     return getattr(getattr(statement, "item", None), "label", None)
 
 
+def get_left_construct_name(statement: Base) -> str | None:
+    """
+    Read, in lower case, the construct name that an EXIT or CYCLE names:
+    ``inner`` of ``exit inner``; None for one that names none.
+    """
+    name = statement.items[1]
+    return str(name).lower() if name is not None else None
+
+
 def get_construct_name(statement: Base) -> str | None:
     """
     Read the name that a statement gives the construct it opens: ``inner`` of

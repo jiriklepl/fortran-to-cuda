@@ -83,7 +83,7 @@ def test_local_finalizes_at_return_and_fallthrough(tmp_path):
 
 
 def prepare_step(tmp_path, action, *, declaration="", extra="", types=""):
-    """Run the same increment before the statement under test."""
+    """List the statements before which the step leaves the epoch."""
     report = prepare_step_report(
         tmp_path, action, declaration=declaration, extra=extra, types=types
     )
@@ -91,7 +91,7 @@ def prepare_step(tmp_path, action, *, declaration="", extra="", types=""):
 
 
 def list_step_leaves(report):
-    """List the statements of the step before which the epoch is left."""
+    """List the statements before which a reported step leaves the epoch."""
     return [
         item["text"]
         for item in report["audit"]
@@ -102,7 +102,10 @@ def list_step_leaves(report):
 def prepare_step_report(
     tmp_path, action, *, declaration="", extra="", types=""
 ):
-    """Report the preparation of the step that ``prepare_step`` writes."""
+    """
+    Prepare a step that runs the same increment before the statement under
+    test.
+    """
     source = (
         FINAL.read_text()
         .replace(
@@ -221,11 +224,26 @@ def write_block_transfer(transfer):
         ("if (k - 1) 10, 20, 10", "IF (k - 1) 10, 20, 10"),
         ("read(*, *, err=10) j", None),
         ("read(*, *, err=20) j", "READ(*, *, ERR = 20) j"),
-        ("inner: block\n  if (k == 1) exit inner\nend block inner", None),
+        (
+            dedent("""\
+                inner: block
+                  if (k == 1) exit inner
+                end block inner"""),
+            None,
+        ),
+        (
+            dedent("""\
+                go to 30
+                30 block
+                end block"""),
+            None,
+        ),
         ("if (k == 1) exit outer", "IF (k == 1) EXIT outer"),
     ],
 )
-def test_transfer_inside_block_keeps_epoch(tmp_path, transfer, expected):
+def test_block_transfer_leaves_epoch_only_to_outside(
+    tmp_path, transfer, expected
+):
     leaves = prepare_step(
         tmp_path, write_block_transfer(transfer), declaration="integer :: j"
     )
@@ -241,7 +259,9 @@ def test_transfer_inside_block_keeps_epoch(tmp_path, transfer, expected):
         ("exit outer", True),
     ],
 )
-def test_loop_transfer_inside_block_keeps_epoch(tmp_path, transfer, leaves):
+def test_block_loop_transfer_leaves_epoch_only_to_outside(
+    tmp_path, transfer, leaves
+):
     loop = dedent(f"""\
         inner: do j = 1, k
           if (j == 2) {transfer}
@@ -467,41 +487,41 @@ def test_parameterized_destination_finalizes_component(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("types", "finalizes"),
+    ("header", "component", "finalizes"),
     [
-        ("type, extends(base) :: probe\nend type", False),
-        ("type, extends(token) :: probe\nend type", True),
-        ("type probe\n  type(token) :: t\nend type", True),
-        ("type probe\n  type(token), allocatable :: t\nend type", True),
-        ("type probe\n  type(wrap) :: w\nend type", True),
-        ("type probe\n  type(token), pointer :: t\nend type", False),
-        ("type probe\n  type(probe), allocatable :: next\nend type", False),
-        (
-            dedent("""\
-                type probe
-                  type(probe), allocatable :: next
-                  type(token) :: t
-                end type"""),
-            True,
-        ),
+        ("type, extends(base) :: probe", "", False),
+        ("type, extends(token) :: probe", "", True),
+        ("type probe", "type(token) :: t", True),
+        ("type probe", "type(token), allocatable :: t", True),
+        ("type probe", "type(wrap) :: w", True),
+        ("type probe", "type(token), pointer :: t", False),
+        ("type probe", "type(probe), allocatable :: next", False),
+        ("type probe", "type(chain) :: c", True),
     ],
 )
 def test_type_finalizes_through_parent_and_components(
-    tmp_path, types, finalizes
+    tmp_path, header, component, finalizes
 ):
-    shared = dedent("""\
+    types = dedent(f"""\
         type base
           integer :: n
         end type
         type wrap
           type(token) :: t
         end type
+        type chain
+          type(chain), allocatable :: next
+          type(token) :: t
+        end type
+        {header}
+          {component}
+        end type
         """)
     report = prepare_step_report(
         tmp_path,
         "obj = src",
         declaration="type(probe) :: obj, src",
-        types=shared + types + "\n",
+        types=types,
     )
     assert report["selection"]["entries"] == 1
     assert list_step_leaves(report) == (
@@ -553,6 +573,31 @@ def test_output_argument_finalizes_only_with_final_binding(
         extra=extra,
         types=PLAIN,
     ) == (["CALL reset(obj)"] if finalizes else [])
+
+
+@pytest.mark.parametrize(
+    ("dtype", "field", "finalizes"),
+    [("plain", "n", False), ("token", "id", True)],
+)
+def test_result_finalizes_only_with_final_binding(
+    tmp_path, dtype, field, finalizes
+):
+    # The analysis cannot tell the type of an assignment to the result.
+    extra = dedent(f"""\
+        type({dtype}) function make()
+          call fill(make)
+        end function
+        subroutine fill(x)
+          type({dtype}), intent(inout) :: x
+          x%{field} = 1
+        end subroutine
+        subroutine take(x)
+          type({dtype}), intent(in) :: x
+        end subroutine
+        """)
+    assert prepare_step(
+        tmp_path, "call take(make())", extra=extra, types=PLAIN
+    ) == (["CALL take(make())"] if finalizes else [])
 
 
 def test_interoperable_pointer_finalizes_nothing(tmp_path):

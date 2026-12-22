@@ -576,13 +576,24 @@ def _join_elsewhere(
 
 def is_interoperable_pointer(origins: Origins | None) -> bool:
     """
-    Tell whether a type name means only ``c_ptr`` or ``c_funptr`` of an
-    intrinsic module: types without FINAL bindings.
+    Tell whether the meanings of a type name are only ``c_ptr`` or
+    ``c_funptr`` of an intrinsic module: types without FINAL bindings.
     """
     return (
         origins is not None
         and not (origins.declared or origins.outside or origins.cyclic)
         and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
+    )
+
+
+def may_declare_final(definition: Base) -> bool:
+    """
+    Tell whether a derived type definition may declare a FINAL binding: one it
+    shows, or one that an INCLUDE line may bring.
+    """
+    return any(
+        kind_of(node) in {"Final_Binding", "Include_Stmt"}
+        for node in walk(definition)
     )
 
 
@@ -2042,10 +2053,7 @@ class Names(VisibleNames):
                 _INTRINSIC_TYPE.match(normalize(component.dtype))
                 for component in found.value.components.values()
             )
-            and not any(
-                kind_of(node) in {"Final_Binding", "Include_Stmt"}
-                for node in walk(found.value.definition)
-            )
+            and not may_declare_final(found.value.definition)
         )
 
     def has_fixed_binding(self, receiver: Located, name: str) -> bool:
