@@ -786,7 +786,7 @@ def test_array_assignment_whose_nest_does_not_compile_is_host_statement_it_was(
     )
     copy, scaled = prepared["array_statements"]
 
-    # Lines are those of the preprocessed source, as in the audit.
+    # Lines are those of the user's source, as in the audit.
     assert copy["lowered"]
     assert scaled["line"] == copy["line"] + 1
 

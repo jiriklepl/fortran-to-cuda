@@ -253,3 +253,35 @@ def test_error_in_inlined_helper_names_its_line_and_call(tmp_path: Path):
         f"{path}:8 (inlined through step at {path}:14 -> bump): "
         "unknown or undeclared variable missing"
     )
+
+
+def test_nest_written_for_array_assignment_names_assignment_line(
+    tmp_path: Path,
+):
+    # A 64-bit integer is not a type the entries take: the nest written for
+    # the second assignment stays on the host, and the audit finds it.
+    source = dedent("""\
+        module sums
+        integer :: n
+        integer(8) :: wide
+        contains
+        subroutine step(a, b)
+        real(8), contiguous, intent(inout) :: a(:), b(:)
+        integer :: i
+        do i = 1, n
+        a(i) = a(i) + 1
+        enddo
+        b = a
+        a = a * wide
+        end subroutine
+        end module
+        """)
+    project = prepare_sources(
+        tmp_path, {"sums.f90": source}, ("sums::step",)
+    ).project
+
+    copy, scaled = project["array_statements"]
+    assert (copy["line"], scaled["line"], scaled["lowered"]) == (11, 12, False)
+    (finding,) = project["audit"]
+    assert _read_span(finding) == ("sums.f90", 12, 12)
+    _check_names_no_copy(project, tmp_path)

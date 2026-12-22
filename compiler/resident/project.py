@@ -1799,7 +1799,6 @@ def prepare(
             passes["array_statements"].records,
             lowered,
             host_nests,
-            sources,
             gathered=gathered,
         )
 
@@ -2232,7 +2231,6 @@ def _find_host_access(
     array_statements: Iterable[dict[str, Any]],
     reductions: Iterable[dict[str, Any]],
     host_nests: Mapping[int, list[dict[str, Any]]],
-    sources: _Sources,
     *,
     gathered: Iterable[Mapping[str, Any]] = (),
 ) -> _HostAccess:
@@ -2325,16 +2323,16 @@ def _find_host_access(
             )
 
             # The same finding, with the same id, that the statement gives where
-            # it is not rewritten.
+            # it is not rewritten, at the lines of the nests that stand for it.
             findings.append(
                 {
                     "id": make_host_statement_id(
                         record["routine"], record["text"]
                     ),
                     "routine": record["routine"],
-                    "source": str(sources.files[record["source"]]),
-                    "first_line": record["line"],
-                    "last_line": record["line"],
+                    "source": needing[0]["source"],
+                    "first_line": min(nest["first_line"] for nest in needing),
+                    "last_line": max(nest["last_line"] for nest in needing),
                     "arrays": sorted(
                         {
                             item["name"]
