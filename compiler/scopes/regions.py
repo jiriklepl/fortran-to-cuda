@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
-from itertools import product
+from itertools import chain, product
 from pathlib import Path
 from typing import Any, NamedTuple, TypeGuard
 
@@ -34,6 +34,7 @@ from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
     find_parent_begun_by,
     find_part,
+    get_first_line,
     get_item_span,
     get_result_name,
     kind_of,
@@ -41,9 +42,10 @@ from compiler.frontend.syntax import (
     parse_alone,
     parse_fortran,
     require_part,
+    walk_ancestors,
     walk_parent_pairs,
 )
-from compiler.ir import CompilationError, FileLine
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import INTEGER_MAX, fits_integer
 from compiler.scopes.constant_parameters import (
     ConstantParameters,
@@ -62,7 +64,11 @@ from compiler.scopes.line_maps import (
     carry_line_map,
     map_printed_lines,
 )
-from compiler.scopes.liveness import collect_upward_reads, write_loop_control
+from compiler.scopes.liveness import (
+    collect_upward_reads,
+    find_upward_reads,
+    write_loop_control,
+)
 from compiler.scopes.numerical import (
     DEFAULT_INTEGER,
     DEFAULT_LOGICAL,
@@ -1442,6 +1448,23 @@ class _Privacy:
     final_iterators: tuple[str, ...]
 
 
+# What the message of ``IncomingScalarReads`` says before the scalars.
+_INCOMING_READ_REASON = (
+    "an iteration would read a value it did not set, an earlier iteration's "
+    "or the one from before the loop: "
+)
+
+
+class IncomingScalarReads(CompilationError):
+    """
+    An iteration of the entry nests may read a scalar they set before it sets
+    it: the value an earlier iteration left, or the one from before the loop.
+
+    The message names each such scalar with the first statement that reads
+    it, and the location is that of the first named.
+    """
+
+
 def _collect_undefined_scalars(
     analysis: SourceEffects,
     routine: Routine,
@@ -1469,14 +1492,41 @@ def _collect_undefined_scalars(
             if effects.used[root].name.lower() in private[id(loop)]:
                 undefined.setdefault(id(loop), []).append(effects.used[root])
 
-    if effects.scalar_writes & collect_upward_reads(
-        analysis, routine, loops
-    ) - {binding.root for items in undefined.values() for binding in items}:
-        raise CompilationError(
-            "inline private scalar reads require a definition inside the entry nests"
+    given_values = {
+        binding.root for items in undefined.values() for binding in items
+    }
+    reads = find_upward_reads(analysis, routine, loops)
+    incoming = sorted(
+        effects.scalar_writes & reads.keys() - given_values,
+        key=lambda root: (effects.used[root].name.lower(), root),
+    )
+    if incoming:
+        raise IncomingScalarReads(
+            _INCOMING_READ_REASON
+            + ", ".join(
+                f"{effects.used[root].name} in "
+                f"`{str(reads[root]).splitlines()[0]}`"
+                for root in incoming
+            ),
+            _locate_statement(routine, reads[incoming[0]]),
         )
 
     return undefined
+
+
+def _locate_statement(
+    routine: Routine, statement: Base
+) -> SourceLocation | None:
+    """
+    Locate the first source line of a statement or a construct of a routine,
+    else that of the nearest node it stands in: a statement that a pass wrote
+    has none of its own. None where neither has one.
+    """
+    for item in chain(walk(statement), walk_ancestors(statement)):
+        line = get_first_line(item)
+        if line is not None:
+            return SourceLocation(FileLine(str(routine.scope.path), line), ())
+    return None
 
 
 def _check_private_arrays(

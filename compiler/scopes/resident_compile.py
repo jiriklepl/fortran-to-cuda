@@ -295,9 +295,9 @@ class _Locator:
             _CHAIN.sub(name_routines, reason), self._locate_line
         )
 
-        # A reason of a class of its own, such as a ``ListChoiceReason``, stays
-        # that object where it names no line.
-        return reason if located == reason else located
+        # A reason of a class of its own, such as an ``IncomingReadReason``,
+        # stays of that class, and that object where it names no line.
+        return reason if located == reason else type(reason)(located)
 
     def locate_failure[Failure: Mapping[str, Any]](
         self, failure: Failure
