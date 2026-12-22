@@ -232,6 +232,9 @@ class HostStatement(HostCode):
     id: str
     acknowledged: bool
     callback: NotRequired[str]
+    # The name that tests each known target of the callback, by its qualified
+    # name.
+    callback_targets: NotRequired[dict[str, str]]
     opens: NotRequired[int]
     alternative_of: NotRequired[LineSpans]
 

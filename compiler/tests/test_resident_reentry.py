@@ -618,3 +618,85 @@ def test_unknown_keyword_keeps_exit(tmp_path):
     (call,) = find_audit(report, "CALL callback(y = x)")
     assert call["access"] == "leave"
     assert "unless" not in call
+
+
+def rename_left(source):
+    """Import left as inc and refer to it by that name throughout work."""
+    return (
+        source.replace(
+            "  use boundaries\n",
+            "  use boundaries, only: face, inc => left, right\n",
+        )
+        .replace("call left(", "call inc(")
+        .replace("stage(left, extra)", "stage(inc, extra)")
+    )
+
+
+def test_renamed_target_tests_identity_by_local_name(tmp_path):
+    report = check_guarded_dispatch(
+        tmp_path,
+        rename_left(FORWARD.read_text()),
+        "CALL callback(x)",
+        targets="inc or right",
+    )
+    (call,) = find_audit(report, "CALL callback(x)")
+    assert call["calls"] == [
+        "$unresolved",
+        "boundaries::left",
+        "boundaries::right",
+    ]
+
+
+def rename_generic(source):
+    """See left in work only through a generic name, but pass it from step."""
+    return (
+        source.replace(
+            "  abstract interface",
+            dedent("""\
+                interface generic
+                  module procedure left
+                end interface
+                abstract interface"""),
+        )
+        .replace(
+            "  use boundaries, only: face, inc => left, right\n",
+            "  use boundaries, only: face, inc => generic, right\n",
+        )
+        .replace(
+            "    integer, intent(in) :: k\n",
+            dedent("""\
+                use boundaries, only: specific => left
+                integer, intent(in) :: k
+                """),
+        )
+        .replace("stage(inc, extra)", "stage(specific, extra)")
+    )
+
+
+def shadow_rename(source):
+    """Give inc a meaning of its own where the callback is called."""
+    return source.replace(
+        "    procedure(face) :: callback\n",
+        dedent("""\
+            procedure(face) :: callback
+            integer :: inc
+            """),
+    )
+
+
+@pytest.mark.parametrize(
+    "edit", [rename_generic, shadow_rename], ids=["generic", "shadowed"]
+)
+def test_ambiguous_renamed_target_keeps_exit(tmp_path, edit):
+    source = rename_left(FORWARD.read_text())
+    assert edit(source) != source
+    source = edit(source)
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    (call,) = find_audit(report, "CALL callback(x)")
+    assert call["access"] == "leave"
+    assert call["calls"] == [
+        "$unresolved",
+        "boundaries::left",
+        "boundaries::right",
+    ]
+    assert "unless" not in call

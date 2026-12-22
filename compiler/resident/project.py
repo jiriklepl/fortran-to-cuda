@@ -672,12 +672,16 @@ class HostAudit:
                     "reentrant": False,
                     "opaque": False,
                 }
+                names = statement.get("callback_targets", {})
                 if (
                     need.access == LEAVE
-                    and all(name in self.selected for name in calls)
+                    and all(
+                        name in self.selected and name in names
+                        for name in calls
+                    )
                     and self.find_need(known) is None
                 ):
-                    targets = [name.rsplit("::", 1)[-1] for name in calls]
+                    targets = [names[name] for name in calls]
                     code["targets"] = targets
                     finding["unless"] = f"{callback} is {' or '.join(targets)}"
 

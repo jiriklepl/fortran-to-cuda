@@ -652,7 +652,8 @@ class _RoutineScan:
                 )
                 and not shares_lines(list_source_lines(nodes[0]))
             ):
-                statement["callback"] = callback
+                statement["callback"] = callback.name
+                statement["callback_targets"] = callback.targets
 
             # The statements that open the parts of a construct take their
             # access before the first of them: what stands between them is not

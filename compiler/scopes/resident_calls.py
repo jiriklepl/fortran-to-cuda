@@ -23,6 +23,7 @@ from compiler.frontend.call_bindings import (
     matches_generic_arguments,
 )
 from compiler.frontend.component_bindings import find_member, find_source_scope
+from compiler.frontend.resolver import list_listed_names
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -247,9 +248,55 @@ def _passes_plain_arguments(
     return True
 
 
+class TestableCallback(NamedTuple):
+    """A callback whose known targets a dispatch can test by name."""
+
+    # The callback's own name: ``callback`` of ``call callback(x)``.
+    name: str
+
+    # The name that denotes each known target where the call stands, by its
+    # qualified name: ``inc`` for ``boundaries::left`` after
+    # ``use boundaries, only: inc => left``.
+    targets: dict[str, str]
+
+
+def _find_target_name(
+    facts: ExportFacts, routine: Routine, node: Base, target: str
+) -> str | None:
+    """
+    Find the one name that denotes a specific routine where a call stands.
+
+    The routine's own name comes first. Otherwise exactly one name that USE
+    statements give may denote it, even through a generic interface, and that
+    one must denote it alone.
+    """
+    short = target.rsplit("::", 1)[-1]
+    if _names_safe_callback(facts, routine.qualified, node, short, target):
+        return short
+
+    lookup = (
+        facts.get_call_model().scopes[routine.qualified].names.look_at(node)
+    )
+    scope = find_source_scope(facts.analysis, node, routine.scope)
+    denoting = {
+        local
+        for each in lookup.list_scopes()
+        for local in list_listed_names(lookup.modules.read_scope(each).imports)
+        if target in facts.analysis._list_candidates(scope, local)
+    }
+    if len(denoting) != 1:
+        return None
+    (local,) = denoting
+    return (
+        local
+        if _names_safe_callback(facts, routine.qualified, node, local, target)
+        else None
+    )
+
+
 def find_testable_callback(
     facts: ExportFacts, routine: Routine, node: Base
-) -> str | None:
+) -> TestableCallback | None:
     """Find a callback whose known targets can be tested at dispatch."""
     if (
         kind_of(node) != "Call_Stmt"
@@ -270,20 +317,18 @@ def find_testable_callback(
     name = str(get_designator(node)).lower()
     if name in reserved:
         return None
-    targets = site.list_source_targets()
-    for target in targets:
-        short = target.rsplit("::", 1)[-1]
+    targets: dict[str, str] = {}
+    for target in site.list_source_targets():
         callee = facts.analysis.routines.get(target)
-        if (
-            short in reserved
-            or callee is None
-            or callee.source_kind != "module"
-            or not _names_safe_callback(
-                facts, routine.qualified, node, short, target
-            )
-        ):
+        local = (
+            _find_target_name(facts, routine, node, target)
+            if callee is not None and callee.source_kind == "module"
+            else None
+        )
+        if local is None or local in reserved:
             return None
-    return name if targets else None
+        targets[target] = local
+    return TestableCallback(name, targets) if targets else None
 
 
 def calls_pure_scalar_function(
