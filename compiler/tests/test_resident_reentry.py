@@ -559,3 +559,43 @@ def test_forwarded_callback_launches_with_native_result(
         binaries, "main", tmp_path, launches=0 if unseen else 1
     )
     assert output == ("2\n2\n" if unseen else "1\n")
+
+
+def check_guarded_dispatch(
+    tmp_path, source, statement, targets="left or right"
+):
+    """Test the callback's identity at a public dispatch, none inside."""
+    report, _ = prepare_sources(tmp_path, {"work.f90": source}, SELECTED)
+    assert not [
+        item
+        for item in report["audit"]
+        if item["routine"] == "work::step::stage"
+    ]
+    (call,) = find_audit(report, statement)
+    assert call["access"] == "leave"
+    assert call.get("unless") == f"callback is {targets}"
+    return report
+
+
+def test_continued_dispatch_keeps_identity_test(tmp_path):
+    source = FORWARD.read_text().replace(
+        "call callback(x)",
+        dedent("""\
+            call callback( &
+              x)"""),
+    )
+    check_guarded_dispatch(tmp_path, source, "CALL callback(x)")
+
+
+def test_statement_sharing_dispatch_line_gets_own_line(tmp_path):
+    # Configuration splits the line, so the test goes around the call alone.
+    source = FORWARD.read_text().replace(
+        "call callback(x)",
+        dedent("""\
+            call callback( &
+              x); x(1) = x(1) + 0"""),
+    )
+    report = check_guarded_dispatch(tmp_path, source, "CALL callback(x)")
+    (call,) = find_audit(report, "CALL callback(x)")
+    (other,) = find_audit(report, "x(1) = x(1) + 0")
+    assert other["first_line"] == call["last_line"] + 1

@@ -29,11 +29,12 @@ from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
     get_label,
-    get_source_line,
     kind_of,
     list_children,
+    list_source_lines,
 )
 from compiler.ir import CompilationError
+from compiler.resident.editing import shares_lines
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.region_context import collect_entry_nests_context
@@ -639,16 +640,17 @@ class _RoutineScan:
                 "acknowledged": acknowledged,
             }
 
+            # The test goes around the statement's lines: no other statement
+            # may share them.
             if (
                 used.get("reentrant")
                 and len(nodes) == 1
-                and first == last
                 and (
                     callback := find_testable_callback(
                         self.facts, self.routine, nodes[0]
                     )
                 )
-                and ";" not in get_source_line(nodes[0])
+                and not shares_lines(list_source_lines(nodes[0]))
             ):
                 statement["callback"] = callback
 

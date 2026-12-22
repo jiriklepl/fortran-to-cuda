@@ -1722,6 +1722,13 @@ def get_source_line(node: Base) -> str:
     return item.reader.source_lines[first - 1]
 
 
+def list_source_lines(node: Base) -> list[str]:
+    """Read every physical line of a statement or comment, in full."""
+    item = _get_source_item(node)
+    first, last = item.span
+    return item.reader.source_lines[first - 1 : last]
+
+
 def get_first_line(node: object) -> int | None:
     """
     Get the first source line of a statement or comment.
