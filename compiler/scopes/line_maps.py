@@ -14,8 +14,6 @@ import re
 from collections.abc import Callable, Sequence
 from difflib import SequenceMatcher
 
-from fparser.two.utils import Base
-
 from compiler.frontend.syntax import get_first_line
 from compiler.ir import FileLine
 
@@ -106,7 +104,7 @@ def _find_neighbour[Place](
     return line_map[chosen]
 
 
-def map_printed_lines(node: Base, path: str, line: int) -> LineMap:
+def map_printed_lines(node: object, path: str, line: int) -> LineMap:
     """
     Map the lines of ``str(node)`` to the lines of the file ``path`` that the
     statements and comments printed on them were read from.
@@ -116,7 +114,7 @@ def map_printed_lines(node: Base, path: str, line: int) -> LineMap:
     printed lines are not one per statement, all stand at ``line``.
     """
 
-    def map_part(part: Base, around: int) -> list[int]:
+    def map_part(part: object, around: int) -> list[int]:
         content = getattr(part, "content", None)
         if not isinstance(content, list):
             own = get_first_line(part) or around
