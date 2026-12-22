@@ -39,6 +39,7 @@ from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.region_context import collect_entry_nests_context
 from compiler.scopes.regions import (
+    IncomingScalarReads,
     ListChosenByHelper,
     extract_entry_nests,
     list_do_line_comments,
@@ -68,6 +69,7 @@ from compiler.scopes.resident_records import (
     HostCode,
     HostStatement,
     HostUses,
+    IncomingReadReason,
     ListChoiceReason,
     ModuleImport,
     Rejection,
@@ -1152,6 +1154,8 @@ class _SelectedRoutine(_RoutineScan):
         reason = str(error)
         if isinstance(error, (ListChosenInside, ListChosenByHelper)):
             reason = ListChoiceReason(reason)
+        elif isinstance(error, IncomingScalarReads):
+            reason = IncomingReadReason(reason)
 
         self.found.rejected.append(
             make_rejection(

@@ -86,7 +86,10 @@ from compiler.scopes.resident_entries import (
     make_compiling_pool,
     make_host_statement_id,
 )
-from compiler.scopes.resident_records import ListChoiceReason
+from compiler.scopes.resident_records import (
+    IncomingReadReason,
+    ListChoiceReason,
+)
 from compiler.scopes.resident_splice import (
     collect_bound_fields,
     collect_bound_resources,
@@ -1469,6 +1472,49 @@ def _locate_summary(
     return located
 
 
+def _add_declined_reductions(
+    summary: SelectionSummary, reductions: Sequence[Mapping[str, Any]]
+) -> SelectionSummary:
+    """
+    Add why the scalar reduction pass declined a nest to the reason of a
+    rejected nest an iteration of which may read a scalar it did not set
+    (``IncomingReadReason``).
+
+    The pass declined the nest where one of its ``reductions`` records has a
+    ``reason``, and its routine, source and line are those of a line of the
+    nest. Both stand at lines of the user's sources.
+    """
+
+    def add_declined(item: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(item["reason"], IncomingReadReason):
+            return item
+
+        declined = sorted(
+            {
+                record["reason"]
+                for record in reductions
+                if "reason" in record
+                and record["routine"] == item["routine"]
+                and record["source"] == item["source"]
+                and item["first_line"] <= record["line"] <= item["last_line"]
+            }
+        )
+        if not declined:
+            return item
+
+        return {
+            **item,
+            "reason": IncomingReadReason(
+                f"{item['reason']}; the scalar reduction pass declined the "
+                f"nest: {'; '.join(declined)}"
+            ),
+        }
+
+    added = summary.copy()
+    added["rejected"] = [add_declined(item) for item in summary["rejected"]]
+    return added
+
+
 def _locate_span(record: Mapping[str, Any], locate: Locate) -> dict[str, Any]:
     """
     Write the ``source``, ``first_line`` and ``last_line`` of a record, and the
@@ -1922,8 +1968,15 @@ def prepare(
             sources.name_lines,
         )
 
-    summary = _locate_summary(
-        _summarize(host.packages[0], piece_failures), sources.locate
+    reports = {
+        name: _make_report_records(passes[name])
+        for name in _PassReport.__annotations__
+    }
+    summary = _add_declined_reductions(
+        _locate_summary(
+            _summarize(host.packages[0], piece_failures), sources.locate
+        ),
+        reports["reductions"],
     )
     result: PreparedProject
     result = {
@@ -1945,13 +1998,7 @@ def prepare(
         "inlined": [
             cast(InlineRecord, _write_place(record)) for record in inlined
         ],
-        **cast(
-            _PassReport,
-            {
-                name: _make_report_records(passes[name])
-                for name in _PassReport.__annotations__
-            },
-        ),
+        **cast(_PassReport, reports),
         "followed": followed,
         "temporaries": [
             {"routine": item["routine"], "name": item["name"]}

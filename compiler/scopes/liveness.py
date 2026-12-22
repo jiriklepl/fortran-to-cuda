@@ -12,7 +12,7 @@ for the variable ``i`` of the routine ``work`` in the module ``chain``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 
 from fparser.two import Fortran2003 as F
@@ -280,15 +280,32 @@ def collect_upward_reads(
     They are scalars and arrays, by their roots. A DO variable that a loop
     leaves is set.
     """
+    return set(find_upward_reads(analysis, routine, nodes))
+
+
+def find_upward_reads(
+    analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
+) -> dict[str, Base]:
+    """
+    Find the variables that statements may read before they set them, each
+    with the first statement that may read it so (see
+    ``collect_upward_reads``).
+
+    The statement is a simple one, such as an assignment or a CALL, the DO
+    statement for what the bounds of a loop read, or the IF or ELSE IF
+    statement for what its condition reads. For what any other construct may
+    read, such as a DO WHILE or a SELECT CASE, it is the construct.
+    """
     return _collect_reads_and_sets(analysis, routine, nodes)[0]
 
 
 def _collect_reads_and_sets(
     analysis: SourceEffects, routine: Routine, nodes: Iterable[Base]
-) -> tuple[set[str], set[str]]:
+) -> tuple[dict[str, Base], set[str]]:
     """
-    Collect the variables statements may read before they set them, and those
-    they set whichever way they run.
+    Collect the variables statements may read before they set them, each with
+    the first statement that may read it so, and those they set whichever way
+    they run.
 
     An array counts as set where it is assigned whole or a helper's INTENT(OUT)
     or INTENT(INOUT) dummy is associated with it whole; setting its elements
@@ -296,7 +313,19 @@ def _collect_reads_and_sets(
     entry nests use.
     """
     defined: set[str] = set()
-    reads: set[str] = set()
+    reads: dict[str, Base] = {}
+
+    def expose(roots: Iterable[str], statement: Base) -> None:
+        """Add what ``statement`` may read before it is set."""
+        for root in roots:
+            if root not in defined:
+                reads.setdefault(root, statement)
+
+    def expose_found(found: Mapping[str, Base]) -> None:
+        """Add what statements found may read, each with its statement."""
+        for root, statement in found.items():
+            expose((root,), statement)
+
     for node in nodes:
         kind = kind_of(node)
         if kind == "Comment":
@@ -311,7 +340,7 @@ def _collect_reads_and_sets(
                 own |= _collect_reads(analysis, routine, target.items[1])
             elif kind_of(target) != "Name":
                 own |= _collect_reads(analysis, routine, target)
-            reads |= own - defined
+            expose(own, node)
 
             binding = (
                 _find_defined_binding(analysis, routine, target, node)
@@ -323,38 +352,36 @@ def _collect_reads_and_sets(
         elif kind == "Block_Nonlabel_Do_Construct" and not _is_counted(node):
             # A loop that does not count may run any number of times: what it
             # names counts as read, and it sets nothing for sure.
-            reads |= _collect_reads(analysis, routine, node) - defined
+            expose(_collect_reads(analysis, routine, node), node)
         elif kind == "Block_Nonlabel_Do_Construct":
             name, bounds = read_loop_iterator(node)
-            reads |= (
+            expose(
                 set[str]().union(
                     *(
                         _collect_reads(analysis, routine, bound)
                         for bound in bounds
                     )
-                )
-                - defined
+                ),
+                node.content[0],
             )
 
             index = _find_defined_binding(analysis, routine, name, node)
             if index:
                 defined.add(index.root)
 
-            reads |= (
-                collect_upward_reads(analysis, routine, list_loop_body(node))
-                - defined
+            expose_found(
+                find_upward_reads(analysis, routine, list_loop_body(node))
             )
         elif kind == "Call_Stmt":
             helper, actuals = resolve_helper_actuals(
                 analysis, routine, node, allow_omitted_optional=True
             )
             if helper is None:
-                reads |= _collect_reads(analysis, routine, node) - defined
+                expose(_collect_reads(analysis, routine, node), node)
                 continue
 
-            reads |= (
-                _collect_host_associated_reads(analysis, routine, helper)
-                - defined
+            expose(
+                _collect_host_associated_reads(analysis, routine, helper), node
             )
             outputs: set[str] = set()
             for dummy, actual in zip(helper.arguments, actuals, strict=True):
@@ -369,7 +396,7 @@ def _collect_reads_and_sets(
                     # This is liveness, not a numerical-callee proof: retain
                     # every possible actual/callback capture and infer no
                     # definition.
-                    reads |= _collect_reads(analysis, routine, actual) - defined
+                    expose(_collect_reads(analysis, routine, actual), node)
                     if (
                         kind_of(actual) != "Name"
                         or find_helper_of(analysis, routine, actual) is None
@@ -377,10 +404,13 @@ def _collect_reads_and_sets(
                         # A dynamic callback may capture any original local;
                         # a later coherent native fallback cannot reconstruct
                         # a loop iterator discarded by an earlier GPU worker.
-                        reads |= {
-                            value.root
-                            for value in routine.scope.bindings.values()
-                        } - defined
+                        expose(
+                            {
+                                value.root
+                                for value in routine.scope.bindings.values()
+                            },
+                            node,
+                        )
                     continue
 
                 target = (
@@ -391,7 +421,7 @@ def _collect_reads_and_sets(
                 if binding.intent != "out" or kind_of(actual) != "Name":
                     # An element or a section that the call defines still reads
                     # its subscripts.
-                    reads |= _collect_reads(analysis, routine, actual) - defined
+                    expose(_collect_reads(analysis, routine, actual), node)
 
                 if binding.intent in {"out", "inout"} and target:
                     outputs.add(target.root)
@@ -405,10 +435,10 @@ def _collect_reads_and_sets(
                         exposed, known = _collect_reads_and_sets(
                             analysis, routine, body
                         )
-                        reads |= exposed - defined
+                        expose_found(exposed)
                         branches.append(known)
                     body = []
-                    reads |= _collect_reads(analysis, routine, child) - defined
+                    expose(_collect_reads(analysis, routine, child), child)
                 else:
                     body.append(child)
 
@@ -421,5 +451,5 @@ def _collect_reads_and_sets(
         else:
             # Unknown calls can read any referenced variable; their conditional
             # writes do not establish a subsequent definition.
-            reads |= _collect_reads(analysis, routine, node) - defined
+            expose(_collect_reads(analysis, routine, node), node)
     return reads, defined
