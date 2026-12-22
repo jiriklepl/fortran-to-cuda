@@ -1,6 +1,6 @@
 """Where Fortran may run a FINAL binding during a resident epoch."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from fparser.two.utils import Base, walk
 
@@ -10,10 +10,13 @@ from compiler.frontend.source_scopes import Scope
 from compiler.frontend.syntax import (
     find_part,
     get_assignment_target,
+    get_construct_name,
+    get_label,
     get_specifier,
     kind_of,
     list_children,
     require_part,
+    walk_ancestors,
 )
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
@@ -51,16 +54,48 @@ def list_host_nodes(facts: ExportFacts, routine: Routine) -> tuple[Base, ...]:
     return nodes
 
 
-def _may_exit_block(node: Base) -> bool:
-    """Include transfers that can bypass END BLOCK, even on an I/O error."""
-    kind = kind_of(node)
-    if kind in LEAVING or kind in {"Arithmetic_If_Stmt", "Alt_Return_Spec"}:
-        return True
-    if kind == "End_Block_Stmt":
-        return True
+def _list_block_exits(block: Base) -> Iterator[Base]:
+    """
+    List the statements and I/O branches of a BLOCK that may leave it, even on
+    an I/O error, and its END BLOCK.
 
+    A branch stays inside when every label it names is in the BLOCK, and EXIT
+    or CYCLE when the construct it leaves is.
+    """
+    labels = {
+        get_label(item)
+        for item in walk(block)
+        if item is not block and kind_of(item) != "Block_Stmt"
+    }
+    for node in walk(block):
+        kind = kind_of(node)
+        if kind in _LABELLED:
+            targets = [item for item in walk(node) if kind_of(item) == "Label"]
+        elif kind in {"Exit_Stmt", "Cycle_Stmt"}:
+            if not _leaves_within(node, block):
+                yield node
+            continue
+        elif kind in LEAVING or kind == "Alt_Return_Spec":
+            yield node
+            continue
+        elif _names_io_branch(node):
+            targets = [get_specifier(node).value]
+        else:
+            continue
+
+        if any(int(str(target)) not in labels for target in targets):
+            yield node
+    yield list_children(block)[-1]
+
+
+# The statements that branch to the labels they name.
+_LABELLED = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
+
+
+def _names_io_branch(node: Base) -> bool:
+    """Is a node an ERR=, END= or EOR= specifier that names a label?"""
     # Unlike a keyword argument named err, an I/O branch names a label.
-    if not kind.endswith("_Spec") or len(list_children(node)) != 2:
+    if not kind_of(node).endswith("_Spec") or len(list_children(node)) != 2:
         return False
 
     spec = get_specifier(node)
@@ -69,6 +104,28 @@ def _may_exit_block(node: Base) -> bool:
         "END",
         "EOR",
     )
+
+
+def _leaves_within(node: Base, block: Base) -> bool:
+    """
+    Does an EXIT or CYCLE leave a construct inside the BLOCK?
+
+    It leaves the construct it names or, unnamed, the DO loop around it.
+    """
+    name = node.items[1]
+    for construct in walk_ancestors(node):
+        if construct is block:
+            return False
+        if name is None:
+            if kind_of(construct).endswith("_Do_Construct"):
+                return True
+            continue
+
+        parts = list_children(construct)
+        given = get_construct_name(parts[0]) if parts else None
+        if given is not None and given.lower() == str(name).lower():
+            return True
+    return False
 
 
 def may_finalize(
@@ -188,9 +245,7 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
             if kind_of(node) == "Block_Construct" and finalizes_locals(
                 node, scopes.names, _check_declarations(facts, scopes, node)
             ):
-                sites.update(
-                    id(item) for item in walk(node) if _may_exit_block(item)
-                )
+                sites.update(map(id, _list_block_exits(node)))
 
     at_call = {
         name

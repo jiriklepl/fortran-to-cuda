@@ -28,6 +28,52 @@ def test_finalizer_reads_latest_increment(tmp_path, resident_builder):
     assert output == "2\n5\n"
 
 
+# A jump that stays in the BLOCK skips one increment of the finalized id.
+JUMP_IN_BLOCK = (
+    FINAL.read_text()
+    .replace("type(token) :: obj\n", "")
+    .replace("    obj%id = k\n", "")
+    .replace(
+        "if (k==1) return",
+        dedent("""\
+            block
+              type(token) :: obj
+              obj%id = k
+              if (k == 1) go to 10
+              obj%id = k + 1
+              10 continue
+            end block"""),
+    )
+)
+
+
+@pytest.mark.cuda
+def test_finalizer_reads_increment_after_jump_in_block(
+    tmp_path, resident_builder
+):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": JUMP_IN_BLOCK},
+        {"main": REENTRY / "main.f90"},
+        ("work::step",),
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=2)
+    assert output == "2\n6\n"
+
+
+def test_jump_in_block_leaves_at_end_block(tmp_path):
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": JUMP_IN_BLOCK}, ("work::step",)
+    )
+    assert report["selection"]["entries"] == 1
+    assert [
+        (item["text"], item["access"])
+        for item in report["audit"]
+        if item["routine"] == "work::step"
+    ] == [("END BLOCK", "leave")]
+
+
 def test_local_finalizes_at_return_and_fallthrough(tmp_path):
     report, _ = prepare_sources(tmp_path, (FINAL,), ("work::step",))
     assert [(item["text"], item["access"]) for item in report["audit"]] == [
@@ -38,6 +84,25 @@ def test_local_finalizes_at_return_and_fallthrough(tmp_path):
 
 def prepare_step(tmp_path, action, *, declaration="", extra="", types=""):
     """Run the same increment before the statement under test."""
+    report = prepare_step_report(
+        tmp_path, action, declaration=declaration, extra=extra, types=types
+    )
+    return list_step_leaves(report)
+
+
+def list_step_leaves(report):
+    """List the statements of the step before which the epoch is left."""
+    return [
+        item["text"]
+        for item in report["audit"]
+        if item["access"] == "leave" and item["routine"] == "work::step"
+    ]
+
+
+def prepare_step_report(
+    tmp_path, action, *, declaration="", extra="", types=""
+):
+    """Report the preparation of the step that ``prepare_step`` writes."""
     source = (
         FINAL.read_text()
         .replace(
@@ -52,11 +117,7 @@ def prepare_step(tmp_path, action, *, declaration="", extra="", types=""):
     report, _ = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step",), minimum_nests=1
     )
-    return [
-        item["text"]
-        for item in report["audit"]
-        if item["access"] == "leave" and item["routine"] == "work::step"
-    ]
+    return report
 
 
 @pytest.mark.parametrize(
@@ -134,6 +195,65 @@ def test_call_guards_output_and_temporary(tmp_path, action, expected):
     assert prepare_step(
         tmp_path, action, declaration="type(token), save :: obj", extra=extra
     ) == ([expected] if expected else [])
+
+
+def write_block_transfer(transfer):
+    """Write a finalizing BLOCK inside a construct named outer."""
+    return dedent("""\
+        outer: if (k > 0) then
+        block
+          type(token) :: obj
+          obj%id = k
+        {}
+        10 continue
+        end block
+        end if outer
+        20 continue""").format(transfer)
+
+
+@pytest.mark.parametrize(
+    ("transfer", "expected"),
+    [
+        ("if (k == 1) go to 10", None),
+        ("go to (10, 10) k", None),
+        ("go to (10, 20) k", "GO TO (10, 20), k"),
+        ("if (k - 1) 10, 10, 10", None),
+        ("if (k - 1) 10, 20, 10", "IF (k - 1) 10, 20, 10"),
+        ("read(*, *, err=10) j", None),
+        ("read(*, *, err=20) j", "READ(*, *, ERR = 20) j"),
+        ("inner: block\n  if (k == 1) exit inner\nend block inner", None),
+        ("if (k == 1) exit outer", "IF (k == 1) EXIT outer"),
+    ],
+)
+def test_transfer_inside_block_keeps_epoch(tmp_path, transfer, expected):
+    leaves = prepare_step(
+        tmp_path, write_block_transfer(transfer), declaration="integer :: j"
+    )
+    assert leaves == ([expected] if expected else []) + ["END BLOCK"]
+
+
+@pytest.mark.parametrize(
+    ("transfer", "leaves"),
+    [
+        ("exit", False),
+        ("cycle", False),
+        ("exit inner", False),
+        ("exit outer", True),
+    ],
+)
+def test_loop_transfer_inside_block_keeps_epoch(tmp_path, transfer, leaves):
+    loop = dedent(f"""\
+        inner: do j = 1, k
+          if (j == 2) {transfer}
+        end do inner""")
+    report = prepare_step_report(
+        tmp_path, write_block_transfer(loop), declaration="integer :: j"
+    )
+    (rejected,) = report["selection"]["rejected"]
+    assert (rejected["kind"], rejected["leave"]) == (
+        "Block_Nonlabel_Do_Construct",
+        leaves,
+    )
 
 
 def test_keyword_named_err_does_not_exit_block(tmp_path):
@@ -377,12 +497,16 @@ def test_type_finalizes_through_parent_and_components(
           type(token) :: t
         end type
         """)
-    assert prepare_step(
+    report = prepare_step_report(
         tmp_path,
         "obj = src",
         declaration="type(probe) :: obj, src",
         types=shared + types + "\n",
-    ) == (["obj = src", "END SUBROUTINE"] if finalizes else [])
+    )
+    assert report["selection"]["entries"] == 1
+    assert list_step_leaves(report) == (
+        ["obj = src", "END SUBROUTINE"] if finalizes else []
+    )
 
 
 PLAIN = dedent("""\
