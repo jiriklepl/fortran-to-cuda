@@ -431,18 +431,27 @@ def test_internal_forwarding_keeps_complete_targets(
     assert not find_audit(report, "CALL g")
 
 
-# Each keeps a target of relay's dummy unproven.
-OPEN_FORWARDING = {
-    "cycle": [
-        ("    subroutine stage", "    recursive subroutine stage"),
-        ("    subroutine relay", "    recursive subroutine relay"),
-        (
-            "      call g()",
-            dedent("""\
+# Forward g back to stage, around a cycle.
+CYCLE = [
+    ("    subroutine stage", "    recursive subroutine stage"),
+    ("    subroutine relay", "    recursive subroutine relay"),
+    (
+        "      call g()",
+        dedent("""\
                   call g()
                   if (a(1) < 0) call stage(g)"""),
-        ),
-    ],
+    ),
+]
+
+
+def test_grounded_cycle_keeps_complete_targets(tmp_path):
+    source = apply_edits(RELAY.read_text(), CYCLE)
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, RELAYED)
+    assert not find_audit(report, "CALL g")
+
+
+# Each keeps a target of relay's dummy unproven.
+OPEN_FORWARDING = {
     "pointer": [
         (
             "    call stage(bump)",
@@ -488,6 +497,10 @@ OPEN_FORWARDING = {
 }
 
 
+# A pointer passed into the cycle leaves it without proof.
+OPEN_FORWARDING["cycle"] = [*CYCLE, *OPEN_FORWARDING["pointer"]]
+
+
 @pytest.mark.parametrize("edits", OPEN_FORWARDING.values(), ids=OPEN_FORWARDING)
 def test_open_forwarding_keeps_guard(tmp_path, edits):
     source = apply_edits(RELAY.read_text(), edits)
@@ -528,45 +541,54 @@ def test_module_routine_in_forwarding_keeps_guard(tmp_path):
     assert call["calls"] == ["$unresolved", "m::step::bump"]
 
 
+# An unselected callback launches an Entry and reads its result.
+UNSEEN = [
+    (
+        "    call stage(bump)",
+        dedent("""\
+            call stage(bump)
+            call pick()"""),
+    ),
+    (
+        "    subroutine bump()",
+        dedent("""\
+            subroutine pick()
+              procedure(tick), pointer :: p
+              p => peek
+              call stage(p)
+            end subroutine
+            subroutine peek()
+              call bump()
+              print '(i0)', a(1)
+            end subroutine
+            subroutine bump()"""),
+    ),
+]
+
+
 @pytest.mark.cuda
-@pytest.mark.parametrize("unseen", [False, True])
+@pytest.mark.parametrize(
+    ("edits", "launches", "expected"),
+    [
+        ([], 1, "1\n"),
+        (CYCLE, 1, "1\n"),
+        # The epoch ends before each call of g where it may be unseen.
+        (UNSEEN, 0, "2\n2\n"),
+    ],
+    ids=["forwarded", "cycle", "unseen"],
+)
 def test_forwarded_callback_launches_with_native_result(
-    tmp_path, resident_builder, unseen
+    tmp_path, resident_builder, edits, launches, expected
 ):
-    source = RELAY.read_text()
-    if unseen:
-        # An unselected callback launches an Entry and reads its result.
-        source = source.replace(
-            "    call stage(bump)",
-            dedent("""\
-                call stage(bump)
-                call pick()"""),
-        ).replace(
-            "    subroutine bump()",
-            dedent("""\
-                subroutine pick()
-                  procedure(tick), pointer :: p
-                  p => peek
-                  call stage(p)
-                end subroutine
-                subroutine peek()
-                  call bump()
-                  print '(i0)', a(1)
-                end subroutine
-                subroutine bump()"""),
-        )
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
-        {"m.f90": source},
+        {"m.f90": apply_edits(RELAY.read_text(), edits)},
         {"main": REENTRY / "relay_main.f90"},
         RELAYED,
     )
-    # The epoch ends before each call of g where an unseen target is possible.
-    output = check_queue_modes(
-        binaries, "main", tmp_path, launches=0 if unseen else 1
-    )
-    assert output == ("2\n2\n" if unseen else "1\n")
+    output = check_queue_modes(binaries, "main", tmp_path, launches=launches)
+    assert output == expected
 
 
 def check_guarded_dispatch(

@@ -559,28 +559,26 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                     ):
                         proven.setdefault(key, set()).add(designator)
 
-    # Start from no complete dummy, so that a forwarding cycle never proves
-    # itself.
-    complete: set[DummyRoutine] = set()
-    while True:
-        found = {
-            key
-            for key in proven.keys() | forwarded.keys()
-            if key not in complete
-            and _has_only_direct_calls(
-                facts,
-                key.routine,
-                proven.get(key, set())
-                | {
-                    designator
-                    for designator, source in forwarded.get(key, {}).items()
-                    if source in complete
-                },
-            )
-        }
-        if not found:
-            break
-        complete |= found
+    # Every reference must be a call that passes a proven routine or forwards
+    # a dummy. Then drop each dummy that a dropped one forwards to, until none
+    # is left: a cycle stays complete only where every call into it is proven.
+    complete = {
+        key
+        for key in proven.keys() | forwarded.keys()
+        if _has_only_direct_calls(
+            facts,
+            key.routine,
+            proven.get(key, set()) | forwarded.get(key, {}).keys(),
+        )
+    }
+    while dropped := {
+        key
+        for key in complete
+        if any(
+            source not in complete for source in forwarded.get(key, {}).values()
+        )
+    }:
+        complete -= dropped
     facts.complete_callbacks = complete
 
     def list_forwarded(key: DummyRoutine) -> Iterator[DummyRoutine]:
