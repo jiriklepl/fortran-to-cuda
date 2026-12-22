@@ -72,7 +72,12 @@ from compiler.resident.switches import (
     find_switch_branches,
     write_switch,
 )
-from compiler.scopes.line_maps import LineMap, carry_line_map
+from compiler.scopes.line_maps import (
+    LineMap,
+    Locate,
+    follow_line_map,
+    trace_changes,
+)
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_entries import (
     compile_resident_entries,
@@ -116,8 +121,9 @@ PREPARED = "prepared.json"
 # settled them.
 PACKAGES = "packages.json"
 
-# What a pass's record holds, besides the line of the text the pass read, of
-# where that line stands in the user's sources (see ``_Sources.place``).
+# The key under which a pass's record holds where its line stands in the
+# user's sources, beside the line of the text the pass read (see
+# ``_Sources.add_original_place``).
 _PLACE = "place"
 
 # The kinds of access the audit gives host code: to the arrays it touches, to
@@ -709,32 +715,36 @@ class _Sources:
     """
 
     def __init__(
-        self,
-        directory: Path,
-        files: Iterable[tuple[Path, Path]],
-        line_maps: Mapping[Path, LineMap],
+        self, directory: Path, files: Iterable[tuple[Path, Path, LineMap]]
     ) -> None:
-        self.directory, self.files = directory, dict(files)
+        self.directory = directory
+        self.files: dict[Path, Path] = {}
+        self.line_maps: dict[Path, LineMap] = {}
+        for original, path, line_map in files:
+            self.files[original], self.line_maps[original] = path, line_map
         self.texts = {
             original: path.read_text() for original, path in self.files.items()
         }
-        self.line_maps = dict(line_maps)
         self.changed: set[Path] = set()
 
     def update(self, original: Path, text: str) -> None:
+        """
+        Take what a pass made of a source's text; where the changes it made are
+        traced (see ``line_maps.trace_changes``), its line map follows them.
+        """
         if text == self.texts[original]:
             return
 
         path = self.directory / REWRITTEN / self.files[original].name
         path.parent.mkdir(exist_ok=True)
         path.write_text(text)
-        self.line_maps[original] = carry_line_map(
+        self.line_maps[original] = follow_line_map(
             self.texts[original], self.line_maps[original], text
         )
         self.files[original], self.texts[original] = path, text
         self.changed.add(original)
 
-    def place(
+    def add_original_place(
         self, original: Path, record: Mapping[str, Any]
     ) -> dict[str, Any]:
         """
@@ -746,6 +756,24 @@ class _Sources:
         if "line" in record:
             placed[_PLACE] = self.line_maps[original][record["line"] - 1]
         return placed
+
+    def name_lines(self, original: Path, text: str) -> Callable[[int], str]:
+        """
+        Name the lines of what became of a source's text, such as ``line 12 of
+        /work/flow.f90``, as they stand in the user's sources.
+        """
+        line_map: LineMap | None = None
+
+        def name_line(number: int) -> str:
+            nonlocal line_map
+            if line_map is None:
+                line_map = follow_line_map(
+                    self.texts[original], self.line_maps[original], text
+                )
+            place = line_map[number - 1]
+            return f"line {place.line} of {place.path}"
+
+        return name_line
 
     def locate(self, file_line: FileLine) -> FileLine:
         """
@@ -771,10 +799,14 @@ class _Sources:
         Each record comes with its source; returns them, each with its
         ``source``.
         """
-        texts, records = rewrite(self.texts)
-        placed = [self.place(original, record) for original, record in records]
-        for original, text in texts.items():
-            self.update(original, text)
+        with trace_changes():
+            texts, records = rewrite(self.texts)
+            placed = [
+                self.add_original_place(original, record)
+                for original, record in records
+            ]
+            for original, text in texts.items():
+                self.update(original, text)
         return placed
 
     def list_others(self, original: Path) -> list[str]:
@@ -797,9 +829,13 @@ class _Sources:
         """
         found: list[dict[str, Any]] = []
         for original in self.files:
-            text, records = rewrite(original, self.texts[original])
-            found += [self.place(original, record) for record in records]
-            self.update(original, text)
+            with trace_changes():
+                text, records = rewrite(original, self.texts[original])
+                found += [
+                    self.add_original_place(original, record)
+                    for record in records
+                ]
+                self.update(original, text)
         return found
 
 
@@ -868,16 +904,17 @@ def _specialize_routines(
         by_source.setdefault(found[0][0], []).append(found[0][1])
 
     for original, names in by_source.items():
-        sources.update(
-            original,
-            specialize(
-                sources.texts[original],
-                names,
-                assumption.conditions,
-                constants,
-                summaries,
-            ),
-        )
+        with trace_changes():
+            sources.update(
+                original,
+                specialize(
+                    sources.texts[original],
+                    names,
+                    assumption.conditions,
+                    constants,
+                    summaries,
+                ),
+            )
 
 
 def _list_rewritten_spans(
@@ -1311,7 +1348,7 @@ def _compile(
     *,
     host_threads: int,
     pool: ProcessPoolExecutor | None,
-    locate: Callable[[FileLine], FileLine],
+    locate: Locate,
 ) -> dict[str, Any]:
     """
     Compile the entries of the selected routines (see
@@ -1379,7 +1416,7 @@ def _summarize(
 
 
 def _locate_summary(
-    summary: SelectionSummary, locate: Callable[[FileLine], FileLine]
+    summary: SelectionSummary, locate: Locate
 ) -> SelectionSummary:
     """
     Write the spans of a summary's rejected and descended nests as ``locate``
@@ -1396,26 +1433,45 @@ def _locate_summary(
     return located
 
 
-def _locate_span(
-    item: Mapping[str, Any], locate: Callable[[FileLine], FileLine]
-) -> dict[str, Any]:
+def _locate_span(item: Mapping[str, Any], locate: Locate) -> dict[str, Any]:
     """
-    Write the ``source``, ``first_line`` and ``last_line`` of a record as
-    ``locate`` places them in the user's sources.
+    Write the ``source``, ``first_line`` and ``last_line`` of a record, and the
+    spans of the loops it is an alternative of, as ``locate`` places them in
+    the user's sources.
+    """
+    source = item["source"]
+    first, last = _locate_lines(
+        source, item["first_line"], item["last_line"], locate
+    )
+    located = {
+        **item,
+        "source": locate(FileLine(source, item["first_line"])).path,
+        "first_line": first,
+        "last_line": last,
+    }
+    if "alternative_of" in item:
+        located["alternative_of"] = [
+            list(_locate_lines(source, first_line, last_line, locate))
+            for first_line, last_line in item["alternative_of"]
+        ]
+    return located
+
+
+def _locate_lines(
+    source: str, first: int, last: int, locate: Locate
+) -> tuple[int, int]:
+    """
+    Place the first and the last line of a span of ``source`` in the user's
+    sources.
 
     A span whose last line stands elsewhere than its first, such as in another
     file, ends where it begins.
     """
-    first = locate(FileLine(item["source"], item["first_line"]))
-    last = locate(FileLine(item["source"], item["last_line"]))
-    return {
-        **item,
-        "source": first.path,
-        "first_line": first.line,
-        "last_line": last.line
-        if last.path == first.path and last.line >= first.line
-        else first.line,
-    }
+    begins = locate(FileLine(source, first))
+    ends = locate(FileLine(source, last))
+    if ends.path != begins.path or ends.line < begins.line:
+        return begins.line, begins.line
+    return begins.line, ends.line
 
 
 class _Rewrite(Protocol):
@@ -1462,18 +1518,22 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     # calls brought in.
     inlined: list[InlineRecord] = []
     for original in list(sources.files):
-        text, records = inline_calls(
-            sources.texts[original],
-            selected.patterns,
-            selection.inline,
-            constants,
-            sources.list_others(original),
-        )
-        inlined += [
-            cast(InlineRecord, _write_place(sources.place(original, record)))
-            for record in records
-        ]
-        sources.update(original, text)
+        with trace_changes():
+            text, records = inline_calls(
+                sources.texts[original],
+                selected.patterns,
+                selection.inline,
+                constants,
+                sources.list_others(original),
+            )
+            inlined += [
+                cast(
+                    InlineRecord,
+                    _write_place(sources.add_original_place(original, record)),
+                )
+                for record in records
+            ]
+            sources.update(original, text)
 
     # Specialization changes nothing that a summary counts.
     # Summaries hold for each assumption and calls in private array loops.
@@ -1646,8 +1706,8 @@ def _write_place(
     record: Mapping[str, Any], hidden: Collection[str] = ()
 ) -> dict[str, Any]:
     """
-    Write a record with the ``place`` that ``_Sources.place`` gave it as its
-    ``source`` and ``line``, without the ``hidden`` keys.
+    Write a record with the ``place`` that ``_Sources.add_original_place`` gave
+    it as its ``source`` and ``line``, without the ``hidden`` keys.
     """
     written = {
         key: str(value) if key == "source" else value
@@ -1823,7 +1883,13 @@ def prepare(
         # array is a target shows there.
         copies = CopyWriter(sources.files, host.copies, host.findings)
         records, directives = _write_sources(
-            project, directory / SOURCES, texts, touched, pool, copies
+            project,
+            directory / SOURCES,
+            texts,
+            touched,
+            pool,
+            copies,
+            sources.name_lines,
         )
 
     summary = _locate_summary(
@@ -1971,17 +2037,11 @@ def _configure(
     sources = _Sources(
         directory,
         (
-            (original, Path(item["prepared"]["path"]))
+            (original, Path(item["prepared"]["path"]), item["line_map"])
             for item, original in zip(
                 configured["sources"], originals, strict=True
             )
         ),
-        {
-            original: item["line_map"]
-            for item, original in zip(
-                configured["sources"], originals, strict=True
-            )
-        },
     )
 
     for original in originals:
@@ -2403,13 +2463,16 @@ def _write_sources(
     touched: Collection[Path],
     pool: ProcessPoolExecutor | None,
     finish: Callable[[Path, str], str],
+    name_lines: Callable[[Path, str], Callable[[int], str]],
 ) -> tuple[list[ResidentSource], int]:
     """
     Write each changed source into ``output``.
 
     Before that it expands the directives, adds TARGET where bindings need it,
     and has ``finish`` write the calls that copies would be handed to anew
-    (``finish`` gets a source's original path and its text).
+    (``finish`` gets a source's original path and its text). An error in a
+    directive names its line as ``name_lines(original, text)`` names the lines
+    of a source's text.
 
     Returns one record per source and the number of directives expanded. Each
     text is parsed for its arrays, in the processes of ``pool`` where there is
@@ -2428,7 +2491,11 @@ def _write_sources(
     directives = 0
     names: set[str] = set()
     expanded = {
-        original: expand_directives(text, origin=original.stem.lower())
+        original: expand_directives(
+            text,
+            origin=original.stem.lower(),
+            name_line=name_lines(original, text),
+        )
         for original, text in texts.items()
     }
 

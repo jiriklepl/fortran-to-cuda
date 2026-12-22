@@ -201,6 +201,7 @@ from compiler.resident.versions import (
     find_reason_against_version,
     write_version,
 )
+from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.reach import walk_closure
 from compiler.scopes.resident_syntax import DO_STATEMENT, collect_assigned_names
 
@@ -504,20 +505,25 @@ def gather_lists[Source: Hashable](
     blanked.
     ``routines`` are the selected ``module::name`` patterns.
     Returns the new texts and one record per nest that reads such lists, each
-    with the source of the nest.
+    with the source of the nest and its line in the text as given.
     A source is gathered in as it stands after the sources before it.
     """
     texts = dict(texts)
     module_routines = ModuleRoutines(texts)
     records: list[tuple[Source, GatherRecord]] = []
+    given = {source: GivenLines(text) for source, text in texts.items()}
     for source in list(texts):
+        given[source].follow(texts[source])
         gathered = _gather_source(_Reachable(module_routines, source), routines)
+        records += [
+            (source, given[source].write_given_line(record))
+            for record in gathered.records
+        ]
         texts[source] = gathered.text
         for other, edits in gathered.elsewhere.items():
             texts[other] = "".join(
                 apply_edits(texts[other].splitlines(keepends=True), edits)
             )
-        records += [(source, record) for record in gathered.records]
     return texts, records
 
 

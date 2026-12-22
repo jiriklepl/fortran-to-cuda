@@ -39,7 +39,12 @@ from compiler.resident.editing import (
 )
 from compiler.resident.files import Identity, make_distinct_name, read_identity
 from compiler.resident.routines import RoutinePatterns, Selected, read_header
-from compiler.scopes.line_maps import LineMap, carry_line_map
+from compiler.scopes.line_maps import (
+    LineMap,
+    carry_line_map,
+    follow_line_map,
+    trace_changes,
+)
 from compiler.scopes.segments import (
     parse_license,
     read_collapse,
@@ -90,7 +95,8 @@ class _Preprocessed(NamedTuple):
     # What the preprocessor printed: the preprocessed source.
     text: str
 
-    # Where each line of ``text`` stands in the user's sources.
+    # Where each line of ``text``, its line ends normalized (see
+    # ``normalize_line_ends``), stands in the user's sources.
     line_map: LineMap
 
 
@@ -138,7 +144,9 @@ PREPROCESSOR_OPTIONS = (
 
 # What the preprocessor prints, without ``-P``, where the lines that follow
 # come from another file or line: ``# 12 "/work/flow.F90" 2``.
-_LINE_MARKER = re.compile(r'# (\d+) "((?:[^"\\]|\\.)*)"(?: \d+)*')
+_LINE_MARKER = re.compile(
+    r'# (?P<line>\d+) "(?P<name>(?:[^"\\]|\\.)*)"(?: \d+)*'
+)
 
 # Seconds the preprocessor may take for one source.
 PREPROCESSOR_TIMEOUT = 120
@@ -210,17 +218,17 @@ def configure_sources(
             return result.stdout
 
         # The copy is what ``command`` prints; the same run without ``-P``
-        # says where its lines come from.
+        # says where its lines come from, counted by their line feeds.
         text = run(command)
         marked, line_map = read_line_markers(
-            run([item for item in command if item != "-P"])
+            normalize_line_ends(run([item for item in command if item != "-P"]))
         )
         return _Preprocessed(
             source,
             before,
             command,
             text,
-            carry_line_map(marked, line_map, text),
+            carry_line_map(marked, line_map, normalize_line_ends(text)),
         )
 
     records: list[ConfiguredSource] = []
@@ -245,11 +253,15 @@ def configure_sources(
         else frozenset()
     )
 
-    for source, before, command, preprocessed_text, line_map in outputs:
+    for output in outputs:
+        source, before, command = output.source, output.before, output.command
+
         # One statement to a line, so that an edit of the lines of a statement
         # changes no other, and lines that end where the parser's do.
-        text = separate_statements(normalize_line_ends(preprocessed_text))
-        line_map = carry_line_map(preprocessed_text, line_map, text)
+        normalized = normalize_line_ends(output.text)
+        with trace_changes():
+            text = separate_statements(normalized)
+            line_map = follow_line_map(normalized, output.line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
         if selected.may_hold(text):
@@ -320,9 +332,9 @@ def read_line_markers(output: str) -> tuple[str, LineMap]:
     for printed in output.splitlines(keepends=True):
         marker = _LINE_MARKER.fullmatch(printed.rstrip("\r\n"))
         if marker is not None:
-            name = re.sub(r"\\(.)", r"\1", marker[2])
+            name = re.sub(r"\\(.)", r"\1", marker["name"])
             path = name if name.startswith("<") else str(Path(name).resolve())
-            line = int(marker[1])
+            line = int(marker["line"])
             continue
 
         lines.append(printed)

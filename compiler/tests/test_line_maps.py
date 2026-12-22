@@ -8,7 +8,13 @@ from textwrap import dedent
 import pytest
 
 from compiler.ir import FileLine
-from compiler.scopes.line_maps import carry_line_map, locate_mentions
+from compiler.resident.editing import Edit, apply_edits
+from compiler.scopes.line_maps import (
+    carry_line_map,
+    follow_line_map,
+    locate_mentions,
+    trace_changes,
+)
 
 NEST = dedent("""\
     s = 0
@@ -36,38 +42,48 @@ def test_kept_and_changed_lines_keep_their_places():
 
 
 def test_lines_written_for_one_take_its_place():
-    before = "x = 0\nn = 1\n"
-    after = "do i = 1, size(x)\n  x(i) = 0\nend do\nn = 1\n"
+    before = dedent("""\
+        x = 0
+        n = 1
+        """)
+    after = dedent("""\
+        do i = 1, size(x)
+          x(i) = 0
+        end do
+        n = 1
+        """)
     assert _carry(before, after) == [11, 11, 11, 12]
 
 
 def test_statements_split_from_shared_line_take_its_place():
-    assert _carry("a = 1; b = 2\nc = 3\n", "a = 1\nb = 2\nc = 3\n") == [
-        11,
-        11,
-        12,
-    ]
+    before = dedent("""\
+        a = 1; b = 2
+        c = 3
+        """)
+    after = dedent("""\
+        a = 1
+        b = 2
+        c = 3
+        """)
+    assert _carry(before, after) == [11, 11, 12]
 
 
 def test_lines_written_around_nest_belong_to_it():
     # A switch before the nest: the blank line before it does not take them.
-    after = NEST.replace(
-        "do i = 1, n\n",
-        "if (on) then\n  call sum_parts(s)\nelse\ndo i = 1, n\n",
-    ).replace("end do\n", "end do\nend if\n")
-    assert _carry(NEST, after) == [
-        11,
-        12,
-        13,
-        13,
-        13,
-        13,
-        14,
-        15,
-        15,
-        16,
-        17,
-    ]
+    after = dedent("""\
+        s = 0
+
+        if (on) then
+          call sum_parts(s)
+        else
+        do i = 1, n
+          s = s + x(i)
+        end do
+        end if
+
+        print *, s
+        """)
+    assert _carry(NEST, after) == [11, 12, 13, 13, 13, 13, 14, 15, 15, 16, 17]
 
 
 def test_deleted_lines_leave_no_place():
@@ -98,3 +114,26 @@ def test_mentions_of_lines_are_located():
         "/work/x.f90.orig:108 (inlined through run at /work/x.f90.orig:103"
         " -> f): accesses at /work/y.f90.orig:104"
     )
+
+
+def test_traced_edits_give_written_lines_their_statements():
+    # Compared line by line, the nest would take the line after the
+    # assignment too.
+    before = dedent("""\
+        a = a * w
+        b = a
+        print *, b
+        """)
+    nest = dedent("""\
+        do i = 1, n
+          a(i) = a(i) * w
+        end do
+        """)
+    edits = [
+        Edit(1, 1, nest.splitlines(keepends=True)),
+        Edit.insert_after(2, ["end if\n"]),
+    ]
+    with trace_changes():
+        after = "".join(apply_edits(before.splitlines(keepends=True), edits))
+        followed = follow_line_map(before, (11, 12, 13), after)
+    assert followed == (11, 11, 11, 12, 12, 13)

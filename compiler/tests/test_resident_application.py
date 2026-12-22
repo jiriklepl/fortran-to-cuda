@@ -621,8 +621,7 @@ def test_audit_reports_host_statements_that_touch_arrays_entry_binds(
         "arrays",
     )
 
-    # The line is that of the preprocessed source the entries were exported
-    # from.
+    # The line is that of the user's source.
     assert (
         Path(first["source"]).read_text().splitlines()[first["first_line"] - 1]
         == "b(1) = a(n)"
@@ -1201,6 +1200,9 @@ enddo""",
     assert (summary["entries"], summary["nests"]) == (1, 1)
     (whole,) = summary["rejected"]
     assert (whole["first_line"], whole["last_line"]) == (16, 22)
+
+    # It stands for its part of the loop the host runs, as the user's lines say.
+    assert whole["alternative_of"] == [[9, 22]]
     assert len(whole["inside"]) >= 1
     assert all("Cannot parallelize" in reason for reason in whole["inside"])
     assert [

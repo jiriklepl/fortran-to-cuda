@@ -6,13 +6,22 @@ printed, and the texts that passes make of it. A ``LineMap`` gives each line of
 such a copy the file and line it came from, so that what the preparation
 reports names the user's sources: a line inside an included file names that
 file.
+
+A pass changes a text with edits (see ``editing.apply_edits``). While
+``trace_changes`` traces them, each says which line of the text it was given
+each line it writes comes from, and ``follow_line_map`` follows a map through
+them; a change made otherwise is followed by comparing the lines of the two
+texts (``carry_line_map``).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from difflib import SequenceMatcher
+from typing import Any, NamedTuple, cast
 
 from compiler.frontend.syntax import get_first_line
 from compiler.ir import FileLine
@@ -21,13 +30,188 @@ from compiler.ir import FileLine
 # first.
 type LineMap = tuple[FileLine, ...]
 
+# What places a line in the user's sources.
+type Locate = Callable[[FileLine], FileLine]
+
 # A line of a file as a message names it, such as ``/work/flow.f90:12``.
-_MENTION = re.compile(r"(/[^\s:()]+):(\d+)")
+_MENTION = re.compile(r"(?P<path>/[^\s:()]+):(?P<line>\d+)")
 
 
-def make_line_map(path: str, count: int) -> LineMap:
-    """Make the map of a text of ``count`` lines that is the file ``path``."""
-    return tuple(FileLine(path, line) for line in range(1, count + 1))
+class Change(NamedTuple):
+    """A change of a text, and where each line it wrote comes from."""
+
+    before: str
+    after: str
+
+    # The line of ``before``, counted from one, that each line of ``after``
+    # comes from.
+    origins: tuple[int, ...]
+
+
+# The changes traced so far, the first first; None where none are traced.
+_CHANGES: ContextVar[list[Change] | None] = ContextVar(
+    "line_map_changes", default=None
+)
+
+
+@contextmanager
+def trace_changes() -> Generator[None]:
+    """Trace the changes that edits make, until the block ends."""
+    token = _CHANGES.set([])
+    try:
+        yield
+    finally:
+        _CHANGES.reset(token)
+
+
+def is_tracing() -> bool:
+    """Tell whether changes are traced."""
+    return _CHANGES.get() is not None
+
+
+def note_change(before: str, after: str, origins: Sequence[int]) -> None:
+    """
+    Note a change while changes are traced: ``origins`` are the lines of
+    ``before`` that the lines of ``after`` come from.
+
+    A change whose origins are not one per line of ``after`` is left out, to be
+    followed by comparing the texts.
+    """
+    changes = _CHANGES.get()
+    if (
+        changes is not None
+        and before != after
+        and len(origins) == len(after.splitlines())
+    ):
+        changes.append(Change(before, after, tuple(origins)))
+
+
+def follow_line_map[Place](
+    before: str, line_map: Sequence[Place], after: str
+) -> tuple[Place, ...]:
+    """
+    Follow the line map of a text to the text that changes made of it.
+
+    The map follows the traced changes that lead on from ``before``, and those
+    that made ``after``; between the texts where the two end, it is carried
+    by comparing them (see ``carry_line_map``).
+    """
+    changes = _CHANGES.get() or []
+
+    # The changes that lead on from ``before``, each the last that changed the
+    # text it was given.
+    leading: list[Change] = []
+    text, start = before, 0
+    while text != after:
+        index = _find_last(changes, start, len(changes), _read_before, text)
+        if index is None:
+            break
+
+        leading.append(changes[index])
+        text, start = changes[index].after, index + 1
+
+    # The changes that made ``after``, back to where those above end.
+    making: list[Change] = []
+    reached = after
+    end = len(changes)
+    while reached != text:
+        index = _find_last(changes, start, end, _read_after, reached)
+        if index is None:
+            break
+
+        making.append(changes[index])
+        reached, end = changes[index].before, index
+
+    followed = tuple(line_map)
+    for change in leading:
+        followed = _follow_change(followed, change)
+    if reached != text:
+        followed = carry_line_map(text, followed, reached)
+    for change in reversed(making):
+        followed = _follow_change(followed, change)
+    return followed
+
+
+def _find_last(
+    changes: Sequence[Change],
+    start: int,
+    end: int,
+    read: Callable[[Change], str],
+    text: str,
+) -> int | None:
+    """
+    Find the last change between ``start`` and ``end`` whose text that
+    ``read`` reads is ``text``.
+    """
+    return next(
+        (
+            index
+            for index in reversed(range(start, end))
+            if read(changes[index]) == text
+        ),
+        None,
+    )
+
+
+def _read_before(change: Change) -> str:
+    """Read the text that a change was given."""
+    return change.before
+
+
+def _read_after(change: Change) -> str:
+    """Read the text that a change made."""
+    return change.after
+
+
+def _follow_change[Place](
+    line_map: tuple[Place, ...], change: Change
+) -> tuple[Place, ...]:
+    """Follow a line map of ``change.before`` to ``change.after``."""
+    return tuple(line_map[origin - 1] for origin in change.origins)
+
+
+class GivenLines:
+    """
+    The line of the text that a pass was given that each line of its text
+    stands for now.
+
+    A pass that changes a text in rounds names in its records lines of the
+    text as a round left it; ``write_given_lines`` writes them as lines of the
+    text as given.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.given_lines = tuple(range(1, len(text.splitlines()) + 1))
+
+    def follow(self, text: str) -> None:
+        """Follow the text to what the pass made of it."""
+        if text != self.text:
+            self.given_lines = follow_line_map(
+                self.text, self.given_lines, text
+            )
+            self.text = text
+
+    def write_given_line[Record: Mapping[str, Any]](
+        self, record: Record
+    ) -> Record:
+        """Write a record of the text as it stands with the line as given."""
+        if "line" not in record:
+            return record
+        return cast(
+            Record, {**record, "line": self.given_lines[record["line"] - 1]}
+        )
+
+    def write_given_lines[Record: Mapping[str, Any]](
+        self, records: Sequence[Record], text: str
+    ) -> list[Record]:
+        """
+        Write records of the text as it stands with the lines as given, then
+        follow the text to ``text``, what the pass made of it.
+        """
+        written = [self.write_given_line(record) for record in records]
+        self.follow(text)
+        return written
 
 
 def carry_line_map[Place](
@@ -90,9 +274,10 @@ def _find_neighbour[Place](
     lines: Sequence[str], line_map: Sequence[Place], place: int
 ) -> Place:
     """
-    Find the place of the line that lines inserted before ``lines[place]``
-    belong to: the one after them or the one before them, whichever is not
-    blank, the one after them first.
+    Find the place that lines inserted before ``lines[place]`` take.
+
+    It is that of the line after them or of the one before them, whichever is
+    not blank, the one after them first.
     """
     around = [index for index in (place, place - 1) if 0 <= index < len(lines)]
     if not around:
@@ -132,14 +317,14 @@ def map_printed_lines(node: object, path: str, line: int) -> LineMap:
     return tuple(FileLine(path, found) for found in lines)
 
 
-def locate_mentions(text: str, locate: Callable[[FileLine], FileLine]) -> str:
+def locate_mentions(text: str, locate: Locate) -> str:
     """
     Write each line of a file that ``text`` names, such as ``/work/a.f90:12``,
     as ``locate`` places it.
     """
 
-    def place(match: re.Match[str]) -> str:
-        found = locate(FileLine(match[1], int(match[2])))
+    def write_located(match: re.Match[str]) -> str:
+        found = locate(FileLine(match["path"], int(match["line"])))
         return f"{found.path}:{found.line}"
 
-    return _MENTION.sub(place, text)
+    return _MENTION.sub(write_located, text)

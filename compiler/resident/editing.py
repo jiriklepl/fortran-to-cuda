@@ -21,7 +21,10 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from difflib import SequenceMatcher
 from typing import NamedTuple
+
+from compiler.scopes.line_maps import is_tracing, note_change
 
 # What a statement is indented by inside the construct or the routine that holds
 # it.
@@ -185,6 +188,10 @@ class Edit(NamedTuple):
     last: int
     lines: list[str]
 
+    # Whether lines put in belong to the line before them, such as an END IF
+    # after a nest, not to the one after them.
+    after: bool = False
+
     @classmethod
     def insert_before(cls, line: int, lines: list[str]) -> Edit:
         """Make the edit that puts ``lines`` in before a line."""
@@ -193,7 +200,32 @@ class Edit(NamedTuple):
     @classmethod
     def insert_after(cls, line: int, lines: list[str]) -> Edit:
         """Make the edit that puts ``lines`` in after a line."""
-        return cls(line + 1, line, lines)
+        return cls(line + 1, line, lines, after=True)
+
+    def list_origins(self, lines: Sequence[str]) -> list[int]:
+        """
+        List the line of ``lines`` that each line this edit writes comes from.
+
+        A line that stays as it was, or that takes the place of one line, comes
+        from that line. Any other comes from the first line the edit replaces,
+        the statement or construct that it was written for; a line put in
+        comes from the line it is put in before, or after (``after``).
+        """
+        if self.last < self.first:
+            anchor = self.first - 1 if self.after else self.first
+            return [min(max(anchor, 1), len(lines))] * len(self.lines)
+
+        origins = [self.first] * len(self.lines)
+        replaced = lines[self.first - 1 : self.last]
+        matcher = SequenceMatcher(None, replaced, self.lines, autojunk=False)
+        for tag, first, last, new_first, new_last in matcher.get_opcodes():
+            if tag == "equal" or (
+                tag == "replace" and last - first == new_last - new_first
+            ):
+                origins[new_first:new_last] = range(
+                    self.first + first, self.first + last
+                )
+        return origins
 
 
 def apply_edits(
@@ -218,8 +250,17 @@ def apply_edits(
         )
     )
     _check_apart(ordered)
-    for first, last, replacement in ordered:
-        lines[first - 1 : last] = replacement
+
+    # While changes are traced, each line written says where it comes from.
+    tracing = is_tracing() and bool(lines)
+    before = "".join(lines) if tracing else ""
+    origins = list(range(1, len(lines) + 1))
+    for edit in ordered:
+        if tracing:
+            origins[edit.first - 1 : edit.last] = edit.list_origins(lines)
+        lines[edit.first - 1 : edit.last] = edit.lines
+    if tracing:
+        note_change(before, "".join(lines), origins)
     return lines
 
 
@@ -345,49 +386,63 @@ def separate_statements(text: str) -> str:
 
         a = 1
         b = 2  ! both
+
+    While changes are traced, both lines come from the line they shared.
     """
     output: list[str] = []
+    origins: list[int] = []
     quote = ""
-    for line in text.splitlines(keepends=True):
-        if not quote and line.lstrip().startswith("!"):
-            output.append(line)
-            continue
+    for number, line in enumerate(text.splitlines(keepends=True), 1):
+        written, quote = _separate_line(line, quote)
+        output += written
+        origins += [number] * len(written)
 
-        places, continued, comment = _scan(line, quote)
-        quote = continued
-        if not places:
-            output.append(line)
-            continue
+    separated = "".join(output)
+    note_change(text, separated, origins)
+    return separated
 
-        ending = line[len(line.rstrip("\r\n")) :]
-        bounds = [-1, *places, comment]
-        pieces = [
-            line[start + 1 : end]
-            for start, end in zip(bounds, bounds[1:], strict=False)
-        ]
-        indent = read_indent(line)
 
-        # The first statement keeps its place in the line, and the last one the
-        # blanks before the comment.
-        written = [
-            piece.rstrip() if index == 0 else indent + piece.strip()
-            for index, piece in enumerate(pieces)
-            if piece.strip()
-        ] or [indent]
+def _separate_line(line: str, quote: str) -> tuple[list[str], str]:
+    """
+    Separate the statements of one line (see ``separate_statements``).
 
-        remark = line[comment:].rstrip("\r\n")
-        if remark:
-            written[-1] = (
-                written[-1] + pieces[-1][len(pieces[-1].rstrip()) :]
-                if pieces[-1].strip()
-                else written[-1] + " "
-            ) + remark
+    ``quote`` is the quote of a character constant that a line before left
+    open, or empty. Returns the lines and the quote this line leaves open.
+    """
+    if not quote and line.lstrip().startswith("!"):
+        return [line], quote
 
-        output += [item + "\n" for item in written[:-1]] + [
-            written[-1] + ending
-        ]
+    places, continued, comment = _scan(line, quote)
+    if not places:
+        return [line], continued
 
-    return "".join(output)
+    ending = line[len(line.rstrip("\r\n")) :]
+    bounds = [-1, *places, comment]
+    pieces = [
+        line[start + 1 : end]
+        for start, end in zip(bounds, bounds[1:], strict=False)
+    ]
+    indent = read_indent(line)
+
+    # The first statement keeps its place in the line, and the last one the
+    # blanks before the comment.
+    written = [
+        piece.rstrip() if index == 0 else indent + piece.strip()
+        for index, piece in enumerate(pieces)
+        if piece.strip()
+    ] or [indent]
+
+    remark = line[comment:].rstrip("\r\n")
+    if remark:
+        written[-1] = (
+            written[-1] + pieces[-1][len(pieces[-1].rstrip()) :]
+            if pieces[-1].strip()
+            else written[-1] + " "
+        ) + remark
+
+    return [item + "\n" for item in written[:-1]] + [
+        written[-1] + ending
+    ], continued
 
 
 def read_indent(line: str) -> str:

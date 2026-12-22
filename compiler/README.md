@@ -94,9 +94,13 @@ Open `out/app/resident/prepared.json` before changing the source.
 | Where can values move? | `audit`, `followed`, `copies` and `temporaries` |
 | Which files should I inspect? | `sources` maps original files to build inputs. `entries` lists generated Entry directories. |
 
-For a reported span (`first_line` to `last_line`) or `line`, open `source`: your file, or the included file
-the line comes from. A reason that begins with `file:line`, and its inlined-through chain, name your files too.
-Lines a pass wrote count as the statement they came from. The build inputs in `sources/` have other line numbers.
+Every location in the report names your files:
+
+- `source` with `line`, or with `first_line` and `last_line`: your file, or the included file the line comes from.
+- A reason that begins with `file:line`, and its inlined-through chain: the statement and each call in your files.
+- Code that FTC wrote for a statement: the line of that statement.
+
+The build inputs in `sources/` have other line numbers.
 
 ### Python API
 

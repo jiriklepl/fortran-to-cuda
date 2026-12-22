@@ -1507,8 +1507,8 @@ class _Routine:
                 nest, is_inside(nest, {LOOP}, self.execution)
             )
             if any(
-                start <= candidate.first <= end
-                for start, end, _ in self.rewrite.edits
+                edit.first <= candidate.first <= edit.last
+                for edit in self.rewrite.edits
             ):
                 continue
 
@@ -4916,7 +4916,9 @@ def lower_reductions(
     # A stated order is used or not; either way the line has done its work.
     # A marker line inside a replaced nest cannot occur: nests with directives
     # are not rewritten.
-    replaced = [(first, last) for first, last, _ in edits if last >= first]
+    replaced = [
+        (edit.first, edit.last) for edit in edits if edit.last >= edit.first
+    ]
     for index, line in enumerate(lines):
         if REDUCTION_LINE.match(line) and not any(
             first <= index + 1 <= last for first, last in replaced

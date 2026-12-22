@@ -20,7 +20,7 @@ from compiler.driver.options import (
     IndependentLoop,
 )
 from compiler.ir import CompilationError, FileLine
-from compiler.scopes.line_maps import locate_mentions
+from compiler.scopes.line_maps import Locate, locate_mentions
 from compiler.scopes.resident_records import (
     CompiledEntry,
     EntryNests,
@@ -253,9 +253,13 @@ class _Compiled:
     expanded_host_statements: list[HostStatement] = field(default_factory=list)
 
 
-# A routine's name in an inlined-through chain: the caller after "through"
-# or the callee after "->".
-_CHAIN_NAME = re.compile(r"(?:(?<=through )|(?<=-> ))(\w+)")
+# An inlined-through chain in a reason, such as
+# ``(inlined through region at /work/a.f90:9 -> fort_helper_0)``.
+_CHAIN = re.compile(r"\(inlined through [^)]*\)")
+
+# A routine's name in an inlined-through chain: the caller after "through" or
+# the callee after "->".
+_CHAIN_NAME = re.compile(r"(?:(?<=through )|(?<=-> ))(?P<name>\w+)")
 
 
 class _Locator:
@@ -265,38 +269,34 @@ class _Locator:
 
     A line of an entry's source is the line it was written from (see
     ``EntryNestsExtraction``), and ``locate`` places that line in the user's
-    sources. An inlined-through chain names routines, not their copies in the
-    entry.
+    sources. An inlined-through chain names routines, not the entry or its
+    **Embedded helpers**.
     """
 
     def __init__(
-        self,
-        extractions: Mapping[str, EntryNestsExtraction],
-        locate: Callable[[FileLine], FileLine],
+        self, extractions: Mapping[str, EntryNestsExtraction], locate: Locate
     ) -> None:
         self.extractions, self.locate = extractions, locate
 
     def locate_reason(self, reason: str) -> str:
-        """
-        Write a reason as it stands in the user's sources; one that names no
-        line stays as it is.
-        """
-        names = {
-            written: name
-            for path, extraction in self.extractions.items()
-            if path in reason
-            for written, name in extraction.names
-        }
+        """Write a reason as it stands in the user's sources."""
+        names: dict[str, str] = {}
+        for path, extraction in self.extractions.items():
+            if path in reason:
+                names.update(extraction.names)
+
+        def name_routines(chain: re.Match[str]) -> str:
+            return _CHAIN_NAME.sub(
+                lambda found: names.get(found["name"], found["name"]),
+                chain[0],
+            )
+
         located = locate_mentions(
-            re.sub(
-                r"\(inlined through [^)]*\)",
-                lambda chain: _CHAIN_NAME.sub(
-                    lambda name: names.get(name[1], name[1]), chain[0]
-                ),
-                reason,
-            ),
-            self._locate_line,
+            _CHAIN.sub(name_routines, reason), self._locate_line
         )
+
+        # A reason of a class of its own, such as a ``ListChoiceReason``, stays
+        # that object where it names no line.
         return reason if located == reason else located
 
     def locate_failure[Failure: Mapping[str, Any]](
@@ -319,6 +319,10 @@ class _Locator:
         return cast(Failure, located)
 
     def _locate_line(self, file_line: FileLine) -> FileLine:
+        """
+        Place a line in the user's sources: a line of an entry's source as the
+        line it was written from.
+        """
         extraction = self.extractions.get(file_line.path)
         if extraction is not None and 0 < file_line.line <= len(
             extraction.line_map
@@ -587,7 +591,7 @@ def compile_resident_entries(
     host_threads: int = HOST_THREADS,
     expand: Callable[[EntryNests], Mapping[str, Any]] | None = None,
     pool: ProcessPoolExecutor | None = None,
-    locate: Callable[[FileLine], FileLine] = lambda file_line: file_line,
+    locate: Locate = lambda file_line: file_line,
 ) -> dict[str, Any]:
     """
     Compile every exported entry and keep those whose regions all run on the

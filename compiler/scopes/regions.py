@@ -227,10 +227,10 @@ class EntryNestsExtraction:
     # Where each line of ``source`` was written from.
     line_map: LineMap = ()
 
-    # The names that ``source`` gives the entry and the copies of its helpers,
-    # each with the name of the routine it stands for, such as
-    # ``("fort_helper_0", "scale")``.
-    names: tuple[tuple[str, str], ...] = ()
+    # The name of the routine that the entry or each of its **Embedded
+    # helpers** stands for, by the name ``source`` gives it, such as
+    # ``scale`` for ``fort_helper_0``.
+    names: Mapping[str, str] = field(default_factory=lambda: {})
 
     def write(self, directory: Path) -> Path:
         """
@@ -2250,13 +2250,13 @@ def _write_module_source(
     place: FileLine,
 ) -> tuple[str, LineMap]:
     """
-    Write the text of the module that holds an entry and the copies of its
-    helpers, and where each of its lines was written from.
+    Write the text of the module that holds an entry and its **Embedded
+    helpers**, and where each of its lines was written from.
 
     ``routine`` is the name of the entry, ``body`` the lines of its loops
-    and ``helper_sources`` the lines of the copies. A line written for the
-    module itself stands at ``place``, the first line of the entry nests.
-    Lines that are too long are wrapped. For one loop and one helper:
+    and ``helper_sources`` the lines of the embedded helpers. A line written
+    for the module itself stands at ``place``, the first line of the entry
+    nests. Lines that are too long are wrapped. For one loop and one helper:
 
         module fort_inline_0123456789ab
         implicit none
@@ -2277,7 +2277,7 @@ def _write_module_source(
         end subroutine
         end module
     """
-    written = WrittenLines([], [])
+    written = WrittenLines()
     for text in (
         f"module {module}",
         "implicit none",
@@ -2288,11 +2288,10 @@ def _write_module_source(
         *declarations,
     ):
         written.add(text, place)
-    for part in (body, helper_sources):
-        if part is helper_sources and part.lines:
-            written.add("contains", place)
-        written.lines.extend(part.lines)
-        written.line_map.extend(part.line_map)
+    written.extend(body)
+    if helper_sources.lines:
+        written.add("contains", place)
+    written.extend(helper_sources)
     written.add("end subroutine", place)
     written.add("end module", place)
 
@@ -2363,7 +2362,7 @@ def extract_entry_nests(
         dict.fromkeys(guard for _, guards in normalized for guard in guards)
     )
     path, first = str(routine.scope.path), selection.span[0]
-    body = WrittenLines([], [])
+    body = WrittenLines()
     for (loop, _), original in zip(normalized, loops, strict=True):
         rewritten = rewriter.rewrite(loop, routine)
         text = _set_iteration_inputs(
@@ -2373,15 +2372,11 @@ def extract_entry_nests(
             interface,
             privacy.undefined.get(id(original), ()),
         )
-        body.lines.extend(text.split("\n"))
-        body.line_map.extend(
-            carry_line_map(
-                str(rewritten),
-                map_printed_lines(
-                    rewritten, path, read_statement_span(original)[0]
-                ),
-                text,
-            )
+        printed = map_printed_lines(
+            rewritten, path, read_statement_span(original)[0]
+        )
+        body.add_lines(
+            text.split("\n"), carry_line_map(str(rewritten), printed, text)
         )
 
     # The variables and the conditions that the rewriting added.
@@ -2393,11 +2388,9 @@ def extract_entry_nests(
         dict.fromkeys((*runtime_guards, *rewriter.section_guards))
     )
 
-    helper_sources = WrittenLines([], [])
+    helper_sources = WrittenLines()
     for qualified, helper in effects.helpers.items():
-        written = rewriter.write_helper_source(qualified, helper)
-        helper_sources.lines.extend(written.lines)
-        helper_sources.line_map.extend(written.line_map)
+        helper_sources.extend(rewriter.write_helper_source(qualified, helper))
     source, line_map = _write_module_source(
         module,
         _ENTRY,
@@ -2433,14 +2426,11 @@ def extract_entry_nests(
         if any(promises)
         else (),
         line_map=line_map,
-        names=(
-            (_ENTRY, routine.qualified.rsplit("::", 1)[-1]),
-            *(
-                (
-                    interface.helper_names[qualified],
-                    qualified.rsplit("::", 1)[-1],
-                )
+        names={
+            _ENTRY: routine.qualified.rsplit("::", 1)[-1],
+            **{
+                interface.helper_names[qualified]: qualified.rsplit("::", 1)[-1]
                 for qualified in effects.helpers
-            ),
-        ),
+            },
+        },
     )

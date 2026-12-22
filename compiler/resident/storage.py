@@ -391,9 +391,7 @@ def lend_storage(text: str, temporaries: Mapping[str, Iterable[str]]) -> str:
 
         # The lines that the edits above replace.
         taken = {
-            line
-            for first, last, _text in local
-            for line in range(first, last + 1)
+            line for edit in local for line in range(edit.first, edit.last + 1)
         }
         for part in own:
             first, last = read_line_span(part)

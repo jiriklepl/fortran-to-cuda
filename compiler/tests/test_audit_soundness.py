@@ -793,7 +793,7 @@ def test_element_pointer_skips_nested_reuse_and_select_case_deduplicates_semicol
     lines = src.splitlines(keepends=True)
     scope = _read_first_scope(src)
     assert _replace_element_pointer(scope, lines) is None
-    _first, _last, case_lines = narrow(_rewrite_select_case(scope, lines), Edit)
+    case_lines = narrow(_rewrite_select_case(scope, lines), Edit).lines
     assert "".join(case_lines).count("res(1) = 1.0; res(2) = 2.0") == 1
 
 
@@ -994,13 +994,13 @@ def test_select_case_writes_continued_statement_once_and_leaves_case_that_shares
           end subroutine
         end module
         """)
-    _first, _last, out = narrow(
+    out = narrow(
         _rewrite_select_case(
             _read_first_scope(src),
             src.splitlines(keepends=True),
         ),
         Edit,
-    )
+    ).lines
     assert "".join(out).count("1.0 ! continued") == 1
     shared = src.replace(
         "    case (1)\n      x = x + &\n", "    case (1); x = x + &\n"

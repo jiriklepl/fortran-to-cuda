@@ -307,17 +307,28 @@ class _Flag(NamedTuple):
     intent: str
 
 
-class WrittenLines(NamedTuple):
+@dataclass
+class WrittenLines:
     """Lines of an **Entry**'s source, each with the line it came from."""
 
-    lines: list[str]
-    line_map: list[FileLine]
+    lines: list[str] = field(default_factory=lambda: [])
+    line_map: list[FileLine] = field(default_factory=lambda: [])
 
     def add(self, text: str, place: FileLine) -> None:
         """Add the lines of ``text``, all written from ``place``."""
         added = text.split("\n")
-        self.lines.extend(added)
-        self.line_map.extend([place] * len(added))
+        self.add_lines(added, [place] * len(added))
+
+    def add_lines(
+        self, lines: Sequence[str], line_map: Sequence[FileLine]
+    ) -> None:
+        """Add ``lines``, each written from its place in ``line_map``."""
+        self.lines.extend(lines)
+        self.line_map.extend(line_map)
+
+    def extend(self, other: WrittenLines) -> None:
+        """Add the lines of ``other`` with their places."""
+        self.add_lines(other.lines, other.line_map)
 
 
 class Rewriter:
@@ -540,7 +551,8 @@ class Rewriter:
 
         path = str(helper.scope.path)
         line = get_first_line(statement) or 1
-        written = WrittenLines([str(header)], [FileLine(path, line)])
+        written = WrittenLines()
+        written.add(str(header), FileLine(path, line))
         for declaration in list_children(
             find_part(helper.scope.node, "Specification_Part")
         ):
@@ -551,8 +563,9 @@ class Rewriter:
                 )
 
         execution = self.rewrite(helper.execution, helper)
-        written.lines.extend(str(execution).split("\n"))
-        written.line_map.extend(map_printed_lines(execution, path, line))
+        written.add_lines(
+            str(execution).split("\n"), map_printed_lines(execution, path, line)
+        )
         written.add(
             "end function"
             if kind_of(statement) == "Function_Stmt"
