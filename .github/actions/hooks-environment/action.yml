@@ -6,7 +6,7 @@ description: Python with the dev group in .venv, and gfortran for the tests.
 
 inputs:
   compilers:
-    description: Install gfortran and g++, which the tests use.
+    description: Install gfortran, g++, and valgrind, which the tests use.
     default: "false"
 
 runs:
@@ -26,7 +26,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install --yes gfortran-14 g++-14
+        sudo apt-get install --yes gfortran-14 g++-14 gfortran-11 valgrind
         mkdir -p "$RUNNER_TEMP/bin"
         ln -s "$(command -v gfortran-14)" "$RUNNER_TEMP/bin/gfortran"
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
