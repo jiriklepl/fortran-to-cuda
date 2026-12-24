@@ -12,6 +12,9 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # master
+      with:
+        cuda: "13.2.0"
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: "3.14.11"
@@ -26,7 +29,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install --yes gfortran-14 g++-14
+        sudo apt-get install --yes gfortran-14 g++-14 gfortran-11 ninja-build valgrind
         mkdir -p "$RUNNER_TEMP/bin"
         ln -s "$(command -v gfortran-14)" "$RUNNER_TEMP/bin/gfortran"
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
