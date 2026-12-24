@@ -6,7 +6,7 @@ description: Python with the dev group in .venv, and gfortran for the tests.
 
 inputs:
   compilers:
-    description: Install gfortran and g++, which the tests use.
+    description: Install gfortran, g++, ninja, and valgrind, which the tests use.
     default: "false"
 
 runs:
