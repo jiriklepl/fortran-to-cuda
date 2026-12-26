@@ -8,7 +8,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 IMAGE_TAG="${IMAGE_TAG:-fortran-abomination:latest}"
-BASE_IMAGE="${BASE_IMAGE:-nvidia/cuda:13.4.3-devel-ubuntu26.04}"
 BUILD_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -56,15 +55,18 @@ echo "==========================================================================
 echo " Building Container Image"
 echo " Engine:     ${ENGINE} (${ENGINE_KIND})"
 echo " Tag:        ${IMAGE_TAG}"
-echo " Base Image: ${BASE_IMAGE}"
+echo " Base Image: ${BASE_IMAGE:-Dockerfile default}"
 echo " Context:    ${WORKSPACE_ROOT}"
 echo " Dockerfile: ${SCRIPT_DIR}/Dockerfile"
 echo "================================================================================"
 
+if [[ -n "${BASE_IMAGE:-}" ]]; then
+    BUILD_ARGS=(--build-arg "BASE_IMAGE=${BASE_IMAGE}" "${BUILD_ARGS[@]}")
+fi
+
 "${ENGINE}" build \
     -f "${SCRIPT_DIR}/Dockerfile" \
     -t "${IMAGE_TAG}" \
-    --build-arg BASE_IMAGE="${BASE_IMAGE}" \
     "${BUILD_ARGS[@]}" \
     "${WORKSPACE_ROOT}"
 

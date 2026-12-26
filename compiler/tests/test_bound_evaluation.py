@@ -5,7 +5,6 @@ its region runs the loops of a nest in another order.
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,7 +20,10 @@ from compiler.emission.common.resources import (
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
 from compiler.tests.ir_support import narrow
-from compiler.tests.native_support import require_nvcc
+from compiler.tests.native_support import (
+    find_cuda_architecture,
+    get_nvcc_command,
+)
 from compiler.tests.source_paths import LANGUAGE
 
 # In each nest the loop over `i` cannot run in parallel and the one over `j`
@@ -105,16 +107,14 @@ def _compile_cuda(
     )
 
 
-@pytest.fixture(scope="module")
-def host_only() -> bool:
-    """Without a requested or detectable GPU target, run the host cases."""
-    return not os.environ.get("FORT_TEST_CUDA_ARCH") and not shutil.which(
-        "nvidia-smi"
-    )
+@pytest.fixture(scope="module", name="cuda_arch")
+def get_cuda_target() -> str | None:
+    """Build and run the host cases even when no GPU target is available."""
+    return find_cuda_architecture()
 
 
-@pytest.fixture(scope="module")
-def nvcc(host_only: bool) -> list[str]:
+@pytest.fixture(scope="module", name="nvcc")
+def get_checked_nvcc(cuda_arch: str | None) -> list[str]:
     """
     Give the command that compiles and links CUDA, with every undefined
     behaviour of host code fatal.
@@ -125,7 +125,7 @@ def nvcc(host_only: bool) -> list[str]:
     if not shutil.which("gfortran"):
         pytest.skip("gfortran is required")
     return [
-        *require_nvcc(host_only=host_only),
+        *get_nvcc_command(cuda_arch),
         "-Xcompiler=-fopenmp,-fsanitize=undefined,-fno-sanitize-recover=all",
     ]
 
@@ -202,10 +202,11 @@ def program(entry: str, level: int, runtime: Path, nvcc: list[str]) -> Path:
 @pytest.mark.parametrize("n", [0, 2])
 @pytest.mark.parametrize("mode", [0, 1], ids=["host", "gpu"])
 def test_bound_of_inner_loop_is_evaluated_only_where_source_reaches_it(
-    entry: str, program: Path, mode: int, n: int, host_only: bool
+    entry: str, program: Path, mode: int, n: int, cuda_arch: str | None
 ) -> None:
-    if mode and host_only:
+    if mode and cuda_arch is None:
         pytest.skip("CUDA device unavailable")
+
     result = subprocess.run(
         [str(program), str(mode), str(n)],
         capture_output=True,
