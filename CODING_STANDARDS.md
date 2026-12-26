@@ -7,6 +7,23 @@ See [Markdown](#markdown) for repository docs.
 
 Write for a Python reader new to FTC. Use [glossary terms](GLOSSARY.md) in place of repeated explanations.
 
+## Clarity and consistency
+
+Choose the simplest correct implementation a reader can follow. In documentation, keep the details
+readers need for the task. Use an example when it makes a rule easier to apply.
+
+- **Related cases** — Apply the same rule to equivalent cases. Use consistent names, formatting and
+  structure. Explain what makes an exception necessary.
+- **Functions** — Extract a step when its name lets readers follow the caller without reading the details.
+  Keep steps together when readers would have to follow a chain of calls to understand one decision.
+- **Repetition** — Give a shared decision one implementation. In tests, share repeated setup and
+  keep each case's inputs next to its expected results.
+- **Assumptions** — Keep each assumption in one place. Read configurable values from the settings
+  that define them. For example, the standards checker reads `max-doc-length` from `pyproject.toml`.
+- **Performance** — Avoid unnecessary work and allocations. When clarity and performance compete,
+  explain the choice in a comment or docstring. Describe the trade-off and any timing or memory
+  measurements in the related issue or PR.
+
 ## Formatting and lint
 
 Wrap comments and docstrings at 80 columns, including trailing comments.
@@ -176,8 +193,8 @@ Why: a verb tells the reader what calling the function does, where a noun such a
 
 ## Fortran built in Python reads like the file
 
-Code that builds Fortran source writes it as a multi-line `dedent(f"""...""")` string whose lines are the lines of
-the file, not as pieces joined with `\n`.
+Keep large static inputs and complete applications in [separate source files](#compiler-test-sources).
+When Python generates Fortran, use a multiline `dedent(f"""...""")` string with one line per source line.
 
 Why: the reader sees the Fortran as it will appear in the file, without assembling it in their head.
 
