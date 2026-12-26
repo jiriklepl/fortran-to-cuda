@@ -109,17 +109,21 @@ def write_declaration_source(type_spec: str) -> Source:
     """
 ```
 
-## Base compiler decisions on Fortran rules
+## Treat equivalent Fortran forms alike
 
-Name the fact that justifies the decision. Check whether the compiler already establishes it. Keep the rule in
-one place and let each use decide what to do when the fact is unknown.
+Identify the property that matters for a compiler decision. Check whether the compiler already
+establishes it. Keep the rule in one place and let each caller decide how to handle an unknown result.
 
-When reviewing a special case, ask which change to the example should change the decision. Test an equivalent
-form and a nearby case where the rule no longer applies.
+When reviewing a special case, ask what change to the input should change the decision. Test both
+an equivalent form and a nearby case where the rule no longer applies.
 
-For example, a rewrite that requires a loop to count by one can use the same proof for `do i = 1, n` and
-`do i = 1, n, 1`. The proof fails for `do i = 1, n, 2`. If the step is unknown, the rewrite needs a check
-or must leave the loop alone.
+> **Example — A rewrite that requires a loop step of one**
+>
+> - `do i = 1, n` — The step defaults to one.
+> - `do i = 1, n, 1` — The explicit step meets the same requirement.
+> - `do i = 1, n, 2` — The step is two. Leave the loop unchanged.
+> - `do i = 1, n, step` — If the step is unknown, generate a runtime check so the rewritten loop
+>   runs only when `step == 1`, or leave the loop unchanged.
 
 ## The plain expression over the special case
 
