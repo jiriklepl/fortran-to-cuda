@@ -39,6 +39,8 @@ If the target differs, confirm it with the user before proceeding.
 
 ## Writing issues, agent briefs and PR descriptions
 
+Follow the [Markdown guidance](../../CODING_STANDARDS.md#markdown).
+
 When a comparison helps, lead with one concrete example. Reuse it across the issue, brief and PR.
 Give the input or setup once, then compare the results in a table.
 
