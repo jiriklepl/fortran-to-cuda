@@ -11,8 +11,10 @@ If the target differs, confirm it with the user before proceeding.
 
 ## Scope
 
-Identify the rule behind the example. Check equivalent inputs and other paths that make the same decision.
-Look for a nearby case the change should leave alone. Choose the smallest scope that satisfies the rule.
+1. Identify the rule behind the example.
+2. Check equivalent inputs and other paths that make the same decision.
+3. Look for a nearby case the change should leave alone.
+4. Choose the smallest scope that satisfies the rule.
 
 > **Example — Adding `TARGET` to arrays**
 >
