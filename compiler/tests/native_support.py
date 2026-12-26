@@ -51,22 +51,24 @@ def compile_cpp(
     return target
 
 
-def require_nvcc() -> list[str]:
-    """Return nvcc with its host compiler and requested or detected GPU."""
+def require_nvcc(*, host_only: bool = False) -> list[str]:
+    """Use nvcc's default target when only the host code will run."""
     nvcc = shutil.which("nvcc")
     if nvcc is None:
         pytest.skip("CUDA toolkit required")
     host = require_cxx()
+    if host_only:
+        return [nvcc, "-ccbin", host]
     arch = os.environ.get("FORT_TEST_CUDA_ARCH")
     if not arch:
-        if not shutil.which("nvidia-smi"):
-            pytest.skip("nvidia-smi required to detect CUDA architecture")
         arch = "sm_" + detect_compute_capability()
     return [nvcc, "-ccbin", host, "-arch=" + arch]
 
 
 def detect_compute_capability() -> str:
     """Return the first device's compute capability as digits, e.g. 86."""
+    if not shutil.which("nvidia-smi"):
+        pytest.skip("nvidia-smi required to detect CUDA architecture")
     probe = subprocess.run(
         ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
         capture_output=True,

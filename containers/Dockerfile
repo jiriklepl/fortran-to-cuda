@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
+ARG BASE_IMAGE=nvidia/cuda:13.4.3-devel-ubuntu26.04
 FROM ${BASE_IMAGE}
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/venv/bin:/usr/local/cuda/bin:${PATH} \

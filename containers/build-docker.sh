@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 IMAGE_TAG="${IMAGE_TAG:-fortran-abomination:latest}"
-BASE_IMAGE="${BASE_IMAGE:-nvidia/cuda:12.8.1-devel-ubuntu24.04}"
+BASE_IMAGE="${BASE_IMAGE:-nvidia/cuda:13.4.3-devel-ubuntu26.04}"
 BUILD_ARGS=()
 
 while [[ $# -gt 0 ]]; do

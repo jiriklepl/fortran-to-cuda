@@ -6,7 +6,7 @@ description: Python with the dev group in .venv, and gfortran for the tests.
 
 inputs:
   compilers:
-    description: Install gfortran, g++, and valgrind, which the tests use.
+    description: Install gfortran, g++, nvcc and valgrind for the tests.
     default: "false"
 
 runs:
@@ -24,9 +24,22 @@ runs:
     - name: Install the compilers that the tests use
       if: inputs.compilers == 'true'
       shell: bash
+      working-directory: ${{ runner.temp }}
       run: |
+        repo=https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64
+        keyring="cuda-keyring_1.1-1_all.deb"
+        sha256=f7f474b5f6a4adf987aa587920df00e713285958ef6a913dda1945a544a3099e
+        curl -fsSLO "$repo/$keyring"
+        echo "$sha256  $keyring" | sha256sum --check
+        sudo dpkg -i "$keyring"
         sudo apt-get update
-        sudo apt-get install --yes gfortran-14 g++-14 gfortran-11 valgrind
+        # The array binding tests exercise every GNU Fortran version from 11 to 16.
+        sudo apt-get install --yes --no-install-recommends \
+          gfortran-{11..16} g++-14 valgrind cuda-compiler-13-4=13.4.3-1
         mkdir -p "$RUNNER_TEMP/bin"
-        ln -s "$(command -v gfortran-14)" "$RUNNER_TEMP/bin/gfortran"
+        ln -s "$(command -v gfortran-15)" "$RUNNER_TEMP/bin/gfortran"
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        cuda=/usr/local/cuda-13.4
+        echo "$cuda/bin" >> "$GITHUB_PATH"
+        echo "CUDA_PATH=$cuda" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"

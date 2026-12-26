@@ -26,7 +26,7 @@ concurrency:
 jobs:
   list:
     name: list the open pull requests
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       numbers: ${{ steps.list.outputs.numbers }}
@@ -45,7 +45,7 @@ jobs:
     name: "#${{ matrix.number }} merged with main"
     needs: list
     if: needs.list.outputs.numbers != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 75
     strategy:
       fail-fast: false

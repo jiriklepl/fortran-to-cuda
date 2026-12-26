@@ -81,7 +81,9 @@ tail -f "$(git rev-parse --git-path pre-push.log)"
 - **Open pull requests** that share files with a pushed branch are [named first](#open-pull-requests).
   This never stops the push.
 - `--no-verify` skips local hooks for one commit or push. Avoid it for routine work.
-- **[CI](../.github/workflows/hooks.yml)** runs both hooks on PRs and pushes to `main`. CUDA tests skip there.
+- **[CI](../.github/workflows/hooks.yml)** runs both hooks on PRs and pushes to `main`.
+  The test jobs use GNU Fortran 15 by default and check array binding with versions 11 through 16.
+  They compile CUDA and run host-mode tests. Tests that need a GPU skip on these runners.
 
 ## Coding standards
 

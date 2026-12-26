@@ -4,7 +4,7 @@
 # The versions are pinned so that a run can be repeated: the runner image, Python,
 # pip, the actions (by commit) and the packages (pyproject.toml pins each).
 # .github/actions/hooks-environment sets up what the hooks run in.
-# There is no GPU and no nvcc on the runner, so the tests marked `cuda` skip.
+# The pre-push job installs nvcc. Tests that need a GPU still skip.
 name: Hooks
 
 on:
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   pre-commit:
     name: pre-commit (ruff, glossary, coding standards)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,12 +39,9 @@ jobs:
 
   pre-push:
     name: pre-push (tests)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
-      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # master
-        with:
-          cuda: "13.2.0"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/hooks-environment
         with:
@@ -60,7 +57,7 @@ jobs:
   pyright:
     name: pyright (compiler and tests)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       # It checks out the pull request's own commit, not GitHub's merge of it.

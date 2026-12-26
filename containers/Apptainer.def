@@ -1,5 +1,5 @@
 Bootstrap: docker
-From: nvidia/cuda:12.8.1-devel-ubuntu24.04
+From: nvidia/cuda:13.4.3-devel-ubuntu26.04
 
 %files
     pyproject.toml /workspace/pyproject.toml
