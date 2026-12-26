@@ -254,9 +254,12 @@ OUTPUT_DIR="$PWD/out-doctor" ./containers/run-docker.sh doctor
 SIF_FILE=/work/$USER/fortran.sif ./containers/run-apptainer.sh doctor
 ```
 
-Build on a worker. Set `CONTAINER_BUILD_TMPDIR` for Apptainer staging. The images package CUDA,
-GNU Fortran, C++, FFTW, OpenBLAS, LAPACK and the Python dependencies. `--arch auto` checks the
-allocated device. An incompatible target fails before the build. Confirm execution from the launch trace.
+Build on a worker. Set `CONTAINER_BUILD_TMPDIR` for Apptainer staging. Both images use Ubuntu 26.04 LTS
+and CUDA 13.4.3. GPU runs need a Turing or newer GPU and a
+[CUDA 13-compatible driver](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).
+The images include GNU Fortran, C++, FFTW, OpenBLAS, LAPACK and the Python dependencies.
+`--arch auto` checks the allocated device. An incompatible target fails before the build.
+Confirm execution from the launch trace.
 
 - Under Slurm use `GPU_DEVICES=GPU-UUID` for Docker or Podman. Scheduler ordinals can select the
   wrong physical device. Podman needs NVIDIA CDI. Apptainer and native runs respect CUDA visibility.

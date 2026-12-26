@@ -51,28 +51,47 @@ def compile_cpp(
     return target
 
 
-def require_nvcc() -> list[str]:
-    """Return nvcc with its host compiler and requested or detected GPU."""
+def get_nvcc_command(arch: str | None) -> list[str]:
+    """Use nvcc's default target for host-only builds without a GPU."""
     nvcc = shutil.which("nvcc")
     if nvcc is None:
         pytest.skip("CUDA toolkit required")
-    host = require_cxx()
-    arch = os.environ.get("FORT_TEST_CUDA_ARCH")
-    if not arch:
-        if not shutil.which("nvidia-smi"):
-            pytest.skip("nvidia-smi required to detect CUDA architecture")
-        arch = "sm_" + detect_compute_capability()
-    return [nvcc, "-ccbin", host, "-arch=" + arch]
+
+    command = [nvcc, "-ccbin", require_cxx()]
+    if arch is not None:
+        command.append("-arch=" + arch)
+    return command
 
 
-def detect_compute_capability() -> str:
+def require_nvcc() -> list[str]:
+    """Return the compiler command for a test that runs on a GPU."""
+    arch = find_cuda_architecture()
+    if arch is None:
+        pytest.skip("CUDA device unavailable")
+
+    return get_nvcc_command(arch)
+
+
+def find_cuda_architecture() -> str | None:
+    """Use the requested architecture or detect it from the first GPU."""
+    if arch := os.environ.get("FORT_TEST_CUDA_ARCH"):
+        return arch
+
+    capability = detect_compute_capability()
+    return "sm_" + capability if capability else None
+
+
+def detect_compute_capability() -> str | None:
     """Return the first device's compute capability as digits, e.g. 86."""
+    if not shutil.which("nvidia-smi"):
+        return None
+
     probe = subprocess.run(
         ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
         capture_output=True,
         text=True,
     )
     if probe.returncode or not probe.stdout.strip():
-        pytest.skip("CUDA device unavailable")
+        return None
 
     return probe.stdout.splitlines()[0].strip().replace(".", "")

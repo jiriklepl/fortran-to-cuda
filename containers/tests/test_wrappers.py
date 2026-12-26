@@ -50,6 +50,7 @@ def sandbox(tmp_path):
             "WORK_DIR",
             "SIF_FILE",
             "IMAGE_TAG",
+            "BASE_IMAGE",
             "GPU_DEVICES",
             "CUDA_VISIBLE_DEVICES",
         }
@@ -1436,6 +1437,25 @@ def test_build_preserves_docker_compatibility_launcher(sandbox):
     assert record["argv"][0] == "build"
     assert values(record["argv"], "-t") == ["local-image:test"]
     assert "--no-cache" in record["argv"]
+    assert "--build-arg" not in record["argv"]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], "local:env"),
+        (["--base-image", "local:cli"], "local:cli"),
+    ],
+)
+def test_build_overrides_dockerfile_base_image(sandbox, args, expected):
+    _, _, capture, stub, invoke = sandbox
+    stub("docker")
+    result = invoke(
+        "build-docker.sh", *args, overrides={"BASE_IMAGE": "local:env"}
+    )
+    assert result.returncode == 0, result.stderr
+    argv = json.loads(capture.read_text())["argv"]
+    assert values(argv, "--build-arg") == [f"BASE_IMAGE={expected}"]
 
 
 @pytest.fixture

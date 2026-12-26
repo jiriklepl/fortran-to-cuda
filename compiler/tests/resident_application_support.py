@@ -540,21 +540,20 @@ def require_cuda_toolchain() -> Toolchain:
         nvcc is None
         or host is None
         or fortran is None
-        or not all(
-            (
-                shutil.which("cmake"),
-                shutil.which("ninja"),
-                shutil.which("nvidia-smi"),
-            )
-        )
+        or not shutil.which("cmake")
+        or not shutil.which("ninja")
     ):
         pytest.skip("CUDA, Fortran, CMake and Ninja are required")
+
+    capability = detect_compute_capability()
+    if capability is None:
+        pytest.skip("CUDA device unavailable")
 
     return Toolchain.resolve(
         nvcc=nvcc,
         cxx=host,
         fortran=fortran,
-        architecture=detect_compute_capability(),
+        architecture=capability,
     )
 
 
