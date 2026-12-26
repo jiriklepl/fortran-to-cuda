@@ -179,7 +179,7 @@ An array of derived type whose elements hold **Lists**, such as `points` in `poi
 **Receiver**:
 The object that a type-bound call names before its binding, such as `self` in `call self%fill(a)`. The type that its
 declaration gives it tells which types' bindings the call may run.
-_Avoid_: passed object (a NOPASS binding has a receiver, but the call does not pass it)
+_Avoid_: passed object (a `NOPASS` binding has a receiver, but the call does not pass it)
 
 ## Arrays of constant size
 

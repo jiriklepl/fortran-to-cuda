@@ -111,7 +111,8 @@ a default INTEGER or a rejected generated Nest can keep the original loop on the
 Scattered sums keep the original path for empty loops and unallocated or oversized arrays.
 Dependent List bounds may require one transfer per List.
 
-`element_sums` requires at least two rectangular loops containing assignments, `IF` and `DO`.
+`element_sums` requires at least two nested rectangular loops.
+The Nest may contain only assignments, `IF` statements and counted `DO` loops.
 
 - **Update.** Assign `a(s) + x`, `x + a(s)` or `a(s) - x` to `a(s)`.
 - **Subscript.** Keep `s` independent of the innermost iterator and other assigned values.
