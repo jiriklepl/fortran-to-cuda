@@ -211,9 +211,14 @@ for argument order, buffer lifetime and native fallback.
 
 Read `scoped.schema_version` in CLI JSON and each resident `compiler-report.json`.
 In `packages.json`, each `entries[].entry` holds the same scoped report.
-Schema 3 uses `runtime_provenance` schema 2. A record of kind `routine` gives the Routine's
-qualified name in `routine`. Each implementation records the same name and the record's ID
-in `routine_record_id`. The runtime prints the ID as `routine=` in its trace.
+
+Schema 3 uses `runtime_provenance` schema 2. Match a Routine to its implementations and trace by ID.
+
+| Where to look | What to match |
+| --- | --- |
+| Record of kind `routine` | Record ID in `id` and qualified name in `routine` |
+| Record of kind `implementation` | Same ID in `routine_record_id` and same name in `routine` |
+| Runtime trace | Same ID after `routine=` |
 
 Schema 2 removed these keys from schema 1.
 
@@ -274,8 +279,8 @@ These limits apply to direct numerical Entries. Resident preparation can first
 | Numeric types | Default signed 32-bit INTEGER, REAL kinds 4 and 8. INTEGER and LOGICAL can name their default kind. |
 | Arrays | Assumed shape, including `CONTIGUOUS` and `TARGET`. Omitted intent means `INOUT`. No pointers, direct LOGICAL arrays or explicit lower bounds on Entry dummies. |
 | Scalars | Read-only Entry arguments. Omitted intent means input. Helpers can update private scalars via explicit `INTENT(OUT/INOUT)`. |
-| Counted DO | Positive or negative invariant strides. Constant zero is rejected, runtime zero diagnosed at loop entry. Empty domains launch nothing. |
-| Control flow | `CONTINUE`, block and single-line IF, ELSEIF, ELSE, numeric comparisons |
+| Counted `DO` | Positive or negative invariant strides. Constant zero is rejected, runtime zero diagnosed at loop entry. Empty domains launch nothing. |
+| Control flow | `CONTINUE`, block and single-line `IF`, `ELSEIF`, `ELSE`, numeric comparisons |
 | LOGICAL | Scalar literals and operators. The bridge converts arguments to `logical(c_bool)`. |
 | Temporaries | Define before each reached read. Private values stay within a Parallel region. |
 | Sequential loops | Can carry values initialized within a Mapped iteration |
@@ -302,15 +307,25 @@ Sequential loops with outer-dependent bounds. Array rank and loop depth follow t
 ### Helpers
 
 A Helper needs an available body. Calls can use positional or keyword arguments.
+**Recursion is unsupported.** Inlining is limited to depth 8 and 128 calls.
+
 A pure module or internal Routine can capture names from its enclosing scope.
-FTC also recognizes purity when a Routine gives every dummy an intent, changes only locals
-and output arguments, retains no state, performs no I/O or STOP and calls only pure Routines.
-Recursion is unsupported. Inlining is limited to depth 8 and 128 calls.
+For direct compilation, declare a Helper function `PURE` or `ELEMENTAL`.
+
+**Resident preparation** can also infer purity. It checks these conditions for a Helper
+without a purity declaration.
+
+- Each Dummy argument has an `INTENT` or the `VALUE` attribute.
+- Only locals and output arguments change.
+- The Routine retains no state, performs no I/O and executes no `STOP`.
+- It calls only pure Routines.
+
+#### Helper calls
 
 - Each call gets fresh locals. Shared Actual arguments retain identity. Guarded expressions,
-  including ELSEIF conditions, evaluate Helper work only where reached.
-- Pure functions require `INTENT(IN)` arguments. Scalar inputs can be expressions.
-  Passing an element to a writable scalar uses Copy-back. Private outputs need complete definitions on every path.
+  including `ELSEIF` conditions, evaluate Helper work only where reached.
+- Pure functions require input-only arguments. Use `INTENT(IN)` for arrays. Scalar inputs can be expressions.
+- Passing an element to a writable scalar uses Copy-back. Private outputs need complete definitions on every path.
 - A Private array dummy with `INTENT(IN)` can take a Fixed vector copied to its shape.
   Functions can return arrays of constant shape.
   Preserve Fortran element order when rebasing dummy bounds.
