@@ -26,12 +26,12 @@ If that fails, FTC tries inner Nests. It also retries Nests separately when a gr
   Mark scalar reductions here explicitly, since an unmarked sum may be private to an iteration.
 - If nothing compiles, inspect `inside` in the rejection. A wholly host loop normally acquires
   its arrays once. Calls to Selected or Followed routines can need their own accesses.
-- A later read of a DO variable can require replaying the loop controls without their bodies
+- A later read of a `DO` variable can require replaying the loop controls without their bodies
   to restore its final value. Other escaping private scalars prevent offload.
 
 ### Branches and scalar guards
 
-An invariant scalar test can separate host-only work such as STOP, output, recursion or an unavailable call.
+An invariant scalar test can separate host-only work such as `STOP`, output, recursion or an unavailable call.
 For `if (viscosity <= 0) call error_stop(...)`, the call block can choose the original Nest on error
 and an Entry without the error branch otherwise. A grid-dependent decision cannot use this shortcut.
 FTC tries up to eight scalar-controlled branches individually. A branch that can reach another Entry
@@ -58,17 +58,17 @@ A read of the same iteration's destination is allowed. A Nest that only reads th
 - **Inputs.** Use integer scalars, constants, Index arrays, Element fields and array bounds.
   Conditions can also use LOGICAL or REAL (4 or 8 byte) scalars, INTEGER components of scalar objects
   and other array bounds. A scalar set once at the top, e.g. `xi = points(i)%xi`, can stand for its inputs.
-- **Limits.** Unsupported computed indices, names introduced by BLOCK or ASSOCIATE, writes to check inputs
+- **Limits.** Unsupported computed indices, names introduced by `BLOCK` or `ASSOCIATE`, writes to check inputs
   and unchecked changes through calls prevent reuse or offload. A check in an enclosing loop cannot depend
   on changing scalars. Reads must match the write iteration space. Supported pure Helper reads are translated
   into the caller's terms, including lower bounds and guards.
 - **Cache.** Reuse lasts until an input's Write version or a captured scalar or element changes.
   Host, Entry and runtime device writes count. Unrelated writes leave the result valid.
-  Writes through aliases outside tracked code can evade detection. Read checks restrict dummy, TARGET and
-  POINTER inputs for this reason. Write-only checks can miss such changes.
+  Writes through aliases outside tracked code can evade detection. Read checks restrict dummy, `TARGET` and
+  `POINTER` inputs for this reason. Write-only checks can miss such changes.
 
-An OpenMP PARALLEL DO can supply independence for unresolved subscripts, including reads.
-It cannot override a proven conflict. ORDERED, REDUCTION, ATOMIC and CRITICAL can require ordering.
+An OpenMP `PARALLEL DO` can supply independence for unresolved subscripts, including reads.
+It cannot override a proven conflict. `ORDERED`, `REDUCTION`, `ATOMIC` and `CRITICAL` can require ordering.
 Called Routines and their callees must have source bodies free of OpenMP for this promise to apply.
 
 ## Reductions
@@ -86,7 +86,7 @@ end do
 ```
 
 This Nest updates scalars only. Look under `reductions` for `compiled` or a refusal `reason`.
-FTC supports additions, subtractions, MIN, MAX, logical AND/OR and constant logical assignments,
+FTC supports additions, subtractions, `MIN`, `MAX`, logical `.AND.` and `.OR.`, and constant logical assignments,
 including conditional updates and function results. Accumulators must have no other use inside the Nest.
 
 **Order matters for REAL sums.** Permit reordering with an OpenMP reduction clause,
@@ -111,15 +111,17 @@ a default INTEGER or a rejected generated Nest can keep the original loop on the
 Scattered sums keep the original path for empty loops and unallocated or oversized arrays.
 Dependent List bounds may require one transfer per List.
 
-For `element_sums` use at least two rectangular loops containing assignments, IF and DO.
-Write the same element as `a(s) + x`, `x + a(s)` or `a(s) - x`.
-The subscript must be independent of the innermost iterator and other assigned values.
-Reordering needs an explicit clause or an eligible outermost Nest in a Routine named by `reorder_sums`.
+`element_sums` requires at least two rectangular loops containing assignments, `IF` and `DO`.
+
+- **Update.** Assign `a(s) + x`, `x + a(s)` or `a(s) - x` to `a(s)`.
+- **Subscript.** Keep `s` independent of the innermost iterator and other assigned values.
+- **Reordering.** Use an explicit clause or an eligible outermost Nest in a Routine named by `reorder_sums`.
+
 Saved partial arrays grow when required. For reductions over Lists, fallback can force a full publication.
 
 A kept scalar needs a plain, uninitialized local declaration without attributes. Dummy arguments,
 function results, iterators and names used by directives or internal Routines do not qualify.
-A single-branch IF decided only by that scalar can move into its Nests if the bounds are plain scalars,
+A single-branch `IF` decided only by that scalar can move into its Nests if the bounds are plain scalars,
 the Nests make no calls or changes to it and no loop variable is needed afterward.
 Other host uses acquire the value at the statement.
 
@@ -144,9 +146,10 @@ a runtime bounds test cannot exclude overlap.
 
 Inside loops, a section adds a dimension. Small fixed extents can snapshot the right side.
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
-Supported operations include SUM, MAXVAL and MINVAL with optional MASK, DOT_PRODUCT, COUNT,
-ANY, ALL and SPREAD along a constant dimension. REAL MAXVAL and MINVAL are rewritten only
-outside Nests. Calls in the loop can prevent this rewrite.
+
+Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
+`ANY`, `ALL` and `SPREAD` along a constant dimension.
+**FTC rewrites REAL `MAXVAL` and `MINVAL` only outside Nests.** Calls in the loop can prevent this rewrite.
 
 ### Scratch storage
 
@@ -156,14 +159,14 @@ outside Nests. Calls in the loop can prevent this rewrite.
   FTC can choose `tmp(i,:,k)` to preserve traversal order. Private LOGICAL elements use integer zeros and ones.
   Use outside the loops, changing bounds, nonunit steps or whole LOGICAL array uses can prevent expansion.
 - Independent copy and compute passes may split if no scalar carries a value and array uses agree by iteration.
-  Invariant scalar or PRESENT guards can move outside. OpenMP `private` information survives as `!$fort private`.
+  Invariant scalar or `PRESENT` guards can move outside. OpenMP `private` information survives as `!$fort private`.
   With `collapse`, per-iteration initialization belongs inside the innermost collapsed loop.
 - Allocation evaluates bounds again. For a nonintrinsic function, [change summaries](change-analyses.md)
   must rule out changes, pointer stores, I/O, stops, clock reads and changes to external state through calls.
-  Internal functions can read caller locals. Arguments, module variables and COMMON storage must remain stable.
+  Internal functions can read caller locals. Arguments, module variables and `COMMON` storage must remain stable.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
-- Automatic array conversion excludes private arrays, named-constant bounds and RECURSIVE, PURE or ELEMENTAL
+- Automatic array conversion excludes private arrays, named-constant bounds and `RECURSIVE`, `PURE` or `ELEMENTAL`
   Routines. For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
 
 ## Array bindings
@@ -216,14 +219,14 @@ Look in `helpers` and `associations` for rewrites or refusals.
 | Source pattern | Eligible rewrite |
 | --- | --- |
 | `p => points(i)` at loop entry | Use the element directly when only its fields are used. |
-| SELECT CASE on a variable or current field | IF construct |
-| ASSOCIATE with simple names, elements or components | Substitute the Stand-in if the body neither rebinds nor reallocates it. |
-| Omitted optional arguments | Make a Pruned copy, fold PRESENT and remove decided branches. |
-| Early RETURN | Guard later statements with a branch or flag. |
-| Uncontrolled DO with an iteration cap | Peel the first iteration, then use a guarded counted loop. |
+| `SELECT CASE` on a variable or current field | `IF` construct |
+| `ASSOCIATE` with simple names, elements or components | Substitute the Stand-in if the body neither rebinds nor reallocates it. |
+| Omitted optional arguments | Make a Pruned copy, fold `PRESENT` and remove decided branches. |
+| Early `RETURN` | Guard later statements with a branch or flag. |
+| Uncontrolled `DO` with an iteration cap | Peel the first iteration, then use a guarded counted loop. |
 
 A selected Pruned copy is selected with its original. Mixed presence in one statement can prevent rewriting.
-Cross-source Versions need PUBLIC visibility and USE association. A Selected routine cannot get a new
+Cross-source Versions need `PUBLIC` visibility and `USE` association. A Selected routine cannot get a new
 Pruned copy for a caller in another source when description edits depend on the original location.
 
 ### Inlining before export
@@ -238,7 +241,7 @@ Check `inlined` for calls replaced before Specialization. Ineligible calls remai
 
 | Requirement | Eligible cases |
 | --- | --- |
-| Callee | Same module or internal to the caller. Only dummy and plain scalar local declarations, no RETURN. |
+| Callee | Same module or internal to the caller. Only dummy and plain scalar local declarations, no `RETURN`. |
 | Scalar dummies | Unchanged `INTENT(IN)` inputs |
 | Array dummies | Whole arrays with identical bounds, or whole arrays and lines such as `u(:,j,k)` rebased for assumed shape |
 
@@ -266,14 +269,14 @@ For instance, `!$ use` might change a constant and `linear(k)` or `reduction(+:s
 
 Specialization can be refused for any of the following reasons.
 
-- Unknown effects, unsafe retained arguments, task or taskloop constructs, or unsupported directives.
+- Unknown effects, unsafe retained arguments, `task` or `taskloop` constructs, or unsupported directives.
 - A tested name reused as an index or associate name, a nonintrinsic condition call, or no branch decided.
-- Missing declarations or VOLATILE, ASYNCHRONOUS, BIND(C), coarray, THREADPRIVATE, COMMON or EQUIVALENCE storage.
+- Missing declarations or `VOLATILE`, `ASYNCHRONOUS`, `BIND(C)`, coarray, `THREADPRIVATE`, `COMMON` or `EQUIVALENCE` storage.
 
 ### Caller responsibilities
 
 - Supply linked Routine bodies, respect Fortran aliasing and prevent concurrent changes to tested values.
-- Allow for Outside code to access handed arguments and named COMMON or BIND(C) storage.
+- Allow for Outside code to access handed arguments and named `COMMON` or `BIND(C)` storage.
 - **List every possible import from missing modules in `outside_code`.** Omitted names are assumed absent.
   A hidden binding can make Specialization unsound. An unlisted MPI Routine without a body can
   yield an unknown summary and block Specialization.

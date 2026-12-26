@@ -90,36 +90,10 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 | `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
 | `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage |
 
-Reads refresh host values and keep device copies. Possible writes first refresh the host and invalidate
-the corresponding device values. The handover finishes before the statement, so an early return needs
-no cleanup. Release precedes deallocation. `MOVE_ALLOC(from,to)` retires the old target and keeps the
-source allocation's registration under the new name. If the old target may run a FINAL binding,
-FTC ends the epoch before the call. A finalizer can call an Entry and then read its result.
-Fortran runs the finalizer only when the old target was allocated.
+Host access finishes before the statement, so an early return needs no cleanup.
+Reads refresh host values and keep device copies. Possible writes first refresh the host
+and invalidate the corresponding device values.
 
-Other potential finalizations also end the epoch before host execution. Look for an access at
-assignment, deallocation, calls with `INTENT(OUT)` or temporary results, and exits from a Routine
-or `BLOCK`. A jump can bypass the closing statement, so the transfer can need its own access.
-A jump whose every target stays inside the `BLOCK` needs none, as does `EXIT` or `CYCLE` of a
-construct inside it. An object can finalize only when its type, its parent or a component that is
-not a pointer has a FINAL binding. An unrelated INTEGER assignment needs no handover.
-
-- **Callbacks.** Publishing before a callback lets it launch another Entry. If a Routine without
-  its own Host access can call back into guarded code and then read or deallocate an array,
-  FTC ends the epoch before dispatch through an Opaque call. A temporary live across the exit
-  uses ordinary allocation. Outside code may run callbacks at registration and again later.
-  When the declared interface guarantees a PURE scalar function with an intrinsic result,
-  FTC can publish and keep the epoch open. The function can read module data, but it
-  cannot call the resident runtime.
-  For a simple call through a subroutine argument, FTC can check the actual target with
-  `associated`. The audit lists a conditional `leave` with `unless` naming the targets that
-  handle their own arrays. An unfamiliar callback still ends the epoch before dispatch.
-  An internal subroutine needs no check when its direct callers pass known routines or
-  forward their own such arguments. A simple call has these properties:
-  - **Arguments.** Whole contiguous arrays and INTENT(IN) scalar variables, by position or by
-    the keywords of the declared interface.
-  - **Statement.** One call statement, which may span continuation lines.
-  - **Targets.** Each is named as the calling scope sees it, also through a USE rename.
 - **Guards.** Access occurs inside the branch that needs it. For host loops, FTC skips access when
   it can safely determine that no iteration runs. Empty, unallocated and unregistered arrays cost no transfer.
   An Entry declined by a binding, Index check, scalar condition or branch uses the same host access rules.
@@ -130,6 +104,46 @@ not a pointer has a FINAL binding. An unrelated INTEGER assignment needs no hand
   use can cost two transfers per iteration. Point loops and other wholly host loops acquire once for the loop.
   Indexing a fixed stage table or selecting a whole field need not make a loop a point loop.
 
+### Deallocation and finalization
+
+**FTC ends the epoch before host code can run a finalizer.** A finalizer can call an Entry
+and then read its result. An object can finalize only when its type, its parent or a
+nonpointer component has a `FINAL` binding. An unrelated INTEGER assignment needs no handover.
+
+- **Deallocation.** Release precedes deallocation. `MOVE_ALLOC(from,to)` retires the old target
+  and keeps the source allocation's registration under the new name. If the old target may
+  run a finalizer, FTC ends the epoch before the call. Fortran runs the finalizer only
+  when the old target was allocated.
+- **Assignments and calls.** Look for an access at assignment and at calls with `INTENT(OUT)`
+  arguments or temporary results.
+- **Scope exits.** Check exits from a Routine or `BLOCK`. A jump can bypass the closing statement
+  and need its own access. A jump whose targets all stay inside the `BLOCK` needs none,
+  as does `EXIT` or `CYCLE` of a construct inside it.
+
+### Callbacks
+
+Publishing before a callback lets it launch another Entry. Outside code may run callbacks
+at registration and again later.
+
+- **Opaque calls.** FTC ends the epoch before dispatch if a Routine without its own Host access
+  can call back into guarded code and then read or deallocate an array. A temporary live
+  across the exit uses ordinary allocation.
+- **Pure functions.** When the declared interface guarantees a `PURE` scalar function with
+  an intrinsic result, FTC can publish and keep the epoch open. The function can read
+  module data but cannot call the resident runtime.
+- **Subroutine arguments.** For a simple call, FTC can check the actual target with `associated`.
+  The audit lists a conditional `leave` with `unless` naming the targets that handle their own arrays.
+  An unfamiliar callback still ends the epoch before dispatch. An internal subroutine needs no
+  check when its direct callers pass known Routines or forward their own such arguments.
+
+A simple call through a subroutine argument meets all three conditions.
+
+| Property | Requirement |
+| --- | --- |
+| Arguments | Whole contiguous arrays and `INTENT(IN)` scalar variables, by position or by the keywords of the declared interface |
+| Statement | One call statement, which may span continuation lines |
+| Targets | Each target is named as the calling scope sees it, including through a `USE` rename |
+
 ### Calls and derived types
 
 Check `followed` for Routines whose host statements manage their own access. Following can extend
@@ -137,7 +151,7 @@ through wrapper calls to code that accesses nonlocal arrays. Whole-array forward
 contiguous leading dimensions with fixed trailing indices need no extra access at such calls.
 Other expressions and sections count as uses.
 
-FTC avoids following unknown, PURE and ELEMENTAL Routines, calls inside unsplit host loops or parallel
+FTC avoids following unknown, `PURE` and `ELEMENTAL` Routines, calls inside unsplit host loops or parallel
 constructs, incompatible OpenMP contexts and callees reached through those paths. Their effects are
 handled at the call. A host OpenMP construct in a Followed routine normally gets one access around it.
 
@@ -176,13 +190,15 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
 
 `temporaries` lists local rank-three REAL or default INTEGER arrays eligible for Lent storage.
 Pair `ALLOCATE` and `DEALLOCATE` in the same statement sequence with no intervening exit.
-The Routine must have no RETURN or internal reference to the array. Uses must allow a contiguous pointer
+The Routine must have no `RETURN` or internal reference to the array. Uses must allow a contiguous pointer
 (elements, sections, bounds or whole-array arguments to ordinary dummies).
 
-During residency, the domain lends host and device storage by Site and shape. Outside it, allocation
-proceeds normally. `FORT_RESIDENT_WORK_SHAPES` sets the positive number of idle Slots per Site
-(default 8). Invalid values stop domain creation. The oldest idle Slot goes first. Active recursive calls
-retain their Slots. Host guards use `associated` for the replacement pointer.
+During residency, the domain lends host and device storage by Site and shape. Host guards use
+`associated` for the replacement pointer. Outside residency, allocation proceeds normally.
+
+`FORT_RESIDENT_WORK_SHAPES` sets the number of idle Slots per Site (default 8).
+The value must be positive. Invalid values stop domain creation. The oldest idle Slot goes first.
+Active recursive calls retain their Slots.
 
 ## Caller-owned domains
 
@@ -220,12 +236,14 @@ The Fortran module also drops declarations for these C functions.
 - `fort_scope_gpu_enter` and `fort_scope_gpu_leave`
 - `fort_scope_note_launch` and `fort_scope_execution_error`
 
-A serial caller owns array handles, scalar control flow, activation and native effects. C scalar pointers
-correspond to Fortran reference arguments. Binding a reference need not read it.
-A scalar protected by a conditional or possibly empty Sequential loop can keep its worker native while
-other workers run on the GPU. See `region_execution`. A guarded offset may require a conservative
-whole-buffer access. A scalar-dependent independence test runs only under its original guards,
-which must use unchanged scalar dummy arguments.
+A serial caller owns array handles, scalar control flow, activation and native effects.
+C scalar pointers correspond to Fortran reference arguments. Binding a reference need not read it.
+
+- **Scalar reads.** A read guarded by a conditional or a possibly empty Sequential loop can keep
+  its worker native while other workers run on the GPU. See `region_execution`.
+- **Offsets.** A guarded offset may require a conservative whole-buffer access.
+- **Independence tests.** A scalar-dependent test runs only under its original guards,
+  which must use unchanged scalar Dummy arguments.
 
 For manual integration, link the translation units in `compiler.runtime.RESIDENT_SOURCES`.
 Forced device placement rejects Entries that would leave a region on the host.
@@ -312,8 +330,8 @@ An explicit flush trades batching for overlap. Cancellation only discards unsubm
 
 ### Environment variables
 
-A value that a variable does not take stops the run with a message naming the variable and what it takes.
-No variable takes an empty value, a sign, or blanks or text around the number.
+**Invalid environment variable values stop the run.** The diagnostic names the variable and
+lists its accepted values. Omit signs, spaces and surrounding text. Empty values are invalid.
 
 | Variable | Takes | Default | Effect | Read |
 | --- | --- | --- | --- | --- |

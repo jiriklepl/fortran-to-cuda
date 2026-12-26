@@ -61,7 +61,7 @@ _Avoid_: routine version, helper version
 
 **Outside code**:
 A **Routine** that the application's sources do not hold and that cannot name the application's variables: one of a
-module that no source holds, such as `mpi`, one with a BIND(C) interface and no body in the sources, or one that the
+module that no source holds, such as `mpi`, one with a `BIND(C)` interface and no body in the sources, or one that the
 application's description lists, such as an MPI routine that a source declares by an interface of its own. It
 changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
 call, as `MPI_Wait` completes an `MPI_Irecv`. A module that no source holds is taken to bring only names that the
@@ -85,7 +85,7 @@ _Avoid_: routine name (the name alone, which two routines can share), routine ID
 
 **Header**:
 The first statement of a **Routine**, which gives its name and its **Dummy arguments**, such as
-`real(8) function f(i) bind(c)`. Fortran calls it the FUNCTION statement or the SUBROUTINE statement.
+`real(8) function f(i) bind(c)`. Fortran calls it the `FUNCTION` statement or the `SUBROUTINE` statement.
 _Avoid_: heading, declaration (in Fortran, it gives a variable its type)
 
 **Dummy argument**:
@@ -98,9 +98,9 @@ What a call passes for a **Dummy argument**, such as `a` in `call scale(a, half,
 _Avoid_: passed value
 
 **Function suffix**:
-What follows the **Dummy arguments** in the **Header** of a function: a RESULT clause, a BIND clause, or both, such
-as `result(r) bind(c)` in `real(8) function f(i) result(r) bind(c)`. A RESULT clause gives the variable that holds the
-result a name of its own; without one, that variable has the name of the function.
+A `RESULT` clause, a `BIND` clause or both, following the **Dummy arguments** in a function's **Header**.
+For example, the suffix in `real(8) function f(i) result(r) bind(c)` is `result(r) bind(c)`.
+The `RESULT` clause names the result variable. Without it, that variable has the function's name.
 
 **Inlining**:
 Replacing a call to a **Helper** with the helper's statements. Inside them, each **Dummy argument** of the helper
@@ -121,7 +121,7 @@ _Avoid_: variant (a build of a description, such as `sp`), specialization (a **S
 inside the routine)
 
 **Specialization**:
-A second body that a **Routine** gets for the case that the conditions of an `[[assume]]` table hold, without the IF
+A second body that a **Routine** gets for the case that the conditions of an `[[assume]]` table hold, without the `IF`
 branches they decide. The routine tests the conditions at every call, and runs the specialization where they hold
 and its body as written otherwise.
 _Avoid_: version (a **Version** is a copy beside the routine)
@@ -144,7 +144,7 @@ _Avoid_: initial value (a loop iterator has one too), initialization (Fortran's 
 constant expression (a bound or a kind can be one too)
 
 **Named constant**:
-A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a PARAMETER
+A name that the Fortran source gives a value that never changes, with the `parameter` attribute or a `PARAMETER`
 statement, such as `wall` in `integer, parameter :: wall = 1`. A **Constant array** is one too.
 _Avoid_: parameter (also used for a **Dummy argument**), constant (a literal such as `'x'` is one too)
 
@@ -169,7 +169,7 @@ its elements.
 _Avoid_: sublist
 
 **Stand-in**:
-What a reference through an ASSOCIATE name stands for, written with the variables of the **Routine**, such as
+What a reference through an `ASSOCIATE` name stands for, written with the variables of the **Routine**, such as
 `points%left` for `p%left` in `associate (p => points(5))`. An element or a section stands for all of its array.
 
 **Table**:
@@ -214,7 +214,7 @@ _Avoid_: copy-in/copy-out, write-back
 ## Nests
 
 **Nest**:
-A DO loop with everything inside it, standing among the statements that the host runs. The compiler tries to run each
+A `DO` loop with everything inside it, standing among the statements that the host runs. The compiler tries to run each
 nest as one or more **Parallel regions**.
 _Avoid_: loop nest, kernel
 
@@ -292,7 +292,7 @@ _Avoid_: place (where an edit goes in the source)
 
 **Slot**:
 One allocation of **Lent storage**, of one shape, that a **Site** keeps. A call borrows it until the array's
-DEALLOCATE; a slot that no call has is idle.
+`DEALLOCATE`. A slot that no call has is idle.
 _Avoid_: piece (part of an expression or a line of source), loan
 
 ## Builds
