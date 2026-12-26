@@ -256,12 +256,13 @@ A loop setting `f`'s result cannot become an entry.
 
 ## Markdown
 
-Lead each paragraph with its main idea. Put inline code such as `--help` in backticks.
-Use **bold** or *italics* when they help readers spot a key point.
+Make the subject easy to find.
 
-When describing several items, prefer a list or table over a paragraph.
-Aim to lead each item or row with what readers will look for, such as a command or option,
-then describe it briefly.
+- **Paragraphs** — Lead with the main idea.
+- **Code** — Put inline code such as `--help` in backticks.
+- **Lists and tables** — Prefer a list or table for several items. Lead each item or row with what
+  readers look for, such as a command or option, then describe it briefly.
+- **Emphasis** — Use **bold** or _italics_ when they help readers spot a key point.
 
 ### READMEs
 
