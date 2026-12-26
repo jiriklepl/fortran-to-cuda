@@ -20,9 +20,12 @@ readers need for the task. Use an example when it makes a rule easier to apply.
   keep each case's inputs next to its expected results.
 - **Assumptions** — Keep each assumption in one place. Read configurable values from the settings
   that define them. For example, the standards checker reads `max-doc-length` from `pyproject.toml`.
-- **Performance** — Avoid unnecessary work and allocations. When clarity and performance compete,
+- **Performance** — Choose data structures and algorithms that fit the expected operations and
+  input sizes. Avoid unnecessary work and allocations. When clarity and performance compete,
   explain the choice in a comment or docstring. Describe the trade-off and any timing or memory
   measurements in the related issue or PR.
+- **Completeness** — Handle every case required for correct behavior. Document the steps and
+  assumptions readers need to understand why the code works.
 
 ## Formatting and lint
 
