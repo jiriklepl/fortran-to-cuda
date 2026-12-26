@@ -10,6 +10,7 @@ Prefer small commits with a short subject, e.g. `Refactor type spec lowering tes
 - Before exploring code, read [domain guidance](docs/agents/domain.md).
 - For documentation, see [Markdown guidance](CODING_STANDARDS.md#markdown).
 - For checks and prerequisites, see [verification](docs/verification.md).
-- For issues, agent briefs and PR descriptions, follow the [tracker guide](docs/agents/issue-tracker.md).
+- When scoping, writing or reviewing issues, specs, tickets, agent briefs or PRs,
+  follow the [tracker guide](docs/agents/issue-tracker.md).
   Use `gh` on `mntjams/ftc` only for this project's issues.
 - For triage, use the [label mapping](docs/agents/triage-labels.md).
