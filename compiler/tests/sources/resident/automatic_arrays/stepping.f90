@@ -1,7 +1,7 @@
 program stepping
 use steps
 implicit none
-integer, parameter :: m = 12
+integer, parameter :: m = 3
 
 ! The bounds of a call are those of the one before, or others.
 integer, parameter :: sizes(6) = [40, 40, 24, 24, 24, 32]

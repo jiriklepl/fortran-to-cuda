@@ -191,8 +191,10 @@ also as the action of a one-line `IF`.
   Internal functions can read caller locals. Arguments, module variables and `COMMON` storage must remain stable.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
-- Automatic array conversion excludes private arrays, named-constant bounds and `RECURSIVE`, `PURE` or `ELEMENTAL`
-  Routines. For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
+- Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes private arrays,
+  named-constant bounds and Routines with `ENTRY`, `RECURSIVE`, `PURE` or `ELEMENTAL`. An array also stays when
+  a remaining declaration needs it, as in `integer :: list(size(f))`.
+  For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
 
 ## Array bindings
 
