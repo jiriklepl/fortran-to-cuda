@@ -4,6 +4,7 @@ there.
 """
 
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
@@ -19,21 +20,29 @@ from compiler.resident.routines import (
 )
 from compiler.scopes.numerical import evaluate_constant_bounds
 
-# Bounds with the lower and upper value that each has in `outer` and in
-# `inner`, or None where a private array may not have it.
+
+class Bounds(NamedTuple):
+    """The lower and the upper bound of an array in each routine."""
+
+    outer: tuple[int, int]
+    inner: tuple[int, int]
+
+
+# Bounds as written, with their values, or None where a private array may not
+# have them.
 # `half` is 2 in the modules and in `outer`, but 3 in `inner`.
 BOUNDS = {
-    "4": ((1, 4), (1, 4)),
-    "half": ((1, 2), (1, 3)),
-    "half - 1:2 * long": ((1, 16), (2, 16)),
-    "-half:(half + 1) / 2": ((-2, 1), (-3, 2)),
+    "4": Bounds(outer=(1, 4), inner=(1, 4)),
+    "half": Bounds(outer=(1, 2), inner=(1, 3)),
+    "half - 1:2 * long": Bounds(outer=(1, 16), inner=(2, 16)),
+    "-half:(half + 1) / 2": Bounds(outer=(-2, 1), inner=(-3, 2)),
     # A constant has the value of its expression where it is declared.
-    "own": ((1, 4), (1, 4)),
-    "inherited": ((1, 8), (1, 8)),
+    "own": Bounds(outer=(1, 4), inner=(1, 4)),
+    "inherited": Bounds(outer=(1, 8), inner=(1, 8)),
     # The parser keeps the kind of a literal as text.
-    "kind(1.0d0)": ((1, 8), (1, 8)),
-    "kind(1.0_dp)": ((1, 8), (1, 8)),
-    "kind(1_long)": ((1, 8), (1, 8)),
+    "kind(1.0d0)": Bounds(outer=(1, 8), inner=(1, 8)),
+    "kind(1.0_dp)": Bounds(outer=(1, 8), inner=(1, 8)),
+    "kind(1_long)": Bounds(outer=(1, 8), inner=(1, 8)),
     "4_long": None,
     "max(half, 4)": None,
     "half**2": None,
@@ -121,10 +130,10 @@ def test_bounds_have_values_that_private_arrays_have(tmp_path, uses, place):
     analysis = SourceEffects([path])
     constants = collect_integer_constants([source])
 
-    outer, inner = list_routines(parse_fortran(source))
-    for position, scope in enumerate((outer, inner)):
+    routines = list_routines(parse_fortran(source))
+    for field, scope in zip(Bounds._fields, routines, strict=True):
         expected = {
-            bound: values and values[position]
+            bound: values and getattr(values, field)
             for bound, values in BOUNDS.items()
         }
         shapes = {
