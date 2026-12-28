@@ -228,6 +228,7 @@ FAILED_DECLARATIONS = [
     DeclarationCase("real(8)", "name", COLON_BOUNDS, "none"),
     DeclarationCase("real(8)", "name", "n, 1", "sized"),
 ]
+
 DECLARATIONS = PairwiseCases(
     valid=(
         DeclarationCase(*values)
@@ -295,6 +296,67 @@ def test_array_that_other_specifications_need_stays(declared):
     assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 
+# What `scale` sees under the names of intrinsic functions that ask an array for
+# no more than its type or rank.
+OWN_MEANINGS = [
+    "integer, parameter :: rank(8) = 8\ncontains\n",
+    dedent("""\
+        contains
+        pure integer function rank(k)
+        integer, intent(in) :: k
+        rank = 2 * k
+        end function
+        """),
+]
+
+
+@pytest.mark.parametrize("own", OWN_MEANINGS, ids=["constant", "function"])
+def test_array_that_own_function_or_constant_needs_stays(own):
+    source = write_scaling(
+        "real(8) :: w(n, 1)\ninteger :: other(rank(size(w)))"
+    ).replace("contains\n", own, 1)
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
+# Declarations of `w` with constant bounds that FTC cannot evaluate.
+CONSTANT_SIZES = [
+    "real(8), dimension(max(6, 2), 1) :: w",
+    "integer rows\nparameter (rows = 6)\nreal(8) :: w(rows, 1)",
+    "enum, bind(c)\nenumerator :: rows = 6\nend enum\nreal(8) :: w(rows, 1)",
+    "integer, parameter :: rows(6) = 1\nreal(8) :: w(size(rows), 1)",
+]
+
+
+@pytest.mark.parametrize("declared", CONSTANT_SIZES)
+@pytest.mark.parametrize(
+    ("beside", "also"),
+    [
+        # Each of these may need a constant.
+        ("\ntype :: row\nreal(8) :: v(size(w))\nend type", ""),
+        ("", "select case (n); case (size(w)); a(1, 2) = 2; end select"),
+        (
+            "",
+            "block; integer, parameter :: k = size(w); a(1, 2) = k; end block",
+        ),
+        ("", "block; real(8), save :: b(ubound(w, 1)); b = 2; end block"),
+        (
+            "",
+            "block; real(8) :: b(6) = [real(8) :: shape(w), 1, 2, 3, 4]; end block",
+        ),
+    ],
+)
+def test_array_whose_size_may_have_to_be_constant_stays(declared, beside, also):
+    source = write_scaling(declared + beside, also=also)
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
+@pytest.mark.parametrize("declared", CONSTANT_SIZES)
+def test_array_of_constant_size_is_kept_where_any_size_serves(declared):
+    source = write_scaling(declared, also="a(i, 2) = size(w)")
+    _, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w"]
+
+
 def test_array_that_staying_array_needs_stays():
     # `sized` stays for `other`, and then `w` for `sized`.
     source = write_scaling(
@@ -312,6 +374,12 @@ def test_array_that_staying_array_needs_stays():
         "real(8) :: w(n, 1), other(kind(w))",
         "real(8) :: w(n, 1)\ninteger :: other(rank(w))",
         "real(8) :: w(n, 1)\nreal(8), parameter :: other = epsilon(w)",
+        "real(8) :: w(n, 1)\nreal(w%kind) :: other(kind(w(1:1, 1)))",
+        # A component with the name of the routine is no call of it.
+        "real(8) :: w(n, 1)\n"
+        "type :: view\n"
+        "real(8), pointer :: scale(:) => null()\n"
+        "end type",
         # Keywords of arguments and components are no arrays.
         "real(8) :: w(n, 1)\ninteger :: other(count_rows(w=n))",
         "real(8) :: w(n, 1)\ntype(weight) :: other = weight(w=1)",
@@ -336,6 +404,15 @@ def test_specifications_that_need_no_allocation_leave_array_kept(
     )
     text, records = keep_automatic_arrays(source, ["scaling::scale"])
     assert [record["array"] for record in records] == ["w"]
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
+
+
+def test_array_is_not_saved_twice(tmp_path):
+    source = write_scaling("save\nreal(8), dimension(n, 1) :: w")
+    text, _ = keep_automatic_arrays(source, ["scaling::scale"])
+    assert "REAL(KIND = 8), allocatable :: w(:, :)\n" in text
 
     before, after = run_before_and_after(tmp_path, source, CALLS, text)
     assert before == after
@@ -386,6 +463,51 @@ def test_names_of_other_scopes_need_no_array():
 def test_arrays_of_routine_that_calls_itself_stay(call):
     # Fortran 2018 lets a routine do so without RECURSIVE.
     source = write_scaling("real(8) :: w(n, 1)", also=call)
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
+@pytest.mark.parametrize(
+    "associated",
+    [
+        "procedure(scaled), pointer :: again => scale",
+        "type :: hook\n"
+        "procedure(scaled), pointer, nopass :: again => scale\n"
+        "end type\n"
+        "type(hook) :: hooked",
+        "type(hooks) :: hooked = hooks(scale)",
+        "type(hooks) :: hooked = hooks(again=scale)",
+        "interface again\nmodule procedure scale\nend interface",
+    ],
+)
+@pytest.mark.parametrize("place", ["routine", "internal"])
+def test_arrays_of_routine_that_gives_itself_another_name_stay(
+    associated, place
+):
+    # Each `associated` lets the routine call itself by the name `again`.
+    in_routine, in_internal = (
+        (associated, "") if place == "routine" else ("", associated)
+    )
+    internal = dedent("""\
+        contains
+        subroutine twice
+        {declared}
+        end subroutine
+        end subroutine
+        """)
+    source = (
+        write_scaling(f"real(8) :: w(n, 1)\n{in_routine}")
+        .replace(
+            "contains\n",
+            dedent("""\
+                type :: hooks
+                  procedure(scaled), pointer, nopass :: again
+                end type
+                contains
+                """),
+            1,
+        )
+        .replace("end subroutine\n", internal.format(declared=in_internal))
+    )
     assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 

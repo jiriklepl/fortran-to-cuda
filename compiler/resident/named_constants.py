@@ -39,7 +39,15 @@ from compiler.frontend.resolver import (
     list_listed_names,
     list_whole_uses,
 )
-from compiler.frontend.syntax import find_index_of, find_part
+from compiler.frontend.syntax import (
+    find_index_of,
+    find_part,
+    kind_of,
+    list_children,
+    list_constant_names,
+    list_enumerators,
+    walk_nodes,
+)
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.editing import INTEGER_LITERAL
 from compiler.resident.routines import (
@@ -90,6 +98,30 @@ def _read_values(node: Base) -> _Values:
     return values
 
 
+def _collect_constant_names(node: Base) -> frozenset[str]:
+    """
+    Collect the lower-case names of the named constants of any type that a
+    module or a routine declares.
+
+    They are ``m`` and ``k`` for ``real, parameter :: m = 1`` and
+    ``parameter (k = 2)``, and the enumerators.
+    """
+    found = {
+        read_entity_name(entity)
+        for declaration in list_type_declarations(node)
+        if "parameter" in map(str.lower, declaration.attributes)
+        for entity in declaration.entities
+    }
+    for statement in walk_nodes(
+        list_children(find_part(node, "Specification_Part"))
+    ):
+        if kind_of(statement) == "Parameter_Stmt":
+            found.update(list_constant_names(statement))
+        elif kind_of(statement) == "Enum_Def":
+            found.update(list_enumerators(statement))
+    return frozenset(found)
+
+
 class IntegerConstants:
     """
     The integer named constants of a project's modules, each read where it is
@@ -102,6 +134,7 @@ class IntegerConstants:
 
         # The values that the scopes asked about last declare.
         self._values = NodeCache(_read_values)
+        self._constant_names = NodeCache(_collect_constant_names)
 
     def find_values(self, routine: Routine) -> Mapping[str, int]:
         """
@@ -144,6 +177,24 @@ class IntegerConstants:
         module outside the sources may bring has none here.
         """
         return self._evaluate(bound, routine.chain, frozenset())
+
+    def may_be_constant(self, bound: Base, routine: Routine) -> bool:
+        """
+        Tell whether an array bound that a routine declares may be constant,
+        with a value that ``evaluate_bound`` gives or without one.
+
+        ``max(2, 3)`` is, and ``n`` is not where it is a variable. A bound that
+        names a variable counts as none even where it asks only for a constant
+        size, as ``size(table)`` may.
+        """
+        return all(
+            found.name
+            in self._constant_names.read(
+                self.resolver.find_declaring_node(found)
+            )
+            for name in list_referenced_names(bound)
+            if (found := self.resolver.find_declared(routine.chain, name))
+        )
 
     def _evaluate(
         self,
@@ -194,8 +245,8 @@ class IntegerConstants:
         Find the declaration or the intrinsic module's kind that ``name`` means
         in the first scope of ``chain``.
 
-        Returns None where no scope has the name, or the sources do not show
-        one meaning.
+        Returns None where no scope has the name, or it is UNKNOWN (see
+        ``find_kind_in_scope``).
         """
         for node in chain:
             found = find_kind_in_scope(self._import_resolver, node, name)

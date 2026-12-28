@@ -79,8 +79,9 @@ def find_kind_in_scope(
 
     ``resolver`` is one of ``make_import_resolver``. Only None permits lookup
     in the host, as for ``kinds.find_imported_kind``. This is stricter: a name
-    is UNKNOWN too where a module outside the sources may bring it, or two
-    ONLY lists give it to different names.
+    is UNKNOWN too where a module outside the sources may bring it, or two USE
+    statements list it from different modules or for different names, even if
+    these mean one constant.
     """
     origins = resolver.find_origins((node,), name)
     if origins is None or origins.outside_names or origins.conflicting_lists:
