@@ -198,8 +198,9 @@ PLACES = {
     "both": "{dtype}, dimension(3) :: w({bounds})",
 }
 
-# What stands after `w`. The size of what stays on the stack is read before the
-# routine could allocate `w`.
+# What stands after `w`.
+# The size of what stays on the stack is read before the routine could allocate
+# `w`.
 OTHERS = {"none": "", "idle": ", idle(3)", "sized": ", other(size(w))"}
 
 
@@ -217,8 +218,9 @@ class DeclarationCase(NamedTuple):
         return None if self.other == "sized" else BOUNDS[self.bounds]
 
 
-# Those that failed before: the bounds were read as text after the name alone,
-# and any array was allocated, whatever needs it.
+# Those that failed before: only a type spec with REAL counted, the bounds were
+# read as text after the name alone, and an array was allocated whatever needs
+# it.
 FAILED_DECLARATIONS = [
     DeclarationCase("real(8)", "attribute", "n, 1", "none"),
     DeclarationCase("double precision", "name", "n, 1", "none"),
@@ -278,9 +280,6 @@ def test_array_is_kept_with_bounds_of_any_declaration(tmp_path, case):
 @pytest.mark.parametrize(
     "declared",
     [
-        # The size of what stays on the stack is read before the routine could
-        # allocate `w`.
-        "real(8) :: w(n, 1), other(size(w))",
         "real(8) :: w(n, 1)\nreal(8), dimension(size(w)) :: other",
         "real(8) :: w(n, 1)\ninteger :: other(size(w))",
         "real(8) :: w(n, 1)\ncharacter(len=size(w)) :: other",
@@ -424,6 +423,26 @@ def test_arrays_of_function_that_calls_itself_stay(declared, dummy, actual):
     assert keep_automatic_arrays(source, ["totals::total"]) == (source, [])
 
 
+def test_arrays_of_external_function_named_like_intrinsic_that_calls_itself_stay():
+    source = dedent("""\
+        function scale(x, n) result(r)
+        integer :: n, i
+        real :: x, r, w(n)
+        do i = 1, n
+          w(i) = x
+        end do
+        r = w(n)
+        if (n > 1) r = r + scale(x, n - 1)
+        end function
+        """)
+    assert keep_automatic_arrays(source, ["*"]) == (source, [])
+
+    # Without the call the array is kept.
+    alone = source.replace(" + scale(x, n - 1)", "")
+    _, records = keep_automatic_arrays(alone, ["*"])
+    assert [record["array"] for record in records] == ["w"]
+
+
 @pytest.mark.parametrize(
     "other",
     [
@@ -499,9 +518,6 @@ def test_arrays_of_routine_with_entry_statement_stay():
 @pytest.mark.parametrize(
     ("attributed", "named"),
     [
-        ("real(8), dimension(0:n+1) :: az", "real(8) :: az(0:n+1)"),
-        # Bounds after the name win.
-        ("real(8), dimension(3) :: az(0:n+1)", "real(8) :: az(0:n+1)"),
         ("real(8), dimension(n, 2:n) :: plane", "real(8) :: plane(n, 2:n)"),
         (
             "real(8), volatile, dimension(0:n+1) :: az",

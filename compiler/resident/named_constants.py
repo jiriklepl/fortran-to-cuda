@@ -46,7 +46,7 @@ from compiler.resident.routines import (
     Routine,
     find_entity_bounds,
     find_entity_initializer,
-    list_names_in,
+    list_referenced_names,
     list_type_declarations,
     read_entity_name,
 )
@@ -155,12 +155,12 @@ class IntegerConstants:
         Evaluate an integer constant expression in the first scope of
         ``chain``, if known.
 
-        ``active`` are the constants, each by its scope's identity and its
-        name, whose values need this one.
+        ``active`` are the named constants, each by its scope's identity and
+        its name, whose values need this one.
         """
         kinds = KindScope()
-        for name in set(list_names_in(expression)):
-            found = self._find_constant(name, chain)
+        for name in set(list_referenced_names(expression)):
+            found = self._find_meaning(name, chain)
             value = None
             if isinstance(found, Declared):
                 node = self.resolver.find_declaring_node(found)
@@ -187,14 +187,15 @@ class IntegerConstants:
         except CompilationError:
             return None
 
-    def _find_constant(
+    def _find_meaning(
         self, name: str, chain: Sequence[Base]
     ) -> Declared | int | None:
         """
         Find the declaration or the intrinsic module's kind that ``name`` means
         in the first scope of ``chain``.
 
-        Returns None where the sources do not show one meaning.
+        Returns None where no scope has the name, or the sources do not show
+        one meaning.
         """
         for node in chain:
             found = find_kind_in_scope(self._import_resolver, node, name)

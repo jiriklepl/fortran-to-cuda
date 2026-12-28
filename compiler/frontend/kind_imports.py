@@ -59,7 +59,7 @@ def evaluate_integer_literal_kind(
 
 def make_import_resolver(resolver: Resolver) -> Resolver:
     """
-    Let only known kinds of an intrinsic module hide a host's constant.
+    Let only known kinds of an intrinsic module hide a host's named constant.
 
     A prefix such as ``c_`` does not by itself hide one.
     """

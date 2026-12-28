@@ -221,7 +221,8 @@ def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
 
     For ``real :: az(n), w(size(az))`` with only ``az`` kept it is ``az``,
     which has no size yet when ``w`` gets its own. ``real(kind(az))`` needs
-    neither.
+    neither. Every name in a statement that is no type declaration counts, as
+    in COMMON or DATA.
     """
     needing: list[Base] = []
     for statement in list_children(find_part(node, "Specification_Part")):
@@ -250,20 +251,22 @@ def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
             ):
                 unread.update(map(id, walk_nodes(item)))
 
-        # An entity names itself where it is declared.
-        if kind_of(part) == "Entity_Decl":
-            unread.add(id(part.items[0]))
-
-        needed.update(
+        named = {
             str(item).lower()
             for item in walk_nodes(part)
             if kind_of(item) == "Name" and id(item) not in unread
-        )
+        }
+
+        # An entity names itself where it is declared.
+        if kind_of(part) == "Entity_Decl":
+            named.discard(read_entity_name(part))
+        needed |= named
     return needed
 
 
-# The kinds of nodes that a routine's name has where it is called: the last
-# where an intrinsic function has the name too, as in ``call scale(a)``.
+# The kinds of nodes that a routine's name has where it is called: the last for
+# an external function with the name of an intrinsic one, as in
+# ``r = scale(x, n - 1)``.
 _REFERENCE_NAMES = FUNCTION_NAMES | {"Intrinsic_Name"}
 
 
