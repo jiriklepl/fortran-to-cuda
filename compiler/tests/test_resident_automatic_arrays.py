@@ -20,7 +20,7 @@ from compiler.tests.source_paths import RESIDENT
 COLUMNS = dedent("""\
     module columns
     implicit none
-    integer, parameter :: levels = 8
+    integer, parameter :: levels = 8, twice = 2 * levels
     contains
     {prefix}subroutine diffuse(u, dz, n)
     integer, intent(in) :: n
@@ -96,6 +96,11 @@ def test_each_array_of_declaration_is_judged_for_itself():
         {"declared": "real(8) :: az(0:levels+1)"},
         {"declared": "real(8), dimension(0:levels+1) :: az"},
         {"declared": "real(8), dimension(0:n+1) :: az(0:levels+1)"},
+        {"declared": "real(8), dimension(0:twice/2+1) :: az"},
+        {
+            "declared": "integer, parameter :: rows = 3 * (levels - 1)\n"
+            "real(8) :: az(0:rows)"
+        },
         # No automatic array.
         {"declared": "real(8), allocatable :: az(:)"},
         {"declared": "real(8), dimension(:), allocatable :: az"},
@@ -123,7 +128,7 @@ def test_array_that_is_not_one_calls_own_storage_of_real_values_stays(
     )
 
 
-# Calls a routine with automatic arrays with equal and other bounds.
+# Calls `scale` with the bounds of the call before, and with others.
 CALLS = dedent("""\
     program calls
     use scaling
@@ -222,6 +227,42 @@ def test_array_that_staying_array_needs_stays():
     assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 
+@pytest.mark.parametrize(
+    "declared",
+    [
+        # What an array's type gives needs no allocated array.
+        "real(8) :: w(n, 1)\nreal(kind(w)) :: other",
+        "real(8) :: w(n, 1), other(kind(w))",
+        "real(8) :: w(n, 1)\nreal(8), parameter :: other = epsilon(w)",
+        # Keywords of arguments and components are no arrays.
+        "real(8) :: w(n, 1)\ninteger :: other(count_rows(w=n))",
+        "real(8) :: w(n, 1)\ntype(weight) :: other = weight(w=1)",
+    ],
+)
+def test_specifications_that_need_no_allocation_leave_array_kept(
+    tmp_path, declared
+):
+    source = write_scaling(declared).replace(
+        "contains\n",
+        dedent("""\
+            type :: weight
+              integer :: w
+            end type
+            contains
+            pure integer function count_rows(w)
+            integer, intent(in) :: w
+            count_rows = w
+            end function
+            """),
+        1,
+    )
+    text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w"]
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
+
+
 def test_array_sized_by_kept_array_is_kept_after_it(tmp_path):
     source = write_scaling(
         "real(8) :: w(n, 1), sized(size(w))",
@@ -255,13 +296,27 @@ def test_names_of_other_scopes_need_no_array():
     assert [record["array"] for record in records] == ["w"]
 
 
+def test_routine_that_calls_itself_keeps_its_arrays():
+    # Fortran 2018 lets a routine do so without RECURSIVE.
+    source = write_scaling(
+        "real(8) :: w(n, 1)", also="if (n > 1) call scale(a, n - 1, n8)"
+    )
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
 def test_routine_with_entry_statement_keeps_its_arrays():
     # A call of `again` runs none of the statements before it, where the
     # arrays would be allocated.
     source = write_scaling("real(8) :: w(n, 1)").replace(
-        "end do\ndo i", "end do\nentry again(a, n, n8)\nw = 1\ndo i"
+        "end subroutine\n",
+        dedent("""\
+            return
+            entry again(a, n, n8)
+            w = 1
+            a(:, 2) = w(:, 1)
+            end subroutine
+            """),
     )
-    assert "entry again" in source
     assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 
@@ -279,11 +334,12 @@ def test_routine_with_entry_statement_keeps_its_arrays():
     ],
 )
 def test_dimension_attribute_gives_bounds_like_name(attributed, named):
+    used = "plane(1, 2)" if "plane" in named else "az(k)"
+
     def keep(declared):
         source = write_columns(declared).replace("+ az(k)", f"+ {used}")
         return keep_automatic_arrays(source, ["columns::diffuse"])
 
-    used = "plane(1, 2)" if "plane" in named else "az(k)"
     text, records = keep(attributed)
     assert (text, records) == keep(named)
     assert len(records) == 1
@@ -315,9 +371,9 @@ def test_names_share_dimension_attribute_or_have_own_bounds():
     assert "if (.not. allocated(az)) allocate(az(1:n))\n" in text
     assert "if (.not. allocated(weights)) allocate(weights(1:m))\n" in text
     assert (
-        """REAL(KIND = 8), DIMENSION(n) :: idle
-REAL(KIND = 8), allocatable, save :: az(:)
+        """REAL(KIND = 8), allocatable, save :: az(:)
 REAL(KIND = 8), allocatable, save :: weights(:)
+REAL(KIND = 8), DIMENSION(n) :: idle
 """
         in text
     )
@@ -453,10 +509,47 @@ def test_function_result_stays_and_product_in_bound_is_no_assumed_size():
     assert "real :: a(n), r(n)" in text
 
 
+def test_array_with_constant_expression_as_bound_stays_private(tmp_path):
+    # Each iteration has the array for itself, as its constant bounds allow.
+    source = dedent("""\
+        module sums
+        implicit none
+        integer, parameter :: half = 2
+        contains
+        subroutine add(a, n)
+        integer, intent(in) :: n
+        integer, parameter :: terms = 2 * half
+        real(8), contiguous, intent(inout) :: a(:,:)
+        real(8), dimension(terms) :: w
+        integer :: i
+        do i = 1, n
+          w(1) = a(i,1)
+          w(2) = a(i,2)
+          a(i,3) = w(1) + w(2)
+        end do
+        end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"sums.f90": source}, ("sums::add",), minimum_nests=1
+    )
+    assert prepared["automatic"] == []
+    assert prepared["selection"]["rejected"] == []
+
+
 # Steps whose loops fill and read an automatic array with a DIMENSION
 # attribute.
 STEP = RESIDENT / "automatic_arrays/step.f90"
 SETTLING = RESIDENT / "automatic_arrays/settling.f90"
+
+
+def check_one_entry(prepared, routine, array):
+    """The routine's nests are one entry, and the array is kept once."""
+    assert [
+        (record["routine"], record["array"]) for record in prepared["automatic"]
+    ] == [(routine, array)]
+    assert prepared["selection"]["rejected"] == []
+    assert len(prepared["entries"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -491,15 +584,6 @@ def test_loops_through_array_of_three_dimensions_become_one_entry(tmp_path):
         "REAL(KIND = 8), ALLOCATABLE, SAVE, TARGET :: flux(:, :, :)\n" in text
     )
     assert "allocate(flux(1:nx, 1:ny, 1:nz))\n" in text
-
-
-def check_one_entry(prepared, routine, array):
-    """Two nests of the routine are one entry, and the array is kept once."""
-    assert [
-        (record["routine"], record["array"]) for record in prepared["automatic"]
-    ] == [(routine, array)]
-    assert prepared["selection"]["rejected"] == []
-    assert len(prepared["entries"]) == 1
 
 
 # A profile that the routine fills and only a loop of its internal routine

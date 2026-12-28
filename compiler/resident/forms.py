@@ -11,7 +11,7 @@ bounds of a section.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
 from textwrap import dedent
 
@@ -19,6 +19,7 @@ from fparser.two.Fortran2003 import Expr
 from fparser.two.utils import Base, NoMatchError, walk
 
 from compiler.frontend.kinds import KindScope
+from compiler.frontend.resolver import Declared, Resolver
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
@@ -32,7 +33,12 @@ from compiler.frontend.syntax import (
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.associations import Scopes
 from compiler.resident.names import Unchanged
-from compiler.resident.routines import Loop, list_names_in, normalize
+from compiler.resident.routines import (
+    Loop,
+    Routine,
+    list_names_in,
+    normalize,
+)
 
 # How deep the least and the greatest of forms are opened to compare two forms.
 _CHOICES_OPENED = 6
@@ -273,10 +279,47 @@ def evaluate_integer_constant(
     expression: Base, loop: Loop, scopes: Scopes
 ) -> int | None:
     """Evaluate an integer constant in a loop bound or step, if known."""
+    return _evaluate_integer(
+        expression,
+        scopes.routine,
+        scopes.routine.list_scopes_at(loop.statement),
+        scopes.names.resolver,
+        lambda name: scopes.find_declaration(name, loop.statement),
+    )
+
+
+def evaluate_declared_bound(
+    expression: Base, routine: Routine, resolver: Resolver
+) -> int | None:
+    """
+    Evaluate an integer constant in a bound that a routine declares, if known.
+
+    With ``integer, parameter :: k = 2 * 3`` it is 7 for ``k + 1``.
+    """
+    return _evaluate_integer(
+        expression,
+        routine,
+        routine.chain,
+        resolver,
+        lambda name: resolver.find_visible_declaration(routine.chain, name),
+    )
+
+
+def _evaluate_integer(
+    expression: Base,
+    routine: Routine,
+    scopes: Sequence[Base],
+    resolver: Resolver,
+    find_declaration: Callable[[str], Declared | None],
+) -> int | None:
+    """
+    Evaluate an integer constant in ``scopes`` of a routine, if known.
+
+    ``find_declaration`` finds what the names in ``expression`` itself mean.
+    """
     # Resolve each initializer where it was declared.
     # Cancelling terms in a form could hide a run-time name or a call.
-    location = SourceLocation(FileLine(scopes.routine.qualified), ())
-    resolver = scopes.names.resolver
+    location = SourceLocation(FileLine(routine.qualified), ())
 
     def evaluate(
         expression: Base,
@@ -299,7 +342,7 @@ def evaluate_integer_constant(
             origin = (
                 resolver.find_visible_declaration(chain, name)
                 if active
-                else scopes.find_declaration(name, loop.statement)
+                else find_declaration(name)
             )
             if origin is None:
                 return None
@@ -328,11 +371,7 @@ def evaluate_integer_constant(
         return kinds.evaluate_constant(expression, location)
 
     try:
-        return evaluate(
-            expression,
-            scopes.routine.list_scopes_at(loop.statement),
-            frozenset(),
-        )
+        return evaluate(expression, scopes, frozenset())
     except CompilationError:
         return None
 
