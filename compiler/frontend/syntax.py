@@ -1863,16 +1863,24 @@ class SpecificBinding(NamedTuple):
     attributes: list[str]
 
 
+def get_bound_routine(binding: Base) -> Base:
+    """
+    Read the name of the routine that a ``Specific_Binding`` binds:
+    ``grow_list`` for ``procedure :: grow => grow_list``, ``grow`` for
+    ``procedure :: grow``.
+
+    A deferred binding binds none and gives the name of its interface.
+    """
+    interface, _, _, name, routine = binding.items
+    return routine or interface or name
+
+
 def read_specific_binding(binding: Base) -> SpecificBinding:
     """Read a ``Specific_Binding`` of a derived type."""
-    name = str(binding.items[3]).lower()
-
-    # A deferred binding names its interface before the attributes.
-    routine = binding.items[4] or binding.items[0]
-    attributes = binding.items[1]
+    _, attributes, _, name, _ = binding.items
     return SpecificBinding(
-        name,
-        name if routine is None else str(routine).lower(),
+        str(name).lower(),
+        str(get_bound_routine(binding)).lower(),
         [
             re.sub(r"\s+", "", str(item)).lower()
             for item in list_children(attributes)

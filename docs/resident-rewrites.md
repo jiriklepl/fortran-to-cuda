@@ -192,9 +192,10 @@ also as the action of a one-line `IF`.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
 - Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes private arrays,
-  constant bounds that FTC can evaluate, and Routines that call themselves or have `ENTRY`, `RECURSIVE`, `PURE` or
-  `ELEMENTAL`.
-  An array also stays when a remaining declaration needs it, as in `integer :: list(size(f))`.
+  constant bounds that FTC can evaluate, and Routines that call or name themselves or have `ENTRY`, `RECURSIVE`,
+  `PURE` or `ELEMENTAL`.
+  An array also stays when a remaining declaration needs it, as in `integer :: list(size(f))`, or when its size must
+  be constant, as in `case (size(f))`.
   For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
 
 ## Array bindings

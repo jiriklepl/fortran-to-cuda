@@ -320,10 +320,10 @@ def test_array_that_own_function_or_constant_needs_stays(own):
 
 # Declarations of `w` with constant bounds that FTC cannot evaluate.
 CONSTANT_SIZES = [
-    "real(8), dimension(max(6, 2), 1) :: w",
-    "integer rows\nparameter (rows = 6)\nreal(8) :: w(rows, 1)",
-    "enum, bind(c)\nenumerator :: rows = 6\nend enum\nreal(8) :: w(rows, 1)",
-    "integer, parameter :: rows(6) = 1\nreal(8) :: w(size(rows), 1)",
+    "real(8), dimension(max(8, 2), 1) :: w",
+    "integer rows\nparameter (rows = 8)\nreal(8) :: w(rows, 1)",
+    "enum, bind(c)\nenumerator :: rows = 8\nend enum\nreal(8) :: w(rows, 1)",
+    "integer, parameter :: rows(8) = 1\nreal(8) :: w(size(rows), 1)",
 ]
 
 
@@ -343,6 +343,11 @@ CONSTANT_SIZES = [
             "",
             "block; real(8) :: b(6) = [real(8) :: shape(w), 1, 2, 3, 4]; end block",
         ),
+        ("", "a(1, 2) = sum([real(size(w)) :: 1, 2])"),
+        (
+            "\nclass(*), allocatable :: any",
+            "allocate(real(size(w)) :: any); deallocate(any)",
+        ),
     ],
 )
 def test_array_whose_size_may_have_to_be_constant_stays(declared, beside, also):
@@ -355,6 +360,69 @@ def test_array_of_constant_size_is_kept_where_any_size_serves(declared):
     source = write_scaling(declared, also="a(i, 2) = size(w)")
     _, records = keep_automatic_arrays(source, ["scaling::scale"])
     assert [record["array"] for record in records] == ["w"]
+
+
+@pytest.mark.parametrize("declared", CONSTANT_SIZES)
+@pytest.mark.parametrize(
+    ("beside", "also"),
+    [
+        # Each of these asks for the size of another array `w`.
+        (
+            dedent("""
+                interface
+                  subroutine weigh(w, v)
+                    real(8) :: w(:), v(size(w))
+                  end subroutine
+                end interface"""),
+            "",
+        ),
+        ("", "block; real(8) :: w(2), v(size(w)); v = 2; end block"),
+        ("", "call fill(a(:, 2))"),
+    ],
+    ids=["interface", "block", "internal"],
+)
+def test_size_of_other_array_with_name_leaves_array_kept(
+    tmp_path, declared, beside, also
+):
+    source = write_scaling(declared + beside, also=also).replace(
+        "end subroutine\nend module",
+        dedent("""\
+            contains
+            subroutine fill(w)
+            real(8), intent(inout) :: w(:)
+            real(8) :: v(size(w))
+            v = 2
+            w = v
+            end subroutine
+            end subroutine
+            end module"""),
+    )
+    text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w"]
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
+
+
+def test_constant_of_interface_body_leaves_array_kept(tmp_path):
+    # The bound `n` is a dummy argument, so any place may ask for the size.
+    source = write_scaling(
+        dedent("""\
+            real(8) :: w(n, 1)
+            interface
+              subroutine weigh(v)
+                integer n
+                parameter (n = 2)
+                real(8) :: v(n)
+              end subroutine
+            end interface"""),
+        also="block; real(8) :: v(size(w)); v = 2; end block",
+    )
+    text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w"]
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
 
 
 def test_array_that_staying_array_needs_stays():
@@ -375,6 +443,7 @@ def test_array_that_staying_array_needs_stays():
         "real(8) :: w(n, 1)\ninteger :: other(rank(w))",
         "real(8) :: w(n, 1)\nreal(8), parameter :: other = epsilon(w)",
         "real(8) :: w(n, 1)\nreal(w%kind) :: other(kind(w(1:1, 1)))",
+        "real(8) :: w(n, 1)\nreal(w(1:1, 1)%kind) :: other",
         # A component with the name of the routine is no call of it.
         "real(8) :: w(n, 1)\n"
         "type :: view\n"
@@ -476,7 +545,18 @@ def test_arrays_of_routine_that_calls_itself_stay(call):
         "type(hook) :: hooked",
         "type(hooks) :: hooked = hooks(scale)",
         "type(hooks) :: hooked = hooks(again=scale)",
+        "type(hooks) :: hooked\ndata hooked /hooks(scale)/",
         "interface again\nmodule procedure scale\nend interface",
+        "type :: hook\n"
+        "contains\n"
+        "procedure, nopass :: again => scale\n"
+        "end type\n"
+        "type(hook) :: hooked",
+        "type :: hook\n"
+        "contains\n"
+        "procedure, nopass :: scale\n"
+        "end type\n"
+        "type(hook) :: hooked",
     ],
 )
 @pytest.mark.parametrize("place", ["routine", "internal"])

@@ -37,16 +37,15 @@ from compiler.frontend.resolver import (
     Resolver,
     Unknown,
     list_listed_names,
+    list_specification_statements,
     list_whole_uses,
 )
 from compiler.frontend.syntax import (
     find_index_of,
     find_part,
     kind_of,
-    list_children,
     list_constant_names,
     list_enumerators,
-    walk_nodes,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.editing import INTEGER_LITERAL
@@ -112,9 +111,7 @@ def _collect_constant_names(node: Base) -> frozenset[str]:
         if "parameter" in map(str.lower, declaration.attributes)
         for entity in declaration.entities
     }
-    for statement in walk_nodes(
-        list_children(find_part(node, "Specification_Part"))
-    ):
+    for statement in list_specification_statements(node):
         if kind_of(statement) == "Parameter_Stmt":
             found.update(list_constant_names(statement))
         elif kind_of(statement) == "Enum_Def":
@@ -185,7 +182,8 @@ class IntegerConstants:
 
         ``max(2, 3)`` is, and ``n`` is not where it is a variable. A bound that
         names a variable counts as none even where it asks only for a constant
-        size, as ``size(table)`` may.
+        size, as ``size(table)`` may. A name that a module outside the sources
+        may bring may be a constant.
         """
         return all(
             found.name
