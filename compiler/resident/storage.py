@@ -36,6 +36,7 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     Separate_Module_Subprogram,
+    collect_other_names,
     find_header,
     find_part,
     find_result_type_spec,
@@ -87,7 +88,6 @@ from compiler.resident.routines import (
     read_routine_name,
     read_separate_attributes,
 )
-from compiler.scopes.resident_syntax import collect_other_names
 from compiler.scopes.segments import read_private_names
 
 

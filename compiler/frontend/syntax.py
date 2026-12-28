@@ -2683,9 +2683,9 @@ def collect_other_names(node: NodeOrSequence) -> set[int]:
     Collect the ids of the names in ``node`` that are no variables of the
     scope.
 
-    They are components, such as ``x`` in ``p%x``, the names of type-bound
-    routines, keywords of arguments, explicit aliases, local indices and
-    construct names.
+    They are components, such as ``x`` in ``p%x`` and in ``p%x => y``, the
+    names of type-bound routines, keywords of arguments, explicit aliases,
+    local indices and construct names.
     """
     found: set[int] = set()
     for item in walk_nodes(node):
@@ -2708,9 +2708,9 @@ def collect_other_names(node: NodeOrSequence) -> set[int]:
                 for name in walk_nodes(scope.body)
                 if kind_of(name) == "Name" and str(name).lower() in names
             )
-        elif kind == "Procedure_Designator":
-            _, _, bound_name = item.items
-            found.add(id(bound_name))
+        elif kind in {"Procedure_Designator", "Data_Pointer_Object"}:
+            _, _, component = item.items
+            found.add(id(component))
         elif isinstance(item, EndStmtBase) or kind in {
             "Case_Stmt",
             "Cycle_Stmt",

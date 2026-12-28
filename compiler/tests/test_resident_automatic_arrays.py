@@ -352,6 +352,9 @@ def test_arrays_of_function_that_calls_itself_stay(declared, dummy, actual):
         # Keywords of an argument and of a component.
         "a(1, 2) = count_rows(scale=2)",
         "a(1, 2) = size([weight(scale=2)])",
+        # A pointer component.
+        "block; type(view) :: b(2); b(1)%scale => null(); end block",
+        "block; type(view), target :: b; b%scale(1:1) => b%room; end block",
         # Names of a BLOCK construct and of an internal routine.
         "block; integer :: scale; scale = 2; a(1, 2) = scale; end block",
         "call twice(a(1, 2))",
@@ -365,6 +368,10 @@ def test_other_meaning_of_routine_name_is_no_call(tmp_path, other):
             dedent("""\
                 type :: weight
                   integer :: scale
+                end type
+                type :: view
+                  real(8) :: room(1)
+                  real(8), pointer :: scale(:)
                 end type
                 contains
                 pure integer function count_rows(scale)
