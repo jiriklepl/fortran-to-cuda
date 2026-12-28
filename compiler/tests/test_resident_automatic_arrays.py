@@ -13,6 +13,7 @@ from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.resident_application_support import (
     prepare_sources,
+    run_before_and_after,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -52,7 +53,7 @@ def test_array_is_allocated_with_bounds_of_call_and_kept():
         """REAL(KIND = 8), allocatable, save :: az(:)
 integer :: k
 if (allocated(az)) then
-  if (any(lbound(az) /= [0]) .or. any(ubound(az) /= [n + 1])) then
+  if (any(lbound(az) /= [integer :: 0]) .or. any(ubound(az) /= [integer :: n + 1])) then
     !$fort release(az)
     deallocate(az)
   end if
@@ -82,7 +83,7 @@ def test_each_array_of_declaration_is_judged_for_itself():
     assert "REAL(KIND = 8), allocatable, save :: az(:)\n" in text
     assert "REAL(KIND = 8), allocatable, save :: plane(:, :)\n" in text
     assert (
-        "if (any(lbound(plane) /= [1, 2]) .or. any(ubound(plane) /= [n, n])) then\n"
+        "if (any(lbound(plane) /= [integer :: 1, 2]) .or. any(ubound(plane) /= [integer :: n, n])) then\n"
         in text
     )
     assert "if (.not. allocated(plane)) allocate(plane(1:n, 2:n))\n" in text
@@ -113,6 +114,71 @@ def test_array_that_is_not_one_calls_own_storage_of_real_values_stays(
         source,
         [],
     )
+
+
+# Calls a routine with automatic arrays with equal and other bounds.
+CALLS = dedent("""\
+    program calls
+    use scaling
+    implicit none
+    integer, parameter :: sizes(5) = [4, 4, 2, 6, 6]
+    real(8) :: a(6, 3)
+    integer :: call
+    a = 1
+    do call = 1, size(sizes)
+      call scale(a(:sizes(call), :), sizes(call), int(sizes(call), 8))
+      print *, a
+    end do
+    end program
+    """)
+
+
+def write_scaling(declared):
+    """Write a routine whose loops fill and read the declared array `w`."""
+    return dedent(f"""\
+        module scaling
+        implicit none
+        integer, parameter :: long = 8
+        contains
+        subroutine scale(a, n, n8)
+        integer, intent(in) :: n
+        integer(long), intent(in) :: n8
+        real(8), intent(inout) :: a(:,:)
+        {declared}
+        integer :: i
+        do i = 1, n
+          w(i, 1) = 2 * a(i, 1)
+        end do
+        do i = 1, n
+          a(i, 1) = a(i, 1) + w(i, 1)
+        end do
+        end subroutine
+        end module
+        """)
+
+
+@pytest.mark.parametrize(
+    ("declared", "shape"),
+    [
+        # A colon that stands for a whole dimension separates no bounds.
+        ("real(8) :: w(size(a(:, 1)), 3)", "1:SIZE(a(:, 1)), 1:3"),
+        (
+            "real(8) :: w(size(a(:, 1))-n:2*n, 1)",
+            "SIZE(a(:, 1)) - n:2 * n, 1:1",
+        ),
+        # Elements of an array constructor without a type need one kind.
+        ("real(8) :: w(n8, 3)", "1:n8, 1:3"),
+        ("real(8) :: w(0:n, 1_long:n8)", "0:n, 1_long:n8"),
+    ],
+)
+def test_bounds_of_any_form_are_those_of_kept_array(tmp_path, declared, shape):
+    source = write_scaling(declared)
+    text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w"]
+    assert f"if (.not. allocated(w)) allocate(w({shape}))\n" in text
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
 
 
 # Another module's `n` is a constant; that of `diffuse` is its dummy argument.
@@ -175,7 +241,7 @@ def test_step_with_automatic_array_shorter_reference_and_mask_becomes_entries(
     # The kept array is released where the bounds of a call differ, as a
     # statement of the domain.
     assert re.search(
-        r"if \(any\(lbound\(az\) /= \[0\]\)[^\n]*\n\s*block\n(?:[^\n]*\n){2}\s*call resident%release\(az\)",
+        r"if \(any\(lbound\(az\) /= \[integer :: 0\]\)[^\n]*\n\s*block\n(?:[^\n]*\n){2}\s*call resident%release\(az\)",
         text,
     )
 

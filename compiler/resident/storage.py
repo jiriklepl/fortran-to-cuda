@@ -41,6 +41,7 @@ from compiler.frontend.syntax import (
     get_parent,
     get_result_name,
     kind_of,
+    list_children,
     list_prefix_specs,
     list_written_in,
     parse_fortran,
@@ -57,6 +58,7 @@ from compiler.resident.editing import (
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
     LOOP,
+    DeclaredAxis,
     Place,
     Rewrite,
     RoutinePatterns,
@@ -115,14 +117,26 @@ def write_allocation_lines(name: str, stale: str, shape: str) -> list[str]:
     ]
 
 
-# The last dimension of an array of assumed size: ``*`` or ``lower:*``.
-_ASSUMED_SIZE = re.compile(r"\s*(?:[^:]*:)?\s*\*\s*")
-
 # The attributes of a declaration whose arrays are no automatic arrays of their
 # own routine.
 _NOT_AUTOMATIC = re.compile(
     r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b"
 )
+
+
+def _list_explicit_axes(shape: Base | None) -> list[DeclaredAxis]:
+    """
+    List the bounds of an explicit shape, none for any other shape.
+
+    For ``w(n, 0:m+1)`` they are ``("1", "n")`` and ``("0", "m + 1")``.
+    """
+    if shape is None or kind_of(shape) != "Explicit_Shape_Spec_List":
+        return []
+
+    return [
+        DeclaredAxis("1" if lower is None else str(lower), str(upper))
+        for lower, upper in (axis.items for axis in list_children(shape))
+    ]
 
 
 def keep_automatic_arrays(
@@ -151,7 +165,8 @@ def keep_automatic_arrays(
     and these statements come to stand before the first of the routine:
 
         if (allocated(az)) then
-          if (any(lbound(az) /= [0]) .or. any(ubound(az) /= [n + 1])) then
+          if (any(lbound(az) /= [integer :: 0]) .or. &
+              any(ubound(az) /= [integer :: n + 1])) then
             !$fort release(az)
             deallocate(az)
           end if
@@ -236,47 +251,31 @@ def keep_automatic_arrays(
             kept: list[str] = []
 
             # The arrays that are kept from call to call, each with the bounds
-            # of its dimensions as ``lower:upper``.
-            moved: list[tuple[str, list[str]]] = []
+            # of its dimensions.
+            moved: list[tuple[str, list[DeclaredAxis]]] = []
             for entity in declaration.entities:
                 name = read_entity_name(entity)
-                own = find_entity_bounds(entity)
-                bounds = (
-                    [str(item) for item in own.items] if own is not None else []
-                )
+                axes = _list_explicit_axes(find_entity_bounds(entity))
 
                 # Bounds that name nothing but constants are known before the
                 # routine is called.
                 fixed = all(
                     name_ in known
-                    for item in bounds
-                    for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", item)
+                    for axis in axes
+                    for bound in axis
+                    for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", bound)
                 )
                 if (
-                    not bounds
+                    not axes
                     or fixed
                     or find_entity_initializer(entity) is not None
                     or name in dummies
                     or name in private
                     or name not in in_loops
-                    or any(_ASSUMED_SIZE.fullmatch(item) for item in bounds)
                 ):
                     kept.append(str(entity))
                 else:
-                    moved.append(
-                        (
-                            str(entity.items[0]),
-                            [
-                                ":".join(
-                                    part.strip()
-                                    for part in (
-                                        item if ":" in item else "1:" + item
-                                    ).split(":", 1)
-                                )
-                                for item in bounds
-                            ],
-                        )
-                    )
+                    moved.append((str(entity.items[0]), axes))
 
             if not moved:
                 continue
@@ -284,21 +283,23 @@ def keep_automatic_arrays(
             start, end = read_line_span(declaration.statement)
             indent = read_indent(lines[start - 1])
             declared = [declaration.write_line(indent, kept)] if kept else []
-            for name, bounds in moved:
+            for name, axes in moved:
                 declared.append(
                     declaration.write_line(
                         indent,
-                        [f"{name}({', '.join(':' * len(bounds))})"],
+                        [f"{name}({', '.join(':' * len(axes))})"],
                         [*declaration.attributes, "allocatable", "save"],
                     )
                 )
-                lower = ", ".join(item.split(":", 1)[0] for item in bounds)
-                upper = ", ".join(item.split(":", 1)[1] for item in bounds)
+
+                # The type lets the bounds of one array be of several kinds.
+                lower = "integer :: " + ", ".join(axis.lower for axis in axes)
+                upper = "integer :: " + ", ".join(axis.upper for axis in axes)
                 stale = f"any(lbound({name}) /= [{lower}]) .or. any(ubound({name}) /= [{upper}])"
                 opening += [
                     f"{indent}{line}\n"
                     for line in write_allocation_lines(
-                        name, stale, ", ".join(bounds)
+                        name, stale, ", ".join(map(":".join, axes))
                     )
                 ]
                 records.append(
