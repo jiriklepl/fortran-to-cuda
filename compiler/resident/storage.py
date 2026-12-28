@@ -128,6 +128,10 @@ _NOT_AUTOMATIC = re.compile(
 )
 
 
+# The types of the arrays that live from call to call.
+_REAL = re.compile(r"(?i)(real|double\s*precision)\b")
+
+
 def _list_explicit_axes(shape: Base | None) -> list[DeclaredAxis]:
     """
     List the bounds of an explicit shape, none for any other shape.
@@ -159,7 +163,7 @@ def _find_automatic_arrays(
     for declaration in list_type_declarations(node):
         if (
             find_line_span(declaration.statement) is None
-            or not re.match(r"(?i)real\b", declaration.dtype)
+            or not _REAL.match(declaration.dtype)
             or any(map(_NOT_AUTOMATIC.match, declaration.attributes))
         ):
             continue

@@ -289,6 +289,21 @@ def test_dimension_attribute_gives_bounds_like_name(attributed, named):
     assert len(records) == 1
 
 
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "double precision :: az(0:n+1)",
+        "DoublePrecision, dimension(0:n+1) :: az",
+    ],
+)
+def test_double_precision_array_is_kept_like_real(declared):
+    text, records = keep_automatic_arrays(
+        write_columns(declared), ["columns::diffuse"]
+    )
+    assert [record["array"] for record in records] == ["az"]
+    assert "DOUBLE PRECISION, allocatable, save :: az(:)\n" in text
+
+
 def test_names_share_dimension_attribute_or_have_own_bounds():
     text, records = keep_automatic_arrays(
         write_columns("real(8), dimension(n) :: az, weights(m), idle").replace(
@@ -451,6 +466,7 @@ SETTLING = RESIDENT / "automatic_arrays/settling.f90"
         ("real(8), dimension(0:n) :: f", "f(0:n)"),
         ("real(8), dimension(3) :: f(n)", "f(1:n)"),
         ("real(8) :: f(n)", "f(1:n)"),
+        ("double precision, dimension(n) :: f", "f(1:n)"),
     ],
 )
 def test_loops_through_array_become_one_entry(tmp_path, declared, allocated):
@@ -461,7 +477,7 @@ def test_loops_through_array_become_one_entry(tmp_path, declared, allocated):
     )
     check_one_entry(prepared, "steps::step", "f")
     text = texts["step.f90"]
-    assert "REAL(KIND = 8), ALLOCATABLE, SAVE, TARGET :: f(:)\n" in text
+    assert ", ALLOCATABLE, SAVE, TARGET :: f(:)\n" in text
     assert f"allocate({allocated})\n" in text
 
 
