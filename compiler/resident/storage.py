@@ -13,6 +13,7 @@ import re
 from collections.abc import (
     Callable,
     Collection,
+    Container,
     Iterable,
     Iterator,
     Mapping,
@@ -67,7 +68,9 @@ from compiler.resident.routines import (
     find_entity_bounds,
     find_entity_initializer,
     find_line_span,
+    has_entry_statement,
     list_dummy_names,
+    list_names_in,
     list_routines,
     list_type_declarations,
     read_attributed_names,
@@ -139,6 +142,72 @@ def _list_explicit_axes(shape: Base | None) -> list[DeclaredAxis]:
     ]
 
 
+def _find_automatic_arrays(
+    node: Base, constants: Container[str]
+) -> dict[str, list[DeclaredAxis]]:
+    """
+    Find the bounds of the REAL automatic arrays that a routine declares, by
+    lower-case name.
+
+    For ``real :: az(0:n+1), w(3), s`` they are ``{"az": [("0", "n + 1")]}``:
+    bounds that name nothing but ``constants`` are known before the routine is
+    called. Dummy arguments and a function's result are among the arrays.
+    """
+    found: dict[str, list[DeclaredAxis]] = {}
+    for declaration in list_type_declarations(node):
+        if (
+            find_line_span(declaration.statement) is None
+            or not re.match(r"(?i)real\b", declaration.dtype)
+            or any(map(_NOT_AUTOMATIC.match, declaration.attributes))
+        ):
+            continue
+
+        for entity in declaration.entities:
+            axes = _list_explicit_axes(find_entity_bounds(entity))
+            names = {
+                name.lower()
+                for axis in axes
+                for bound in axis
+                for name in re.findall(r"(?i)(?<![\w.])[a-z]\w*", bound)
+            }
+            if (
+                any(name not in constants for name in names)
+                and find_entity_initializer(entity) is None
+            ):
+                found[read_entity_name(entity)] = axes
+    return found
+
+
+# The statements of a specification part with names that are not the routine's:
+# those of a module, of another routine and of components.
+_WITH_OTHER_NAMES = {"Use_Stmt", "Interface_Block", "Derived_Type_Def"}
+
+
+def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
+    """
+    Collect the lower-case names in a routine's specification part, without
+    those in the declarations of the ``kept`` arrays.
+
+    For ``real :: az(n), w(size(az))`` with only ``az`` kept it is ``az``,
+    which has no size when ``w`` gets its own.
+    """
+    needed: set[str] = set()
+    for statement in list_children(find_part(node, "Specification_Part")):
+        if kind_of(statement) in _WITH_OTHER_NAMES:
+            continue
+
+        if kind_of(statement) != "Type_Declaration_Stmt":
+            needed.update(list_names_in(statement))
+            continue
+
+        dtype, attributes, _ = statement.items
+        needed.update(list_names_in(dtype))
+        for entity in TypeDeclaration.read(statement).split(kept).others:
+            # The first name is the entity's own.
+            needed.update(list_names_in(attributes), list_names_in(entity)[1:])
+    return needed
+
+
 def keep_automatic_arrays(
     text: str,
     routines: RoutinePatterns,
@@ -193,11 +262,11 @@ def keep_automatic_arrays(
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_routines():
         header = read_header(scope.node)
-        if kind_of(header) == "Program_Stmt" or list_prefix_specs(header) & {
-            "recursive",
-            "pure",
-            "elemental",
-        }:
+        if (
+            kind_of(header) == "Program_Stmt"
+            or list_prefix_specs(header) & {"recursive", "pure", "elemental"}
+            or has_entry_statement(scope.node)
+        ):
             continue
 
         # The dummy arguments and the result of a function are the caller's:
@@ -234,56 +303,34 @@ def keep_automatic_arrays(
                 if kind_of(name) == "Name"
             } - own
 
+        kept = {
+            name: axes
+            for name, axes in _find_automatic_arrays(scope.node, known).items()
+            if name in in_loops and name not in dummies and name not in private
+        }
+
+        # What stays may need an array when a call begins, before the routine
+        # could allocate it.
+        # Such an array stays too, and may need others in turn.
+        while needed := kept.keys() & _collect_needed_names(scope.node, kept):
+            for name in needed:
+                del kept[name]
+
         # The statements that allocate the kept arrays when a call begins.
         opening: list[str] = []
         for declaration in list_type_declarations(scope.node):
-            if (
-                find_line_span(declaration.statement) is None
-                or not re.match(r"(?i)real\b", declaration.dtype)
-                or any(
-                    _NOT_AUTOMATIC.match(item)
-                    for item in declaration.attributes
-                )
-            ):
-                continue
-
-            # What the statement declares that stays as it is.
-            kept: list[str] = []
-
-            # The arrays that are kept from call to call, each with the bounds
-            # of its dimensions.
-            moved: list[tuple[str, list[DeclaredAxis]]] = []
-            for entity in declaration.entities:
-                name = read_entity_name(entity)
-                axes = _list_explicit_axes(find_entity_bounds(entity))
-
-                # Bounds that name nothing but constants are known before the
-                # routine is called.
-                fixed = all(
-                    name_ in known
-                    for axis in axes
-                    for bound in axis
-                    for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", bound)
-                )
-                if (
-                    not axes
-                    or fixed
-                    or find_entity_initializer(entity) is not None
-                    or name in dummies
-                    or name in private
-                    or name not in in_loops
-                ):
-                    kept.append(str(entity))
-                else:
-                    moved.append((str(entity.items[0]), axes))
-
+            others, moved = declaration.split(kept)
             if not moved:
                 continue
 
             start, end = read_line_span(declaration.statement)
             indent = read_indent(lines[start - 1])
-            declared = [declaration.write_line(indent, kept)] if kept else []
-            for name, axes in moved:
+            declared = (
+                [declaration.write_line(indent, others)] if others else []
+            )
+            for entity in moved:
+                name = str(entity.items[0])
+                axes = kept[name.lower()]
                 declared.append(
                     declaration.write_line(
                         indent,

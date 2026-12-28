@@ -133,28 +133,32 @@ CALLS = dedent("""\
     """)
 
 
-def write_scaling(declared):
-    """Write a routine whose loops fill and read the declared array `w`."""
-    return dedent(f"""\
-        module scaling
-        implicit none
-        integer, parameter :: long = 8
-        contains
-        subroutine scale(a, n, n8)
-        integer, intent(in) :: n
-        integer(long), intent(in) :: n8
-        real(8), intent(inout) :: a(:,:)
-        {declared}
-        integer :: i
-        do i = 1, n
-          w(i, 1) = 2 * a(i, 1)
-        end do
-        do i = 1, n
-          a(i, 1) = a(i, 1) + w(i, 1)
-        end do
-        end subroutine
-        end module
-        """)
+# Loops of `scale` fill and read the declared array `w`.
+SCALING = dedent("""\
+    module scaling
+    implicit none
+    integer, parameter :: long = 8
+    contains
+    subroutine scale(a, n, n8)
+    integer, intent(in) :: n
+    integer(long), intent(in) :: n8
+    real(8), intent(inout) :: a(:,:)
+    {declared}
+    integer :: i
+    do i = 1, n
+      w(i, 1) = 2 * a(i, 1)
+      {also}
+    end do
+    do i = 1, n
+      a(i, 1) = a(i, 1) + w(i, 1)
+    end do
+    end subroutine
+    end module
+    """)
+
+
+def write_scaling(declared, *, also=""):
+    return SCALING.format(declared=declared, also=also)
 
 
 @pytest.mark.parametrize(
@@ -179,6 +183,79 @@ def test_bounds_of_any_form_are_those_of_kept_array(tmp_path, declared, shape):
 
     before, after = run_before_and_after(tmp_path, source, CALLS, text)
     assert before == after
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        # The size of what stays on the stack is read before the routine could
+        # allocate `w`.
+        "real(8) :: w(n, 1), other(size(w))",
+        "real(8) :: w(n, 1)\nreal(8), dimension(size(w)) :: other",
+        "real(8) :: w(n, 1)\ninteger :: other(size(w))",
+        "real(8) :: w(n, 1)\ncharacter(len=size(w)) :: other",
+        "real(8) :: w(n, 1)\ncharacter :: other*(size(w))",
+        # The bounds are constant: the array may have storage or values that
+        # no allocatable array has.
+        "real(8) :: w(max(6, 2), 1)\ncommon /shared/ w",
+        "real(8) :: w(max(6, 2), 1)\ndata w /6 * 0/",
+    ],
+)
+def test_array_that_other_specifications_need_stays(declared):
+    source = write_scaling(declared)
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
+def test_array_that_staying_array_needs_stays():
+    # `sized` stays for `other`, and then `w` for `sized`.
+    source = write_scaling(
+        "real(8) :: w(n, 1), sized(size(w))\ninteger :: other(size(sized))",
+        also="sized(i) = 1",
+    )
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
+def test_array_sized_by_kept_array_is_kept_after_it(tmp_path):
+    source = write_scaling(
+        "real(8) :: w(n, 1), sized(size(w))",
+        also="sized(i) = 1; a(i, 2) = size(sized)",
+    )
+    text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w", "sized"]
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
+
+
+def test_names_of_other_scopes_need_no_array():
+    # A component, a dummy argument of another routine and the name that a
+    # module gives what the routine calls `width` are not the routine's `w`.
+    declared = dedent("""\
+        type :: weights
+          real(8) :: w(3)
+        end type
+        interface
+          subroutine weigh(w)
+            real(8) :: w(*)
+          end subroutine
+        end interface
+        real(8) :: w(n, 1)""")
+    source = write_scaling(declared).replace(
+        "integer, intent(in) :: n\n",
+        "use sizes, only: width => w\ninteger, intent(in) :: n\n",
+    )
+    _, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == ["w"]
+
+
+def test_routine_with_entry_statement_keeps_its_arrays():
+    # A call of `again` runs none of the statements before it, where the
+    # arrays would be allocated.
+    source = write_scaling("real(8) :: w(n, 1)").replace(
+        "end do\ndo i", "end do\nentry again(a, n, n8)\nw = 1\ndo i"
+    )
+    assert "entry again" in source
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 
 # Another module's `n` is a constant; that of `diffuse` is its dummy argument.
