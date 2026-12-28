@@ -82,6 +82,7 @@ from compiler.resident.routines import (
     has_entry_statement,
     list_dummy_names,
     list_names_in,
+    list_referenced_names,
     list_routines,
     list_type_declarations,
     read_attributed_names,
@@ -201,7 +202,7 @@ def _is_named_inside(
     return any(
         isinstance(resolver.find_in_scope(above, name), Declared)
         for above in inner
-        if kind_of(above) in {"Block_Construct", *_WITH_DUMMIES}
+        if kind_of(above) in _NESTED_SCOPES
     )
 
 
@@ -225,6 +226,45 @@ def _collect_names_giving_constants(
     }
 
 
+def _list_bounds(shape: Base) -> list[Base]:
+    """List the bounds in an explicit shape: ``0`` and ``n`` for ``0:n``."""
+    return [
+        bound
+        for axis in list_children(shape)
+        for bound in list_children(axis)
+        if bound is not None
+    ]
+
+
+def _is_left_private(
+    shape: Base,
+    declaration: TypeDeclaration,
+    scope: Routine,
+    constants: IntegerConstants,
+) -> bool:
+    """
+    Tell whether an array with an explicit shape is left for each iteration to
+    have its own, as a **Private array** of constant bounds.
+
+    That serves small arrays that one iteration uses. An array that lives from
+    call to call may be large and shared by loops. Which of them an array is
+    does not show here, so where both could serve, its declaration decides.
+    With ``faces = layers + 1``, ``real, dimension(faces) :: f`` is left and
+    ``real :: f(faces)`` is not: without a DIMENSION attribute only constants
+    count whose values are literals.
+    """
+    bounds = _list_bounds(shape)
+    if any(constants.evaluate_bound(bound, scope) is None for bound in bounds):
+        return False
+
+    literals = constants.find_values(scope)
+    return declaration.dimension is not None or all(
+        name in literals
+        for bound in bounds
+        for name in list_referenced_names(bound)
+    )
+
+
 def _find_automatic_arrays(
     scope: Routine, constants: IntegerConstants
 ) -> dict[str, list[DeclaredAxis]]:
@@ -233,15 +273,16 @@ def _find_automatic_arrays(
     name.
 
     For ``real, dimension(n) :: f, az(0:n+1), w(3)`` they are
-    ``{"f": [("1", "n")], "az": [("0", "n + 1")]}``: the bounds of ``w`` are
-    constants, as each iteration's own array needs them. An array with a
-    constant bound that FTC cannot evaluate, as ``v(max(2, 3))``, counts as
-    automatic, but not where only a constant may give its size, as in
+    ``{"f": [("1", "n")], "az": [("0", "n + 1")]}``: ``w`` is left for each
+    iteration (see ``_is_left_private``). An array of a constant size that is
+    not, as ``v(max(2, 3))``, counts as automatic, but not where Fortran may
+    ask for its size as a constant (see ``_CONSTANT_PLACES``), as in
     ``case (size(v))``.
     Dummy arguments and a function's result are the caller's.
     """
     escaping = collect_escaping_names(scope.node)
     found: dict[str, list[DeclaredAxis]] = {}
+    constant_sized: set[str] = set()
     for declaration in list_type_declarations(scope.node):
         if (
             find_line_span(declaration.statement) is None
@@ -258,33 +299,24 @@ def _find_automatic_arrays(
                 or find_entity_initializer(entity) is not None
                 or shape is None
                 or kind_of(shape) != "Explicit_Shape_Spec_List"
+                or _is_left_private(shape, declaration, scope, constants)
             ):
                 continue
 
             axes = list_children(shape)
-            bounds = [
-                bound
-                for axis in axes
-                for bound in list_children(axis)
-                if bound is not None
-            ]
-
-            # Each iteration can have an array of its own.
-            if all(
-                constants.evaluate_bound(bound, scope) is not None
-                for bound in bounds
-            ):
-                continue
-
-            # An allocated array has no constant size.
-            if all(
-                constants.may_be_constant(bound, scope) for bound in bounds
-            ) and name in _collect_names_giving_constants(
-                scope, constants.resolver
-            ):
-                continue
-
             found[name] = [_read_axis(axis) for axis in axes]
+            if all(
+                constants.may_be_constant(bound, scope)
+                for bound in _list_bounds(shape)
+            ):
+                constant_sized.add(name)
+
+    # An allocated array has no constant size.
+    if constant_sized:
+        for name in constant_sized & _collect_names_giving_constants(
+            scope, constants.resolver
+        ):
+            del found[name]
     return found
 
 
@@ -489,7 +521,8 @@ def keep_automatic_arrays(
     private.
     ``constants`` are the integer named constants of the sources (see
     ``named_constants.collect_integer_constants``): an array whose bounds they
-    give is no automatic array. Returns the new text and a record per array.
+    give may be left for each iteration to have its own (see
+    ``_is_left_private``). Returns the new text and a record per array.
 
     These arrays stay as they are:
 
@@ -500,7 +533,7 @@ def keep_automatic_arrays(
       the allocation;
     - those that the specifications need before it (see
       ``_collect_needed_names``);
-    - those of a constant size where only a constant may give it (see
+    - those of a constant size that Fortran may need as a constant (see
       ``_find_automatic_arrays``).
     """
     rewrite = Rewrite.begin(text, routines)
@@ -901,6 +934,9 @@ _BODIES = {"Subroutine_Body", "Function_Body"}
 
 # The scopes that list dummy arguments.
 _WITH_DUMMIES = {"Subroutine_Subprogram", "Function_Subprogram", *_BODIES}
+
+# What may give a name a meaning of its own within a routine.
+_NESTED_SCOPES = {"Block_Construct", *_WITH_DUMMIES}
 
 # What the variables of a specification part belong to.
 # Those of a BLOCK construct belong to what holds the construct.

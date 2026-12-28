@@ -191,11 +191,12 @@ also as the action of a one-line `IF`.
   Internal functions can read caller locals. Arguments, module variables and `COMMON` storage must remain stable.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
-- Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes private arrays,
-  constant bounds that FTC can evaluate, and Routines that call or name themselves or have `ENTRY`, `RECURSIVE`,
-  `PURE` or `ELEMENTAL`.
-  An array also stays when a remaining declaration needs it, as in `integer :: list(size(f))`, or when its size must
-  be constant, as in `case (size(f))`.
+- Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes private arrays
+  and Routines that call or name themselves or have `ENTRY`, `RECURSIVE`, `PURE` or `ELEMENTAL`.
+  Constant bounds that FTC can evaluate leave the array private. Without the attribute, that takes constants with
+  literal values: given `faces = layers + 1`, `real :: f(faces)` is converted, `real, dimension(faces) :: f` is not.
+  An array also stays when a remaining declaration needs it, as in `integer :: list(size(f))`, or when Fortran may
+  need its size as a constant, as in `case (size(f))`.
   For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
 
 ## Array bindings

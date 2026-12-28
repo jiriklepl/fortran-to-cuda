@@ -102,7 +102,7 @@ def test_each_array_of_declaration_is_judged_for_itself():
         {"declared": "real(8), dimension(0:twice/2+1) :: az"},
         {
             "declared": "integer, parameter :: rows = 3 * (levels - 1)\n"
-            "real(8) :: az(0:rows)"
+            "real(8), dimension(0:rows) :: az"
         },
         # No automatic array.
         {"declared": "real(8), allocatable :: az(:)"},
@@ -174,6 +174,15 @@ SCALING = dedent("""\
 
 def write_scaling(declared, *, also=""):
     return SCALING.format(declared=declared, also=also)
+
+
+def check_kept(tmp_path, source, arrays):
+    """Check the arrays that `scale` keeps, and that its results stay."""
+    text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    assert [record["array"] for record in records] == arrays
+
+    before, after = run_before_and_after(tmp_path, source, CALLS, text)
+    assert before == after
 
 
 COLON_BOUNDS = "size(a(:, 1)) - n:2 * n, size(a(1, :))"
@@ -407,11 +416,7 @@ def test_size_of_other_array_with_name_leaves_array_kept(
             end subroutine
             end module"""),
     )
-    text, records = keep_automatic_arrays(source, ["scaling::scale"])
-    assert [record["array"] for record in records] == ["w"]
-
-    before, after = run_before_and_after(tmp_path, source, CALLS, text)
-    assert before == after
+    check_kept(tmp_path, source, ["w"])
 
 
 def test_constant_of_interface_body_leaves_array_kept(tmp_path):
@@ -428,11 +433,7 @@ def test_constant_of_interface_body_leaves_array_kept(tmp_path):
             end interface"""),
         also="block; real(8) :: v(size(w)); v = 2; end block",
     )
-    text, records = keep_automatic_arrays(source, ["scaling::scale"])
-    assert [record["array"] for record in records] == ["w"]
-
-    before, after = run_before_and_after(tmp_path, source, CALLS, text)
-    assert before == after
+    check_kept(tmp_path, source, ["w"])
 
 
 def test_array_that_staying_array_needs_stays():
@@ -481,11 +482,7 @@ def test_specifications_that_need_no_allocation_leave_array_kept(
             """),
         1,
     )
-    text, records = keep_automatic_arrays(source, ["scaling::scale"])
-    assert [record["array"] for record in records] == ["w"]
-
-    before, after = run_before_and_after(tmp_path, source, CALLS, text)
-    assert before == after
+    check_kept(tmp_path, source, ["w"])
 
 
 def test_array_is_not_saved_twice(tmp_path):
@@ -502,11 +499,7 @@ def test_array_sized_by_kept_array_is_kept_after_it(tmp_path):
         "real(8) :: w(n, 1), sized(size(w))",
         also="sized(i) = 1; a(i, 2) = size(sized)",
     )
-    text, records = keep_automatic_arrays(source, ["scaling::scale"])
-    assert [record["array"] for record in records] == ["w", "sized"]
-
-    before, after = run_before_and_after(tmp_path, source, CALLS, text)
-    assert before == after
+    check_kept(tmp_path, source, ["w", "sized"])
 
 
 def test_names_of_other_scopes_need_no_array():
@@ -549,31 +542,35 @@ def test_arrays_of_routine_that_calls_itself_stay(call):
     "associated",
     [
         "procedure(scaled), pointer :: again => scale",
-        "type :: hook\n"
-        "procedure(scaled), pointer, nopass :: again => scale\n"
-        "end type\n"
-        "type(hook) :: hooked",
+        dedent("""\
+            type :: hook
+            procedure(scaled), pointer, nopass :: again => scale
+            end type
+            type(hook) :: hooked"""),
         "type(hooks) :: hooked = hooks(scale)",
         "type(hooks) :: hooked = hooks(again=scale)",
         "type(hooks) :: hooked\ndata hooked /hooks(scale)/",
         "interface again\nmodule procedure scale\nend interface",
-        "type :: hook\n"
-        "contains\n"
-        "procedure, nopass :: again => scale\n"
-        "end type\n"
-        "type(hook) :: hooked",
-        "type :: hook\n"
-        "contains\n"
-        "procedure, nopass :: scale\n"
-        "end type\n"
-        "type(hook) :: hooked",
+        dedent("""\
+            type :: hook
+            contains
+            procedure, nopass :: again => scale
+            end type
+            type(hook) :: hooked"""),
+        dedent("""\
+            type :: hook
+            contains
+            procedure, nopass :: scale
+            end type
+            type(hook) :: hooked"""),
     ],
 )
 @pytest.mark.parametrize("place", ["routine", "internal"])
 def test_arrays_of_routine_that_gives_itself_another_name_stay(
     associated, place
 ):
-    # Each `associated` lets the routine call itself by the name `again`.
+    # Each `associated` lets the routine call itself by another name, such as
+    # `again` or `hooked%scale`.
     in_routine, in_internal = (
         (associated, "") if place == "routine" else ("", associated)
     )
@@ -704,11 +701,7 @@ def test_other_meaning_of_routine_name_is_no_call(tmp_path, other):
                 """),
         )
     )
-    text, records = keep_automatic_arrays(source, ["scaling::scale"])
-    assert [record["array"] for record in records] == ["w"]
-
-    before, after = run_before_and_after(tmp_path, source, CALLS, text)
-    assert before == after
+    check_kept(tmp_path, source, ["w"])
 
 
 def test_arrays_of_routine_with_entry_statement_stay():
@@ -925,8 +918,10 @@ SUMS = dedent("""\
     "declared",
     [
         "real(8), dimension(terms) :: w",
-        "real(8) :: w(terms)",
+        "real(8), dimension(3) :: w(terms)",
+        "real(8) :: w(quarter)",
         "real(8), dimension(0:quarter + 1) :: w",
+        "real(8) :: w(0:quarter + 1)",
         "real(8), dimension(bytes) :: w",
         "real(8), dimension(int32) :: w",
     ],
@@ -940,6 +935,39 @@ def test_array_with_constant_bounds_stays_private(tmp_path, declared):
     )
     assert prepared["automatic"] == []
     assert prepared["selection"]["rejected"] == []
+
+
+def test_large_array_of_constant_size_is_kept_inside_one_iteration(tmp_path):
+    # A private array cannot have as many elements as `flux`.
+    source = dedent("""\
+        module columns
+        implicit none
+        integer, parameter :: rows = 16, layers = 26, faces = layers + 1
+        contains
+        subroutine step(q, n, m)
+        integer, intent(in) :: n, m
+        real(8), contiguous, intent(inout) :: q(:,:,:)
+        real(8) :: flux(rows, faces)
+        integer :: i, k, l
+        do l = 1, m
+          do k = 1, faces
+            do i = 1, n
+              flux(i,k) = 2*q(i,k,l)
+            end do
+          end do
+          do k = 1, layers
+            do i = 1, n
+              q(i,k,l) = q(i,k,l) + flux(i,k+1) - flux(i,k)
+            end do
+          end do
+        end do
+        end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"columns.f90": source}, ("columns::step",), minimum_nests=2
+    )
+    check_one_entry(prepared, "columns::step", "flux")
 
 
 # Two routines whose loops fill and read an automatic array with a DIMENSION
@@ -961,15 +989,16 @@ def check_one_entry(prepared, routine, array):
 @pytest.mark.parametrize(
     "declared",
     [
+        # No private array can have these bounds.
         "integer rows\nparameter (rows = 41)\nreal(8) :: f(rows)",
         "integer, parameter :: rows = 41_8\nreal(8) :: f(rows)",
         "integer, parameter :: rows = 7**2\nreal(8), dimension(rows) :: f",
         "real(8), dimension(max(41, 2)) :: f",
+        # This one it could have, but the loops share the array.
+        "integer, parameter :: rows = 40 + 1\nreal(8) :: f(rows)",
     ],
 )
-def test_array_with_constant_that_no_private_array_can_have_is_kept(
-    tmp_path, declared
-):
+def test_array_of_constant_size_that_loops_share_is_kept(tmp_path, declared):
     source = STEP.read_text().replace("real(8), dimension(n) :: f", declared)
     prepared, _ = prepare_sources(
         tmp_path, {"step.f90": source}, ("steps::step",), minimum_nests=2
