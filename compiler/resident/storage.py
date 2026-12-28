@@ -88,6 +88,7 @@ from compiler.resident.routines import (
     read_routine_name,
     read_separate_attributes,
 )
+from compiler.scopes.resident_syntax import FUNCTION_NAMES
 from compiler.scopes.segments import read_private_names
 
 
@@ -158,8 +159,9 @@ def _find_automatic_arrays(
 
     For ``real, dimension(n) :: f, az(0:n+1), w(3)`` they are
     ``{"f": [("1", "n")], "az": [("0", "n + 1")]}``: the bounds of ``w`` are
-    constants, as each iteration's own array needs them. One of a constant size
-    that no such array can have, as ``v(max(2, 3))``, counts as automatic.
+    constants, as each iteration's own array needs them. An array with a
+    constant bound that FTC cannot evaluate, as ``v(max(2, 3))``, counts as
+    automatic.
     Dummy arguments and a function's result are the caller's.
     """
     escaping = collect_escaping_names(scope.node)
@@ -260,9 +262,9 @@ def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
     return needed
 
 
-# The kinds of nodes that a routine's name has where it is called.
-# The parser takes ``f()`` for the constructor of a type ``f``.
-_REFERENCE_NAMES = {"Name", "Type_Name", "Intrinsic_Name"}
+# The kinds of nodes that a routine's name has where it is called: the last
+# where an intrinsic function has the name too, as in ``call scale(a)``.
+_REFERENCE_NAMES = FUNCTION_NAMES | {"Intrinsic_Name"}
 
 
 def _names_itself(scope: Routine, resolver: Resolver) -> bool:
@@ -271,7 +273,8 @@ def _names_itself(scope: Routine, resolver: Resolver) -> bool:
     and ``call apply(step)`` do in ``step``, and ``r = f()`` in ``f``.
 
     A keyword, a component and what an internal routine or a BLOCK construct
-    declares may have the routine's name and another meaning.
+    declares may have the routine's name and another meaning. So may an
+    associate name, but it counts as the routine here: the arrays stay.
     """
     # A function's name is its result where no other is given.
     name = read_routine_name(scope.node)

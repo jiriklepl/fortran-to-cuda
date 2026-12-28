@@ -20,7 +20,12 @@ from compiler.frontend.kinds import (
     find_imported_kind,
     make_kind_resolver,
 )
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import (
+    UNKNOWN,
+    Declared,
+    Resolver,
+    Unknown,
+)
 from compiler.frontend.source_scopes import Binding, Scope
 from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError, FileLine, SourceLocation
@@ -63,6 +68,24 @@ def make_import_resolver(resolver: Resolver) -> Resolver:
             name in INTRINSIC_KINDS.get(module, {})
         )
     )
+
+
+def find_kind_in_scope(
+    resolver: Resolver, node: Base, name: str
+) -> Declared | int | Unknown | None:
+    """
+    Find the declaration or the intrinsic module's kind that ``name`` means in
+    the scope ``node`` alone.
+
+    ``resolver`` is one of ``make_import_resolver``. Only None permits lookup
+    in the host, as for ``kinds.find_imported_kind``. This is stricter: a name
+    is UNKNOWN too where a module outside the sources may bring it, or two
+    ONLY lists give it to different names.
+    """
+    origins = resolver.find_origins((node,), name)
+    if origins is None or origins.outside_names or origins.conflicting_lists:
+        return UNKNOWN
+    return find_imported_kind(origins)
 
 
 class KindImports:
@@ -124,14 +147,7 @@ class KindImports:
 
             # Source analysis also uses these kinds for Host access.
             # Keep its stricter rules for possible import conflicts.
-            origins = self._resolver.find_origins((scope.node,), name)
-            if (
-                origins is None
-                or origins.outside_names
-                or origins.conflicting_lists
-            ):
-                return None
-            found = find_imported_kind(origins)
+            found = find_kind_in_scope(self._resolver, scope.node, name)
             if isinstance(found, int):
                 return found
             if isinstance(found, Declared) and found.module is not None:

@@ -26,8 +26,11 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 from fparser.two.utils import Base
 
-from compiler.frontend.kind_imports import make_import_resolver
-from compiler.frontend.kinds import KindScope, find_imported_kind
+from compiler.frontend.kind_imports import (
+    find_kind_in_scope,
+    make_import_resolver,
+)
+from compiler.frontend.kinds import KindScope
 from compiler.frontend.resolver import (
     Declared,
     NodeCache,
@@ -136,8 +139,9 @@ class IntegerConstants:
         Evaluate an array bound that a routine declares, if it is constant.
 
         With ``integer, parameter :: k = 2 * 3`` it is 7 for ``k + 1``.
-        A bound has a value here where a **Private array** may have it (see
-        ``numerical.evaluate_constant_bounds``): not for ``max(2, 3)``.
+        It reads what ``numerical.evaluate_constant_bounds`` reads for a
+        **Private array**: ``max(2, 3)`` has no value for either. A name that a
+        module outside the sources may bring has none here.
         """
         return self._evaluate(bound, routine.chain, frozenset())
 
@@ -165,12 +169,12 @@ class IntegerConstants:
                 initializer = KindScope(specification).values.get(found.name)
                 if isinstance(initializer, Base) and key not in active:
                     # A module's constant sees that module alone.
-                    outer = (
+                    visible = (
                         (node,)
                         if found.module
                         else chain[find_index_of(chain, node) :]
                     )
-                    value = self._evaluate(initializer, outer, active | {key})
+                    value = self._evaluate(initializer, visible, active | {key})
             else:
                 value = found
             kinds.values[name] = value
@@ -193,15 +197,7 @@ class IntegerConstants:
         Returns None where the sources do not show one meaning.
         """
         for node in chain:
-            origins = self._import_resolver.find_origins((node,), name)
-            if (
-                origins is None
-                or origins.outside_names
-                or origins.conflicting_lists
-            ):
-                return None
-
-            found = find_imported_kind(origins)
+            found = find_kind_in_scope(self._import_resolver, node, name)
             if found is not None:
                 return None if isinstance(found, Unknown) else found
         return None

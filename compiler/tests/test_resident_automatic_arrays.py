@@ -636,6 +636,22 @@ def test_array_with_constant_bounds_stays_private(tmp_path, declared):
     assert prepared["selection"]["rejected"] == []
 
 
+# Two routines whose loops fill and read an automatic array with a DIMENSION
+# attribute, and a program that calls the first.
+STEP = RESIDENT / "automatic_arrays/step.f90"
+SETTLING = RESIDENT / "automatic_arrays/settling.f90"
+STEPPING = RESIDENT / "automatic_arrays/stepping.f90"
+
+
+def check_one_entry(prepared, routine, array):
+    """The routine's nests are one entry, and the array is kept once."""
+    assert [
+        (record["routine"], record["array"]) for record in prepared["automatic"]
+    ] == [(routine, array)]
+    assert prepared["selection"]["rejected"] == []
+    assert len(prepared["entries"]) == 1
+
+
 @pytest.mark.parametrize(
     "declared",
     [
@@ -653,13 +669,6 @@ def test_array_with_constant_that_no_private_array_can_have_is_kept(
         tmp_path, {"step.f90": source}, ("steps::step",), minimum_nests=2
     )
     check_one_entry(prepared, "steps::step", "f")
-
-
-# Steps whose loops fill and read an automatic array with a DIMENSION
-# attribute.
-STEP = RESIDENT / "automatic_arrays/step.f90"
-STEPPING = RESIDENT / "automatic_arrays/stepping.f90"
-SETTLING = RESIDENT / "automatic_arrays/settling.f90"
 
 
 def test_names_share_dimension_attribute_or_have_own_bounds(tmp_path):
@@ -683,15 +692,6 @@ REAL(KIND = 8), DIMENSION(n) :: idle
 
     before, after = run_before_and_after(tmp_path, source, STEPPING, text)
     assert before == after
-
-
-def check_one_entry(prepared, routine, array):
-    """The routine's nests are one entry, and the array is kept once."""
-    assert [
-        (record["routine"], record["array"]) for record in prepared["automatic"]
-    ] == [(routine, array)]
-    assert prepared["selection"]["rejected"] == []
-    assert len(prepared["entries"]) == 1
 
 
 @pytest.mark.parametrize(

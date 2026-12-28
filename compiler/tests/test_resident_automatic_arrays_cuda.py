@@ -11,12 +11,9 @@ from compiler.tests.resident_application_support import (
     count_launches,
     run_twins,
 )
-from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_automatic_arrays import STEP
+from compiler.tests.test_resident_automatic_arrays import STEP, STEPPING
 
 pytestmark = pytest.mark.cuda
-
-MAIN = RESIDENT / "automatic_arrays/stepping.f90"
 
 
 def test_array_is_released_only_where_bounds_change(tmp_path, resident_builder):
@@ -24,7 +21,7 @@ def test_array_is_released_only_where_bounds_change(tmp_path, resident_builder):
         tmp_path,
         resident_builder,
         (STEP,),
-        {"stepping": MAIN},
+        {"stepping": STEPPING},
         ("steps::step",),
         minimum_nests=2,
     )
