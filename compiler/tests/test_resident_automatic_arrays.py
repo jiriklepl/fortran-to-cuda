@@ -4,13 +4,16 @@ to the next.
 """
 
 import re
+from itertools import product
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.storage import keep_automatic_arrays
+from compiler.tests.pairwise_support import PairwiseCases
 from compiler.tests.resident_application_support import (
     prepare_sources,
     run_before_and_after,
@@ -173,23 +176,98 @@ def write_scaling(declared, *, also=""):
     return SCALING.format(declared=declared, also=also)
 
 
-@pytest.mark.parametrize(
-    ("declared", "shape"),
-    [
-        # A colon that stands for a whole dimension separates no bounds.
-        ("real(8) :: w(size(a(:, 1)), 3)", "1:SIZE(a(:, 1)), 1:3"),
-        (
-            "real(8) :: w(size(a(:, 1))-n:2*n, 1)",
-            "SIZE(a(:, 1)) - n:2 * n, 1:1",
+COLON_BOUNDS = "size(a(:, 1)) - n:2 * n, size(a(1, :))"
+
+# The bounds of `w` with those that it is allocated with, or None where it stays
+# since they are constants that FTC can evaluate.
+BOUNDS = {
+    "n, 1": "1:n, 1:1",
+    # Elements of an array constructor without a type need one kind.
+    "0:n, 1_long:n8": "0:n, 1_long:n8",
+    # A colon that stands for a whole dimension separates no bounds.
+    COLON_BOUNDS: "SIZE(a(:, 1)) - n:2 * n, 1:SIZE(a(1, :))",
+    "max(6, 2), 1": "1:MAX(6, 2), 1:1",
+    "6, 1": None,
+}
+
+# Where the bounds of `w` stand.
+PLACES = {
+    "name": "{dtype} :: w({bounds})",
+    "attribute": "{dtype}, dimension({bounds}) :: w",
+    # Bounds after the name win.
+    "both": "{dtype}, dimension(3) :: w({bounds})",
+}
+
+# What stands after `w`. The size of what stays on the stack is read before the
+# routine could allocate `w`.
+OTHERS = {"none": "", "idle": ", idle(3)", "sized": ", other(size(w))"}
+
+
+class DeclarationCase(NamedTuple):
+    dtype: str
+    place: str
+    bounds: str
+    other: str
+
+    def write(self):
+        declared = PLACES[self.place].format(**self._asdict())
+        return declared + OTHERS[self.other]
+
+    def find_allocated_shape(self):
+        return None if self.other == "sized" else BOUNDS[self.bounds]
+
+
+# Those that failed before: the bounds were read as text after the name alone,
+# and any array was allocated, whatever needs it.
+FAILED_DECLARATIONS = [
+    DeclarationCase("real(8)", "attribute", "n, 1", "none"),
+    DeclarationCase("double precision", "name", "n, 1", "none"),
+    DeclarationCase("real(8)", "name", "0:n, 1_long:n8", "none"),
+    DeclarationCase("real(8)", "name", COLON_BOUNDS, "none"),
+    DeclarationCase("real(8)", "name", "n, 1", "sized"),
+]
+DECLARATIONS = PairwiseCases(
+    valid=(
+        DeclarationCase(*values)
+        for values in product(
+            ("real(8)", "double precision"), PLACES, BOUNDS, OTHERS
+        )
+    ),
+    defaults=[
+        *FAILED_DECLARATIONS,
+        DeclarationCase("real(8)", "attribute", "6, 1", "sized"),
+        DeclarationCase("real(8)", "attribute", COLON_BOUNDS, "idle"),
+        DeclarationCase("real(8)", "both", "n, 1", "idle"),
+        DeclarationCase("real(8)", "both", "0:n, 1_long:n8", "sized"),
+        DeclarationCase("real(8)", "both", "max(6, 2), 1", "idle"),
+        DeclarationCase("real(8)", "name", "6, 1", "idle"),
+        DeclarationCase("real(8)", "name", "max(6, 2), 1", "none"),
+        DeclarationCase(
+            "double precision", "attribute", "0:n, 1_long:n8", "idle"
         ),
-        # Elements of an array constructor without a type need one kind.
-        ("real(8) :: w(n8, 3)", "1:n8, 1:3"),
-        ("real(8) :: w(0:n, 1_long:n8)", "0:n, 1_long:n8"),
+        DeclarationCase(
+            "double precision", "attribute", "max(6, 2), 1", "sized"
+        ),
+        DeclarationCase("double precision", "both", COLON_BOUNDS, "sized"),
+        DeclarationCase("double precision", "both", "6, 1", "none"),
     ],
+    exhaustive_env="FORT_TEST_AUTOMATIC_ARRAY_EXHAUSTIVE",
 )
-def test_bounds_of_any_form_are_those_of_kept_array(tmp_path, declared, shape):
-    source = write_scaling(declared)
+
+
+def test_declarations_cover_pairs():
+    DECLARATIONS.assert_coverage(required=FAILED_DECLARATIONS)
+
+
+@pytest.mark.parametrize("case", DECLARATIONS.select(), ids="-".join)
+def test_array_is_kept_with_bounds_of_any_declaration(tmp_path, case):
+    source = write_scaling(case.write())
     text, records = keep_automatic_arrays(source, ["scaling::scale"])
+    shape = case.find_allocated_shape()
+    if shape is None:
+        assert (text, records) == (source, [])
+        return
+
     assert [record["array"] for record in records] == ["w"]
     assert f"if (.not. allocated(w)) allocate(w({shape}))\n" in text
 
