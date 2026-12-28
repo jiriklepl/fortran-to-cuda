@@ -144,6 +144,7 @@ _NOT_AUTOMATIC = re.compile(
 
 # The type specs of the arrays that live from call to call.
 _KEPT_TYPE_SPEC = re.compile(r"(?i)(real|double\s*precision)\b")
+_DOUBLE_PRECISION = re.compile(r"(?i)double\s*precision\b")
 
 
 def _read_axis(axis: Base) -> DeclaredAxis:
@@ -246,19 +247,26 @@ def _is_left_private(
     Tell whether an array with an explicit shape is left for each iteration to
     have its own, as a **Private array** of constant bounds.
 
-    That serves small arrays that one iteration uses. An array that lives from
-    call to call may be large and shared by loops. Which of them an array is
-    does not show here, so where both could serve, its declaration decides.
-    With ``faces = layers + 1``, ``real, dimension(faces) :: f`` is left and
-    ``real :: f(faces)`` is not: without a DIMENSION attribute only constants
-    count whose values are literals.
+    That serves small arrays that one iteration uses in loops with constant
+    ranges. An array that lives from call to call may be large and used by any
+    loops. Which of them an array is does not show here, so where both could
+    serve, its declaration decides.
+    With ``layers = 26`` and ``faces = layers + 1``, ``real :: f(faces)`` is
+    not left. ``real :: f(layers + 1)``, where the constant is a literal,
+    ``real, dimension(faces) :: f`` and ``double precision :: f(faces)`` are.
     """
     bounds = _list_bounds(shape)
     if any(constants.evaluate_bound(bound, scope) is None for bound in bounds):
         return False
 
+    if (
+        declaration.dimension is not None
+        or _DOUBLE_PRECISION.match(declaration.dtype) is not None
+    ):
+        return True
+
     literals = constants.find_values(scope)
-    return declaration.dimension is not None or all(
+    return all(
         name in literals
         for bound in bounds
         for name in list_referenced_names(bound)
@@ -312,6 +320,7 @@ def _find_automatic_arrays(
                 constant_sized.add(name)
 
     # An allocated array has no constant size.
+    # Most routines have no such array and need no search.
     if constant_sized:
         for name in constant_sized & _collect_names_giving_constants(
             scope, constants.resolver
@@ -522,7 +531,8 @@ def keep_automatic_arrays(
     ``constants`` are the integer named constants of the sources (see
     ``named_constants.collect_integer_constants``): an array whose bounds they
     give may be left for each iteration to have its own (see
-    ``_is_left_private``). Returns the new text and a record per array.
+    ``_is_left_private``). Other arrays of constant size count as automatic.
+    Returns the new text and a record per array.
 
     These arrays stay as they are:
 

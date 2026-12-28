@@ -95,7 +95,7 @@ def test_each_array_of_declaration_is_judged_for_itself():
 @pytest.mark.parametrize(
     "changes",
     [
-        # The bounds are constants.
+        # The bounds are constants, declared so that each iteration has its own.
         {"declared": "real(8) :: az(0:levels+1)"},
         {"declared": "real(8), dimension(0:levels+1) :: az"},
         {"declared": "real(8), dimension(0:n+1) :: az(0:levels+1)"},
@@ -177,7 +177,7 @@ def write_scaling(declared, *, also=""):
 
 
 def check_kept(tmp_path, source, arrays):
-    """Check the arrays that `scale` keeps, and that its results stay."""
+    """`scale` keeps the arrays, and its results stay."""
     text, records = keep_automatic_arrays(source, ["scaling::scale"])
     assert [record["array"] for record in records] == arrays
 
@@ -188,7 +188,7 @@ def check_kept(tmp_path, source, arrays):
 COLON_BOUNDS = "size(a(:, 1)) - n:2 * n, size(a(1, :))"
 
 # The bounds of `w` with those that it is allocated with, or None where it stays
-# since they are constants that FTC can evaluate.
+# since they are literals.
 BOUNDS = {
     "n, 1": "1:n, 1:1",
     # Elements of an array constructor without a type need one kind.
@@ -919,7 +919,9 @@ SUMS = dedent("""\
     [
         "real(8), dimension(terms) :: w",
         "real(8), dimension(3) :: w(terms)",
+        "double precision :: w(terms)",
         "real(8) :: w(quarter)",
+        "REAL(8) :: W(QUARTER)",
         "real(8), dimension(0:quarter + 1) :: w",
         "real(8) :: w(0:quarter + 1)",
         "real(8), dimension(bytes) :: w",
@@ -994,7 +996,8 @@ def check_one_entry(prepared, routine, array):
         "integer, parameter :: rows = 41_8\nreal(8) :: f(rows)",
         "integer, parameter :: rows = 7**2\nreal(8), dimension(rows) :: f",
         "real(8), dimension(max(41, 2)) :: f",
-        # This one it could have, but the loops share the array.
+        # These it could have, but not in loops that run to `n`.
+        "real(8) :: f(5 * kind(1.0d0) + 1)",
         "integer, parameter :: rows = 40 + 1\nreal(8) :: f(rows)",
     ],
 )
