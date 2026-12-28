@@ -348,6 +348,16 @@ CONSTANT_SIZES = [
             "\nclass(*), allocatable :: any",
             "allocate(real(size(w)) :: any); deallocate(any)",
         ),
+        ("", "a(1, 2) = size([character(kind=size(w) / 2) :: 'a'])"),
+        (
+            dedent("""
+                type :: grid(precision)
+                integer, kind :: precision
+                real(precision) :: v
+                end type
+                class(*), allocatable :: any"""),
+            "allocate(grid(size(w)) :: any); deallocate(any)",
+        ),
     ],
 )
 def test_array_whose_size_may_have_to_be_constant_stays(declared, beside, also):

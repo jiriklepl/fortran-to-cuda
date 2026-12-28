@@ -47,6 +47,7 @@ from compiler.frontend.syntax import (
     get_parent,
     get_reference_name,
     get_result_name,
+    is_variable_name,
     kind_of,
     list_children,
     list_prefix_specs,
@@ -174,18 +175,15 @@ def _walk_references(node: Base, functions: Container[str]) -> Iterator[Base]:
 
 
 # Where Fortran may ask for a constant: in the specifications of a routine, of
-# its BLOCK constructs and of its internal routines, in the kind of a type, and
-# in a CASE statement.
-# A KIND argument asks for one too, but ``real(n, size(f))`` is not looked for.
-_CONSTANT_PLACES = {"Specification_Part", "Kind_Selector", "Case_Stmt"}
-
-# What gives names a meaning of their own inside a routine.
-_INNER_SCOPES = {
-    "Block_Construct",
-    "Function_Subprogram",
-    "Subroutine_Subprogram",
-    "Function_Body",
-    "Subroutine_Body",
+# its BLOCK constructs and of its internal routines, in a type spec, as in
+# ``[real(size(f)) :: 1]``, and in a CASE statement.
+# A KIND argument, as in ``real(n, size(f))``, and a RANK statement ask for one
+# too, but are not looked for.
+_CONSTANT_PLACES = {
+    "Specification_Part",
+    "Intrinsic_Type_Spec",
+    "Derived_Type_Spec",
+    "Case_Stmt",
 }
 
 
@@ -203,7 +201,7 @@ def _is_named_inside(
     return any(
         isinstance(resolver.find_in_scope(above, name), Declared)
         for above in inner
-        if kind_of(above) in _INNER_SCOPES
+        if kind_of(above) in {"Block_Construct", *_WITH_DUMMIES}
     )
 
 
@@ -214,6 +212,8 @@ def _collect_names_giving_constants(
     Collect the lower-case names of what a routine asks for its size where
     Fortran may ask for a constant: ``f`` and ``n`` for
     ``case (size(f(1:n)))``.
+
+    An associate name counts as the routine's name here.
     """
     return {
         name
@@ -268,6 +268,7 @@ def _find_automatic_arrays(
                 for bound in list_children(axis)
                 if bound is not None
             ]
+
             # Each iteration can have an array of its own.
             if all(
                 constants.evaluate_bound(bound, scope) is not None
@@ -355,7 +356,7 @@ def _collect_needed_names(
         named = {
             str(item).lower()
             for item in walk_nodes(part)
-            if kind_of(item) == "Name" and id(item) not in unread
+            if is_variable_name(item, unread)
         }
 
         # An entity names itself where it is declared.
@@ -493,7 +494,7 @@ def keep_automatic_arrays(
     These arrays stay as they are:
 
     - those of a routine that may run twice at once, since each call needs its
-      own: a RECURSIVE one, or one that names itself (see
+      own: a RECURSIVE, PURE or ELEMENTAL one, or one that names itself (see
       ``_may_run_twice_at_once``);
     - those of a routine with an ENTRY statement, where a call may begin after
       the allocation;
@@ -586,6 +587,7 @@ def keep_automatic_arrays(
                 for item in declaration.attributes
                 if item != str(declaration.dimension)
             ]
+
             for entity in moved:
                 name = str(entity.items[0])
                 axes = kept[name.lower()]
