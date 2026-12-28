@@ -52,18 +52,25 @@ def evaluate_integer_literal_kind(
     )
 
 
+def make_import_resolver(resolver: Resolver) -> Resolver:
+    """
+    Let only known kinds of an intrinsic module hide a host's constant.
+
+    A prefix such as ``c_`` does not by itself hide one.
+    """
+    return resolver.copy_with_lookup_rules(
+        may_bring_intrinsic=lambda module, name: (
+            name in INTRINSIC_KINDS.get(module, {})
+        )
+    )
+
+
 class KindImports:
     """The named constants and kind selectors of one analysis."""
 
     def __init__(self, analysis: SourceEffects):
         self.analysis = analysis
-
-        # A prefix such as c_ does not by itself hide a host kind.
-        self._resolver = analysis.resolver.copy_with_lookup_rules(
-            may_bring_intrinsic=lambda module, name: (
-                name in INTRINSIC_KINDS.get(module, {})
-            )
-        )
+        self._resolver = make_import_resolver(analysis.resolver)
         self._exports: dict[str, frozenset[str]] = {}
         self._kinds: dict[tuple[int, str], Binding | int | None] = {}
         self._selectors: dict[int, frozenset[str]] = {}

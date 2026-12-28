@@ -20,7 +20,7 @@ from collections.abc import (
     Sequence,
 )
 from hashlib import sha256
-from itertools import groupby
+from itertools import groupby, takewhile
 from string import ascii_lowercase
 from textwrap import dedent
 from typing import NamedTuple
@@ -29,6 +29,8 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import (
+    Declared,
+    Resolver,
     list_entries,
     list_scope_statements,
 )
@@ -51,6 +53,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
     walk_nodes,
 )
+from compiler.ir.intrinsics import MODEL_INQUIRIES
 from compiler.resident.editing import (
     OPENMP_ONLY_LINE,
     Edit,
@@ -58,7 +61,6 @@ from compiler.resident.editing import (
     read_indent,
     wrap_statement,
 )
-from compiler.resident.forms import evaluate_declared_bound
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
     LOOP,
@@ -75,7 +77,6 @@ from compiler.resident.routines import (
     find_line_span,
     has_entry_statement,
     list_dummy_names,
-    list_names_in,
     list_routines,
     list_type_declarations,
     read_attributed_names,
@@ -157,7 +158,9 @@ def _find_automatic_arrays(
 
     For ``real, dimension(n) :: f, az(0:n+1), w(3)`` they are
     ``{"f": [("1", "n")], "az": [("0", "n + 1")]}``: the bounds of ``w`` are
-    constants. Dummy arguments and a function's result are the caller's.
+    constants, as each iteration's own array needs them. One of a constant size
+    that no such array can have, as ``v(max(2, 3))``, counts as automatic.
+    Dummy arguments and a function's result are the caller's.
     """
     escaping = collect_escaping_names(scope.node)
     found: dict[str, list[DeclaredAxis]] = {}
@@ -182,8 +185,7 @@ def _find_automatic_arrays(
 
             axes = list_children(shape)
             if any(
-                evaluate_declared_bound(bound, scope, constants.resolver)
-                is None
+                constants.evaluate_bound(bound, scope) is None
                 for axis in axes
                 for bound in list_children(axis)
                 if bound is not None
@@ -196,30 +198,28 @@ def _find_automatic_arrays(
 # of a module, of another routine or of components.
 _WITHOUT_OWN_NAMES = {"Use_Stmt", "Interface_Block", "Derived_Type_Def"}
 
-# The intrinsic functions that ask an array for its type alone.
-_TYPE_INQUIRIES = {
+# The intrinsic functions that ask an array for its type or rank alone.
+_TYPE_INQUIRIES = MODEL_INQUIRIES | {
     "digits",
-    "epsilon",
-    "huge",
-    "kind",
     "maxexponent",
     "minexponent",
     "precision",
     "radix",
     "range",
+    "rank",
     "storage_size",
-    "tiny",
 }
 
 
 def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
     """
-    Collect the lower-case names that a routine's specification part needs
-    when a call begins, apart from what declares the ``kept`` arrays.
+    Collect the lower-case names whose values or shapes a routine's
+    specification part needs when a call begins, without the bounds of the
+    ``kept`` arrays.
 
-    For ``real :: az(n), w(size(az))`` with only ``az`` kept they are ``n`` and
-    ``az``, which has no size yet when ``w`` gets its own. ``real(kind(az))``
-    needs no ``az``.
+    For ``real :: az(n), w(size(az))`` with only ``az`` kept it is ``az``,
+    which has no size yet when ``w`` gets its own. ``real(kind(az))`` needs
+    neither.
     """
     needing: list[Base] = []
     for statement in list_children(find_part(node, "Specification_Part")):
@@ -238,11 +238,12 @@ def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
 
     needed: set[str] = set()
     for part in needing:
-        # Keywords and what only gives its type.
+        # Keywords, components and what gives no more than its type.
+        # The parser takes the newer inquiries for elements of an array.
         unread = collect_other_names(part)
         for item in walk_nodes(part):
             if (
-                kind_of(item) == "Intrinsic_Function_Reference"
+                kind_of(item) in {"Intrinsic_Function_Reference", "Part_Ref"}
                 and get_reference_name(item) in _TYPE_INQUIRIES
             ):
                 unread.update(map(id, walk_nodes(item)))
@@ -259,25 +260,62 @@ def _collect_needed_names(node: Base, kept: Container[str]) -> set[str]:
     return needed
 
 
-def _may_run_twice_at_once(scope: Routine) -> bool:
+# The kinds of nodes that a routine's name has where it is called.
+# The parser takes ``f()`` for the constructor of a type ``f``.
+_REFERENCE_NAMES = {"Name", "Type_Name", "Intrinsic_Name"}
+
+
+def _names_itself(scope: Routine, resolver: Resolver) -> bool:
+    """
+    Tell whether a routine names itself where it runs, as ``call step(n - 1)``
+    and ``call apply(step)`` do in ``step``, and ``r = f()`` in ``f``.
+
+    A keyword, a component and what an internal routine or a BLOCK construct
+    declares may have the routine's name and another meaning.
+    """
+    # A function's name is its result where no other is given.
+    name = read_routine_name(scope.node)
+    if name in collect_escaping_names(scope.node):
+        return False
+
+    inner = map(scope.read_internal, list_written_in(scope.node))
+    for owner in (scope, *inner):
+        execution = find_part(owner.node, "Execution_Part")
+        if execution is None:
+            continue
+
+        others = collect_other_names(execution)
+        for item in walk_nodes(execution):
+            if (
+                kind_of(item) not in _REFERENCE_NAMES
+                or str(item).lower() != name
+                or id(item) in others
+            ):
+                continue
+
+            nearer = takewhile(
+                lambda node: node is not scope.node, owner.list_scopes_at(item)
+            )
+            if not any(
+                isinstance(resolver.find_in_scope(node, name), Declared)
+                for node in nearer
+            ):
+                return True
+    return False
+
+
+def _may_run_twice_at_once(scope: Routine, resolver: Resolver) -> bool:
     """
     Tell whether a call of a routine may begin before another has ended.
 
-    RECURSIVE, PURE and ELEMENTAL say so. Since Fortran 2018 a routine without
-    them may call itself too. One that others call back is not found.
+    RECURSIVE, PURE and ELEMENTAL say so, and since Fortran 2018 a routine
+    without them may call itself too (see ``_names_itself``). A call that
+    comes back through another routine, a type-bound or a generic name is not
+    found.
     """
-    if list_prefix_specs(read_header(scope.node)) & {
-        "recursive",
-        "pure",
-        "elemental",
-    }:
-        return True
-
-    # A function's name is its result where no other is given.
-    name = read_routine_name(scope.node)
-    return name not in collect_escaping_names(scope.node) and any(
-        name in list_names_in(find_part(node, "Execution_Part"))
-        for node in (scope.node, *list_written_in(scope.node))
+    prefixes = list_prefix_specs(read_header(scope.node))
+    return bool(prefixes & {"recursive", "pure", "elemental"}) or _names_itself(
+        scope, resolver
     )
 
 
@@ -343,7 +381,7 @@ def keep_automatic_arrays(
     for scope, execution in rewrite.list_routines():
         if (
             kind_of(read_header(scope.node)) == "Program_Stmt"
-            or _may_run_twice_at_once(scope)
+            or _may_run_twice_at_once(scope, constants.resolver)
             or has_entry_statement(scope.node)
         ):
             continue

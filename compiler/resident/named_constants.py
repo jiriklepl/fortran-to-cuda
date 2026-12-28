@@ -26,17 +26,24 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 from fparser.two.utils import Base
 
+from compiler.frontend.kind_imports import make_import_resolver
+from compiler.frontend.kinds import KindScope, find_imported_kind
 from compiler.frontend.resolver import (
+    Declared,
     NodeCache,
     Resolver,
+    Unknown,
     list_listed_names,
     list_whole_uses,
 )
+from compiler.frontend.syntax import find_index_of, find_part
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.editing import INTEGER_LITERAL
 from compiler.resident.routines import (
     Routine,
     find_entity_bounds,
     find_entity_initializer,
+    list_names_in,
     list_type_declarations,
     read_entity_name,
 )
@@ -88,6 +95,7 @@ class IntegerConstants:
 
     def __init__(self, resolver: Resolver):
         self.resolver = resolver
+        self._import_resolver = make_import_resolver(resolver)
 
         # The values that the scopes asked about last declare.
         self._values = NodeCache(_read_values)
@@ -122,6 +130,81 @@ class IntegerConstants:
 
         node = self.resolver.find_declaring_node(found)
         return self._values.read(node).get(found.name)
+
+    def evaluate_bound(self, bound: Base, routine: Routine) -> int | None:
+        """
+        Evaluate an array bound that a routine declares, if it is constant.
+
+        With ``integer, parameter :: k = 2 * 3`` it is 7 for ``k + 1``.
+        A bound has a value here where a **Private array** may have it (see
+        ``numerical.evaluate_constant_bounds``): not for ``max(2, 3)``.
+        """
+        return self._evaluate(bound, routine.chain, frozenset())
+
+    def _evaluate(
+        self,
+        expression: Base,
+        chain: Sequence[Base],
+        active: frozenset[tuple[int, str]],
+    ) -> int | None:
+        """
+        Evaluate an integer constant expression in the first scope of
+        ``chain``, if known.
+
+        ``active`` are the constants, each by its scope's identity and its
+        name, whose values need this one.
+        """
+        kinds = KindScope()
+        for name in set(list_names_in(expression)):
+            found = self._find_constant(name, chain)
+            value = None
+            if isinstance(found, Declared):
+                node = self.resolver.find_declaring_node(found)
+                key = id(node), found.name
+                specification = find_part(node, "Specification_Part")
+                initializer = KindScope(specification).values.get(found.name)
+                if isinstance(initializer, Base) and key not in active:
+                    # A module's constant sees that module alone.
+                    outer = (
+                        (node,)
+                        if found.module
+                        else chain[find_index_of(chain, node) :]
+                    )
+                    value = self._evaluate(initializer, outer, active | {key})
+            else:
+                value = found
+            kinds.values[name] = value
+
+        # The error is dropped, so it needs no place in a source.
+        try:
+            return kinds.evaluate_constant(
+                expression, SourceLocation(FileLine(""), ())
+            )
+        except CompilationError:
+            return None
+
+    def _find_constant(
+        self, name: str, chain: Sequence[Base]
+    ) -> Declared | int | None:
+        """
+        Find the declaration or the intrinsic module's kind that ``name`` means
+        in the first scope of ``chain``.
+
+        Returns None where the sources do not show one meaning.
+        """
+        for node in chain:
+            origins = self._import_resolver.find_origins((node,), name)
+            if (
+                origins is None
+                or origins.outside_names
+                or origins.conflicting_lists
+            ):
+                return None
+
+            found = find_imported_kind(origins)
+            if found is not None:
+                return None if isinstance(found, Unknown) else found
+        return None
 
     def list_seen(self, chain: Sequence[Base]) -> Iterator[str]:
         """
