@@ -94,12 +94,19 @@ def test_each_array_of_declaration_is_judged_for_itself():
     [
         # The bounds are constants.
         {"declared": "real(8) :: az(0:levels+1)"},
+        {"declared": "real(8), dimension(0:levels+1) :: az"},
+        {"declared": "real(8), dimension(0:n+1) :: az(0:levels+1)"},
         # No automatic array.
         {"declared": "real(8), allocatable :: az(:)"},
+        {"declared": "real(8), dimension(:), allocatable :: az"},
         # No REAL array.
         {"declared": "integer :: az(0:n+1)"},
         # Each iteration has its own.
         {"marker": "!$fort private(k, az)"},
+        {
+            "declared": "real(8), dimension(0:n+1) :: az",
+            "marker": "!$fort private(k, az)",
+        },
         # Each call needs its own.
         {"prefix": "recursive "},
         {"prefix": "pure "},
@@ -258,6 +265,65 @@ def test_routine_with_entry_statement_keeps_its_arrays():
     assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 
+@pytest.mark.parametrize(
+    ("attributed", "named"),
+    [
+        ("real(8), dimension(0:n+1) :: az", "real(8) :: az(0:n+1)"),
+        # Bounds after the name win.
+        ("real(8), dimension(3) :: az(0:n+1)", "real(8) :: az(0:n+1)"),
+        ("real(8), dimension(n, 2:n) :: plane", "real(8) :: plane(n, 2:n)"),
+        (
+            "real(8), volatile, dimension(0:n+1) :: az",
+            "real(8), volatile :: az(0:n+1)",
+        ),
+    ],
+)
+def test_dimension_attribute_gives_bounds_like_name(attributed, named):
+    def keep(declared):
+        source = write_columns(declared).replace("+ az(k)", f"+ {used}")
+        return keep_automatic_arrays(source, ["columns::diffuse"])
+
+    used = "plane(1, 2)" if "plane" in named else "az(k)"
+    text, records = keep(attributed)
+    assert (text, records) == keep(named)
+    assert len(records) == 1
+
+
+def test_names_share_dimension_attribute_or_have_own_bounds():
+    text, records = keep_automatic_arrays(
+        write_columns("real(8), dimension(n) :: az, weights(m), idle").replace(
+            "az(k) *", "az(k) * weights(1) *"
+        ),
+        ["columns::diffuse"],
+    )
+    assert [record["array"] for record in records] == ["az", "weights"]
+    assert "if (.not. allocated(az)) allocate(az(1:n))\n" in text
+    assert "if (.not. allocated(weights)) allocate(weights(1:m))\n" in text
+    assert (
+        """REAL(KIND = 8), DIMENSION(n) :: idle
+REAL(KIND = 8), allocatable, save :: az(:)
+REAL(KIND = 8), allocatable, save :: weights(:)
+"""
+        in text
+    )
+
+
+def test_dimension_attribute_leaves_arrays_of_caller():
+    source = dedent("""\
+        module m
+        contains
+        function f(a, n) result(r)
+        integer :: n, i
+        real, dimension(n) :: a, r
+        do i = 1, n
+          r(i) = a(i)
+        end do
+        end function
+        end module
+        """)
+    assert keep_automatic_arrays(source, ["m::f"]) == (source, [])
+
+
 # Another module's `n` is a constant; that of `diffuse` is its dummy argument.
 SIZES = dedent("""\
     module sizes
@@ -370,6 +436,54 @@ def test_function_result_stays_and_product_in_bound_is_no_assumed_size():
         ("m::s", "v"),
     ]
     assert "real :: a(n), r(n)" in text
+
+
+# Steps whose loops fill and read an automatic array with a DIMENSION
+# attribute.
+STEP = RESIDENT / "automatic_arrays/step.f90"
+SETTLING = RESIDENT / "automatic_arrays/settling.f90"
+
+
+@pytest.mark.parametrize(
+    ("declared", "allocated"),
+    [
+        ("real(8), dimension(n) :: f", "f(1:n)"),
+        ("real(8), dimension(0:n) :: f", "f(0:n)"),
+        ("real(8), dimension(3) :: f(n)", "f(1:n)"),
+        ("real(8) :: f(n)", "f(1:n)"),
+    ],
+)
+def test_loops_through_array_become_one_entry(tmp_path, declared, allocated):
+    source = STEP.read_text().replace("real(8), dimension(n) :: f", declared)
+    assert declared in source
+    prepared, texts = prepare_sources(
+        tmp_path, {"step.f90": source}, ("steps::step",), minimum_nests=2
+    )
+    check_one_entry(prepared, "steps::step", "f")
+    text = texts["step.f90"]
+    assert "REAL(KIND = 8), ALLOCATABLE, SAVE, TARGET :: f(:)\n" in text
+    assert f"allocate({allocated})\n" in text
+
+
+def test_loops_through_array_of_three_dimensions_become_one_entry(tmp_path):
+    prepared, texts = prepare_sources(
+        tmp_path, (SETTLING,), ("settling::settle",), minimum_nests=2
+    )
+    check_one_entry(prepared, "settling::settle", "flux")
+    text = texts["settling.f90"]
+    assert (
+        "REAL(KIND = 8), ALLOCATABLE, SAVE, TARGET :: flux(:, :, :)\n" in text
+    )
+    assert "allocate(flux(1:nx, 1:ny, 1:nz))\n" in text
+
+
+def check_one_entry(prepared, routine, array):
+    """Two nests of the routine are one entry, and the array is kept once."""
+    assert [
+        (record["routine"], record["array"]) for record in prepared["automatic"]
+    ] == [(routine, array)]
+    assert prepared["selection"]["rejected"] == []
+    assert len(prepared["entries"]) == 1
 
 
 # A profile that the routine fills and only a loop of its internal routine

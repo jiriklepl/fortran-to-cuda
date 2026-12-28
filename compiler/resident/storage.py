@@ -67,6 +67,7 @@ from compiler.resident.routines import (
     collect_escaping_names,
     find_entity_bounds,
     find_entity_initializer,
+    find_entity_shape,
     find_line_span,
     has_entry_statement,
     list_dummy_names,
@@ -123,7 +124,7 @@ def write_allocation_lines(name: str, stale: str, shape: str) -> list[str]:
 # The attributes of a declaration whose arrays are no automatic arrays of their
 # own routine.
 _NOT_AUTOMATIC = re.compile(
-    r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b"
+    r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value)\b"
 )
 
 
@@ -149,9 +150,10 @@ def _find_automatic_arrays(
     Find the bounds of the REAL automatic arrays that a routine declares, by
     lower-case name.
 
-    For ``real :: az(0:n+1), w(3), s`` they are ``{"az": [("0", "n + 1")]}``:
-    bounds that name nothing but ``constants`` are known before the routine is
-    called. Dummy arguments and a function's result are among the arrays.
+    For ``real, dimension(n) :: f, az(0:n+1), w(3)`` they are
+    ``{"f": [("1", "n")], "az": [("0", "n + 1")]}``: bounds that name nothing
+    but ``constants`` are known before the routine is called. Dummy arguments
+    and a function's result are among the arrays.
     """
     found: dict[str, list[DeclaredAxis]] = {}
     for declaration in list_type_declarations(node):
@@ -163,7 +165,9 @@ def _find_automatic_arrays(
             continue
 
         for entity in declaration.entities:
-            axes = _list_explicit_axes(find_entity_bounds(entity))
+            axes = _list_explicit_axes(
+                find_entity_shape(entity, declaration.dimension)
+            )
             names = {
                 name.lower()
                 for axis in axes
@@ -231,7 +235,8 @@ def keep_automatic_arrays(
 
         REAL, allocatable, save :: az(:)
 
-    and these statements come to stand before the first of the routine:
+    as does ``real, dimension(0:n+1) :: az``, and these statements come to
+    stand before the first of the routine:
 
         if (allocated(az)) then
           if (any(lbound(az) /= [integer :: 0]) .or. &
@@ -251,8 +256,10 @@ def keep_automatic_arrays(
     ``named_constants.collect_integer_constants``): an array whose bounds name
     nothing but constants that its routine sees is no automatic array. A
     RECURSIVE, PURE or ELEMENTAL routine keeps its arrays as they are, since
-    each of its calls needs its own. Returns the new text and a record per
-    array.
+    each of its calls needs its own. So does one with an ENTRY statement, where
+    a call may begin after the allocation, and an array that the
+    specifications need before it (see ``_collect_needed_names``). Returns the
+    new text and a record per array.
     """
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
@@ -328,6 +335,13 @@ def keep_automatic_arrays(
             declared = (
                 [declaration.write_line(indent, others)] if others else []
             )
+
+            # A kept array has the bounds of its allocation alone.
+            attributes = [
+                item
+                for item in declaration.attributes
+                if item != str(declaration.dimension)
+            ]
             for entity in moved:
                 name = str(entity.items[0])
                 axes = kept[name.lower()]
@@ -335,7 +349,7 @@ def keep_automatic_arrays(
                     declaration.write_line(
                         indent,
                         [f"{name}({', '.join(':' * len(axes))})"],
-                        [*declaration.attributes, "allocatable", "save"],
+                        [*attributes, "allocatable", "save"],
                     )
                 )
 
