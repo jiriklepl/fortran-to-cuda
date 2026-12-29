@@ -1815,8 +1815,12 @@ class Repository(GitRepository):
         file.write_text(file.read_text().replace(old, new, 1))
 
     def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        # Inputs beside the repository may have a checkout above them.
         return self.run_script(
-            sys.executable, self.folder / CHECK_SCRIPT, *arguments
+            sys.executable,
+            self.folder / CHECK_SCRIPT,
+            *arguments,
+            env={"GIT_CEILING_DIRECTORIES": str(self.folder.parent)},
         )
 
 
@@ -2127,7 +2131,8 @@ def test_incomplete_base_exits_3_naming_revision_and_report(
 
 
 def make_empty_folder(folder: Path) -> Path:
-    """Make an empty folder, which is no git checkout."""
+    """Exercise Git discovery even when pytest runs outside a checkout."""
+    make_other_checkout(folder.parent)
     folder.mkdir()
     return folder
 
