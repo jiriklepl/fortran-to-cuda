@@ -311,3 +311,28 @@ def test_associate_selector_can_return_changed_target(tmp_path, pointer):
         assert "k + 1" in record.get("reason", "")
     else:
         assert record.get("inlined")
+
+
+def test_changed_lower_bound_keeps_call(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: g = 1, h(2) = 0
+        contains
+          subroutine add(x)
+            integer, intent(inout) :: x(:)
+            g = 2
+            x(1) = 5
+          end subroutine
+          subroutine step(a)
+            integer :: a(g:)
+            call add(a)
+          end subroutine
+        end module
+        """)
+    _, (record,) = check_inlining(
+        tmp_path, source, MAIN.replace("step()", "step(h)"), "5 0"
+    )
+    assert (
+        record.get("reason") == "the statements may change g in a lower bound"
+    )

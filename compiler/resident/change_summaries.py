@@ -64,7 +64,7 @@ from compiler.frontend.openmp import (
     list_tokens,
     read_parts,
 )
-from compiler.frontend.resolver import Declared, Resolver
+from compiler.frontend.resolver import Declared, Resolver, Unknown
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
     find_parent_begun_by,
@@ -467,11 +467,7 @@ class ChangeSummary(NamedTuple):
         ``aliased`` tells whether a pointer may reach it: whether it has
         TARGET or POINTER, as ``Names.read_aliasing`` tells.
         """
-        return (
-            variable in self.variables
-            or (aliased and self.stores_aliased)
-            or not self.is_known()
-        )
+        return may_change_variable(self, variable, aliased)
 
 
 class FollowedChanges(NamedTuple):
@@ -485,6 +481,23 @@ class FollowedChanges(NamedTuple):
     stores_aliased: bool
 
     reasons: frozenset[Reason]
+
+
+def may_change_variable(
+    changes: ChangeSummary | FollowedChanges,
+    variable: Variable | Unknown | None,
+    aliased: bool,
+) -> bool:
+    """
+    Check for a change by name, through a pointer or by an unknown statement.
+
+    An unresolved name can match only the last two cases.
+    """
+    return (
+        variable in changes.variables
+        or (aliased and changes.stores_aliased)
+        or bool(changes.reasons)
+    )
 
 
 class _Sought(NamedTuple):

@@ -126,6 +126,7 @@ from .change_summaries import (
     find_variable_at,
     list_explicit_calls,
     list_referenced_variables,
+    may_change_variable,
     summarize_changes,
     write_openmp_source,
 )
@@ -227,7 +228,8 @@ class _Callee:
         self.inquiries: set[str] = set()
 
         # Constructs can hide names in an actual argument or in a value
-        # substituted for a local. BLOCKs need the resolver for USE statements.
+        # substituted for a local.
+        # BLOCKs need the resolver for USE statements.
         self.inner_scopes: list[_ConstructNames] = []
         self.blocks: list[Base] = []
         self.local_values: set[str] = set()
@@ -702,11 +704,10 @@ def _keeps_value(
                 declared is None
                 or declared.bounds is not None
                 or normalize(declared.dtype) != wanted
-                or names.find_variable(token) in changes.variables
-                or changes.reasons
-                or (
-                    changes.stores_aliased
-                    and any(names.read_aliasing([[token]]))
+                or may_change_variable(
+                    changes,
+                    names.find_variable(token),
+                    any(names.read_aliasing([[token]])),
                 )
             ):
                 return False
@@ -874,7 +875,8 @@ def _check_argument_values(
 
         for read, reference in list_referenced_variables(actual, scopes):
             # For an element or a section, it is the subscripts that need
-            # their values at the call. The array itself can change.
+            # their values at the call.
+            # The array itself can change.
             if reference is actual and kind_of(actual) == "Part_Ref":
                 continue
             if not isinstance(read, Change):
@@ -889,17 +891,11 @@ def _check_argument_values(
             # A BLOCK local with no SAVE is omitted from summaries, even
             # when the call writes it through a different argument.
             variable = find_variable_at(read.name, read.at, scopes)
-            if (
-                not isinstance(variable, Variable)
-                or variable in changes.variables
-                or changes.reasons
-                or (
-                    changes.stores_aliased
-                    and (
-                        scopes.may_designate_pointer(reference, actual)
-                        or scopes.may_designate_target(reference, actual)
-                    )
-                )
+            if not isinstance(variable, Variable) or may_change_variable(
+                changes,
+                variable,
+                scopes.may_designate_pointer(reference, actual)
+                or scopes.may_designate_target(reference, actual),
             ):
                 raise Unchanged(
                     f"the statements change what the argument {collapse_blanks(actual)} names"
@@ -1176,8 +1172,8 @@ def _check_construct_names(
     callee: _Callee, call: Base, arguments: Sequence[Base], resolver: Resolver
 ) -> None:
     """Check for capture around the call and in the copied statements."""
-    # The resolver sees declarations, not associate names. An array passed
-    # under an associate name may have other bounds than the array it hides.
+    # An array passed under an associate name may have other bounds than
+    # the hidden array whose declaration the resolver finds.
     around = callee.free.copy()
     inside = callee.local_values.union(callee.declared)
     for dummy, actual in zip(callee.dummies, arguments, strict=True):
@@ -1190,7 +1186,11 @@ def _check_construct_names(
 
 
 def _check_section_bounds(
-    callee: _Callee, call: Base, given: _Arguments, resolver: Resolver
+    callee: _Callee,
+    call: Base,
+    given: _Arguments,
+    names: Names,
+    changes: FollowedChanges,
 ) -> None:
     """Check names in the offsets that adjust each subscript."""
     bounds = {
@@ -1204,6 +1204,8 @@ def _check_section_bounds(
     if not bounds:
         return
 
+    resolver = names.resolver
+
     # A caller's array can be declared outside a BLOCK around the call.
     for block in (
         node
@@ -1216,6 +1218,23 @@ def _check_section_bounds(
                     f"a BLOCK construct around the call names {name}"
                 )
     _check_scopes(callee, call, resolver, bounds, bounds)
+
+    # A declared scalar bound is evaluated on entry.
+    # An offset written into each subscript reads it again.
+    for name in sorted(bounds):
+        declared = names.find(name)
+        if (
+            declared is not None
+            and declared.bounds is None
+            and may_change_variable(
+                changes,
+                names.find_variable(name),
+                any(names.read_aliasing([[name]])),
+            )
+        ):
+            raise Unchanged(
+                f"the statements may change {name} in a lower bound"
+            )
 
 
 def _check_scopes(
@@ -1348,8 +1367,8 @@ def inline_calls(
     if summaries is None:
         summaries = summarize_changes([text, *others])
 
-    # Read the scopes that an OpenMP build sees. Apply edits to the original
-    # lines so conditional statements keep their sentinels.
+    # Read the scopes that an OpenMP build sees.
+    # Edit the original lines so conditional statements keep their sentinels.
     source = write_openmp_source(text)
     reading = rewrite
     if source is not None and source != text:
@@ -1448,7 +1467,9 @@ def inline_calls(
                 )
 
                 if given.sections:
-                    _check_section_bounds(callee, call, given, modules.resolver)
+                    _check_section_bounds(
+                        callee, call, given, Names(scope, modules), changes
+                    )
 
                 _check_names_keep_meaning(callee, call, scope, modules.resolver)
 
