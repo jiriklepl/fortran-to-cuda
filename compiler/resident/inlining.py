@@ -77,6 +77,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_children,
+    list_declared_names,
     parse_alone,
     read_index_scope,
     require_part,
@@ -347,9 +348,9 @@ class _Callee:
 
             if kind == "Block_Construct":
                 self.blocks.append(item)
-            elif kind == "Derived_Type_Def":
+            elif kind in {"Data_Component_Def_Stmt", "Proc_Component_Def_Stmt"}:
                 # A component has no leading % where the type declares it.
-                for name in read_declarations(item):
+                for name in list_declared_names(item):
                     if name in self.declared:
                         self.reason = (
                             f"a BLOCK in the callee declares component {name}"

@@ -390,8 +390,13 @@ def test_keyword_inquiry_keeps_dummy_bounds(tmp_path, inquiry, expected):
     assert record.get("reason") == "the bounds of x are asked for"
 
 
-@pytest.mark.parametrize("component", ["value", "n"])
-def test_named_block_keeps_type_and_component_names(tmp_path, component):
+@pytest.mark.parametrize(
+    ("component", "callback"),
+    [("value", "get"), ("n", "get"), ("value", "n")],
+)
+def test_named_block_keeps_type_and_component_names(
+    tmp_path, component, callback
+):
     source = dedent(f"""\
         module m
           implicit none
@@ -402,10 +407,12 @@ def test_named_block_keeps_type_and_component_names(tmp_path, component):
             work: block
               type box
                 integer :: {component}
+                procedure(integer), pointer, nopass :: {callback} => null()
               end type box
               type(box) :: item
               item%{component} = n
               total = item%{component}
+              if (associated(item % {callback})) total = 0
             end block work
           end subroutine
           subroutine step(k, n)
@@ -415,7 +422,7 @@ def test_named_block_keeps_type_and_component_names(tmp_path, component):
         end module
         """)
     _, (record,) = check_inlining(tmp_path, source, SCALAR_MAIN, "1")
-    if component == "n":
+    if "n" in {component, callback}:
         assert (
             record.get("reason") == "a BLOCK in the callee declares component n"
         )
