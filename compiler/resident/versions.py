@@ -76,8 +76,8 @@ def find_reason_against_version(
     ``storage.keep_automatic_arrays`` kept.
     No call reads what another wrote to them, so those of its internal routines
     do not prevent a copy.
-    Its own do all the same: edits, stays and ``reorder_sums`` know the routine
-    by its name, and would not reach the copy.
+    Its own do all the same, to limit which routines have copies: edits, stays
+    and ``reorder_sums`` know a routine by its name, and reach no copy.
     Returns None where the copy would.
     """
     if has_entry_statement(routine.node):

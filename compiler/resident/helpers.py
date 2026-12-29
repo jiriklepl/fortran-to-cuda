@@ -1508,8 +1508,8 @@ class _Versioning:
     ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
     ``storage.keep_automatic_arrays`` kept, and gets those of the new versions:
     the internal routines of a version have arrays of their own.
-    Only **Pruned copies** need them: a routine with such an array gets no
-    version for elements.
+    Only **Pruned copies** need them: a routine whose internal routine has such
+    an array gets no version for elements.
     """
 
     def __init__(
@@ -1608,7 +1608,7 @@ class _Versioning:
         self.kept |= {
             (version + routine.removeprefix(original), array)
             for routine, array in self.kept
-            if f"{routine}::".startswith(f"{original}::")
+            if routine.startswith(f"{original}::")
         }
 
         _first, last = read_line_span(callee.node)
@@ -1899,7 +1899,8 @@ def _make_optional_versions(
     (see ``_Versioning``).
     ``others`` are the other sources of the project.
     Returns the new text and one record per call, but none for the functions in
-    the arguments of a CALL that calls a new version: the next round has theirs.
+    the arguments of a CALL that this round gives a version: the next round has
+    theirs.
     """
     lines = text.splitlines(keepends=True)
     resolver = Resolver.read((text, *others))

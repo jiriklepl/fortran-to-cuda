@@ -654,6 +654,7 @@ def _split_comments(text: str) -> tuple[str, list[str]]:
     for found in LITERAL_OR_COMMENT.finditer(text):
         if found.lastgroup != "comment":
             continue
+
         code = text[cursor : found.start()]
         parts.append(code)
         cursor = found.end()
@@ -802,26 +803,16 @@ def rename_in_lines(
     A name after ``%`` is a component and stays: with ``{"x": "y"}``,
     ``x = a%x + x  ! x`` becomes ``y = a%x + y  ! x``.
     """
-    if not mapping:
-        return list(lines)
+    given = list(lines)
+    if not mapping or not given:
+        return given
 
-    def rename(match: re.Match[str], code: str) -> str:
-        token = match.group(0)
-        replacement = (
-            mapping.get(token.lower())
-            if token[0].isalpha() or token[0] == "_"
-            else None
-        )
-        if replacement is None or code[: match.start()].rstrip().endswith("%"):
-            return token
-        return replacement
-
-    def rename_in_code(code: str) -> str:
-        return NAME_NUMBER_OR_OPERATOR.sub(
-            lambda match: rename(match, code), code
-        )
-
-    return change_outside_literals(lines, rename_in_code)
+    code = Code(given)
+    for found in NAME_NUMBER_OR_OPERATOR.finditer(code.masked):
+        name = found.group().lower()
+        if name in mapping and not code.follows_percent(found.start()):
+            code.change(found.start(), found.end(), mapping[name])
+    return code.write_lines()
 
 
 class _Change(NamedTuple):
@@ -904,9 +895,7 @@ class Code:
             text = self.masked
 
         for match in pattern.finditer(text):
-            if skip_components and text[: match.start()].rstrip(
-                " \t\n&"
-            ).endswith("%"):
+            if skip_components and self.follows_percent(match.start()):
                 continue
 
             opening = match.end() - 1
@@ -919,6 +908,13 @@ class Code:
                 else None
             )
             yield _Reference(match, opening, closing)
+
+    def follows_percent(self, place: int) -> bool:
+        """
+        Tell whether a percent sign stands before ``place``, so that a name
+        there is a component. Blanks and line ends may stand between them.
+        """
+        return self.masked[:place].rstrip(" \t\n&").endswith("%")
 
     def find_closing(self, opening: int) -> int:
         """

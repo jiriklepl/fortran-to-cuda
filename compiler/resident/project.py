@@ -1671,8 +1671,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     passes["private_arrays"].records[:] = kept + list(scratch.values())
 
-    # The automatic arrays that live from call to call, those of the versions
-    # among them once these are made.
+    # The automatic arrays that live from call to call, those of the internal
+    # routines of versions among them once these are made.
     automatic_arrays = {
         (record["routine"], record["array"])
         for record in passes["automatic"].records

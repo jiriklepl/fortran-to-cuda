@@ -199,6 +199,15 @@ def test_parentheses_and_parts_between_separators():
     assert find_called_before("a + x", 4) is None
 
 
+def test_component_after_line_end_keeps_its_name():
+    lines = ["x = a % & ! x\n", "\n", "  x + a%x + x\n"]
+    assert rename_in_lines(lines, {"x": "y"}) == [
+        "y = a % & ! x\n",
+        "\n",
+        "  x + a%x + y\n",
+    ]
+
+
 def test_character_constant_may_go_on_over_lines():
     lines = [
         "x = 'it''s x & \n",
