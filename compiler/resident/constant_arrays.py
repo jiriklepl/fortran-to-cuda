@@ -70,6 +70,8 @@ from compiler.frontend.openmp import (
 from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_statement_of,
+    get_assignment_target,
+    get_conditional_statement,
     get_label,
     get_parent,
     get_reference_name,
@@ -96,7 +98,6 @@ from compiler.resident.routines import (
     RoutinePatterns,
     collect_escaping_names,
     list_dummy_names,
-    list_names_in,
     list_type_declarations,
     normalize,
     read_declarations,
@@ -434,7 +435,7 @@ class _Array:
         # The statements and constructs that go, by id.
         self.gone: dict[int, Base] = {}
 
-        reads: list[Base] = []
+        reads: list[tuple[Base, Base]] = []
         others: list[Base] = []
         for item in walk_nodes(execution):
             if kind_of(item) != "Name" or str(item).lower() != name:
@@ -447,19 +448,22 @@ class _Array:
                 for changed in list_reassociated_objects(statement)
             ):
                 self._note_allocation(statement)
-            elif (
-                kind == "Assignment_Stmt"
-                and list_names_in(statement.items[0])[:1] == [name]
-                and (
-                    item is statement.items[0]
-                    or get_parent(item) is statement.items[0]
-                )
+                continue
+
+            if kind == "If_Stmt":
+                action = get_conditional_statement(statement)
+                if any(part is action for part in walk_ancestors(item)):
+                    statement = action
+
+            reference = find_parent_begun_by(item, "Part_Ref")
+            variable = reference or item
+            if (
+                kind_of(statement) == "Assignment_Stmt"
+                and get_assignment_target(statement) is variable
             ):
                 self._note_assignment(statement, logical)
-            elif (
-                reference := find_parent_begun_by(item, "Part_Ref")
-            ) is not None:
-                reads.append(reference)
+            elif reference is not None:
+                reads.append((reference, statement))
             else:
                 others.append(item)
 
@@ -468,9 +472,9 @@ class _Array:
 
         _mark_emptied(self.gone, lines, scopes)
         continued: Counter[tuple[int, int]] = Counter()
-        for read in reads:
+        for read, statement in reads:
             if not _goes(read, self.gone):
-                self._check_read(read)
+                self._check_read(read, statement)
                 first, last = read_line_span(find_statement_of(read))
                 if first != last:
                     continued[first, last] += 1
@@ -554,7 +558,7 @@ class _Array:
         ):
             raise Unchanged("a read continues over lines")
 
-    def _check_read(self, reference: Base) -> None:
+    def _check_read(self, reference: Base, statement: Base) -> None:
         """
         Check that a read is a plain read of one element.
 
@@ -576,7 +580,6 @@ class _Array:
         if not rank.exact:
             raise Unchanged("the rank of a subscript is unknown")
 
-        statement = find_statement_of(reference)
         if kind_of(statement) not in _READING:
             raise Unchanged(f"a {kind_of(statement)} names it")
 

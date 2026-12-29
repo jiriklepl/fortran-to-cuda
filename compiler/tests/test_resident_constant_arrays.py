@@ -640,6 +640,121 @@ def test_operator_of_module_without_source_may_call_function(condition, stays):
     assert (condition in text) == stays
 
 
+def mask_with_statement(statement, before="use = 1"):
+    return dedent(f"""\
+        module masks
+        implicit none
+        contains
+        subroutine clear(value)
+        integer, intent(inout) :: value
+        value = 0
+        end subroutine
+        subroutine smooth(a, n)
+        integer, intent(out) :: a
+        integer, intent(in) :: n
+        integer, allocatable :: use(:)
+        allocate(use(n))
+        {before}
+        {statement}
+        a = use(1)
+        end subroutine
+        end module
+        """)
+
+
+MASK_MAIN = dedent("""\
+    program main
+    use masks
+    integer :: a
+    call smooth(a, 2)
+    print *, a
+    end program
+    """)
+
+
+@pytest.mark.parametrize("target", ["use", "use(1)"])
+def test_one_line_if_assigns_different_constant(target):
+    source = mask_with_statement(f"if (n > 0) {target} = 0")
+    assert fold(source) == (source, [])
+
+
+@pytest.mark.parametrize("target", ["use", "use(1)"])
+@pytest.mark.parametrize(
+    ("before", "constant"), [("use = 1", "1"), ("", "1"), ("", "0")]
+)
+def test_one_line_if_assigns_only_constant(tmp_path, target, before, constant):
+    source = mask_with_statement(f"if (n > 0) {target} = {constant}", before)
+    text, records = fold(source)
+    assert records == [
+        {"routine": "masks::smooth", "array": "use", "constant": constant}
+    ]
+    assert "if (n > 0)" not in text
+    assert f"a = {constant}" in text
+    assert (
+        run_before_and_after(tmp_path, source, MASK_MAIN, text)
+        == [[constant]] * 2
+    )
+
+
+def test_one_line_if_call_may_change_element(tmp_path):
+    source = mask_with_statement("if (n > 0) call clear(use(1))")
+    text, records = fold(source)
+    assert text == source
+    assert records == [
+        {
+            "routine": "masks::smooth",
+            "array": "use",
+            "reason": "a Call_Stmt names it",
+        }
+    ]
+    assert (
+        run_before_and_after(tmp_path, source, MASK_MAIN, text) == [["0"]] * 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("statement", "reason"),
+    [
+        ("where (use > 0) use = 1", "it is used by more than its elements"),
+        ("if (n > 0) read *, use(1)", "a Read_Stmt names it"),
+        (
+            "10 if (n > 0) use(1) = 1",
+            "a statement that names it shares its lines, or has a label",
+        ),
+    ],
+)
+def test_conditional_statement_keeps_mask(statement, reason):
+    source = mask_with_statement(statement)
+    text, records = fold(source)
+    assert text == source
+    assert records[0].get("reason") == reason
+
+
+def test_one_line_if_condition_reads_element_before_call():
+    source = mask_with_statement("if (use(1) > 0) call clear(a)")
+    text, records = fold(source)
+    assert "if (1 > 0) call clear(a)" in text
+    assert records == [
+        {"routine": "masks::smooth", "array": "use", "constant": "1"}
+    ]
+
+
+def test_one_line_if_assignment_keeps_call_in_condition(tmp_path):
+    source = FILLED_MASK.format(
+        jump="", above="if (ask(n) > 0) use(1) = 1", opening="", closing=""
+    )
+    text, records = fold(source, "m::step")
+    assert text == source
+    assert (
+        records[0].get("reason")
+        == "a statement that assigns it calls a function"
+    )
+    assert (
+        run_before_and_after(tmp_path, source, FILLED_MASK_MAIN, text)
+        == [["1", "6", "4"]] * 2
+    )
+
+
 def test_array_of_caller_or_of_another_kind_is_not_looked_at():
     kept = MASKS.replace(
         "integer, allocatable :: use(:, :), act(:, :)",
