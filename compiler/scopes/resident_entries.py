@@ -15,6 +15,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Any
 
 from compiler.frontend.source_effects import SourceEffects
@@ -38,6 +39,7 @@ from compiler.scopes.resident_export import (
     Exported,
     ExportSetting,
     export_followed,
+    export_refused,
     export_selected,
     export_split,
     make_host_statement_id,
@@ -210,9 +212,9 @@ def list_threaded_routines(
             paths.append(path)
 
         analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
-    return find_threaded_routines(
-        ExportFacts(analysis, (*outside_code, "omp_*"))
-    )
+    facts = ExportFacts(analysis, (*outside_code, "omp_*"))
+    facts.finalizations = collect_finalizations(facts)
+    return find_threaded_routines(facts)
 
 
 def _find_reentering_callees(
@@ -393,6 +395,7 @@ def export_resident_entries(
     *,
     stays: Stays | None = None,
     outside_code: Sequence[str] = (),
+    threaded: Mapping[str, str] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
@@ -404,6 +407,11 @@ def export_resident_entries(
     of the selected routines.
     This includes routines and main programs whose statements may run
     during a stay.
+
+    ``threaded`` gives the reason why each routine that several threads may run
+    stays as it is written. Neither such a routine nor what it calls asks the
+    domain: their callers see to their arrays. The nests of the requested ones
+    are all rejected for that reason.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
@@ -453,15 +461,21 @@ def export_resident_entries(
     selected_routines = [
         name
         for name in requested
-        if not is_declared_pure(analysis.routines[name].scope.node)
+        if name not in threaded
+        and not is_declared_pure(analysis.routines[name].scope.node)
     ]
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
+    # The preparation can write a call of a new Version where threads run it.
+    run_by_threads = {*threaded, *find_threaded_routines(facts).holders}
     followed, reaching, launching = find_followed_routines(
-        facts, selected_routines
+        facts, selected_routines, excluded=run_by_threads
     )
     held, held_reaching = find_held_routines(
-        facts, stays, launching, {*selected_routines, *followed}
+        facts,
+        stays,
+        launching,
+        {*selected_routines, *followed, *run_by_threads},
     )
     followed, reaching = (
         sorted({*followed, *held}),
@@ -496,7 +510,12 @@ def export_resident_entries(
         asking,
         called_in_loops=_find_called_in_loops(facts, asking),
     )
-    exports = [export_selected(setting, routine) for routine in requested]
+    exports = [
+        export_refused(setting, routine, threaded[routine])
+        if routine in threaded
+        else export_selected(setting, routine)
+        for routine in requested
+    ]
     exports += [
         export_followed(setting, routine)
         for routine in followed

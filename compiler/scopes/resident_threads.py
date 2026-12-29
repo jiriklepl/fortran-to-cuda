@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
+    TRANSFERRING,
     Callees,
     DummyRoutine,
     resolve_name_at,
@@ -285,7 +286,11 @@ class _ThreadedCalls:
             if not unknown:
                 break
             for dummy in unknown:
-                supplied[dummy] = list_given_routines(self.facts, *dummy)
+                supplied[dummy] = [
+                    name
+                    for name in list_given_routines(self.facts, *dummy)
+                    if name in self.sources
+                ]
 
         return entered, any(item.opaque for item in calls) or bool(
             supplied.keys() - self.facts.complete_callbacks
@@ -319,8 +324,28 @@ class _ThreadedCalls:
             OPENMP_ONLY_LINE.match(line)
             for span in spans
             for line in source.lines[span.first - 1 : span.last]
-        )
+        ) or self._runs_unnamed_routine(scopes.routine.node, spans)
         return calls
+
+    def _runs_unnamed_routine(
+        self, routine: Base, spans: Collection[_Span]
+    ) -> bool:
+        """
+        Tell whether statements in these lines may run a routine that they do
+        not name: a FINAL binding, or defined input or output.
+        """
+        transferring = (
+            TRANSFERRING if self.model.routines.defines_io else frozenset[str]()
+        )
+        finalizations = self.facts.finalizations
+        if not finalizations and not transferring:
+            return False
+        return any(
+            (id(node) in finalizations or kind_of(node) in transferring)
+            and (line := get_first_line(find_statement_of(node))) is not None
+            and any(span.holds(line) for span in spans)
+            for node in walk(routine)
+        )
 
     def _list_sites(self, name: str) -> Iterator[tuple[CallSite, Callees]]:
         """
@@ -347,7 +372,7 @@ class _ThreadedCalls:
         calls.targets.update(
             target.routine
             for target in callees.routines
-            if target.routine in self.model.scopes
+            if target.routine in self.sources
         )
         calls.dummies.update(callees.dummies)
         if callees.reason is not None and not callees.dummies:
@@ -424,6 +449,8 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     a generic or a type-bound name, and through a **Dummy argument** where
     threads hand the routine on.
     A C library may start threads of its own, which are not looked for.
+    ``facts`` have their finalizations collected, since FINAL bindings that
+    threads run are calls, too.
     """
     threads = _ThreadedCalls(facts)
     holders: dict[str, list[str]] = {}

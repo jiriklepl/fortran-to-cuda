@@ -581,7 +581,8 @@ class _RoutineScan:
         are known.
         """
         if self.caller_handles_access:
-            # The caller handles all Host access for a PURE Routine.
+            # The caller handles all Host access for a PURE Routine, and for
+            # one that threads may run.
             return {
                 "arrays": [],
                 "calls": [],
@@ -934,6 +935,18 @@ class _SelectedRoutine(_RoutineScan):
     def __init__(self, setting: ExportSetting, qualified: str) -> None:
         super().__init__(setting, qualified)
         self.handed = find_handed_parts(self.facts, self.routine)
+
+    def refuse(self, reason: str) -> Exported:
+        """Record each nest of the routine with why it stays as written."""
+        pending = list(reversed(list_children(self.routine.execution)))
+        while pending:
+            node = pending.pop()
+            if kind_of(node).endswith("_Do_Construct"):
+                group = self._make_candidate((node,), (node,), ())
+                self._record_rejection(group, reason)
+            else:
+                pending += reversed(list_children(node))
+        return self.found
 
     def _find_rank_reason(self, node: Base) -> str | None:
         """Explain direct or indirect assumed-rank access in a host loop."""
@@ -1709,6 +1722,16 @@ def export_selected(setting: ExportSetting, qualified: str) -> Exported:
     Export a selected routine: its entries, rejected nests and host statements.
     """
     return _SelectedRoutine(setting, qualified).run()
+
+
+def export_refused(
+    setting: ExportSetting, qualified: str, reason: str
+) -> Exported:
+    """
+    Export a selected routine that stays as written: its nests, each rejected
+    for the ``reason``.
+    """
+    return _SelectedRoutine(setting, qualified).refuse(reason)
 
 
 def export_followed(setting: ExportSetting, qualified: str) -> Exported:

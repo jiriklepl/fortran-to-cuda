@@ -3,15 +3,18 @@ OpenMP threads that may call a selected routine, whose arrays and Entries
 serve one thread.
 """
 
+from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
+from compiler.resident.project import Assumption
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.resident_application_support import (
     check_prepared_fortran,
     prepare_sources,
+    read_routine_text,
     run_before_and_after,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -305,3 +308,388 @@ def test_call_of_any_form_keeps_routine_from_sharing_arrays(name):
     _, records = keep_automatic_arrays(source, ("columns::*",))
     kept = {record["routine"].removeprefix("columns::") for record in records}
     assert kept == FORM_ROUTINES - form.reached
+
+
+# `column` with the `!$omp do` of a construct in its caller.
+SHARED = (RESIDENT / "threads/shared.f90").read_text()
+
+# `column` without an array of its own, and without a directive.
+PLAIN = SHARED.replace("!$omp", "!")
+
+# One team for each column.
+TEAMS = "do j = 1, m\n  !$omp parallel\n  call column(q(:,j), n)\n  !$omp end parallel\nend do"
+
+MAIN = RESIDENT / "threads/main.f90"
+
+# How the reason of a nest starts that threads keep on the host.
+REFUSAL = "threads of an OpenMP construct in "
+
+
+def prepare_sweeps(
+    directory, construct, routines=COLUMN, *, columns=COLUMNS, **selection
+):
+    """Prepare `columns`, `sweeps` with a construct, and the main program."""
+    return prepare_sources(
+        directory,
+        {
+            "columns.f90": columns,
+            "sweeps.f90": write_sweep(construct),
+            "main.f90": MAIN.read_text(),
+        },
+        routines,
+        **selection,
+    )
+
+
+@pytest.mark.parametrize(
+    ("columns", "construct"),
+    [
+        *((COLUMNS, name) for name in CONSTRUCTS if name != "serial"),
+        (PLAIN, "parallel do"),
+        (SHARED, "teams"),
+    ],
+)
+def test_routine_that_threads_call_stays_as_written(
+    tmp_path, columns, construct
+):
+    statements = {**CONSTRUCTS, "teams": TEAMS}[construct]
+    prepared, texts = prepare_sweeps(tmp_path, statements, columns=columns)
+    assert prepared["selection"]["entries"] == 0
+    assert prepared["automatic"] == []
+    assert read_routine_text(
+        texts["columns.f90"], "column"
+    ) == read_routine_text(columns, "column")
+
+
+def test_rejection_names_construct_that_keeps_nest_on_host(tmp_path):
+    prepared, _ = prepare_sweeps(tmp_path, CONSTRUCTS["through"])
+    rejected = prepared["selection"]["rejected"]
+
+    # Each nest has a record, though they stand together.
+    lines = COLUMNS.splitlines()
+    assert [
+        (
+            item["routine"],
+            Path(item["source"]).name,
+            lines[item["first_line"] - 1],
+            lines[item["last_line"] - 1],
+        )
+        for item in rejected
+    ] == [("columns::column", "columns.f90", "do k = 1, n", "end do")] * 2
+    assert rejected[0]["last_line"] < rejected[1]["first_line"]
+    assert {item["reason"] for item in rejected} == {
+        "threads of an OpenMP construct in sweeps::sweep may run this routine; "
+        "selecting sweeps::sweep too avoids this refusal"
+    }
+
+
+def test_rejection_names_every_construct(tmp_path):
+    main = MAIN.read_text().replace(
+        "!$fort close",
+        "!$fort close\n!$omp task\ncall column(q(:,1), n)\n!$omp end task",
+    )
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {
+            "columns.f90": COLUMNS,
+            "sweeps.f90": write_sweep(CONSTRUCTS["parallel do"]),
+            "main.f90": main,
+        },
+        COLUMN,
+    )
+    assert {item["reason"] for item in prepared["selection"]["rejected"]} == {
+        "threads of an OpenMP construct in $program::main and sweeps::sweep may "
+        "run this routine; selecting each of them too avoids this refusal"
+    }
+
+
+@pytest.mark.parametrize(
+    ("columns", "construct", "routines"),
+    [
+        (COLUMNS, "serial", COLUMN),
+        (COLUMNS, "parallel do", (*COLUMN, "sweeps::sweep")),
+        (COLUMNS, "through", ("columns::*", "sweeps::sweep")),
+        (SHARED, "teams", (*COLUMN, "sweeps::sweep")),
+    ],
+)
+def test_routine_that_one_thread_calls_gets_entry(
+    tmp_path, columns, construct, routines
+):
+    statements = {**CONSTRUCTS, "teams": TEAMS}[construct]
+    prepared, texts = prepare_sweeps(
+        tmp_path, statements, routines, columns=columns
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert REFUSAL not in str(prepared["selection"]["rejected"])
+    assert "!$omp" not in "".join(texts.values())
+
+
+WORK = RESIDENT / "threads/work.f90"
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"routines": ("work::driver",)},
+        {"routines": ("work::driver", *COLUMN)},
+        {"routines": (), "reach": ("work::driver",)},
+    ],
+)
+def test_caller_sees_to_arrays_of_routine_that_threads_run(tmp_path, selection):
+    prepared, texts = prepare_sources(
+        tmp_path, {"columns.f90": COLUMNS, "work.f90": WORK}, **selection
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert prepared["followed"] == []
+    assert read_routine_text(
+        texts["columns.f90"], "column"
+    ) == read_routine_text(COLUMNS, "column")
+
+    # `driver` takes the array for the host before it calls the routine.
+    before, after = read_routine_text(texts["work.f90"], "driver").split(
+        "call column"
+    )
+    assert "resident%held(q)" in before
+    assert "resident" not in after
+
+
+# `driver` calls `column` in a nest, and so do the threads of `share`.
+HELPED = dedent("""\
+    module work
+    implicit none
+    contains
+    subroutine column(q, n, j)
+    integer, intent(in) :: n, j
+    real(8), contiguous, intent(inout) :: q(:,:)
+    integer :: k
+    {directive}
+    do k = 1, n
+      q(k,j) = 3*q(k,j)
+    end do
+    end subroutine
+    subroutine driver(q, m, n)
+    integer, intent(in) :: m, n
+    real(8), contiguous, intent(inout) :: q(:,:)
+    integer :: j
+    do j = 1, m
+      call column(q, n, j)
+    end do
+    end subroutine
+    subroutine share(q, m, n)
+    integer, intent(in) :: m, n
+    real(8), contiguous, intent(inout) :: q(:,:)
+    integer :: j
+    !$omp parallel do
+    do j = 1, m
+      call column(q, n, j)
+    end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize("directive", ["", "!$omp simd", "!$omp parallel do"])
+def test_routine_on_host_can_be_helper(tmp_path, directive):
+    source = HELPED.format(directive=directive)
+    prepared, text = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::driver", "work::column")
+    ).select_source("work.f90")
+    assert read_routine_text(text, "column") == read_routine_text(
+        source, "column"
+    )
+
+    # An Entry takes in no routine that starts threads of its own.
+    helps = directive != "!$omp parallel do"
+    assert prepared["selection"]["entries"] == helps
+    reasons = {
+        item["routine"]: item["reason"]
+        for item in prepared["selection"]["rejected"]
+    }
+    assert "work::share" in reasons.pop("work::column")
+    assert list(reasons.values()) == [
+        "nested inline OpenMP directives require a synchronization proof"
+    ] * (not helps)
+
+
+# Threads of `apply_all` run the internal routines that `outer` hands it.
+INTERNAL = dedent("""\
+    module nested
+    implicit none
+    contains
+    subroutine outer(q, m, n)
+    integer, intent(in) :: m, n
+    real(8), contiguous, intent(inout) :: q(:,:)
+    integer :: i, j
+    !$omp parallel do
+    do j = 1, m
+      do i = 1, n
+        q(i,j) = q(i,j) + 1
+      end do
+    end do
+    call apply_all(first, m)
+    call apply_all(second, m)
+    call last(m)
+    contains
+    subroutine first(j)
+    integer, intent(in) :: j
+    integer :: i
+    !$omp simd
+    do i = 1, n
+      q(i,j) = 2*q(i,j)
+    end do
+    end subroutine
+    subroutine second(j)
+    integer, intent(in) :: j
+    integer :: i
+    !$omp simd
+    do i = 1, n
+      q(i,j) = 3*q(i,j)
+    end do
+    end subroutine
+    subroutine last(m)
+    integer, intent(in) :: m
+    integer :: j
+    !$omp parallel do
+    do j = 1, m
+      call third(j)
+    end do
+    end subroutine
+    subroutine third(j)
+    integer, intent(in) :: j
+    integer :: i
+    !$omp simd
+    do i = 1, n
+      q(i,j) = q(i,j) - 1
+    end do
+    end subroutine
+    end subroutine
+    subroutine apply_all(work, m)
+    interface
+    subroutine work(j)
+    integer, intent(in) :: j
+    end subroutine
+    end interface
+    integer, intent(in) :: m
+    integer :: j
+    !$omp parallel
+    call run_all(work, m)
+    !$omp end parallel
+    end subroutine
+    subroutine run_all(work, m)
+    interface
+    subroutine work(j)
+    integer, intent(in) :: j
+    end subroutine
+    end interface
+    integer, intent(in) :: m
+    integer :: j
+    !$omp do
+    do j = 1, m
+      call work(j)
+    end do
+    end subroutine
+    end module
+    """)
+
+
+def test_internal_routine_that_threads_run_stays_as_written(tmp_path):
+    prepared, text = prepare_sources(
+        tmp_path,
+        {"nested.f90": INTERNAL},
+        ("nested::outer", "nested::outer::*"),
+    ).select_source("nested.f90")
+    refused = {
+        item["routine"]
+        for item in prepared["selection"]["rejected"]
+        if REFUSAL in item["reason"]
+    }
+    assert refused == {"nested::outer::first", "nested::outer::second"}
+    for name in ("first", "second"):
+        assert read_routine_text(text, name) == read_routine_text(
+            INTERNAL, name
+        )
+    for name in ("last", "third"):
+        assert "!$omp" not in read_routine_text(text, name)
+    assert (
+        "!$omp" not in read_routine_text(text, "outer").partition("contains")[0]
+    )
+
+
+def test_assumption_leaves_routine_that_threads_run(tmp_path):
+    columns = COLUMNS.replace("q(k) = q(k) + f(k)", "if (n > 3) q(k) = f(k)")
+    prepared, texts = prepare_sweeps(
+        tmp_path,
+        CONSTRUCTS["parallel do"],
+        (),
+        columns=columns,
+        assumptions=(Assumption(COLUMN, ("n > 3",)),),
+    )
+    assert len(prepared["selection"]["rejected"]) == 2
+    assert read_routine_text(
+        texts["columns.f90"], "column"
+    ) == read_routine_text(columns, "column")
+
+
+@pytest.mark.parametrize("directive", ["", "!$omp parallel do"])
+def test_construct_of_edit_counts(tmp_path, directive):
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"columns.f90": COLUMNS, "sweeps.f90": write_sweep(CALLS)},
+        COLUMN,
+        project_options={
+            "edit": lambda texts: {
+                path: text.replace("do j = 1, m", f"{directive}\ndo j = 1, m")
+                for path, text in texts.items()
+            }
+        },
+    )
+    assert prepared["selection"]["entries"] == (not directive)
+
+
+def test_rejection_names_construct_behind_selected_one(tmp_path):
+    # Threads of `sweep` run `run`, which keeps its own construct for them.
+    # One thread hands `through` to that construct.
+    runs = dedent("""\
+        module runs
+        use columns
+        implicit none
+        contains
+        subroutine run(work, q, n)
+        procedure(column) :: work
+        integer, intent(in) :: n
+        real(8), contiguous, intent(inout) :: q(:)
+        !$omp task
+        call work(q, n)
+        !$omp end task
+        end subroutine
+        end module
+        """)
+    sweep = write_sweep(
+        CONSTRUCTS["parallel do"].replace("column(", "run(column, ")
+        + "\ncall run(through, q(:,1), n)"
+    ).replace("use columns", "use columns\nuse runs")
+    columns = COLUMNS.replace(
+        "call column(q, n)",
+        "integer :: k\ndo k = 1, n\n  q(k) = 3*q(k)\nend do",
+    )
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"columns.f90": columns, "runs.f90": runs, "sweeps.f90": sweep},
+        ("columns::*", "runs::run"),
+    )
+    reasons = {
+        item["routine"]: item["reason"]
+        for item in prepared["selection"]["rejected"]
+    }
+    assert reasons.keys() == {"columns::column", "columns::through"}
+    assert set(reasons.values()) == {
+        f"{REFUSAL}sweeps::sweep may run this routine; "
+        "selecting sweeps::sweep too avoids this refusal"
+    }
+
+
+def test_missing_nests_name_construct_that_keeps_them(tmp_path):
+    with pytest.raises(
+        ValueError, match=r"columns::column: threads of .* in sweeps::sweep"
+    ):
+        prepare_sweeps(tmp_path, CONSTRUCTS["parallel do"], minimum_nests=2)

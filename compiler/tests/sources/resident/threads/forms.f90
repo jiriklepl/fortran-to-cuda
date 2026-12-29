@@ -17,7 +17,6 @@ end interface
 interface operator(.scaled.)
   module procedure scale_field
 end interface
-procedure(column), pointer :: pointed => null()
 contains
 subroutine column(q, n)
 integer, intent(in) :: n
