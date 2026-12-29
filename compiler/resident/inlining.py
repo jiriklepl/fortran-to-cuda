@@ -67,6 +67,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     kind_of,
     list_children,
+    read_index_scope,
     require_part,
     walk_ancestors,
 )
@@ -936,6 +937,59 @@ def _keeps_nest_on_host(
     return False
 
 
+class _ConstructNames(NamedTuple):
+    """The names given by a construct in the statements it encloses."""
+
+    description: str
+    names: list[str]
+
+
+def _find_construct_names(node: Base) -> _ConstructNames | None:
+    """Find associate names and indices that have no declaration."""
+    kind = kind_of(node)
+    if kind in ASSOCIATION_HEADERS:
+        label = kind.removesuffix("_Construct").replace("_", " ").upper()
+        article = "an" if label == "ASSOCIATE" else "a"
+        return _ConstructNames(
+            f"{article} {label} construct", list_associate_names(node)
+        )
+    if kind.endswith("Do_Construct"):
+        opening = find_part(node, "Nonlabel_Do_Stmt") or find_part(
+            node, "Label_Do_Stmt"
+        )
+        header = find_part(find_part(opening, "Loop_Control"), "Forall_Header")
+        if header is not None:
+            return _ConstructNames(
+                "a DO CONCURRENT construct",
+                [
+                    str(index).lower()
+                    for index in read_index_scope(header).indices
+                ],
+            )
+    return None
+
+
+def _check_construct_names(
+    callee: _Callee, call: Base, arguments: Sequence[Base]
+) -> None:
+    """Check names before reading declarations for the actual arguments."""
+    actuals = {
+        name
+        for argument in arguments
+        for name in list_referenced_names(argument)
+    }
+
+    # The resolver sees declarations, not associate names. An array passed
+    # under an associate name may have other bounds than the array it hides.
+    for node in walk_ancestors(call):
+        if (scope := _find_construct_names(node)) is not None:
+            for name in scope.names:
+                if name in callee.free or name in actuals:
+                    raise Unchanged(
+                        f"{scope.description} around the call names {name}"
+                    )
+
+
 def _check_names_keep_meaning(
     callee: _Callee, call: Base, caller: Routine, resolver: Resolver
 ) -> None:
@@ -968,19 +1022,6 @@ def _check_names_keep_meaning(
     ``flag`` in ``run`` is the constant of ``unrelated``, not that of
     ``config`` that ``step`` means.
     """
-    for node in walk_ancestors(call):
-        kind = kind_of(node)
-        if kind in ASSOCIATION_HEADERS:
-            construct = (
-                kind.removesuffix("_Construct").replace("_", " ").upper()
-            )
-            for name in list_associate_names(node):
-                if name in callee.free:
-                    article = "an" if construct == "ASSOCIATE" else "a"
-                    raise Unchanged(
-                        f"{article} {construct} construct around the call names {name}"
-                    )
-
     # The callee's hosts are its module, or a host routine and its module.
     around = [
         node
@@ -1109,6 +1150,7 @@ def inline_calls(
                         "the arguments are not all given, by position"
                     )
 
+                _check_construct_names(callee, call, arguments)
                 declared = _read_argument_declarations(
                     arguments, scope.list_scopes_at(call), modules
                 )
