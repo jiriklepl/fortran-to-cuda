@@ -9,7 +9,7 @@ python scripts/check_elmm.py --base main \\
     --input VkFFT=PATH --input solver=PATH
 
 It compares the base with the commit that --head names (HEAD by default).
-To pin it before waiting for a lock, pass --head "$(git rev-parse HEAD)".
+Both revisions are resolved before waiting for any preparation.
 Each revision runs from a Git export. Local compiler edits have no effect.
 
 The description is `benchmarks/elmm/master.toml` and the variant `dp` unless
@@ -22,7 +22,8 @@ The gate prepares the base first, then the head. It builds nothing.
 It reuses completed preparations in $XDG_CACHE_HOME/ftc/check-elmm
 (default ~/.cache/ftc/check-elmm) when the commit, description, variant,
 input revisions and files, and preprocessor match. It prepares afresh
-when it cannot identify the inputs.
+when it cannot identify the inputs. Comparisons sharing a cache folder
+prepare one side at a time. Reuse does not wait for the preparation lock.
 
 It prints the two commits and the report's folder. Then it says how many
 generated .f90, .cu and .hpp files it compared, how many changed and how many
@@ -74,6 +75,7 @@ It exits with:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -85,6 +87,7 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -93,6 +96,8 @@ from git_tools import SetupError, export_commit, find_root, resolve_commit
 
 # Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from compiler.resident.comparison import Preparation
     from compiler.resident.yields import EntryKey
 
@@ -290,7 +295,9 @@ class PreparationOptions(NamedTuple):
     jobs: int
 
 
-def prepare(side: Side, options: PreparationOptions) -> None:
+def prepare(
+    side: Side, options: PreparationOptions, lock_fd: int | None
+) -> None:
     """Prepare the description with the side's compiler, into its folder."""
     command = [
         sys.executable,
@@ -317,6 +324,8 @@ def prepare(side: Side, options: PreparationOptions) -> None:
         status = subprocess.run(
             command,
             cwd=side.export,
+            # Keep the lock if the compiler outlives this comparison.
+            pass_fds=() if lock_fd is None else (lock_fd,),
             stdout=log,
             stderr=subprocess.STDOUT,
             check=False,
@@ -370,6 +379,35 @@ def hash_tree(root: Path) -> str:
     return hashlib.sha256(json.dumps(files).encode()).hexdigest()
 
 
+def get_cache_root() -> Path:
+    """Worktrees share this folder even when a side cannot be cached."""
+    home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return home.resolve() / "ftc/check-elmm"
+
+
+@contextmanager
+def lock_preparation() -> Generator[int | None]:
+    """Share the lock with the compiler until the result is published."""
+    path = get_cache_root() / "prepare.lock"
+    with ExitStack() as stack:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock = stack.enter_context(path.open("a"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f"Waiting for {path}", flush=True)
+                fcntl.flock(lock, fcntl.LOCK_EX)
+        except OSError as error:
+            print(
+                f"Cannot lock {path}: {error}. Continuing without a lock.",
+                file=sys.stderr,
+            )
+            yield None
+        else:
+            yield lock.fileno()
+
+
 def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
     """Locate matching preparations if the inputs can be identified."""
     # Those search paths can supply headers or tools outside the inputs.
@@ -397,7 +435,6 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
         # A description can accept inputs without an identifiable checkout.
         return None
 
-    home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     key = json.dumps(
         [
             side.commit,
@@ -407,11 +444,7 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             sources,
         ]
     )
-    return (
-        home.resolve()
-        / "ftc/check-elmm"
-        / hashlib.sha256(key.encode()).hexdigest()
-    )
+    return get_cache_root() / hashlib.sha256(key.encode()).hexdigest()
 
 
 def make_completion_record(side: Side) -> str:
@@ -471,29 +504,56 @@ check_inputs(application, paths, needed)
     return result.returncode == 0
 
 
-def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
-    """Reuse a completed preparation or prepare in a new, permanent folder."""
-    cache = find_cache_folder(side, options)
-    if cache is not None:
-        for marker in cache.glob("*/complete"):
-            cached = side._replace(folder=marker.parent)
-            try:
-                if marker.read_text() != make_completion_record(cached):
-                    continue
-                result = read_preparation(cached)
-            except (OSError, SetupError, UnicodeError):
+def reuse_preparation(
+    side: Side, options: PreparationOptions, cache: Path | None
+) -> Preparation | None:
+    """Link the report to a complete preparation with valid inputs."""
+    if cache is None:
+        return None
+
+    for marker in cache.glob("*/complete"):
+        cached = side._replace(folder=marker.parent)
+        try:
+            if marker.read_text() != make_completion_record(cached):
                 continue
+            result = read_preparation(cached)
+        except (OSError, SetupError, UnicodeError):
+            continue
 
-            if not accepts_inputs(side, options, cached):
-                break
+        if not accepts_inputs(side, options, cached):
+            break
 
-            link_preparation(side, cached.folder)
-            print(
-                f"Reusing {side.describe()} from {cached.preparation}",
-                flush=True,
-            )
+        link_preparation(side, cached.folder)
+        print(
+            f"Reusing {side.describe()} from {cached.preparation}", flush=True
+        )
+        return result
+    return None
+
+
+def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
+    """Reuse a completed preparation without waiting for another side."""
+    result = reuse_preparation(side, options, find_cache_folder(side, options))
+    if result is not None:
+        return result
+
+    with lock_preparation() as lock_fd:
+        # Both the inputs and the available preparations may have changed.
+        cache = find_cache_folder(side, options)
+        result = reuse_preparation(side, options, cache)
+        if result is not None:
             return result
+        return prepare_new(side, options, cache, lock_fd)
 
+
+def prepare_new(
+    side: Side,
+    options: PreparationOptions,
+    cache: Path | None,
+    lock_fd: int | None,
+) -> Preparation:
+    """Prepare in a new, permanent folder and publish the completed result."""
+    if cache is not None:
         try:
             cache.mkdir(parents=True, exist_ok=True)
             folder = Path(tempfile.mkdtemp(dir=cache))
@@ -506,7 +566,7 @@ def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
             side.export.symlink_to(folder / "export")
             link_preparation(side, folder)
 
-    prepare(side, options)
+    prepare(side, options, lock_fd)
     result = read_preparation(side)
 
     # Do not publish under an old key if an input changed while preparing.

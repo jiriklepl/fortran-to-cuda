@@ -8,11 +8,14 @@ The other tests that prepare use the tiny application, which takes a fraction
 of CDU's time.
 """
 
+import fcntl
 import json
 import re
 import shutil
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from itertools import combinations, product
 from pathlib import Path
 from textwrap import dedent
@@ -40,7 +43,7 @@ from scripts.check_elmm import (
     print_refusals,
     read_preparation,
 )
-from scripts.tests.git_support import ROOT
+from scripts.tests.git_support import ROOT, read_environment
 from scripts.tests.git_support import Repository as GitRepository
 
 # The command, relative to a repository.
@@ -52,6 +55,13 @@ CDU = "benchmarks/cdu/cdu.toml"
 TINY = "tiny/tiny.toml"
 TINY_SOURCE = "tiny/src/tiny.f90"
 TINY_DATA = Path(__file__).parent / "tiny"
+
+# Relative to the temporary directory used by the repository fixture.
+PREPARATION_LOCK = Path("cache/ftc/check-elmm/prepare.lock")
+
+# Seconds to wait for progress and between checks of a running comparison.
+PROGRESS_TIMEOUT = 60
+POLL_INTERVAL = 0.05
 
 # The tests that prepare run the compiler's preprocessing.
 needs_fortran = pytest.mark.skipif(
@@ -2179,20 +2189,10 @@ def test_unknown_revision_exits_3_before_preparing(repository, option):
     assert "this repository has no commit `no-such-branch`" in result.stderr
 
 
-def check_application(
-    repository,
-    report,
-    *options,
-    base="main",
-    description=TINY,
-    variant="default",
-    status=SAME,
+def make_check_options(
+    report, base="main", description=TINY, variant="default"
 ):
-    """
-    Run the gate on the application of `description`, by default the tiny
-    one, and check its exit status.
-    """
-    result = repository.run_check(
+    return (
         "--base",
         base,
         "--description",
@@ -2203,10 +2203,168 @@ def check_application(
         "1",
         "--report",
         str(report),
-        *options,
+    )
+
+
+def check_application(
+    repository,
+    report,
+    *options,
+    status=SAME,
+    **settings,
+):
+    """
+    Run the gate on the application of `description`, by default the tiny
+    one, and check its exit status.
+    """
+    result = repository.run_check(
+        *make_check_options(report, **settings), *options
     )
     assert result.returncode == status, result.stdout + result.stderr
     return result.stdout
+
+
+class RunningCheck(NamedTuple):
+    process: subprocess.Popen
+    output: Path
+
+    def wait_for_progress(self, message):
+        """Read progress while preparation or lock acquisition is blocked."""
+        deadline = time.monotonic() + PROGRESS_TIMEOUT
+        while time.monotonic() < deadline:
+            text = self.output.read_text()
+            if message in text:
+                return text
+            if self.process.poll() is not None or "Preparing" in text:
+                break
+            time.sleep(POLL_INTERVAL)
+        pytest.fail(f"Expected {message!r} in {self.output.read_text()}")
+
+    def finish(self, status=SAME):
+        assert self.process.wait(timeout=90) == status, self.output.read_text()
+        return self.output.read_text()
+
+
+@contextmanager
+def run_in_background(repository, report, *options, **settings):
+    """Run a comparison with its progress visible while it waits."""
+    output = report.with_suffix(".txt")
+    command = [
+        sys.executable,
+        CHECK_SCRIPT,
+        *make_check_options(report, **settings),
+        *options,
+    ]
+    with (
+        output.open("w") as log,
+        subprocess.Popen(
+            command,
+            cwd=repository.folder,
+            env=read_environment(),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        ) as process,
+    ):
+        try:
+            yield RunningCheck(process, output)
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+@needs_fortran
+@pytest.mark.parametrize("kill_driver", [False, True])
+def test_waiter_reuses_only_published_preparation(
+    repository, tmp_path, kill_driver
+):
+    # Hold the first comparison in preprocessing until the second waits.
+    gate = tmp_path / "gate"
+    wrapper = tmp_path / "fortran"
+    started = tmp_path / "started"
+    wrapper.write_text(
+        f'#!/bin/sh\ntouch "{started}"\nexec flock -s "{gate}" gfortran "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    options = ("--fortran", str(wrapper))
+    with gate.open("w") as hold:
+        fcntl.flock(hold, fcntl.LOCK_EX)
+        with run_in_background(
+            repository, tmp_path / "first", *options
+        ) as first:
+            deadline = time.monotonic() + PROGRESS_TIMEOUT
+            while not started.exists():
+                assert time.monotonic() < deadline, first.output.read_text()
+                time.sleep(POLL_INTERVAL)
+
+            if kill_driver:
+                # The compiler can outlive the comparison that started it.
+                first.process.kill()
+                first.process.wait(timeout=10)
+
+            with run_in_background(
+                repository, tmp_path / "second", *options
+            ) as second:
+                out = second.wait_for_progress("Waiting")
+                assert str(tmp_path / PREPARATION_LOCK) in out
+                repository.run_git("commit", "--allow-empty", "-m", "Move main")
+                fcntl.flock(hold, fcntl.LOCK_UN)
+                if not kill_driver:
+                    first.finish()
+                result = second.finish()
+                assert "Reusing HEAD" in result
+                if kill_driver:
+                    assert "Preparing base" in result
+                else:
+                    assert "Reusing base" in result
+                    assert "Preparing" not in result
+
+
+@needs_fortran
+def test_only_uncached_sides_in_shared_cache_wait(
+    repository, tmp_path, monkeypatch
+):
+    base = repository.run_git("rev-parse", "HEAD")
+    check_application(repository, tmp_path / "initial")
+    with (tmp_path / PREPARATION_LOCK).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with run_in_background(repository, tmp_path / "cached") as cached:
+            assert "Waiting" not in cached.finish()
+
+        repository.run_git("commit", "--allow-empty", "-m", "New head")
+        with run_in_background(
+            repository, tmp_path / "mixed", base=base
+        ) as mixed:
+            assert "Reusing base" in mixed.wait_for_progress("Waiting")
+            with monkeypatch.context() as env:
+                env.setenv("CPATH", str(tmp_path))
+                with run_in_background(
+                    repository, tmp_path / "uncacheable"
+                ) as other:
+                    other.wait_for_progress("Waiting")
+
+            monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "different"))
+            with run_in_background(
+                repository, tmp_path / "independent"
+            ) as independent:
+                assert "Preparing base" in independent.finish()
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            assert "Preparing HEAD" in mixed.finish()
+
+
+@needs_fortran
+def test_unavailable_lock_warns_and_preserves_exit_status(repository, tmp_path):
+    lock = tmp_path / PREPARATION_LOCK
+    lock.mkdir(parents=True)
+    with run_in_background(repository, tmp_path / "success") as check:
+        out = check.finish()
+        assert f"Cannot lock {lock}" in out
+        assert "Is a directory" in out
+        assert "Reusing HEAD" in out
+
+    with run_in_background(
+        repository, tmp_path / "failure", "--fortran", "false"
+    ) as check:
+        assert "failed with exit status" in check.finish(CANNOT_COMPARE)
 
 
 @needs_fortran

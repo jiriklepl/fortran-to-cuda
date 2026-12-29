@@ -339,14 +339,14 @@ Generated files changed (1):
 
 ### Shared runs and cache
 
-Set `lock` to your shared lock file. Pin revisions before waiting so moving branches cannot change the comparison.
+Run [the comparison command](#elmm-preparation-versus-builds) directly.
+It resolves both revisions before waiting. Worktrees sharing a cache folder prepare one side at a time,
+even for different revisions or when reuse is disabled.
 
-```bash
-flock "$lock" python scripts/check_elmm.py \
-    --base "$(git rev-parse main)" --head "$(git rev-parse HEAD)" \
-    --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
-    --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver
-```
+The command names `prepare.lock` in the cache folder when it has to wait.
+After waiting it checks again for a completed preparation. Cache hits and comparisons of prepared results
+do not take the lock. If the lock is unavailable, the command warns and continues without it.
+If only the comparison process is killed, its compiler holds the lock until it exits.
 
 - **Report** — Inspect `export/`, `preparation/` and `preparation.log` under `base/` and `head/`.
   Treat linked files as read-only. Clearing the cache breaks report links.
