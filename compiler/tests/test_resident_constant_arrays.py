@@ -288,6 +288,17 @@ def test_atomic_write_keeps_assignment(opening, closing, index, directive):
         )
 
 
+@pytest.mark.parametrize("atomic_first", [False, True])
+def test_atomic_write_of_different_constant_excludes_array(atomic_first):
+    atomic = "!$omp atomic write\nuse(1) = 1"
+    other = "use(1) = 2"
+    source = mask_with_statement(
+        other if atomic_first else atomic,
+        before=atomic if atomic_first else other,
+    )
+    assert fold(source) == (source, [])
+
+
 def test_atomic_read_keeps_element(tmp_path):
     source = mask_with_statement("!$omp atomic read")
     text, records = fold(source)
@@ -575,12 +586,13 @@ def test_internal_function_hides_only_arrays_it_declares():
             logical function active()
             integer :: use(1)
             use(1) = 1
-            active = on(use(1))
+            active = on(use(1)) .and. act(1, 1) > 0
             end function
             end subroutine"""),
     )
     _, records = fold(source)
     by_name = {record["array"]: record for record in records}
+    assert "act" not in by_name
     assert by_name["on"].get("reason") == "an internal routine names it"
     assert by_name["use"].get("constant") == "1"
 

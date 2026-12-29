@@ -592,6 +592,7 @@ class _Array:
         # The statements and constructs that go, by id.
         self.gone: dict[int, Base] = {}
 
+        writes: list[Base] = []
         reads: list[_Read] = []
         others: list[Base] = []
         for item in walk_nodes(execution):
@@ -609,7 +610,7 @@ class _Array:
                 item is changed
                 for changed in list_reassociated_objects(statement)
             ):
-                self._note_allocation(statement)
+                writes.append(statement)
                 continue
 
             reference = find_parent_begun_by(item, "Part_Ref")
@@ -619,6 +620,7 @@ class _Array:
                 and get_assignment_target(statement) is variable
             ):
                 self._note_assignment(statement, logical)
+                writes.append(statement)
             elif reference is not None:
                 reads.append(_Read(reference, statement))
             else:
@@ -626,6 +628,18 @@ class _Array:
 
         if self.constant is None:
             raise Unchanged("nothing assigns it a constant")
+
+        # Only check whether statements can go once all assignments agree.
+        for statement in writes:
+            if kind_of(statement) == "Assignment_Stmt":
+                whole = widen_to_one_line_if(statement)
+                if _calls(whole, self.scopes):
+                    raise Unchanged(
+                        "a statement that assigns it calls a function"
+                    )
+                _mark_gone(whole, self.gone, self.lines)
+            else:
+                self._note_allocation(statement)
 
         self.directives: set[int] = set()
         _mark_emptied(self.gone, self.directives, lines, scopes)
@@ -685,11 +699,10 @@ class _Array:
     def _note_assignment(self, statement: Base, logical: bool) -> None:
         """
         Note the constant that a statement assigns to the array or to one of
-        its elements, and that the statement goes.
+        its elements.
 
         Raises ``_Varied`` where it assigns to a section, no constant or
-        another constant than an earlier statement, and ``Unchanged`` where the
-        statement cannot go.
+        another constant than an earlier statement.
         """
         target = statement.items[0]
         if kind_of(target) == "Part_Ref" and any(
@@ -703,13 +716,6 @@ class _Array:
             raise _Varied("it is assigned more than one constant")
 
         self.constant = constant
-
-        # A one-line IF goes with the assignment it holds.
-        whole = widen_to_one_line_if(statement)
-        if _calls(whole, self.scopes):
-            raise Unchanged("a statement that assigns it calls a function")
-
-        _mark_gone(whole, self.gone, self.lines)
 
     def _check_line_breaks(self, first: int, last: int, count: int) -> None:
         """
@@ -815,10 +821,9 @@ def _fold(
             continue
 
         try:
+            array = _Array(name, dtype == "logical", execution, lines, scopes)
             if name in inner:
                 raise Unchanged("an internal routine names it")
-
-            array = _Array(name, dtype == "logical", execution, lines, scopes)
         except _Varied:
             continue
         except Unchanged as kept:
