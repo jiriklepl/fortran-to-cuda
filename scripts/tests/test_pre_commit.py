@@ -128,6 +128,7 @@ def pick(path):
 
     repository.stage(module, safe)
     repository.write(module, unsafe)
+
     # An invalid pytest option would fail the hook if it ran pytest.
     result = repository.run_script(
         "scripts/pre-commit", env={"PYTEST_ADDOPTS": "--unexpected-pytest"}
