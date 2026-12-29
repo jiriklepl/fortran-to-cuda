@@ -435,13 +435,13 @@ def _check_directives(
     lines: Sequence[str],
     routine: Base,
     removed: set[int],
-    counted: set[str],
+    reads: Mapping[str, str],
     array: str | None,
 ) -> None:
     """Check directives that stay for array names and loop variable reads."""
     first, last = read_line_span(routine)
     named = compile_name_pattern(array) if array else None
-    reads = compile_name_pattern(counted) if counted else None
+    observes = compile_name_pattern(reads) if reads else None
     index = first - 1
     while index < last:
         line = lines[index]
@@ -457,7 +457,7 @@ def _check_directives(
         if named and named.search(text):
             raise Unchanged("a directive names it")
 
-        if not reads or is_loop_marker(line):
+        if not observes or is_loop_marker(line):
             continue
         if directive and (parts := read_parts(text)):
             text = " ".join(
@@ -466,10 +466,8 @@ def _check_directives(
                 if part.word not in {"private", "shared"}
                 for token in part.arguments or ()
             )
-        if match := reads.search(text):
-            raise Unchanged(
-                f"a directive reads loop variable {match[0].lower()}"
-            )
+        if match := observes.search(text):
+            raise Unchanged(reads[match[0].lower()])
 
 
 def _check_removal(
@@ -492,7 +490,20 @@ def _check_removal(
         if kind_of(node) == LOOP
         and (variable := Loop(node).variable) is not None
     }
-    _check_directives(lines, scopes.routine.node, removed, counted, array)
+    groups = scopes.names.resolver.find_scope_names(
+        scopes.routine.node
+    ).namelists
+    namelists = {
+        group: f"namelist {group} names loop variable {min(members)}"
+        for group, names in groups.items()
+        if (members := counted & names)
+    }
+    reads = {
+        name: f"a directive reads loop variable {name}" for name in counted
+    }
+    _check_directives(
+        lines, scopes.routine.node, removed, reads | namelists, array
+    )
     escaping = collect_escaping_names(scopes.routine.node)
     for name in sorted(counted):
         if name in escaping or not scopes.names.is_own_scalar(name):
@@ -500,18 +511,13 @@ def _check_removal(
         if scopes.names.find_reach(name) != Reach.NOTHING:
             raise Unchanged(f"an internal routine names loop variable {name}")
 
-    groups = scopes.names.resolver.find_scope_names(
-        scopes.routine.node
-    ).namelists
     for item in walk_nodes(execution):
         if kind_of(item) != "Name":
             continue
 
         name = str(item).lower()
-        if name in groups and (members := counted & groups[name]):
-            raise Unchanged(
-                f"namelist {name} names loop variable {min(members)}"
-            )
+        if name in namelists:
+            raise Unchanged(namelists[name])
         if name not in counted or _goes(item, gone):
             continue
 

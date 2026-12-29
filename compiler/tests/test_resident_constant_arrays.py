@@ -376,18 +376,34 @@ FILL = dedent("""\
     """)
 
 
+@pytest.mark.parametrize("second_array", [False, True])
+@pytest.mark.parametrize("prefix", ["", "!$ "])
 @pytest.mark.parametrize("output", ["write(*, nml=state)", "write(*, state)"])
-def test_namelist_reads_final_loop_variable(output):
+def test_namelist_reads_final_loop_variable(output, prefix, second_array):
     source = FILL.format(
         header=dedent("""\
             subroutine step(a)
             integer :: last
             namelist /state/ last"""),
-        end=f"{output}\nend subroutine",
+        end=f"{prefix}{output}\nend subroutine",
     )
+    if second_array:
+        source = add_second_array(source)
+    source = source.replace("allocate(use(3))", "last = 55\nallocate(use(3))")
     text, records = fold(source, "m::step")
-    assert text == source
-    assert records[0].get("reason") == "namelist state names loop variable last"
+    assert "do last = 1, 3" in text
+    assert prefix + output in text
+    if second_array:
+        assert {row["array"]: row.get("constant") for row in records} == {
+            "use": "1",
+            "other": "2",
+        }
+    else:
+        assert text == source
+        assert (
+            records[0].get("reason")
+            == "namelist state names loop variable last"
+        )
 
 
 def add_second_array(source):
