@@ -1829,6 +1829,7 @@ def make_repository(folder: Path) -> Repository:
     for path in (
         Path(".gitignore"),
         CHECK_SCRIPT,
+        Path("scripts/elmm_expectations.py"),
         Path("scripts/git_tools.py"),
     ):
         shutil.copy(ROOT / path, folder / path)
@@ -2482,3 +2483,114 @@ def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
     assert result.returncode == CANNOT_COMPARE
     assert head in result.stderr
     assert "read_preparation" in result.stderr
+
+
+def test_invalid_expectations_exit_3_before_preparing(repository):
+    repository.write(
+        "bad.toml", '["tiny::scale"]\nsource="tiny.f90"\nnests=[{}]\n'
+    )
+    result = repository.run_check(
+        "--base", "HEAD", "--expectations", "bad.toml"
+    )
+    assert result.returncode == 3
+    assert "bad.toml" in result.stderr
+    assert "line" in result.stderr
+    assert "Preparing" not in result.stdout
+
+
+@needs_fortran
+@pytest.mark.parametrize(("iterator", "status"), [("i", 0), ("j", 4)])
+def test_check_expected_loop_in_head(repository, iterator, status):
+    repository.write(
+        "check.toml",
+        f"""
+["tiny::scale"]
+source = "tiny.f90"
+nests = [{{ line = 11, update = 12, mapped = ["{iterator}"] }}]
+""",
+    )
+    result = repository.run_check(
+        "--base",
+        "HEAD",
+        "--description",
+        TINY,
+        "--variant",
+        "default",
+        "--expectations",
+        "check.toml",
+        "--jobs",
+        "1",
+    )
+    assert result.returncode == status, (result.stderr, result.stdout)
+    assert "HEAD yields what base HEAD does" in result.stdout
+    assert "tiny::scale (tiny.f90:11)" in result.stdout
+    assert f"expected whole, mapped [{iterator}]" in result.stdout
+    assert "observed whole, mapped [i]" in result.stdout
+
+
+@needs_fortran
+def test_mapped_sweep_keeps_worse_yield_visible(repository):
+    from compiler.tests.test_diffusion_sweeps import VALUE, write_sweep
+
+    base = repository.run_git("rev-parse", "HEAD")
+    repository.replace(TINY, '["Tiny::*"]', '["Tiny::*", "m::sweep"]')
+    repository.replace(
+        TINY_SOURCE, "end module Tiny", "end module Tiny\n" + write_sweep(VALUE)
+    )
+    repository.replace(TINY_SOURCE, "2 * a(i)", "2 * a(i)\n      print *, i")
+    repository.commit_all("Keep scale on host and add mapped sweep")
+    repository.write(
+        "check.toml",
+        """
+["m::sweep"]
+source = "tiny.f90"
+nests = [{line=30, update=36, mapped=["i","j","k"], reduction="s"}]
+""",
+    )
+
+    def check():
+        return repository.run_check(
+            "--base",
+            base,
+            "--description",
+            TINY,
+            "--variant",
+            "default",
+            "--expectations",
+            "check.toml",
+            "--jobs",
+            "1",
+        )
+
+    result = check()
+    assert result.returncode == 1, (result.stderr, result.stdout)
+    assert "HEAD yields less" in result.stdout
+    assert "PASS m::sweep" in result.stdout
+    assert "internal loops 3" in result.stdout
+    assert "Added refusal: tiny::scale" in result.stdout
+
+    repository.replace("check.toml", 'reduction="s"', 'reduction="other"')
+    failed = check()
+    assert failed.returncode == 4
+    assert "HEAD yields less" in failed.stdout
+    assert "FAIL m::sweep" in failed.stdout
+
+
+def test_changed_refusals_at_equal_totals(tmp_path, capsys):
+    from scripts.check_elmm import print_refusals
+
+    nest = {
+        "routine": "m::step",
+        "first_line": 5,
+        "last_line": 8,
+        "reason": "dependence",
+    }
+    base = write_preparation(tmp_path / "base", [], rejected=[nest, nest])
+    head = write_preparation(
+        tmp_path / "head", [], rejected=[nest, dict(nest, reason="call")]
+    )
+    print_refusals(read_preparation(base), read_preparation(head))
+    assert capsys.readouterr().out.splitlines() == [
+        "Removed refusal: m::step lines 5-8: dependence",
+        "Added refusal: m::step lines 5-8: call",
+    ]

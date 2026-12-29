@@ -56,6 +56,10 @@ the records of its preparation.
 Each side of the report has an export, preparation and log. Links point
 into the cache. Treat those files as shared across reports.
 
+With --expectations FILE it also lists added and removed refusals and checks
+the head's source Nests against the TOML file. It prints the yield comparison
+even when an expectation fails.
+
 It exits with:
 - 0 when the head has the same **Entries** and yields nothing worse, even if
   their generated code changed;
@@ -63,7 +67,8 @@ It exits with:
 - 2 when **Entries** were added or removed, but nothing yields worse;
 - 3 when the comparison could not run: a revision that cannot be resolved or
   exported, an input that is missing or not what the description pins, or a
-  preparation that failed or is incomplete, saying which.
+  preparation that failed or is incomplete, or invalid expectations;
+- 4 when the comparison ran and a head expectation failed, even on worse yield.
 """
 
 from __future__ import annotations
@@ -78,10 +83,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from elmm_expectations import check_expectations, read_expectations
 from git_tools import SetupError, export_commit, find_root, resolve_commit
 
 # Import the head's compiler only after use_compiler_of selects its export.
@@ -97,6 +104,7 @@ SAME = 0
 WORSE = 1
 OTHER_ENTRIES = 2
 CANNOT_COMPARE = 3
+UNMET = 4
 
 # The lines of a failed preparation's log that the message repeats.
 LOG_TAIL = 20
@@ -1065,9 +1073,31 @@ def compare_files(base: Side, head: Side) -> None:
                 print(f"  {file}")
 
 
+def print_refusals(before: Preparation, found: Preparation) -> None:
+    """Compare every refusal, even if the total for a Routine stayed put."""
+
+    def refusals(side: Preparation) -> Counter[str]:
+        counts: Counter[str] = Counter()
+        for nest in side.yields["rejected"]:
+            first, last = nest["first_line"], nest["last_line"]
+            span = f" lines {first}-{last}" if first and last else ""
+            counts[f"{nest['routine']}{span}: {nest['reason']}"] += 1
+        return counts
+
+    old, new = refusals(before), refusals(found)
+    for action, changes in (("Removed", old - new), ("Added", new - old)):
+        for message in changes.elements():
+            print(f"{action} refusal: {message}")
+
+
 def check(arguments: argparse.Namespace) -> int:
     """Compare the base with the chosen head; return the exit status."""
     root = find_root()
+    expectations = (
+        read_expectations(arguments.expectations)
+        if arguments.expectations
+        else []
+    )
     given = read_inputs(arguments.input)
     description: Path = arguments.description
     if description.is_absolute():
@@ -1107,7 +1137,12 @@ def check(arguments: argparse.Namespace) -> int:
         before = prepare_side(base, options)
         found = prepare_side(head, options)
         compare_files(base, head)
-        return compare_preparations(base.label, before, head.label, found)
+        status = compare_preparations(base.label, before, head.label, found)
+        if expectations:
+            print_refusals(before, found)
+            if not check_expectations(head.preparation, expectations):
+                return UNMET
+        return status
     except ImportError as error:
         raise SetupError(
             f"cannot compare with the compiler of {head.describe()}: {error}"
@@ -1166,6 +1201,11 @@ def main() -> int:
         "--fortran",
         default="gfortran",
         help="the compiler that preprocesses the sources; gfortran by default",
+    )
+    parser.add_argument(
+        "--expectations",
+        type=Path,
+        help="check the head against a TOML file",
     )
     parser.add_argument(
         "--report",
