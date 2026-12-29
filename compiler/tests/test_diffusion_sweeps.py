@@ -1,6 +1,6 @@
 """Both colours of a tiled sweep reduce the change before updating."""
 
-from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 
@@ -49,11 +49,12 @@ def test_change_and_update_both_distribute_points(tmp_path, value):
     assert reduction["compiled"]
     assert "fastest-first [i,j,k]" in read_execution_plans(prepared)[-1]
     work = (
-        next((Path(tmp_path) / "prepared" / "rewritten").glob("*m.f90"))
+        next((tmp_path / "prepared" / "rewritten").glob("*m.f90"))
         .read_text()
         .lower()
     )
-    assert "fort_red1_n3" in work
+    assert "* fort_red1_n2 * fort_red1_n3" in work
+    assert "mod(fort_red1_o, fort_red1_n3)" in work
     assert "do fort_red1_v_i" not in work
 
 
@@ -67,29 +68,98 @@ def test_same_colour_read_keeps_sweep_together(tmp_path, extra):
     assert not report["entries"]
 
 
+def write_tile(colour, body):
+    statements = indent(body, " " * 22)
+    return dedent(f"""\
+          !$omp do collapse(3)
+          do bk = 1, n, tn
+            do bj = 1, n, tn
+              do bi = 1, n, tn
+                do k = bk, min(bk+tn-1,n)
+                  do j = bj, min(bj+tn-1,n)
+                    do i = bi+mod(bi+j+k-{colour},2), min(bi+tn-1,n), 2
+{statements}
+                    end do
+                  end do
+                end do
+              end do
+            end do
+          end do
+          !$omp end do
+        """)
+
+
 def write_colours():
-    source = write_sweep(f"({IN_PLACE})/8d0")
-    prefix, construct = source.split("!$omp parallel do")
-    first = construct[
-        construct.index("  do bk") : construct.index("  !$omp end parallel do")
-    ]
-    second = first.replace("j+k-1", "j+k")
-    return (
-        prefix
-        + """!$omp parallel private(i,j,k,p,bi,bj,bk) reduction(max:s)
-  !$omp do collapse(3)
-"""
-        + first
-        + """  !$omp end do
-  !$omp do collapse(3)
-"""
-        + second
-        + """  !$omp end do
-  !$omp end parallel
-end subroutine
-end module
-"""
+    body = dedent(f"""\
+        if (t(i,j,k) <= 0) then
+          p = ({IN_PLACE})/8d0
+          s = max(s, abs(p-x(i,j,k)))
+          x(i,j,k) = p
+        end if""")
+    return dedent(f"""\
+        module m
+        implicit none
+        contains
+        subroutine sweep(n, tn, x, u, t, s)
+          integer :: n, tn, i, j, k, bi, bj, bk
+          real(8) :: x(0:n+1,0:n+1,0:n+1), u(0:n+1,0:n+1,0:n+1), p, s
+          integer :: t(n,n,n)
+          !$omp parallel private(i,j,k,p,bi,bj,bk) reduction(max:s)
+{indent(write_tile(1, body), " " * 10)}
+{indent(write_tile(0, body), " " * 10)}
+          !$omp end parallel
+        end subroutine
+        end module
+        """)
+
+
+def write_components():
+    tiles = []
+    for colour in (1, 0):
+        for component in ("u", "v", "w"):
+            point = f"{component}(i,j,k)"
+            change = "s" + component
+            tiles.append(write_tile(colour, f"work(i,j,k) = 2 * {point}"))
+            body = dedent(f"""\
+                p = work(i,j,k)
+                {change} = max({change}, abs(p-{point}))
+                {point} = p""")
+            tiles.append(write_tile(colour, body))
+    return dedent(f"""\
+        module m
+        implicit none
+        contains
+        subroutine sweep(n,tn,u,v,w,work,su,sv,sw,s)
+          integer :: n, tn, i, j, k, bi, bj, bk
+          real(8) :: u(n,n,n), v(n,n,n), w(n,n,n), work(n,n,n), p, su, sv, sw, s
+          !$omp parallel private(i,j,k,p,bi,bj,bk) reduction(max:su,sv,sw)
+{indent("".join(tiles), " " * 10)}
+          !$omp end parallel
+          s = max(su,sv,sw)
+        end subroutine
+        end module
+        """)
+
+
+@pytest.mark.cuda
+def test_component_maxima_stay_distinct(tmp_path, resident_builder):
+    project, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"m.f90": write_components()},
+        {"main": RESIDENT / "diffusion/components.f90"},
+        ROUTINES,
     )
+    records = project["reductions"]
+    components = [["su"], ["sv"], ["sw"]] * 2
+    assert [r["split"] for r in records if "split" in r] == components
+    assert [r["variables"] for r in records if r.get("compiled")] == components
+    assert (
+        "".join(read_execution_plans(project)).count("fastest-first [i,j,k]")
+        == 12
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=18)
+    assert list(map(float, output.split()[:4])) == [2, 11, 4, 11]
 
 
 def test_host_split_keeps_first_maximum_and_updated_neighbours(tmp_path):
@@ -141,7 +211,14 @@ def test_sweep_uses_grid_size_from_module(tmp_path):
     )
     report, _ = prepare_sources(
         tmp_path,
-        {"grid.f90": "module grid\ninteger n\nend module\n", "m.f90": source},
+        {
+            "grid.f90": """\
+module grid
+  integer n
+end module
+""",
+            "m.f90": source,
+        },
         ROUTINES,
         minimum_nests=0,
     )
@@ -156,3 +233,11 @@ def test_neighbours_overlap_sweep_of_every_point(tmp_path):
         tmp_path, {"m.f90": source}, ROUTINES, minimum_nests=0
     )
     assert not any("split" in r for r in report["reductions"])
+
+
+@pytest.mark.parametrize(("divisor", "splits"), [("(2)", True), ("tn", False)])
+def test_split_requires_literal_divisor(divisor, splits):
+    source = write_sweep(IN_PLACE).replace("j+k-1,2)", f"j+k-1,{divisor})")
+    joined, _ = join_strips(serialize(source), ROUTINES)
+    _, records = lower_reductions(joined, ROUTINES)
+    assert any("split" in r for r in records) == splits

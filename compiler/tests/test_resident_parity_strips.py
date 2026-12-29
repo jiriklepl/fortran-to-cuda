@@ -8,8 +8,8 @@ import pytest
 
 from compiler.resident.cache_forms import join_strips
 from compiler.tests.resident_application_support import (
-    build_and_run,
-    count_launches,
+    build_programs,
+    check_queue_modes,
     prepare_sources,
     read_execution_plans,
     run_before_and_after,
@@ -150,22 +150,32 @@ def test_negative_remainder_visits_point_twice(tmp_path):
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("value", [VALUE, NEIGHBOURS])
+@pytest.mark.parametrize("value", [VALUE, NEIGHBOURS, IN_PLACE])
 @pytest.mark.parametrize("colour", [0, 1])
 def test_gpu_updates_only_unmasked_points_of_one_colour(
     tmp_path, resident_builder, value, colour
 ):
     source = SWEEP.replace(VALUE, value).replace("j+k-1", f"j+k-{colour}")
-    device, native = build_and_run(
-        tmp_path, resident_builder, source, DRIVER, *ROUTINES
+    sizes = (5, 6)
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"m.f90": source},
+        {
+            f"size{n}": DRIVER.read_text()
+            .replace("check_sweep", f"check_sweep{n}")
+            .replace("n = 6", f"n = {n}")
+            for n in sizes
+        },
+        ROUTINES,
     )
-    assert count_launches(device.trace) == 4
-    assert device.output == native.output
-    values = list(map(int, device.output.split()))
-    assert len(values) == 4 * 6**3
-    for index, result in enumerate(values):
-        i, j, k = (index // stride % 6 + 1 for stride in (1, 6, 36))
-        assert (result == -1) == (i == 2 or (i + j + k) % 2 != colour)
+    for n in sizes:
+        output = check_queue_modes(binaries, f"size{n}", tmp_path, launches=4)
+        values = list(map(int, output.split()))
+        assert len(values) == 4 * n**3
+        for index, result in enumerate(values):
+            i, j, k = (index // stride % n + 1 for stride in (1, n, n * n))
+            assert (result == -1) == (i == 2 or (i + j + k) % 2 != colour)
 
 
 def test_named_constants_bound_dividend_at_zero():
@@ -446,11 +456,6 @@ def test_implicitly_typed_statement_function_hides_mod(tmp_path):
 
 @pytest.mark.cuda
 def test_short_and_empty_rows_match_native(tmp_path, resident_builder):
-    from compiler.tests.resident_application_support import (
-        build_programs,
-        check_queue_modes,
-    )
-
     folder = RESIDENT / "rows"
     prepared, binaries = build_programs(
         tmp_path,

@@ -433,9 +433,14 @@ def read_line_markers(output: str) -> tuple[str, LineMap]:
     return "".join(lines), tuple(line_map)
 
 
+class _ConstructClauses(NamedTuple):
+    operators: dict[str, str]
+    private: set[str]
+
+
 def _find_construct_clauses(
     lines: Sequence[str], groups: Sequence[Directive]
-) -> dict[int, tuple[dict[str, str], set[str]]]:
+) -> dict[int, _ConstructClauses]:
     """
     Find the reductions and safe private names for each loop directive.
 
@@ -460,7 +465,7 @@ def _find_construct_clauses(
     these are ``i`` and ``t``, for the line of ``!$omp do``.
     """
     stack: list[list[Directive]] = []
-    found: dict[int, tuple[dict[str, str], set[str]]] = {}
+    found: dict[int, _ConstructClauses] = {}
     for group in groups:
         words = group.words.split()
         if words[:1] == ["parallel"] and "do" not in words:
@@ -479,7 +484,7 @@ def _find_construct_clauses(
             item.lines[0] for item in inside if re.match(r"do\b", item.words)
         ]
         for index in loops:
-            found[index] = operators, set()
+            found[index] = _ConstructClauses(operators, set())
         if not private:
             continue
 
@@ -511,7 +516,7 @@ def _find_construct_clauses(
             if not re.search(rf"(?<![\w%]){re.escape(name)}(?!\w)", code)
         }
         for index in loops:
-            found[index] = operators, kept
+            found[index] = _ConstructClauses(operators, kept)
     return found
 
 
@@ -715,7 +720,7 @@ def serialize_openmp(
             continue
 
         operators, private = parse_license(text)
-        inherited, names = constructs.get(index, ({}, set()))
+        inherited, names = constructs.get(index, _ConstructClauses({}, set()))
         private |= names
         stated = format_license(inherited | operators, private)
         if stated is not None:

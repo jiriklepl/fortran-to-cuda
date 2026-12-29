@@ -9,6 +9,7 @@ from compiler.tests.resident_application_support import (
     check_queue_modes,
     prepare_sources,
 )
+from compiler.tests.source_paths import RESIDENT
 
 
 def write_sums(tiled=False, local=False):
@@ -100,19 +101,7 @@ end subroutine""",
 @pytest.mark.cuda
 @pytest.mark.parametrize("tiled", [False, True])
 def test_shared_initial_sum_counts_once(tmp_path, resident_builder, tiled):
-    main = dedent("""\
-        program main
-        use m
-        implicit none
-        real(8) a(5),s
-        a = [1,2,3,4,5]
-        s = 3
-        !$fort enter
-        call step(a,10*a,5,3,s)
-        !$fort leave
-        print *,s
-        end program
-        """)
+    main = RESIDENT / "diffusion/sums.f90"
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
@@ -146,3 +135,14 @@ def test_nonreducing_loop_leaves_sum_for_next_loop(tmp_path):
     (record,) = report["reductions"]
     assert record["variables"] == ["s"]
     assert record["compiled"]
+
+
+def test_constant_width_keeps_both_reductions(tmp_path):
+    source = (
+        write_sums(tiled=True).replace("n, tn", "n, 3").replace("bi+tn", "bi+3")
+    )
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+    assert len(report["strips"]) == 2
+    assert [
+        r["variables"] for r in report["reductions"] if r.get("compiled")
+    ] == [["s"], ["s"]]
