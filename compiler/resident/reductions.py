@@ -167,7 +167,7 @@ from compiler.resident.elements import (
     list_element_places,
     rewrite_element,
 )
-from compiler.resident.iteration_space import write_maximum_trips
+from compiler.resident.iteration_space import are_disjoint, write_maximum_trips
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
@@ -2932,24 +2932,21 @@ def _list_kept_branches(construct: Base, kept: Collection[int]) -> list[Base]:
     raise ValueError("An IF construct without END IF")
 
 
-def _count_element_reads(part: Base, element: str) -> int:
+def _list_element_reads(part: Base, array: str) -> list[Base]:
     """
-    Count the references to one element of an array, as ``normalize`` writes
-    it: ``x(i)``, but not the component ``x(i)`` of ``cell%x(i)``.
-
-    Those in an implied DO are left out: its ``i``, in ``[(x(i), i=1,3)]``, may
-    be another variable than the loop's.
+    Exclude components and implied DOs, whose iterator may hide the loop's.
+    The caller checks that the result accounts for every read of the array.
     """
-    return sum(
-        1
+    return [
+        node
         for node in walk(part, Fortran2003.Part_Ref)
-        if normalize(node) == element
+        if get_reference_name(node) == array
         and (
             find_parent_of_kind(node, "Data_Ref") is None
             or find_parent_begun_by(node, "Data_Ref") is not None
         )
         and not is_inside(node, {"Ac_Implied_Do"}, part)
-    )
+    ]
 
 
 class _SplitBody(NamedTuple):
@@ -3067,6 +3064,7 @@ class _SplitBody(NamedTuple):
             self.find_array_order(array, taken, calls)
             for array in self.arrays & read
         }
+        orders.discard(_Order.EITHER)
         if len(orders) > 1:
             return None
         return orders.pop() if orders else _Order.WRITES_FIRST
@@ -3092,25 +3090,42 @@ class _SplitBody(NamedTuple):
                 if find_target_base(target) == array:
                     targets[position] = target
 
-        # Each iteration reads and writes one element, which is its own.
         written = next(iter(targets.values()))
         element = normalize(written)
-        if (
-            any(normalize(target) != element for target in targets.values())
-            or not self.gives_own_elements(written, calls)
-            or any(
-                _list_names_read(self.parts[position]).count(array)
-                != _count_element_reads(self.parts[position], element)
-                for position in reads
-            )
+        if any(
+            normalize(target) != element for target in targets.values()
+        ) or not self.gives_own_elements(written, calls):
+            return None
+
+        own = []
+        others = []
+        for position in reads:
+            part = self.parts[position]
+            references = _list_element_reads(part, array)
+            if len(references) != _list_names_read(part).count(array):
+                return None
+            for node in references:
+                if normalize(node) == element:
+                    own.append(position)
+                elif self.computed.intersection(list_names_in(node)):
+                    return None
+                else:
+                    others.append(node)
+
+        # A read outside the entire written set imposes no order. Ignore IF
+        # masks in both sets, so the proof holds even for host execution.
+        if others and not are_disjoint(
+            self.chain, calls.scopes, written, others
         ):
             return None
+        if not own:
+            return _Order.EITHER
 
         # Two branches of one construct never run both, so that the order of the
         # source is also that of each iteration.
-        if max(reads) < min(targets):
+        if max(own) < min(targets):
             return _Order.READS_FIRST
-        if min(reads) > max(targets):
+        if min(own) > max(targets):
             return _Order.WRITES_FIRST
         return None
 
@@ -3121,6 +3136,7 @@ class _Order(Enum):
     other writes, or that other one.
     """
 
+    EITHER = auto()
     READS_FIRST = auto()
     WRITES_FIRST = auto()
 

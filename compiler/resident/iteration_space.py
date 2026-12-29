@@ -6,7 +6,11 @@ import islpy as isl
 from fparser.two.utils import Base
 
 from compiler.analysis.affine import Affine, Remainder
-from compiler.analysis.iteration_space import Bounds, maximum_trips
+from compiler.analysis.iteration_space import (
+    Bounds,
+    iteration_set,
+    maximum_trips,
+)
 from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.syntax import (
     get_operator,
@@ -18,7 +22,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import means_intrinsic
-from compiler.resident.names import Unchanged
+from compiler.resident.names import Unchanged, list_subscripts
 from compiler.resident.routines import Loop, normalize
 
 
@@ -30,7 +34,12 @@ def read_value(node: Base, scopes: Scopes) -> Affine:
         return Affine(int(str(node).split("_")[0]))
     if kind == "Name":
         name = normalize(node)
-        declaration = scopes.names.find_host_declaration(name, node)
+        origin = scopes.find_declaration(name, node)
+        if origin is None:
+            raise Unchanged("unknown declaration")
+        declaration = scopes.names.modules.read_declaring(
+            origin
+        ).declarations.get(origin.name)
         if (
             declaration
             and declaration.dtype.lower() == "integer"
@@ -138,3 +147,22 @@ def _write_integer(expr: isl.AstExpr) -> str:
 def write_maximum_trips(chain: Sequence[Loop], scopes: Scopes) -> str:
     """Count the longest row for the slots of a scalar reduction."""
     return _write_integer(maximum_trips(read_bounds(chain, scopes)))
+
+
+def are_disjoint(
+    chain: Sequence[Loop], scopes: Scopes, written: Base, reads: Sequence[Base]
+) -> bool:
+    """Compare every read with all writes, even across different iterations."""
+    try:
+        loops = read_bounds(chain, scopes)
+
+        def elements(node: Base) -> isl.Set:
+            return iteration_set(
+                loops,
+                [read_value(value, scopes) for value in list_subscripts(node)],
+            )
+
+        changed = elements(written)
+        return all(changed.is_disjoint(elements(node)) for node in reads)
+    except (Unchanged, isl.Error):
+        return False
