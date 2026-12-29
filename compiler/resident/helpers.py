@@ -101,6 +101,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
@@ -142,7 +143,6 @@ from compiler.resident.editing import (
     compile_name_pattern,
     find_free_name,
     read_code,
-    read_comment,
     read_indent,
     uncomment_openmp_line,
 )
@@ -1911,6 +1911,11 @@ def _make_optional_versions(
         execution = find_part(scope.node, "Execution_Part")
 
         references: dict[int, _StatementReferences] = {}
+
+        # The statements whose CALL calls a version since this round.
+        # The functions in their arguments wait for the next round, which reads
+        # the changed line.
+        changed_calls: set[int] = set()
         for call in walk(execution) if execution is not None else ():
             name = read_called_name(call)
             if name is None:
@@ -1942,17 +1947,24 @@ def _make_optional_versions(
             if not reference.absent:
                 continue
 
+            statement = find_statement_of(call)
             reason = find_reason_in_caller(
-                scope, find_statement_of(call), name.lower(), callee, resolver
+                scope, statement, name.lower(), callee, resolver
             )
-            records.append(
-                reference.try_version(scope, lines, edits, versioning, reason)
+            record = reference.try_version(
+                scope, lines, edits, versioning, reason
             )
+            records.append(record)
+            if "version" in record:
+                changed_calls.add(id(statement))
 
         # A function of the source that a statement refers to without some of
         # its optional arguments: the reference names the version without them.
         # One statement is rewritten once, for all its references.
         for statement, found in references.values():
+            if id(statement) in changed_calls:
+                continue
+
             first, last = read_line_span(statement)
             changed = lines[first - 1 : last]
             substitutions: Counter[str] = Counter()
@@ -1997,10 +2009,15 @@ def _make_optional_versions(
 
                 version = record["version"]
                 reference = compile_name_pattern(name, r"(?=\s*\()")
-                for index, line in enumerate(changed):
-                    code, count = reference.subn(version, read_code(line))
-                    changed[index] = code + read_comment(line) + "\n"
-                    substitutions[version] += count
+                substitutions[version] += len(
+                    reference.findall(Code(changed).masked)
+                )
+                changed = [
+                    change_outside_literals(
+                        line, partial(reference.sub, version)
+                    )
+                    for line in changed
+                ]
 
             # A continuation between the name and "(" leaves that reference
             # untouched, even if another call on the same statement changed.

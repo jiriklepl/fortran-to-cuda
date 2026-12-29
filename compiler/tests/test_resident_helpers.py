@@ -2594,6 +2594,29 @@ def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):
     assert before == after
 
 
+@pytest.mark.parametrize(
+    ("statement", "copies"),
+    [
+        # The CALL and the function in its argument each leave out `src`.
+        ("call advance(a, n, factor=scaled(2.0d0, factor=3.0d0))", 2),
+        (
+            dedent("""\
+                call advance(a, n, & ! why
+                  factor=scaled(scaled(2.0d0, factor=3.0d0), factor=n + 0.0d0))"""),
+            3,
+        ),
+        # A character constant is no reference.
+        ("if (scaled(a(1), src=2.0d0) > 1) print *, 'scaled (1)'", 1),
+    ],
+)
+def test_every_reference_of_statement_calls_copy(tmp_path, statement, copies):
+    text = _write_handing(statement)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert ["version" in record for record in records] == [True] * copies
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
 def test_variable_beside_include_line_may_be_absent():
     text = _write_handing("call advance(a, n, factor=limit)").replace(
         "implicit none\n",
