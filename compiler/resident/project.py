@@ -542,6 +542,12 @@ class HostAudit:
         if code.get("acknowledged"):
             return None
 
+        # A callee handles its body, but the caller must supply the
+        # values read by its declarations, even before an Entry runs.
+        for root, item in items.items():
+            if item.get("on_entry") and self._is_theirs(item, code["calls"]):
+                items[root] = {**item, "handed": False, "access": "read"}
+
         touched, opaque = self.collect_reached(code["calls"])
         opaque = (
             opaque

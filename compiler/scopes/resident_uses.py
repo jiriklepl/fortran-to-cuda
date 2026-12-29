@@ -9,7 +9,7 @@ statements, to say which arrays the host must hold current values of.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Literal, NamedTuple, TypedDict
 
@@ -395,6 +395,9 @@ class ArrayUses(NamedTuple):
     # ``is_askable_pointer``).
     pointers: set[str]
 
+    # Nonlocal arrays read by declarations before a called body runs.
+    declarations: dict[str, Binding]
+
     # Whether assumed-rank access needs publication because the host
     # cannot name the array in a runtime block.
     needs_rank_publication: bool = False
@@ -404,6 +407,10 @@ class ArrayUses(NamedTuple):
 
     # A reference to an assumed-rank Dummy of the enclosing Routine.
     captures_assumed_rank: bool = False
+
+    # Actual arguments read in declarations and the calls that read them.
+    declaration_arguments: frozenset[str] = frozenset()
+    declaration_sites: frozenset[int] = frozenset()
 
     # Expressions evaluated before replacement and objects that can
     # survive failure of a multi-object DEALLOCATE with STAT.
@@ -425,6 +432,9 @@ class _ArrayUses:
     ) -> None:
         self.checking_reads = checking_reads
         self.before_release: list[Base] = []
+        self.declarations: dict[str, Binding] = {}
+        self.declaration_arguments: set[str] = set()
+        self.declaration_sites: set[int] = set()
         self.facts, self.analysis, self.routine = facts, facts.analysis, routine
         self.arrays: dict[str, Binding] = {}
         self.calls: set[str] = set()
@@ -956,6 +966,8 @@ class _ArrayUses:
                     self._note_written_argument(actual.value)
                 continue
             self.note_arguments(call.actuals, target)
+            if not self.checking_reads:
+                self._note_declarations(site, target)
             if target.passed and call.receiver is not None:
                 held = self.note_handed_object(call.receiver)
                 callee = find_routine(self.analysis, target.routine)
@@ -964,6 +976,62 @@ class _ArrayUses:
                 )
                 if may_change_actual(self.facts, callee, dummy):
                     self.written.update(held)
+
+    def _note_declarations(self, site: CallSite, target: Callee) -> None:
+        """A called Routine cannot request Host access before its bounds."""
+        owner = find_routine(self.analysis, target.routine)
+        if owner is None:
+            return
+
+        reads = self.facts.answers(
+            "declaration reads",
+            (owner.scope.node,),
+            lambda: _collect_declaration_reads(self.facts, owner),
+        )
+        if reads == {}:
+            return
+
+        self.declaration_sites.add(id(site.node))
+        if reads is None:
+            self.calls.add(OPAQUE)
+            return
+
+        dummies: dict[str, set[str]] = {}
+        for root, binding in reads.items():
+            if is_dummy_resource(root):
+                name = read_resource_owner(root)
+                if name not in owner.arguments:
+                    self.calls.add(OPAQUE)
+                dummies.setdefault(name, set()).add(root.partition("%")[2])
+            else:
+                self.declarations[root] = binding
+
+        if not dummies:
+            return
+
+        def note_actual(name: str, arrays: set[str]) -> None:
+            for field in dummies[name]:
+                if not field:
+                    self.declaration_arguments.update(arrays)
+                elif held := {
+                    root for root in arrays if root.endswith("%" + field)
+                }:
+                    self.declaration_arguments.update(held)
+                else:
+                    # An element such as g(2) can hide the allocation of
+                    # the component the declaration reads through it.
+                    self.calls.add(OPAQUE)
+
+        call = site.call
+        if target.passed in dummies and call.receiver is not None:
+            note_actual(target.passed, self.note_handed_object(call.receiver))
+        for actual in bind_actuals(owner, call.actuals, target):
+            if actual.dummy is not None and actual.dummy.name in dummies:
+                note_actual(
+                    actual.dummy.name,
+                    self.collect_named_arrays(actual.value)
+                    | self.find_component_array(actual.value),
+                )
 
     def note_handed_object(self, name: Base) -> set[str]:
         """
@@ -1445,6 +1513,9 @@ class _ArrayUses:
             uses_shared_storage=self.uses_shared_storage,
             captures_assumed_rank=self.captures_assumed_rank,
             before_release=tuple(self.before_release),
+            declarations=self.declarations,
+            declaration_arguments=frozenset(self.declaration_arguments),
+            declaration_sites=frozenset(self.declaration_sites),
             calls=self.calls | ({OPAQUE} if unknown else set()),
             elsewhere=self.elsewhere,
             written=self.written & named,
@@ -1580,6 +1651,76 @@ def _has_storage_attribute(
     return read_resource_owner(owner.root) in names
 
 
+def _list_entry_expressions(owner: Routine) -> list[Base]:
+    """Bounds and lengths, including a result length in a Header."""
+    return [
+        item
+        for part in list_entry_specifications(owner.scope.node)
+        for item in walk_nodes(part)
+        if kind_of(item) in SPECIFICATION_EXPRESSIONS
+    ]
+
+
+def _list_expression_reads(
+    facts: ExportFacts, routine: Routine, nodes: Sequence[Base]
+) -> Iterator[ArrayUses]:
+    """Include every function body a bound or replacement may evaluate."""
+
+    def scan_body(owner: Routine) -> ArrayUses:
+        nodes = _list_entry_expressions(owner)
+        if owner.execution is not None:
+            nodes.append(owner.execution)
+        return collect_array_uses(facts, owner, nodes, checking_reads=True)
+
+    def read_body(owner: Routine) -> ArrayUses:
+        return facts.answers(
+            "function reads",
+            (owner.scope.node,),
+            lambda: scan_body(owner),
+        )
+
+    seen: set[str] = set()
+    pending = [collect_array_uses(facts, routine, nodes, checking_reads=True)]
+    while pending:
+        reads = pending.pop()
+        yield reads
+        for name in reads.calls - seen:
+            seen.add(name)
+            callee = find_routine(facts.analysis, name)
+            if callee is not None:
+                pending.append(read_body(callee))
+
+
+def _collect_declaration_reads(
+    facts: ExportFacts, owner: Routine
+) -> dict[str, Binding] | None:
+    """Find the arrays a call must supply, or None to publish."""
+    arrays: dict[str, Binding] = {}
+    nodes = _list_entry_expressions(owner)
+    for index, reads in enumerate(_list_expression_reads(facts, owner, nodes)):
+        if (
+            OPAQUE in reads.calls
+            or reads.uses_shared_storage
+            or reads.needs_rank_publication
+        ):
+            return None
+        for root, binding in reads.arrays.items():
+            # The caller cannot repeat the callee's choice of element
+            # or name the fields of an object array such as first_of(g(2)).
+            if "dynamic_owner" in binding.attributes or DERIVED_TYPE.fullmatch(
+                str(binding.dtype).lower()
+            ):
+                return None
+
+            # A specification function's Actual arguments are already
+            # counted where the function is called.
+            if index and is_dummy_resource(root):
+                continue
+            if not root.startswith(owner.qualified + "::"):
+                arrays[root] = binding
+    return arrays
+
+
 def find_arrays_to_preserve(
     facts: ExportFacts, routine: Routine, uses: ArrayUses
 ) -> set[str]:
@@ -1593,26 +1734,6 @@ def find_arrays_to_preserve(
     if not uses.released or not uses.before_release:
         return set()
 
-    def scan_body(owner: Routine) -> ArrayUses:
-        # Bounds and character lengths can read module data on entry.
-        # A result length can appear on the FUNCTION statement itself.
-        nodes = [
-            item
-            for part in list_entry_specifications(owner.scope.node)
-            for item in walk_nodes(part)
-            if kind_of(item) in SPECIFICATION_EXPRESSIONS
-        ]
-        if owner.execution is not None:
-            nodes.append(owner.execution)
-        return collect_array_uses(facts, owner, nodes, checking_reads=True)
-
-    def read_body(owner: Routine) -> ArrayUses:
-        return facts.answers(
-            "reads before replacement",
-            (owner.scope.node,),
-            lambda: scan_body(owner),
-        )
-
     # A TARGET dummy and the module object passed to it can name the
     # same storage even when the function reads only the module name.
     targets = {
@@ -1622,14 +1743,7 @@ def find_arrays_to_preserve(
     }
     dummy_targets = {root for root in targets if is_dummy_resource(root)}
     needed: set[str] = set()
-    seen: set[str] = set()
-    pending = [
-        collect_array_uses(
-            facts, routine, uses.before_release, checking_reads=True
-        )
-    ]
-    while pending:
-        reads = pending.pop()
+    for reads in _list_expression_reads(facts, routine, uses.before_release):
         if OPAQUE in reads.calls or any(
             "pointer" in binding.attributes for binding in reads.arrays.values()
         ):
@@ -1641,11 +1755,6 @@ def find_arrays_to_preserve(
                     needed.update(
                         targets if is_dummy_resource(root) else dummy_targets
                     )
-        for name in reads.calls - seen:
-            seen.add(name)
-            callee = find_routine(facts.analysis, name)
-            if callee is not None:
-                pending.append(read_body(callee))
     return needed
 
 

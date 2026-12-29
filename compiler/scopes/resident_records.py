@@ -147,6 +147,9 @@ class ArrayItem(TypedDict):
     field: bool
     handed: bool
 
+    # The callee reads this array in its declarations.
+    on_entry: NotRequired[bool]
+
     # Handed as a section that a dummy of assumed shape takes where it stands.
     section: NotRequired[bool]
 

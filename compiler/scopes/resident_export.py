@@ -47,7 +47,11 @@ from compiler.scopes.regions import (
     extract_entry_nests,
     list_do_line_comments,
 )
-from compiler.scopes.resident_calls import find_testable_callback, list_callees
+from compiler.scopes.resident_calls import (
+    find_testable_callback,
+    list_call_sites,
+    list_callees,
+)
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_finalization import list_host_nodes
 from compiler.scopes.resident_followed import HostRecord
@@ -631,6 +635,20 @@ class _RoutineScan:
             ),
         }
 
+        for item in found["arrays"]:
+            root = item["resource"]
+            if root in uses.declaration_arguments or root in uses.declarations:
+                item["on_entry"] = True
+        for root, binding in sorted(uses.declarations.items()):
+            if root in uses.arrays:
+                continue
+            item = self._build_reached_item(root, binding, uses.arrays)
+            if item.get("unnameable"):
+                found["opaque"] = True
+            else:
+                item["access"] = "read"
+                found["arrays"].append(item)
+
         if nodes and (label := _access_label(nodes[0])) is not None:
             found["access_label"] = label
 
@@ -655,6 +673,18 @@ class _RoutineScan:
             and not (len(nodes) == 1 and kind_of(nodes[0]) == "Call_Stmt")
             and any(name in self.launching for name in uses.calls)
         )
+        # A Routine evaluates its bounds before its own Entries, but
+        # another call in this statement may already have launched one.
+        if uses.declaration_sites and any(
+            uses.declaration_sites - {id(site.node)}
+            and any(
+                name in self.launching for name in site.list_source_targets()
+            )
+            for node in nodes
+            for site in list_call_sites(self.facts, self.routine, node)
+        ):
+            may_read_after_launch = True
+
         if (
             may_read_after_launch
             or REENTRANT in uses.calls

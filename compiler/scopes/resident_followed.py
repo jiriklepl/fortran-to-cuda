@@ -847,6 +847,7 @@ def build_host_routine_records(
         except CompilationError:
             uses = ArrayUses(
                 arrays={},
+                declarations={},
                 calls={OPAQUE},
                 elsewhere=set(),
                 written=set(),
@@ -861,7 +862,13 @@ def build_host_routine_records(
         calls = uses.calls
 
         outside: dict[str, OutsideArray] = {}
-        for root, binding in uses.arrays.items():
+        # A wrapper must include the declarations of the calls it makes.
+        used = (
+            uses.elsewhere
+            | uses.declaration_arguments
+            | uses.declarations.keys()
+        )
+        for root, binding in (uses.declarations | uses.arrays).items():
             # A caller cannot repeat the callee's choice of owner, index
             # or pointer target.
             if "dynamic_owner" in binding.attributes or (
@@ -899,7 +906,7 @@ def build_host_routine_records(
             outside[root] = {
                 "binding": binding,
                 "host": host,
-                "passed": root not in uses.elsewhere,
+                "passed": root not in used,
                 "written": root in uses.written,
                 "released": root in uses.released,
             }
@@ -912,7 +919,7 @@ def build_host_routine_records(
             inside, calls = [], calls | {OPAQUE}
 
         records[name] = {
-            "used": sorted(uses.elsewhere),
+            "used": sorted(used),
             "calls": sorted(calls - {OPAQUE, REENTRANT}),
             "opaque": OPAQUE in calls,
             "reentrant": REENTRANT in calls,
