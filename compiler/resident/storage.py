@@ -13,13 +13,14 @@ import re
 from collections.abc import (
     Callable,
     Collection,
+    Container,
     Iterable,
     Iterator,
     Mapping,
     Sequence,
 )
 from hashlib import sha256
-from itertools import groupby
+from itertools import groupby, takewhile
 from string import ascii_lowercase
 from textwrap import dedent
 from typing import NamedTuple
@@ -28,25 +29,37 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import (
+    Declared,
+    Resolver,
     list_entries,
     list_scope_statements,
+    list_specification_statements,
 )
 from compiler.frontend.syntax import (
     Separate_Module_Subprogram,
+    collect_other_names,
     find_header,
     find_part,
     find_result_type_spec,
+    get_bound_routine,
     get_entry_names,
+    get_initial_target,
     get_item_span,
     get_parent,
+    get_reference_name,
     get_result_name,
+    is_variable_name,
     kind_of,
+    list_children,
+    list_parts,
     list_prefix_specs,
     list_written_in,
     parse_fortran,
     read_implicit_types,
     walk_ancestors,
+    walk_nodes,
 )
+from compiler.ir.intrinsics import ARRAY_INQUIRIES, MODEL_INQUIRIES
 from compiler.resident.editing import (
     OPENMP_ONLY_LINE,
     Edit,
@@ -57,15 +70,21 @@ from compiler.resident.editing import (
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
     LOOP,
+    DeclaredAxis,
     Place,
     Rewrite,
+    Routine,
     RoutinePatterns,
     TypeDeclaration,
     collect_escaping_names,
     find_entity_bounds,
     find_entity_initializer,
+    find_entity_shape,
     find_line_span,
+    has_entry_statement,
     list_dummy_names,
+    list_names_in,
+    list_referenced_names,
     list_routines,
     list_type_declarations,
     read_attributed_names,
@@ -73,8 +92,11 @@ from compiler.resident.routines import (
     read_entity_name,
     read_header,
     read_line_span,
+    read_routine_name,
     read_separate_attributes,
 )
+from compiler.scopes.associate_names import find_leading_name
+from compiler.scopes.resident_syntax import FUNCTION_NAMES
 from compiler.scopes.segments import read_private_names
 
 
@@ -115,14 +137,357 @@ def write_allocation_lines(name: str, stale: str, shape: str) -> list[str]:
     ]
 
 
-# The last dimension of an array of assumed size: ``*`` or ``lower:*``.
-_ASSUMED_SIZE = re.compile(r"\s*(?:[^:]*:)?\s*\*\s*")
-
 # The attributes of a declaration whose arrays are no automatic arrays of their
 # own routine.
 _NOT_AUTOMATIC = re.compile(
-    r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value|dimension)\b"
+    r"(?i)(allocatable|pointer|save|parameter|target|intent|optional|value)\b"
 )
+
+
+# The type specs of the arrays that live from call to call.
+_KEPT_TYPE_SPEC = re.compile(r"(?i)(real|double\s*precision)\b")
+
+# The type spec whose arrays may have any constant bounds and be left private.
+_DOUBLE_PRECISION = re.compile(r"(?i)double\s*precision\b")
+
+
+def _read_axis(axis: Base) -> DeclaredAxis:
+    """
+    Read the bounds of one dimension of an explicit shape or an allocation.
+
+    For ``0:m+1`` they are ``("0", "m + 1")``, for ``n`` ``("1", "n")``.
+    """
+    lower, upper = axis.items
+    return DeclaredAxis("1" if lower is None else str(lower), str(upper))
+
+
+# The intrinsic functions that ask an array for its size.
+_SIZE_INQUIRIES = ARRAY_INQUIRIES | {"c_sizeof", "shape"}
+
+
+def _walk_references(node: Base, functions: Container[str]) -> Iterator[Base]:
+    """
+    Walk the references of the given intrinsic functions in ``node``, and what
+    else has their names.
+
+    The parser takes the newer functions for elements of an array.
+    """
+    for item in walk_nodes(node):
+        if (
+            kind_of(item) in {"Intrinsic_Function_Reference", "Part_Ref"}
+            and get_reference_name(item) in functions
+        ):
+            yield item
+
+
+# Where Fortran may ask for a constant: in the specifications of a routine, of
+# its BLOCK constructs and of its internal routines, in a type spec, as in
+# ``[real(size(f)) :: 1]``, and in a CASE statement.
+# A KIND argument, as in ``real(n, size(f))``, and a RANK statement ask for one
+# too, but are not looked for.
+_CONSTANT_PLACES = {
+    "Specification_Part",
+    "Intrinsic_Type_Spec",
+    "Derived_Type_Spec",
+    "Case_Stmt",
+}
+
+
+def _is_named_inside(
+    name: str, node: Base, scope: Routine, resolver: Resolver
+) -> bool:
+    """
+    Tell whether a BLOCK construct, an internal routine or an interface body
+    that holds ``node`` gives the lower-case ``name`` a meaning of its own, and
+    not that of the routine ``scope`` around it.
+    """
+    inner = takewhile(
+        lambda above: above is not scope.node, walk_ancestors(node)
+    )
+    return any(
+        isinstance(resolver.find_in_scope(above, name), Declared)
+        for above in inner
+        if kind_of(above) in _NESTED_SCOPES
+    )
+
+
+def _collect_names_giving_constants(
+    scope: Routine, resolver: Resolver
+) -> set[str]:
+    """
+    Collect the lower-case names of what a routine asks for its size where
+    Fortran may ask for a constant: ``f`` and ``n`` for
+    ``case (size(f(1:n)))``.
+
+    An associate name counts as the routine's name here.
+    """
+    return {
+        name
+        for place in walk_nodes(scope.node)
+        if kind_of(place) in _CONSTANT_PLACES
+        for reference in _walk_references(place, _SIZE_INQUIRIES)
+        for name in list_names_in(reference)
+        if not _is_named_inside(name, reference, scope, resolver)
+    }
+
+
+def _list_bounds(shape: Base) -> list[Base]:
+    """List the bounds in an explicit shape: ``0`` and ``n`` for ``0:n``."""
+    return [
+        bound
+        for axis in list_children(shape)
+        for bound in list_children(axis)
+        if bound is not None
+    ]
+
+
+def _is_left_private(
+    shape: Base,
+    declaration: TypeDeclaration,
+    scope: Routine,
+    constants: IntegerConstants,
+) -> bool:
+    """
+    Tell whether an array with an explicit shape is left for each iteration to
+    have its own, as a **Private array** of constant bounds.
+
+    It is where every bound has a value that such an array may have. A REAL
+    array without a DIMENSION attribute has to name nothing but constants whose
+    values are literals too. With ``layers = 26`` and ``faces = layers + 1``,
+    these are ``real :: f(layers + 1)``, ``real, dimension(faces) :: f`` and
+    ``double precision :: f(faces)``, but not ``real :: f(faces)``.
+
+    The declaration decides since the use does not show here: private arrays
+    serve small arrays that one iteration uses in loops with constant ranges,
+    and those that live from call to call serve large ones and any loops. One
+    rule for all declarations would give some routines fewer **Entries**.
+    """
+    bounds = _list_bounds(shape)
+    if any(constants.evaluate_bound(bound, scope) is None for bound in bounds):
+        return False
+
+    if (
+        declaration.dimension is not None
+        or _DOUBLE_PRECISION.match(declaration.dtype) is not None
+    ):
+        return True
+
+    literals = constants.find_values(scope)
+    return all(
+        name in literals
+        for bound in bounds
+        for name in list_referenced_names(bound)
+    )
+
+
+def _find_automatic_arrays(
+    scope: Routine, constants: IntegerConstants
+) -> dict[str, list[DeclaredAxis]]:
+    """
+    Find the bounds of a routine's own REAL automatic arrays, by lower-case
+    name.
+
+    For ``real, dimension(n) :: f, az(0:n+1), w(3)`` they are
+    ``{"f": [("1", "n")], "az": [("0", "n + 1")]}``: ``w`` is left for each
+    iteration (see ``_is_left_private``). An array of a constant size that is
+    not, as ``v(max(2, 3))``, counts as automatic, but not where Fortran may
+    ask for its size as a constant (see ``_CONSTANT_PLACES``), as in
+    ``case (size(v))``.
+    Dummy arguments and a function's result are the caller's.
+    """
+    escaping = collect_escaping_names(scope.node)
+    found: dict[str, list[DeclaredAxis]] = {}
+    constant_sized: set[str] = set()
+    for declaration in list_type_declarations(scope.node):
+        if (
+            find_line_span(declaration.statement) is None
+            or not _KEPT_TYPE_SPEC.match(declaration.dtype)
+            or any(map(_NOT_AUTOMATIC.match, declaration.attributes))
+        ):
+            continue
+
+        for entity in declaration.entities:
+            name = read_entity_name(entity)
+            shape = find_entity_shape(entity, declaration.dimension)
+            if (
+                name in escaping
+                or find_entity_initializer(entity) is not None
+                or shape is None
+                or kind_of(shape) != "Explicit_Shape_Spec_List"
+                or _is_left_private(shape, declaration, scope, constants)
+            ):
+                continue
+
+            axes = list_children(shape)
+            found[name] = [_read_axis(axis) for axis in axes]
+            if all(
+                constants.may_be_constant(bound, scope)
+                for bound in _list_bounds(shape)
+            ):
+                constant_sized.add(name)
+
+    # An allocated array has no constant size.
+    # Most routines have no array of constant size here and need no search.
+    if constant_sized:
+        for name in constant_sized & _collect_names_giving_constants(
+            scope, constants.resolver
+        ):
+            del found[name]
+    return found
+
+
+# What a specification part holds whose names are not the routine's, but those
+# of a module, of another routine or of components.
+_WITHOUT_OWN_NAMES = {"Use_Stmt", "Interface_Block", "Derived_Type_Def"}
+
+# The intrinsic functions that ask an array for its type or rank alone.
+_TYPE_INQUIRIES = MODEL_INQUIRIES | {
+    "digits",
+    "maxexponent",
+    "minexponent",
+    "precision",
+    "radix",
+    "range",
+    "rank",
+    "storage_size",
+}
+
+
+def _collect_needed_names(
+    scope: Routine, kept: Container[str], resolver: Resolver
+) -> set[str]:
+    """
+    Collect the lower-case names whose values or shapes a routine's
+    specification part needs when a call begins, without the bounds of the
+    ``kept`` arrays.
+
+    For ``real :: az(n), w(size(az))`` with only ``az`` kept it is ``az``,
+    which has no size yet when ``w`` gets its own. ``real(kind(az))`` needs
+    neither. A COMMON, DATA or VOLATILE statement may need no values either,
+    but the names in it count.
+    """
+    # An inquiry's name may have another meaning in the routine.
+    inquiries = {
+        name
+        for name in _TYPE_INQUIRIES
+        if resolver.find_meaning(scope.chain, name) is None
+    }
+    needing: list[Base] = []
+    for statement in list_specification_statements(scope.node):
+        if kind_of(statement) in _WITHOUT_OWN_NAMES:
+            continue
+
+        if kind_of(statement) != "Type_Declaration_Stmt":
+            needing.append(statement)
+            continue
+
+        dtype, attributes, _ = statement.items
+        others = TypeDeclaration.read(statement).split(kept).others
+        needing += [dtype, *others]
+        if others:
+            needing += list_children(attributes)
+
+    needed: set[str] = set()
+    for part in needing:
+        # Keywords, components and what gives no more than its type.
+        unread = collect_other_names(part)
+        for reference in _walk_references(part, inquiries):
+            unread.update(map(id, walk_nodes(reference)))
+
+        # What ``f%kind`` asks a REAL array for is its type too.
+        unread.update(
+            id(find_leading_name(item))
+            for item in walk_nodes(part)
+            if kind_of(item) == "Data_Ref"
+        )
+
+        named = {
+            str(item).lower()
+            for item in walk_nodes(part)
+            if is_variable_name(item, unread)
+        }
+
+        # An entity names itself where it is declared.
+        if kind_of(part) == "Entity_Decl":
+            named.discard(read_entity_name(part))
+        needed |= named
+    return needed
+
+
+# The kinds of nodes that a routine's name has where it is called: the last for
+# an external function with the name of an intrinsic one, as in
+# ``r = scale(x, n - 1)``.
+_REFERENCE_NAMES = FUNCTION_NAMES | {"Intrinsic_Name"}
+
+
+def _list_naming_parts(node: Base) -> Iterator[Base]:
+    """
+    List the parts of a routine where its name may call it, or give it another
+    name to be called by.
+
+    These are what it and its internal routines execute, the initial values of
+    their variables, components and procedure pointers, the PROCEDURE
+    statements of their interfaces, and the routines that their types bind.
+    """
+    for routine in (node, *list_written_in(node)):
+        yield from list_parts(routine, "Execution_Part")
+        for item in walk_nodes(list(list_parts(routine, "Specification_Part"))):
+            kind = kind_of(item)
+            if kind in {
+                "Initialization",
+                "Component_Initialization",
+                "Data_Stmt",
+                "Procedure_Stmt",
+            }:
+                yield item
+            elif kind == "Proc_Decl":
+                yield get_initial_target(item)
+            elif kind == "Specific_Binding":
+                yield get_bound_routine(item)
+
+
+def _names_itself(scope: Routine, resolver: Resolver) -> bool:
+    """
+    Tell whether a routine names itself where it runs, as ``call step(n - 1)``
+    and ``call apply(step)`` do in ``step``, and ``r = f()`` in ``f``, or gives
+    itself another name (see ``_list_naming_parts``).
+
+    A keyword, a component and what an internal routine or a BLOCK construct
+    declares may have the routine's name and another meaning. So may an
+    associate name, but it counts as the routine here: the arrays stay.
+    """
+    # A function's name is its result where no other is given.
+    name = read_routine_name(scope.node)
+    if name in collect_escaping_names(scope.node):
+        return False
+
+    for part in _list_naming_parts(scope.node):
+        others = collect_other_names(part)
+        if any(
+            kind_of(item) in _REFERENCE_NAMES
+            and str(item).lower() == name
+            and id(item) not in others
+            and not _is_named_inside(name, item, scope, resolver)
+            for item in walk_nodes(part)
+        ):
+            return True
+    return False
+
+
+def _may_run_twice_at_once(scope: Routine, resolver: Resolver) -> bool:
+    """
+    Tell whether a call of a routine may begin before another has ended.
+
+    RECURSIVE, PURE and ELEMENTAL say so, and since Fortran 2018 a routine
+    without them may call itself too (see ``_names_itself``). A call that
+    comes back in a way that the routine's own text does not show is not found:
+    through another routine, or a name that its module gives it. Nor are the
+    calls of several threads.
+    """
+    prefixes = list_prefix_specs(read_header(scope.node))
+    return bool(prefixes & {"recursive", "pure", "elemental"}) or _names_itself(
+        scope, resolver
+    )
 
 
 def keep_automatic_arrays(
@@ -148,10 +513,12 @@ def keep_automatic_arrays(
 
         REAL, allocatable, save :: az(:)
 
-    and these statements come to stand before the first of the routine:
+    as does ``real, dimension(0:n+1) :: az``, and these statements come to
+    stand before the first of the routine:
 
         if (allocated(az)) then
-          if (any(lbound(az) /= [0]) .or. any(ubound(az) /= [n + 1])) then
+          if (any(lbound(az) /= [integer :: 0]) .or. &
+              any(ubound(az) /= [integer :: n + 1])) then
             !$fort release(az)
             deallocate(az)
           end if
@@ -164,11 +531,22 @@ def keep_automatic_arrays(
     that does not declare the name itself, and that no OpenMP directive made
     private.
     ``constants`` are the integer named constants of the sources (see
-    ``named_constants.collect_integer_constants``): an array whose bounds name
-    nothing but constants that its routine sees is no automatic array. A
-    RECURSIVE, PURE or ELEMENTAL routine keeps its arrays as they are, since
-    each of its calls needs its own. Returns the new text and a record per
-    array.
+    ``named_constants.collect_integer_constants``): an array whose bounds they
+    give may be left for each iteration to have its own (see
+    ``_is_left_private``). Other arrays of constant size count as automatic.
+    Returns the new text and a record per array.
+
+    These arrays stay as they are:
+
+    - those of a routine that may run twice at once, since each call needs its
+      own: a RECURSIVE, PURE or ELEMENTAL one, or one that names itself (see
+      ``_may_run_twice_at_once``);
+    - those of a routine with an ENTRY statement, where a call may begin after
+      the allocation;
+    - those that the specifications need before it (see
+      ``_collect_needed_names``);
+    - those of a constant size that Fortran may need as a constant (see
+      ``_find_automatic_arrays``).
     """
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
@@ -177,20 +555,12 @@ def keep_automatic_arrays(
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_routines():
-        header = read_header(scope.node)
-        if kind_of(header) == "Program_Stmt" or list_prefix_specs(header) & {
-            "recursive",
-            "pure",
-            "elemental",
-        }:
+        if (
+            kind_of(read_header(scope.node)) == "Program_Stmt"
+            or _may_run_twice_at_once(scope, constants.resolver)
+            or has_entry_statement(scope.node)
+        ):
             continue
-
-        # The dummy arguments and the result of a function are the caller's:
-        # they stay as they are.
-        dummies = collect_escaping_names(scope.node)
-
-        # The named constants that the routine sees.
-        known = constants.find_values(scope)
 
         # The names that an OpenMP directive of the routine makes private.
         first, last = read_line_span(scope.node)
@@ -219,86 +589,67 @@ def keep_automatic_arrays(
                 if kind_of(name) == "Name"
             } - own
 
+        kept = {
+            name: axes
+            for name, axes in _find_automatic_arrays(scope, constants).items()
+            if name in in_loops and name not in private
+        }
+
+        # What stays may need an array when a call begins, before the routine
+        # could allocate it.
+        # Such an array stays too, and may need others in turn.
+        while needed := kept.keys() & _collect_needed_names(
+            scope, kept, constants.resolver
+        ):
+            for name in needed:
+                del kept[name]
+
+        # A SAVE statement without a list already saves the kept arrays.
+        saves_all = any(
+            kind_of(statement) == "Save_Stmt"
+            and str(statement).upper() == "SAVE"
+            for statement in list_specification_statements(scope.node)
+        )
+        saved = ["allocatable"] if saves_all else ["allocatable", "save"]
+
         # The statements that allocate the kept arrays when a call begins.
         opening: list[str] = []
         for declaration in list_type_declarations(scope.node):
-            if (
-                find_line_span(declaration.statement) is None
-                or not re.match(r"(?i)real\b", declaration.dtype)
-                or any(
-                    _NOT_AUTOMATIC.match(item)
-                    for item in declaration.attributes
-                )
-            ):
-                continue
-
-            # What the statement declares that stays as it is.
-            kept: list[str] = []
-
-            # The arrays that are kept from call to call, each with the bounds
-            # of its dimensions as ``lower:upper``.
-            moved: list[tuple[str, list[str]]] = []
-            for entity in declaration.entities:
-                name = read_entity_name(entity)
-                own = find_entity_bounds(entity)
-                bounds = (
-                    [str(item) for item in own.items] if own is not None else []
-                )
-
-                # Bounds that name nothing but constants are known before the
-                # routine is called.
-                fixed = all(
-                    name_ in known
-                    for item in bounds
-                    for name_ in re.findall(r"(?i)(?<![\w.])[a-z]\w*", item)
-                )
-                if (
-                    not bounds
-                    or fixed
-                    or find_entity_initializer(entity) is not None
-                    or name in dummies
-                    or name in private
-                    or name not in in_loops
-                    or any(_ASSUMED_SIZE.fullmatch(item) for item in bounds)
-                ):
-                    kept.append(str(entity))
-                else:
-                    moved.append(
-                        (
-                            str(entity.items[0]),
-                            [
-                                ":".join(
-                                    part.strip()
-                                    for part in (
-                                        item if ":" in item else "1:" + item
-                                    ).split(":", 1)
-                                )
-                                for item in bounds
-                            ],
-                        )
-                    )
-
+            others, moved = declaration.split(kept)
             if not moved:
                 continue
 
             start, end = read_line_span(declaration.statement)
             indent = read_indent(lines[start - 1])
-            declared = [declaration.write_line(indent, kept)] if kept else []
-            for name, bounds in moved:
+
+            declared: list[str] = []
+
+            # A kept array has the bounds of its allocation alone.
+            attributes = [
+                item
+                for item in declaration.attributes
+                if item != str(declaration.dimension)
+            ]
+
+            for entity in moved:
+                name = str(entity.items[0])
+                axes = kept[name.lower()]
                 declared.append(
                     declaration.write_line(
                         indent,
-                        [f"{name}({', '.join(':' * len(bounds))})"],
-                        [*declaration.attributes, "allocatable", "save"],
+                        [f"{name}({', '.join(':' * len(axes))})"],
+                        [*attributes, *saved],
                     )
                 )
-                lower = ", ".join(item.split(":", 1)[0] for item in bounds)
-                upper = ", ".join(item.split(":", 1)[1] for item in bounds)
+
+                # The type lets the bounds of one array be of several kinds.
+                lower = "integer :: " + ", ".join(axis.lower for axis in axes)
+                upper = "integer :: " + ", ".join(axis.upper for axis in axes)
                 stale = f"any(lbound({name}) /= [{lower}]) .or. any(ubound({name}) /= [{upper}])"
                 opening += [
                     f"{indent}{line}\n"
                     for line in write_allocation_lines(
-                        name, stale, ", ".join(bounds)
+                        name, stale, ", ".join(map(":".join, axes))
                     )
                 ]
                 records.append(
@@ -308,6 +659,10 @@ def keep_automatic_arrays(
                         "line": start,
                     }
                 )
+
+            # What stays may ask a kept array for its type.
+            if others:
+                declared.append(declaration.write_line(indent, others))
 
             changes.append(Edit(start, end, declared))
 
@@ -517,13 +872,7 @@ def _lend_allocation(
     calls: list[str] = []
     for item in objects:
         name = str(item.items[0])
-        bounds = [
-            (
-                str(axis.items[0]) if axis.items[0] is not None else "1",
-                str(axis.items[1]),
-            )
-            for axis in item.items[1].items
-        ]
+        bounds = [_read_axis(axis) for axis in item.items[1].items]
 
         # One place in the source, one piece of storage per shape it is asked
         # for.
@@ -595,6 +944,9 @@ _BODIES = {"Subroutine_Body", "Function_Body"}
 
 # The scopes that list dummy arguments.
 _WITH_DUMMIES = {"Subroutine_Subprogram", "Function_Subprogram", *_BODIES}
+
+# What may give a name a meaning of its own within a routine.
+_NESTED_SCOPES = {"Block_Construct", *_WITH_DUMMIES}
 
 # What the variables of a specification part belong to.
 # Those of a BLOCK construct belong to what holds the construct.

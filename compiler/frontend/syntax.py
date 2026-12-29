@@ -1863,16 +1863,24 @@ class SpecificBinding(NamedTuple):
     attributes: list[str]
 
 
+def get_bound_routine(binding: Base) -> Base:
+    """
+    Read the name of the routine that a ``Specific_Binding`` binds:
+    ``grow_list`` for ``procedure :: grow => grow_list``, ``grow`` for
+    ``procedure :: grow``.
+
+    A deferred binding binds none and gives the name of its interface.
+    """
+    interface, _, _, name, routine = binding.items
+    return routine or interface or name
+
+
 def read_specific_binding(binding: Base) -> SpecificBinding:
     """Read a ``Specific_Binding`` of a derived type."""
-    name = str(binding.items[3]).lower()
-
-    # A deferred binding names its interface before the attributes.
-    routine = binding.items[4] or binding.items[0]
-    attributes = binding.items[1]
+    _, attributes, _, name, _ = binding.items
     return SpecificBinding(
-        name,
-        name if routine is None else str(routine).lower(),
+        str(name).lower(),
+        str(get_bound_routine(binding)).lower(),
         [
             re.sub(r"\s+", "", str(item)).lower()
             for item in list_children(attributes)
@@ -2683,9 +2691,9 @@ def collect_other_names(node: NodeOrSequence) -> set[int]:
     Collect the ids of the names in ``node`` that are no variables of the
     scope.
 
-    They are components, such as ``x`` in ``p%x``, the names of type-bound
-    routines, keywords of arguments, explicit aliases, local indices and
-    construct names.
+    They are components, such as ``x`` in ``p%x`` and in ``p%x => y``, the
+    names of type-bound routines, keywords of arguments, explicit aliases,
+    local indices and construct names.
     """
     found: set[int] = set()
     for item in walk_nodes(node):
@@ -2708,9 +2716,9 @@ def collect_other_names(node: NodeOrSequence) -> set[int]:
                 for name in walk_nodes(scope.body)
                 if kind_of(name) == "Name" and str(name).lower() in names
             )
-        elif kind == "Procedure_Designator":
-            _, _, bound_name = item.items
-            found.add(id(bound_name))
+        elif kind in {"Procedure_Designator", "Data_Pointer_Object"}:
+            _, _, component = item.items
+            found.add(id(component))
         elif isinstance(item, EndStmtBase) or kind in {
             "Case_Stmt",
             "Cycle_Stmt",

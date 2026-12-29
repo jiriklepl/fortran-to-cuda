@@ -149,6 +149,22 @@ INCLUDED_BODY = """    do j = 1, n
         ),
         pytest.param(
             """    do j = 1, n
+      associate(p => a(j))
+        if (p > 0) print *, 'p &
+          &p', p
+      end associate
+    end do
+""",
+            """    do j = 1, n
+        if (a(j) > 0) print *, 'p &
+          &p', a(j)
+    end do
+""",
+            [{"routine": "lists::step", "line": 15, "names": ["p"]}],
+            id="name_after_string_that_goes_on_over_lines_is_written_out",
+        ),
+        pytest.param(
+            """    do j = 1, n
       associate(p => points(j))
         associate(c => p%x(m))
           c = c + 1

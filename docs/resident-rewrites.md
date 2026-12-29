@@ -191,8 +191,14 @@ also as the action of a one-line `IF`.
   Internal functions can read caller locals. Arguments, module variables and `COMMON` storage must remain stable.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
-- Automatic array conversion excludes private arrays, named-constant bounds and `RECURSIVE`, `PURE` or `ELEMENTAL`
-  Routines. For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
+- Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes arrays that
+  a directive makes private and Routines that call or name themselves or have `ENTRY`, `RECURSIVE`, `PURE` or `ELEMENTAL`.
+  Constant bounds that FTC can evaluate leave the array private if it has a `DIMENSION` attribute or is
+  `DOUBLE PRECISION`. Other arrays must also name nothing but constants with literal values: given
+  `faces = layers + 1`, `real :: f(faces)` is converted.
+  An array also stays when a remaining declaration needs it, as in `integer :: list(size(f))`, or when Fortran may
+  need its size as a constant, as in `case (size(f))`.
+  For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
 
 ## Array bindings
 
@@ -251,6 +257,12 @@ Look in `helpers` and `associations` for rewrites or refusals.
 | Uncontrolled `DO` with an iteration cap | Peel the first iteration, then use a guarded counted loop. |
 
 A selected Pruned copy is selected with its original. Mixed presence in one statement can prevent rewriting.
+A Routine with a converted automatic array of its own gets no Pruned copy.
+An argument that a call gives can still be absent when the program runs: an optional dummy argument of the caller,
+an unallocated variable, a disassociated pointer or the result of a function, unless it is intrinsic or the caller
+declares it as in `real :: f`. The copy keeps it `OPTIONAL` and its `PRESENT` undecided unless an `IF` around the call
+asks for `PRESENT` of the caller's argument.
+A guard such as `if (.not. present(w)) return` before the call does not count.
 Cross-source Versions need `PUBLIC` visibility and `USE` association. A Selected routine cannot get a new
 Pruned copy for a caller in another source when description edits depend on the original location.
 

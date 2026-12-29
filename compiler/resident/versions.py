@@ -12,8 +12,9 @@ It computes what the routine computes only where:
 
 - the routine has no ENTRY statement, which the copy would define a second
   time;
-- it keeps no values between calls, which the original and the copy would
-  keep apart, and has no INCLUDE line, whose file may do either;
+- neither it nor its internal routines have variables that keep values between
+  calls, which the original and the copy would keep apart;
+- it has no INCLUDE line, whose file may hold either;
 - a function whose result goes by the function's name names itself as no
   keyword;
 - the name of the call means the routine where the call stands (see
@@ -23,21 +24,25 @@ It computes what the routine computes only where:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Literal
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.resolver import read_imports
+from compiler.frontend.resolver import list_scope_statements, read_imports
 from compiler.frontend.syntax import (
     find_part,
+    get_construct_name,
     get_header_binding,
+    get_label,
     get_result_name,
     get_routine_name,
     has_result_clause,
     kind_of,
     list_children,
+    list_entity_names,
+    list_written_in,
     parse_fortran_once,
 )
 from compiler.resident.editing import (
@@ -45,9 +50,10 @@ from compiler.resident.editing import (
     Code,
     Edit,
     compile_name_pattern,
-    read_code,
     read_indent,
     rename_in_lines,
+    restore_openmp_lines,
+    uncomment_openmp_line,
 )
 from compiler.resident.names import Unchanged, keeps_values
 from compiler.resident.routines import (
@@ -60,17 +66,34 @@ from compiler.resident.routines import (
 )
 
 
-def find_reason_against_version(routine: Routine) -> str | None:
+def find_reason_against_version(
+    routine: Routine, kept: Collection[tuple[str, str]] = ()
+) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
     ``walls::weighted has an ENTRY statement``.
 
+    ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
+    ``storage.keep_automatic_arrays`` kept.
+    No call reads what another wrote to them, so those of its internal routines
+    do not prevent a copy.
+    Its own do all the same, to limit which routines have copies: what knows a
+    routine by its name, such as an edit, may not reach its copy.
     Returns None where the copy would.
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
-    if keeps_values(routine.node):
+
+    # The copy has internal routines of its own.
+    if keeps_values(routine.node) or any(
+        keeps_values(
+            item.node,
+            {array for name, array in kept if name == item.qualified},
+        )
+        for item in map(routine.read_internal, list_written_in(routine.node))
+    ):
         return f"{routine.qualified} keeps values between calls"
+
     if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
         return f"{routine.qualified} has an INCLUDE line"
     return None
@@ -135,6 +158,40 @@ def _write_header(
     )
 
 
+def _collect_labels(routine: Base) -> set[str]:
+    """
+    Collect the labels of a routine's own statements and the names they give
+    constructs: ``10`` and ``outer`` of ``10 outer: do i = 1, n``.
+    """
+    return {
+        str(label).lower()
+        for statement in list_scope_statements(routine)
+        for item in walk(statement)
+        for label in (get_label(item), get_construct_name(item))
+        if label is not None
+    }
+
+
+def _find_lost_label(
+    original: Base, copy: Base, lines: Sequence[str]
+) -> str | None:
+    """
+    Find a label or construct name that the copy of a routine lost with a folded
+    branch, although the ``lines`` of its statements hold it.
+
+    It is ``999`` where ``999 if (.true.) status = 1`` became ``status = 1``
+    beside ``goto 999``.
+    The lines are read as text: any number ``999`` in them counts as the label.
+    """
+    lost = _collect_labels(original) - _collect_labels(copy)
+    if not lost:
+        return None
+
+    text = Code([uncomment_openmp_line(line) for line in lines]).masked
+    found = compile_name_pattern(sorted(lost)).search(text)
+    return None if found is None else found.group().lower()
+
+
 def write_version(
     routine: Routine,
     lines: Sequence[str],
@@ -150,13 +207,18 @@ def write_version(
     uses: Sequence[str] = (),
     extra: Sequence[str] = (),
     absent: frozenset[str] = frozenset(),
+    undecided: frozenset[str] = frozenset(),
 ) -> list[str]:
     """
     Write a Version with new dummy arguments, declarations and statements.
 
+    A Pruned copy is without the ``absent`` dummies, and of the others only the
+    ``undecided`` ones stay optional.
+
     Keep a specification statement when declaration returns None.
     Insert uses before the specification part and extra declarations after it.
-    Raise Unchanged if the Version cannot be written or parsed.
+    Raise Unchanged if the Version cannot be written or parsed, and if its
+    statements name an absent dummy or the label of a folded branch.
     """
     node = routine.node
     first, last = read_line_span(node)
@@ -172,10 +234,19 @@ def write_version(
 
         output.extend(lines[covered : span[0] - 1])
         covered = span[1]
+        original = lines[span[0] - 1 : covered]
         if kind == "pruned" and kind_of(statement) == "Optional_Stmt":
+            stay = [
+                item
+                for item in list_entity_names(statement)
+                if item in undecided
+            ]
+            if stay:
+                output.append(
+                    f"{read_indent(original[0])}optional :: {', '.join(stay)}\n"
+                )
             continue
 
-        original = lines[span[0] - 1 : covered]
         rewritten = None
         if declaration is not None:
             declared = (
@@ -211,16 +282,29 @@ def write_version(
     version = rename_in_copy(output, routine, name)
     if absent:
         used = compile_name_pattern(sorted(absent))
-        if any(used.search(read_code(line)) for line in version[1:]):
+        plain = [uncomment_openmp_line(line) for line in version[1:]]
+        if used.search(Code(plain).masked):
             raise Unchanged("the statements name an absent dummy")
 
     try:
-        parse_fortran_once("".join(version))
+        parsed = parse_fortran_once("".join(version))
     except FortranSyntaxError:
         what = "copy" if kind == "pruned" else "version"
         raise Unchanged(
             f"a {what} of {routine.qualified} would not parse"
         ) from None
+
+    written = next(
+        item for item in walk(parsed) if kind_of(item) == kind_of(node)
+    )
+    statements = find_part(written, "Execution_Part")
+    if statements is not None:
+        start, stop = read_line_span(statements)
+        lost = _find_lost_label(node, written, version[start - 1 : stop])
+        if lost is not None:
+            raise Unchanged(
+                f"a statement names {lost}, which goes with a folded branch"
+            )
     return version
 
 
@@ -235,7 +319,8 @@ def rename_in_copy(
     other lines.
     An END statement that names the routine names the copy, and the result of
     a function that goes by the function's name goes by the copy's, where a
-    line names it outside its comment and its character constants:
+    line names it outside its comment and its character constants, also where
+    only OpenMP compiles the line:
 
         function f_fort_1(x)
           real(8), intent(in) :: x
@@ -267,13 +352,16 @@ def rename_in_copy(
     if kind_of(header) != "Function_Stmt" or has_result_clause(header):
         return renamed
 
-    renamed = [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
+    plain = rename_in_lines(
+        map(uncomment_openmp_line, renamed[1:]), {original: name}
+    )
 
     # No source has the copy's name: before ``=`` in a list it is a keyword.
-    code = Code(renamed[1:]).read_plain()
-    if re.search(rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])", code):
+    # A list goes on over a line end only after an ``&``.
+    code = re.sub(r"&\s*", " ", Code(plain).masked)
+    if re.search(rf"(?i)[(,][ \t]*{re.escape(name)}[ \t]*=(?![=>])", code):
         raise Unchanged(f"{routine.qualified} names itself as a keyword")
-    return renamed
+    return [renamed[0], *restore_openmp_lines(renamed[1:], plain)]
 
 
 def declare_public(lines: Sequence[str], callee: Routine, version: str) -> Edit:

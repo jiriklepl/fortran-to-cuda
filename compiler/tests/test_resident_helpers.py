@@ -3,21 +3,28 @@ Routines that a nest calls are written in a form the nest can take in,
 and are inlined into it.
 """
 
+from itertools import product
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.helpers import prepare_helpers, prepare_helpers_across
+from compiler.resident.helpers import (
+    HelperRecord,
+    prepare_helpers,
+    prepare_helpers_across,
+)
 from compiler.resident.project import (
     PreparedProject,
 )
+from compiler.tests.pairwise_support import PairwiseCases
 from compiler.tests.resident_application_support import (
     find_fortran_compiler,
     prepare_sources,
     read_entry_source,
     read_routine_text,
+    run_before_and_after,
     run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -819,6 +826,8 @@ def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them()
         do i = 1, size(points)
           p => points(i)
           p%v = 2 * p%v
+          if (p%v < 0) print *, 'p%v &
+            &p%v', p%v
         end do
         end subroutine
         end module
@@ -826,6 +835,7 @@ def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them()
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"routine": "m::top", "pointer": 16}]
     assert "  points(i)%v = 2 * points(i)%v\n" in rewritten
+    assert "'p%v &\n    &p%v', points(i)%v\n" in rewritten
     assert "=>" not in rewritten
 
 
@@ -1910,6 +1920,780 @@ def test_helper_keeping_values_gets_no_pruned_copy(kept):
     assert prepared == text
 
 
+# `step` calls `advance` without `src`, and then with it.
+# `finish` is an internal routine of `advance`.
+ADVANCED = dedent("""\
+    module example
+    implicit none
+    contains
+    subroutine step(a, n)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      call advance(a, n, factor=2.0d0)
+      call advance(a, n, 2 * a, 3.0d0)
+    end subroutine
+    subroutine advance(a, n, src, factor)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: src(n), factor
+      integer :: i
+      logical :: ready
+      do i = 1, n
+        if (present(src)) a(i) = a(i) + src(i)
+      end do
+      call finish(4.0d0)
+      {last}
+    contains
+      subroutine finish({dummy})
+        real(8), intent(in), optional :: {dummy}
+        {declared}
+        {statement}
+      end subroutine
+    end subroutine
+    end module
+    """)
+
+
+# PRESENT over four lines, with comments and an empty line.
+SPLIT_PRESENT = "present( & ! why\n! only a comment\n\nfactor)"
+
+
+def _write_advanced(
+    statement: str = "",
+    *,
+    declared: str = "",
+    last: str = "",
+    dummy: str = "unused",
+) -> str:
+    """Write the module with `statement` in the internal routine `finish`."""
+    return ADVANCED.format(
+        statement=statement, declared=declared, last=last, dummy=dummy
+    )
+
+
+def _list_reasons(records: list[HelperRecord]) -> list[str | None]:
+    """List why the calls of `advance` get no copy."""
+    return [
+        record.get("reason")
+        for record in records
+        if record.get("callee") == "example::advance"
+    ]
+
+
+@pytest.mark.parametrize(
+    "declared", ["integer, save :: calls = 0", "integer :: calls = 0"]
+)
+def test_routine_whose_internal_routine_keeps_values_gets_no_pruned_copy(
+    declared,
+):
+    text = _write_advanced(
+        "calls = calls + 1; a(1) = a(1) + calls", declared=declared
+    )
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == [
+        "example::advance keeps values between calls"
+    ]
+    assert prepared == text
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"statement": "if (present(factor)) a(1) = a(1) * factor"},
+        {"statement": "if (present(a=factor)) a(1) = a(1) * factor"},
+        {"statement": "if (.not. present(src)) a(1) = a(1) + 1"},
+        # The argument of the internal routine itself.
+        {
+            "statement": "if (present(factor)) a(1) = a(1) * factor",
+            "dummy": "factor",
+            "last": "call finish()",
+        },
+        {"last": "!$ if (present(factor)) a(1) = a(1) * factor"},
+        {"last": "if (a(1) < 0) print *, 'present(src)'"},
+        # What follows a character constant that goes on over lines.
+        {"last": "if (a(1) < 0) print *, 'it''s &\n  &here', present(factor)"},
+        {
+            "last": "if (len('one &\n! it's\n\n&two') > 3 .and. "
+            "present(factor)) a(1) = a(1) * factor"
+        },
+        # A component of the name.
+        {
+            "declared": "type :: marks; logical :: present(9); end type\n"
+            "type(marks) :: held\ninteger :: factor",
+            "statement": "held % present = .true.; factor = 1\n"
+            "if (held % present(factor)) a(1) = a(1) + 1",
+        },
+        {"last": f"if ({SPLIT_PRESENT} .and. n > 0) a(1) = a(1) * factor"},
+        # What stands before and after the reference has lines of its own.
+        {
+            "last": f"if (n > 0 .and. & ! more\n{SPLIT_PRESENT} & ! more\n"
+            ") a(1) = a(1) * factor"
+        },
+        # The reference ends its statement.
+        {"last": f"ready = {SPLIT_PRESENT}\nif (ready) a(1) = a(1) * factor"},
+        {
+            "last": "!$ if (n > 0 .and. &\n"
+            f"!$ {SPLIT_PRESENT.replace('factor', '!$ factor')} &\n"
+            "!$ ) a(1) = a(1) * factor"
+        },
+    ],
+)
+def test_pruned_copy_knows_present_arguments_everywhere(tmp_path, changes):
+    text = _write_advanced(**changes)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert "advance_fort_1" in [record.get("version") for record in records]
+    before, after = run_before_and_after(
+        tmp_path, text, SCALED_MAIN, prepared, ["-fopenmp"]
+    )
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    ("last", "lost"),
+    [
+        ("if (n > 8) goto 999\n999 if (present(factor)) a(1) = 7", "999"),
+        (
+            """\
+if (len('one &
+  &two') > 8) goto 999
+999 if (present(factor)) a(1) = 7""",
+            "999",
+        ),
+        (
+            """\
+if (n > 8) goto 999
+999 if (present(factor)) then
+  a(1) = 7
+end if""",
+            "999",
+        ),
+        (
+            """\
+if (present(factor)) then
+  if (n > 8) goto 999
+  a(1) = 7
+999 end if""",
+            "999",
+        ),
+        (
+            """\
+if (present(src)) then
+  999 format (f6.1)
+end if
+write (*, 999) a(1)""",
+            "999",
+        ),
+        (
+            """\
+check: if (present(factor)) then
+  if (n > 8) exit check
+  a(1) = 7
+end if check""",
+            "check",
+        ),
+    ],
+)
+def test_label_in_use_on_folded_branch_prevents_pruned_copy(last, lost):
+    text = _write_advanced(last=last)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == [
+        f"a statement names {lost}, which goes with a folded branch"
+    ]
+    assert prepared == text
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        # The label goes with all that names it, or stays with it.
+        """\
+if (present(src)) then
+  if (n > 8) goto 999
+  a(1) = 7
+  999 continue
+end if""",
+        """\
+if (present(factor)) then
+  if (n < 8) goto 999
+  a(1) = 7
+  999 continue
+end if""",
+        # The lines that go on begin with no label and no construct name.
+        """\
+if (present(src)) a(1) = max(a(1), &
+  1.0d0, a(2))
+a(1) = a(1) + 1""",
+        """\
+if (present(src)) a( &
+  n:n) = 1
+a(n) = a(n) + 1""",
+        # Nothing names the label.
+        "999 if (present(factor)) a(1) = 7",
+        """\
+check: if (present(factor)) then
+  a(1) = 7
+end if check""",
+    ],
+)
+def test_pruned_copy_is_made_beside_labels(tmp_path, last):
+    text = _write_advanced(last=last)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == [None]
+    before, after = run_before_and_after(tmp_path, text, SCALED_MAIN, prepared)
+    assert before == after
+
+
+def test_pruned_copy_may_begin_with_format(tmp_path):
+    text = dedent("""\
+        module example
+        implicit none
+        contains
+        subroutine step(a, n)
+          integer, intent(in) :: n
+          real(8), intent(inout) :: a(n)
+          call show(a)
+        end subroutine
+        subroutine show(a, src)
+          real(8), intent(inout) :: a(:)
+          real(8), intent(in), optional :: src
+          character(9) :: line
+          if (present(src)) a(1) = src
+          30 format(f9.3)
+          write (line, 30) a(1)
+          read (line, 30) a(2)
+        end subroutine
+        end module
+        """)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [None]
+    before, after = run_before_and_after(tmp_path, text, SCALED_MAIN, prepared)
+    assert before == after
+
+
+def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
+    text = _write_advanced(last="!$ if (present(src)) a(1) = src(1)")
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == ["the statements name an absent dummy"]
+    assert prepared == text
+
+
+# `run` calls `step` without its optional arguments and with them.
+# `step`, or its internal routine `inner`, calls `advance` or `scaled` without
+# `src`.
+# Some tests let it call `count_up` or `own`, which calls `count_up`.
+HANDING = dedent("""\
+    module example
+    implicit none
+    type holder
+      real(8), allocatable :: part
+      real(8) :: plain = 2
+    end type
+    type, extends(holder) :: wide
+      real(8) :: more = 3
+      real(8), allocatable :: rest
+    end type
+    type loose
+      real(8), allocatable :: plain
+    end type
+    enum, bind(c)
+      enumerator :: wall = 2
+    end enum
+    interface operator(.first.)
+      module procedure first
+    end interface
+    contains
+    subroutine run(a)
+      real(8), intent(inout) :: a(3)
+      call step(a, 3)
+      call step(a, 3, 5.0d0, 6.0d0)
+    end subroutine
+    subroutine step(a, n, w, v)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: w
+      real(8), intent(in) :: v
+      optional :: v
+      real(8), allocatable :: unset
+      real(8), pointer :: aside
+      type(holder) :: held
+      real(8) :: local(2)
+      integer :: i
+      nullify(aside)
+      local = 3
+      {call}
+    contains
+      subroutine inner(plain)
+        real(8), intent(in) :: plain
+        {inner}
+      end subroutine
+    end subroutine
+    function first(from) result(r)
+      type(holder), intent(in) :: from
+      real(8), pointer :: r
+      nullify(r)
+      if (from%plain > 9) allocate(r)
+    end function
+    function aim(i) result(r)
+      integer, intent(in) :: i
+      real(8), pointer :: r
+      nullify(r)
+      if (i > 9) allocate(r)
+    end function
+    subroutine advance(a, n, src, factor)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: src(n)
+      {declared}
+      integer :: i
+      do i = 1, n
+        if (present(src)) a(i) = a(i) + src(i)
+        a(i) = a(i) + 1
+      end do
+      if (present(factor)) a(1) = a(1) * 2
+    end subroutine
+    subroutine count_up(a, n, src, amount)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: src
+      integer, intent(in), optional :: amount
+      if (present(src)) a(1) = src
+      if (present(amount)) a(1) = a(1) + amount
+    end subroutine
+    integer function own(a, n)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      own = 2
+      call count_up(a, n, amount=own)
+    end function
+    real(8) function scaled(x, src, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: src
+      {declared}
+      scaled = x
+      if (present(src)) scaled = src
+      if (present(factor)) scaled = scaled * 2
+    end function
+    end module
+    """)
+HANDING_MAIN = SCALED_MAIN.replace("step", "run").replace(", 3)", ")")
+
+
+def _write_handing(
+    call: str,
+    inner: str = "",
+    declared: str = "real(8), intent(in), optional :: factor",
+) -> str:
+    return HANDING.format(call=call, inner=inner, declared=declared)
+
+
+class HandingCase(NamedTuple):
+    # What the call gives for `factor`.
+    actual: str
+
+    # The attributes of `factor`.
+    dummy: str
+
+    # The IF around the call.
+    # It asks for the optional argument that the call gives, or for `w`.
+    guard: str
+
+    # Where the call stands.
+    place: str
+
+    # What is called.
+    callee: str
+
+    def is_valid(self) -> bool:
+        return self.actual in TAKEN.get(self.dummy, ACTUALS)
+
+    def is_undecided(self) -> bool:
+        if self.actual in {"w", "v"}:
+            return self.guard not in {"then", "else"}
+        return ACTUALS[self.actual] and self.dummy not in TAKEN
+
+    def write(self) -> str:
+        call = (
+            f"call advance(a, n, factor={self.actual})"
+            if self.callee == "subroutine"
+            else f"a(2) = scaled(a(2), factor={self.actual})"
+        )
+        asked = self.actual if self.actual in {"w", "v"} else "w"
+        call = GUARDS[self.guard].format(call=call, asked=asked)
+        return _write_handing(
+            *(
+                ("call inner(1.0d0)", call)
+                if self.place == "internal"
+                else (call,)
+            ),
+            declared=DUMMIES[self.dummy],
+        )
+
+
+# Whether each may be absent although no IF asks for it.
+ACTUALS = {
+    "w": True,
+    "v": True,
+    "unset": True,
+    "aside": True,
+    "held%part": True,
+    "null()": True,
+    "aim(n)": True,
+    "held%plain": False,
+    "local(1)": False,
+    "(n + 1.0d0)": False,
+}
+DUMMIES = {
+    "attribute": "real(8), intent(in), optional :: factor",
+    "statement": "real(8), intent(in) :: factor\noptional :: factor",
+    "allocatable": "real(8), allocatable, intent(in), optional :: factor",
+    "pointer": "real(8), intent(in) :: factor\noptional factor\npointer factor",
+}
+
+# What gfortran takes for a dummy that may be unallocated or point at nothing.
+TAKEN = {
+    "allocatable": {"unset", "held%part"},
+    "pointer": {"aside", "null()", "aim(n)"},
+}
+GUARDS = {
+    "none": "{call}",
+    "then": "if (present({asked}) .and. n > 0) then\n{call}\nend if",
+    "else": dedent("""\
+        if (.not. present({asked})) then
+          a(3) = 7
+        else
+          do i = 1, 2
+            {call}
+          end do
+        end if"""),
+    # Neither branch shows that the argument is there.
+    "other": dedent("""\
+        if (n > 8 .or. present({asked})) then
+          {call}
+        else if (n > 0) then
+          {call}
+        end if"""),
+}
+
+# A component given to a function by keyword was taken for present, and the
+# result of a function for possibly absent where the dummy is a pointer.
+FAILED_HANDINGS = [
+    HandingCase("held%part", "attribute", "none", "routine", "function"),
+    HandingCase("aim(n)", "pointer", "none", "routine", "subroutine"),
+]
+HANDINGS = PairwiseCases(
+    valid=(
+        case
+        for values in product(
+            ACTUALS,
+            DUMMIES,
+            GUARDS,
+            ("routine", "internal"),
+            ("subroutine", "function"),
+        )
+        if (case := HandingCase(*values)).is_valid()
+    ),
+    defaults=[
+        *FAILED_HANDINGS,
+        HandingCase("w", "attribute", "then", "internal", "subroutine"),
+        HandingCase("w", "attribute", "else", "routine", "subroutine"),
+        HandingCase("w", "attribute", "other", "routine", "subroutine"),
+        HandingCase("w", "statement", "none", "routine", "function"),
+        HandingCase("v", "attribute", "none", "routine", "subroutine"),
+        HandingCase("v", "attribute", "then", "routine", "subroutine"),
+        HandingCase("v", "attribute", "other", "internal", "function"),
+        HandingCase("v", "statement", "else", "routine", "subroutine"),
+        HandingCase("unset", "attribute", "none", "routine", "subroutine"),
+        HandingCase("unset", "attribute", "else", "routine", "subroutine"),
+        HandingCase("unset", "statement", "other", "internal", "function"),
+        HandingCase("unset", "allocatable", "none", "routine", "subroutine"),
+        HandingCase("unset", "allocatable", "then", "routine", "subroutine"),
+        HandingCase("unset", "allocatable", "other", "routine", "subroutine"),
+        HandingCase("aside", "attribute", "else", "routine", "function"),
+        HandingCase("aside", "statement", "then", "routine", "subroutine"),
+        HandingCase("aside", "pointer", "none", "internal", "subroutine"),
+        HandingCase("aside", "pointer", "else", "routine", "subroutine"),
+        HandingCase("aside", "pointer", "other", "routine", "subroutine"),
+        HandingCase("held%part", "attribute", "other", "routine", "subroutine"),
+        HandingCase("held%part", "statement", "then", "routine", "subroutine"),
+        HandingCase("held%part", "allocatable", "else", "internal", "function"),
+        HandingCase("null()", "attribute", "none", "internal", "subroutine"),
+        HandingCase("null()", "attribute", "other", "routine", "subroutine"),
+        HandingCase("null()", "statement", "else", "routine", "subroutine"),
+        HandingCase("null()", "pointer", "then", "routine", "function"),
+        HandingCase("aim(n)", "attribute", "none", "internal", "function"),
+        HandingCase("aim(n)", "attribute", "else", "routine", "subroutine"),
+        HandingCase("aim(n)", "attribute", "other", "routine", "subroutine"),
+        HandingCase("aim(n)", "statement", "then", "routine", "subroutine"),
+        HandingCase("held%plain", "attribute", "none", "routine", "subroutine"),
+        HandingCase("held%plain", "attribute", "else", "routine", "subroutine"),
+        HandingCase(
+            "held%plain", "attribute", "other", "routine", "subroutine"
+        ),
+        HandingCase("held%plain", "statement", "then", "internal", "function"),
+        HandingCase("local(1)", "attribute", "none", "routine", "subroutine"),
+        HandingCase("local(1)", "attribute", "else", "routine", "subroutine"),
+        HandingCase("local(1)", "attribute", "other", "routine", "subroutine"),
+        HandingCase("local(1)", "statement", "then", "internal", "function"),
+        HandingCase(
+            "(n + 1.0d0)", "attribute", "none", "routine", "subroutine"
+        ),
+        HandingCase(
+            "(n + 1.0d0)", "attribute", "else", "routine", "subroutine"
+        ),
+        HandingCase(
+            "(n + 1.0d0)", "attribute", "other", "routine", "subroutine"
+        ),
+        HandingCase("(n + 1.0d0)", "statement", "then", "internal", "function"),
+    ],
+    exhaustive_env="FORT_TEST_HANDINGS_EXHAUSTIVE",
+)
+
+
+def test_handings_cover_pairs():
+    HANDINGS.assert_coverage(required=FAILED_HANDINGS)
+
+
+@pytest.mark.parametrize("case", HANDINGS.select(), ids="-".join)
+def test_pruned_copy_asks_for_argument_that_may_be_absent(tmp_path, case):
+    text = case.write()
+    prepared, records = prepare_helpers(text, ["example::step*"])
+    made = [record for record in records if "version" in record]
+    undecided = ["factor"] if case.is_undecided() else None
+    assert made
+    assert all(record.get("undecided") == undecided for record in made)
+    asked = text.count("present(factor)")
+    copies = len({record["version"] for record in made})
+    assert prepared.count("present(factor)") == asked + (
+        copies if undecided else 0
+    )
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    ("call", "undecided"),
+    [
+        # The two calls need copies of their own.
+        (
+            "call advance(a, n, factor=w)\ncall advance(a, n, factor=2.0d0)",
+            [["factor"], None],
+        ),
+        # The statement calls one copy for both.
+        (
+            "a(1) = scaled(a(1), factor=2.0d0) + scaled(a(2), factor=w)",
+            [["factor"], ["factor"]],
+        ),
+        ("if (present(w)) a(1) = scaled(a(1), factor=w)", [None]),
+        # The condition is there before the IF runs what it holds.
+        (
+            "if (scaled(a(1), factor=w) > 1 .and. present(w)) a(1) = 7",
+            [["factor"]],
+        ),
+        # The block has variables of its own under these names.
+        (
+            """\
+block
+  real(8), allocatable :: local
+  type(loose) :: held
+  real(8) :: w
+  w = 1
+  call advance(a, n, factor=local)
+  call advance(a, n, factor=held%plain)
+  call advance(a, n, factor=w)
+end block""",
+            [["factor"], ["factor"], None],
+        ),
+        # An associate name is there, and `w` names an element here.
+        (
+            """\
+associate (w => local(1), kept => held)
+  call advance(a, n, factor=w)
+  call advance(a, n, factor=kept%plain)
+  call advance(a, n, factor=kept%part)
+  if (n > 8) call advance(a, n, factor=w)
+end associate""",
+            [None, None, ["factor"]],
+        ),
+        # The type of the guard has components that `holder` has not.
+        (
+            """\
+block
+  class(holder), allocatable :: any
+  allocate(wide :: any)
+  select type (any)
+  type is (wide)
+    call advance(a, n, factor=any%more)
+    call advance(a, n, factor=any%plain)
+    call advance(a, n, factor=any%rest)
+  end select
+end block""",
+            [None, None, ["factor"]],
+        ),
+        # An enumerator and a function's own result are there.
+        ("call count_up(a, n, amount=wall)", [None]),
+        ("a(1) = own(a, n)", [None]),
+        # Three ways to call a function whose result points at nothing.
+        (
+            """\
+call advance(a, n, factor=.first. held)
+call advance(a, n, factor=first(held))
+call advance(a, n, factor=first(from=held))""",
+            [["factor"], ["factor"], ["factor"]],
+        ),
+        # Nothing but the allocation of `unset` tells that it is there.
+        (
+            "allocate(unset)\nunset = 1\ncall advance(a, n, factor=unset)",
+            [["factor"]],
+        ),
+    ],
+)
+def test_calls_decide_for_themselves_what_may_be_absent(
+    tmp_path, call, undecided
+):
+    text = _write_handing(call)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    made = [record for record in records if "version" in record]
+    assert [record.get("undecided") for record in made] == undecided
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+def test_variable_without_declaration_is_present(tmp_path):
+    text = _write_handing("other = 2\ncall advance(a, n, factor=other)")
+    text = text.replace("implicit none", "implicit real(8) (o)")
+    prepared, records = prepare_helpers(text, ["example::step"])
+    (record,) = [item for item in records if "version" in item]
+    assert "undecided" not in record
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    ("declared", "undecided"),
+    [
+        ("real(8) :: outer", None),
+        ("real(8), external :: outer", None),
+        ("real(8) :: outer; external :: outer", None),
+        # Only an interface can tell of a pointer.
+        (
+            dedent("""\
+                interface
+                  function outer(i) result(r)
+                    integer, intent(in) :: i
+                    real(8), pointer :: r
+                  end function
+                end interface"""),
+            ["factor"],
+        ),
+    ],
+)
+def test_result_of_function_with_type_declaration_is_present(
+    declared, undecided
+):
+    text = _write_handing("call advance(a, n, factor=outer(n))")
+    old = "real(8), allocatable :: unset"
+    assert text.count(old) == 1
+    text = text.replace(old, declared)
+    _, records = prepare_helpers(text, ["example::step"])
+    (record,) = [item for item in records if "version" in item]
+    assert record.get("undecided") == undecided
+
+
+def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):
+    text = _write_handing(
+        "call inner(1.0d0)", "call advance(a, n, factor=w)"
+    ).replace("plain", "w")
+    prepared, records = prepare_helpers(text, ["example::step*"])
+    (record,) = [item for item in records if "version" in item]
+    assert "undecided" not in record
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    ("statement", "references"),
+    [
+        # The CALL and the function in its argument each leave out `src`.
+        ("call advance(a, n, factor=scaled(2.0d0, factor=3.0d0))", 2),
+        (
+            dedent("""\
+                call advance(a, n, & ! why
+                  factor=scaled(scaled(2.0d0, factor=3.0d0), factor=n + 0.0d0))"""),
+            3,
+        ),
+        # A character constant is no reference.
+        ("if (scaled(a(1), src=2.0d0) > 1) print *, 'scaled (1)'", 1),
+        (
+            dedent("""\
+                if (len('scaled (1) &
+                  &scaled (1)') > 2) a(1) = scaled(a(1), factor=2.0d0)"""),
+            1,
+        ),
+        # Nor is a component.
+        (
+            dedent("""\
+                block
+                  type :: scales
+                    real(8) :: scaled(1) = 2
+                  end type
+                  type(scales) :: held
+                  a(1) = scaled(a(1), factor=2.0d0) + held % scaled(1) + held % &
+                    scaled(1)
+                end block"""),
+            1,
+        ),
+    ],
+)
+def test_every_reference_of_statement_calls_copy(
+    tmp_path, statement, references
+):
+    text = _write_handing(statement)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert ["version" in record for record in records] == [True] * references
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+def test_variable_beside_include_line_may_be_absent():
+    text = _write_handing("call advance(a, n, factor=limit)").replace(
+        "implicit none\n",
+        "implicit none\nreal(8) :: limit\ninclude 'attributes.inc'\n",
+        1,
+    )
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("undecided") for record in records] == [["factor"]]
+
+
+def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
+    tmp_path,
+):
+    caller = dedent("""\
+        module callers
+        use example, only: advance
+        implicit none
+        contains
+        subroutine step(a, n, w)
+          integer, intent(in) :: n
+          real(8), intent(inout) :: a(n)
+          real(8), intent(in), optional :: w
+          call advance(a, n, factor=w)
+          call advance(a, n, factor=2.0d0)
+        end subroutine
+        end module
+        """)
+    texts = {"example": _write_handing("a(1) = 0"), "callers": caller}
+    prepared, records = prepare_helpers_across(texts, ["callers::step"])
+    made = [record for _source, record in records if "version" in record]
+    assert [record.get("undecided") for record in made] == [["factor"], None]
+    before, after = run_before_and_after(
+        tmp_path,
+        "".join(texts.values()),
+        SCALED_MAIN.replace("example", "callers"),
+        "".join(prepared.values()),
+    )
+    assert before == after
+
+
 # A function with an ENTRY statement, `doubled`, which its body reaches without
 # `factor`.
 ENTRY_SCALED = dedent("""\
@@ -2064,13 +2848,28 @@ NAMED_IN_CONSTANT = dedent("""\
       mode = 'scaled'
       scaled = x
       if (mode == 'scaled') scaled = 2 * x
+      if (mode == 'sca&
+        &led') scaled = 2 * x
       if (present(factor)) scaled = scaled * factor
     end function
     """)
 
 
-def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
-    text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("scaled = keep(scaled=scaled)", id="plain"),
+        pytest.param("!$ scaled = keep(scaled=scaled)", id="openmp_only"),
+        pytest.param(
+            "scaled = keep( & ! on\n\n  & scaled &\n  = scaled)", id="continued"
+        ),
+    ],
+)
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy(statement):
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        KEYWORD_SCALED.replace("scaled = keep(scaled=scaled)", statement),
+    )
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
         "example::scaled names itself as a keyword"
@@ -2080,8 +2879,60 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
     assert prepared == text
 
 
-@pytest.mark.parametrize("uses_factor", [False, True])
-def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
+@pytest.mark.parametrize("sentinel", ["", "!$ "])
+def test_result_after_list_that_ends_in_constant_is_no_keyword(sentinel):
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        PLAIN_SCALED.replace(
+            "  scaled = ",
+            f"  {sentinel}if (x < 0) print *, x, ' K'\n  scaled = ",
+            1,
+        ),
+    )
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+
+
+@pytest.mark.parametrize(
+    ("options", "printed"), [([], "1.0"), (["-fopenmp"], "4.0")]
+)
+def test_pruned_copy_names_itself_on_lines_that_only_openmp_compiles(
+    tmp_path, options, printed
+):
+    scaled = dedent("""\
+        real(8) function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+          scaled = x
+          !$ scaled = scaled + 1  ! scaled
+          !$ scaled = 2 * &
+          !$ & scaled
+          if (present(factor)) scaled = scaled * factor
+        end function
+        """)
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", scaled)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+    assert "\n  !$ scaled_fort_1 = scaled_fort_1 + 1  ! scaled\n" in prepared
+
+    before, after = run_before_and_after(
+        tmp_path, text, SCALED_MAIN, prepared, options
+    )
+    assert before == after == [printed] * 3
+
+
+@pytest.mark.parametrize(
+    ("multiplier", "uses_factor"),
+    [
+        ("2", False),
+        ("factor", True),
+        ("merge(2.0d0, factor, 'one &\n  &two' > ' ')", True),
+        ("merge(2, 3, 'one &\n  &factor' > ' ')", False),
+    ],
+)
+def test_pruned_copy_checks_absent_dummy_in_internal_routine(
+    multiplier, uses_factor
+):
     scaled = dedent(f"""\
         real(8) & ! function scaled(fake)
           function scaled(x, factor)
@@ -2090,7 +2941,7 @@ def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
           scaled = multiply()
         contains
           real(8) function multiply()
-            multiply = x * {"factor" if uses_factor else "2"}
+            multiply = x * {multiplier}
           end function
         end function scaled
         """)
@@ -2111,6 +2962,7 @@ def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("version") for record in records] == ["scaled_fort_1"]
     assert "if (mode == 'scaled') scaled_fort_1 = 2 * x" in prepared
+    assert "&led') scaled_fort_1 = 2 * x" in prepared
 
     for directory, built in (("before", text), ("after", prepared)):
         assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [

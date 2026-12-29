@@ -13,7 +13,14 @@ Which scope a name means is the resolver's answer (see
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cached_property
@@ -403,11 +410,14 @@ def declaration_keeps_value(
     )
 
 
-def keeps_values(node: Base) -> bool:
+def keeps_values(node: Base, automatic: Collection[str] = ()) -> bool:
     """
     Tell whether copying a routine would split storage between calls.
 
-    Include its BLOCKs and initialized pointers to routines.
+    Include its BLOCKs and initialized pointers to routines, but not the type
+    declarations of its internal routines.
+    ``automatic`` are the lower-case names of the routine's arrays that are
+    saved for their storage alone: no call reads what another wrote.
     """
     scopes = [node]
     for item in walk(node):
@@ -423,7 +433,8 @@ def keeps_values(node: Base) -> bool:
     return any(
         declaration_keeps_value(declared, query="version")
         for scope in scopes
-        for declared in read_declarations(scope).values()
+        for name, declared in read_declarations(scope).items()
+        if scope is not node or name not in automatic
     )
 
 

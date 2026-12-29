@@ -67,6 +67,7 @@ from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import groupby
 from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -952,7 +953,12 @@ class Scopes:
     def find_selected_declaration(
         self, path: Sequence[str], at: Base
     ) -> Declaration | None:
-        """Find the declaration of a component through its visible variable."""
+        """
+        Find the declaration of a component through its visible variable.
+
+        The type is the one that the variable is declared with, also where a
+        SELECT TYPE guard names another (see ``find_component``).
+        """
         selected = self._find_selected(path, at)
         if isinstance(selected, Named) and selected.located is not None:
             return selected.located.declaration
@@ -993,21 +999,47 @@ class Scopes:
     def goes_through_pointer_component(self, reference: Base, at: Base) -> bool:
         """Tell whether a reference goes through a known pointer component."""
         path = self.read_variable_path(reference, at)
-        if path is None:
-            return False
+        return path is not None and any(
+            component is not None and "pointer" in component.attributes
+            for component in self._list_components(path, at)
+        )
+
+    def find_component(
+        self, path: Sequence[str], at: Base
+    ) -> Declaration | None:
+        """
+        Find the declaration of the component that a path of names selects at
+        ``at``, also in the type that a SELECT TYPE guard names.
+
+        Returns None where the sources do not show it.
+        """
+        components = list(self._list_components(path, at))
+        return components[-1] if components else None
+
+    def _list_components(
+        self, path: Sequence[str], at: Base
+    ) -> Iterator[Declaration | None]:
+        """
+        List the declarations of the components that a path of names goes
+        through: those of ``b`` and ``c`` for ``a%b%c``.
+
+        The last one is None where the sources do not show the next component.
+        """
         start = self.locate_receiver(path, at)
         if not isinstance(start, Receiver):
-            return False
+            yield None
+            return
+
         type_spec, lookup, components = start
         for name in components:
             component = lookup.select_component(type_spec, name)
             if component is None:
-                return False
-            if "pointer" in component.declaration.attributes:
-                return True
+                yield None
+                return
+
+            yield component.declaration
             type_spec = component.declaration.dtype
             lookup = component.owner
-        return False
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
         """
@@ -1722,12 +1754,6 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
             else replacements[name]
         )
 
-    def write_line(number: int) -> str:
-        replace = partial(replace_name, hiding=inner_names.get(number, set()))
-        return change_outside_literals(
-            lines[number - 1], lambda code: pattern.sub(replace, code)
-        )
-
     written: dict[int, str] = {}
 
     def keep_label(statement: Base) -> None:
@@ -1736,8 +1762,19 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
             written[read_line_span(statement)[0]] = f"{label} continue\n"
 
     keep_label(get_association_header(construct))
-    for number in range(body_first, body_last + 1):
-        written[number] = write_line(number)
+
+    # A character constant may go on over the lines of a statement, which all
+    # see the same names.
+    for hiding, group in groupby(
+        range(body_first, body_last + 1),
+        lambda number: inner_names.get(number, set()),
+    ):
+        numbers = list(group)
+        replace = partial(replace_name, hiding=hiding)
+        changed = change_outside_literals(
+            lines[numbers[0] - 1 : numbers[-1]], partial(pattern.sub, replace)
+        )
+        written.update(zip(numbers, changed, strict=True))
     keep_label(construct.content[-1])
     return written
 

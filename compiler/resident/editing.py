@@ -51,7 +51,8 @@ _LITERAL_BREAK = (
 )
 CHARACTER_LITERAL = re.compile(
     rf"'(?:{_LITERAL_BREAK}|[^'\n]|'')*(?:'|$)"
-    rf'|"(?:{_LITERAL_BREAK}|[^"\n]|"")*(?:"|$)'
+    rf'|"(?:{_LITERAL_BREAK}|[^"\n]|"")*(?:"|$)',
+    re.MULTILINE,
 )
 
 # Read literals and ordinary comments together.
@@ -535,6 +536,30 @@ def uncomment_openmp_line(line: str) -> str:
     return line
 
 
+def restore_openmp_lines(
+    given: Iterable[str], written: Iterable[str]
+) -> list[str]:
+    """
+    Give the lines that only OpenMP compiles their sentinels back.
+
+    ``written`` has one line for each of the ``given``, as a rewrite left it
+    after ``uncomment_openmp_line`` read it: ``   tid = 1`` for ``!$ tid = 0``
+    becomes ``!$ tid = 1``.
+    A line that did not change is the given one, and a line left without code
+    gets no sentinel.
+    """
+    restored: list[str] = []
+    for line, text in zip(given, written, strict=True):
+        plain = uncomment_openmp_line(line)
+        if text == plain:
+            restored.append(line)
+        elif plain == line or not read_code(text).strip():
+            restored.append(text)
+        else:
+            restored.append(f"{read_indent(line)}!$ {text.lstrip()}")
+    return restored
+
+
 def separate_statements(text: str) -> str:
     """
     Put every statement that follows a semicolon on a line of its own.
@@ -640,6 +665,28 @@ def split_comment(line: str) -> tuple[str, str]:
     return line, ""
 
 
+def _split_comments(text: str) -> tuple[str, list[str]]:
+    """
+    Split a text into its code and the comment of each line, empty where a line
+    has none.
+
+    A comment between the lines of a character constant stays with the code.
+    """
+    comments = [""] * (text.count("\n") + 1)
+    parts: list[str] = []
+    cursor = line = 0
+    for found in LITERAL_OR_COMMENT.finditer(text):
+        if found.lastgroup != "comment":
+            continue
+
+        code = text[cursor : found.start()]
+        parts.append(code)
+        cursor = found.end()
+        line += code.count("\n")
+        comments[line] = found.group()
+    return "".join([*parts, text[cursor:]]), comments
+
+
 def mask_source(text: str) -> str:
     """
     Blank literals and comments after their opening character.
@@ -740,20 +787,34 @@ def find_top_level_parts(text: str, separator: str) -> list[tuple[int, int]]:
     return [*parts, (start, len(text))]
 
 
-def change_outside_literals(line: str, change: Callable[[str], str]) -> str:
+def change_outside_literals(
+    lines: Iterable[str], change: Callable[[str], str]
+) -> list[str]:
     """
-    Apply ``change`` to each piece of a line's code between character constants.
+    Apply ``change`` to each piece of the code of some lines between character
+    constants.
 
-    The constants and the comment stay as they are.
-    Returns the line, which ends with a line feed.
+    A piece is of one line. A constant may go on over several.
+    The constants and the comments stay as they are.
+    Returns the lines, each of which ends with a line feed.
     """
-    code, comment = split_comment(line)
+    text = "".join(line.removesuffix("\n") + "\n" for line in lines)
     parts: list[str] = []
     cursor = 0
-    for literal in CHARACTER_LITERAL.finditer(code):
-        parts += [change(code[cursor : literal.start()]), literal.group(0)]
-        cursor = literal.end()
-    return "".join(parts) + change(code[cursor:]) + comment + "\n"
+
+    def change_until(place: int) -> None:
+        pieces = text[cursor:place].split("\n")
+        parts.append("\n".join(map(change, pieces)))
+
+    for found in LITERAL_OR_COMMENT.finditer(text):
+        if found.lastgroup == "directive":
+            continue
+
+        change_until(found.start())
+        parts.append(found.group())
+        cursor = found.end()
+    change_until(len(text))
+    return [f"{line}\n" for line in "".join(parts).split("\n")[:-1]]
 
 
 def rename_in_lines(
@@ -766,26 +827,16 @@ def rename_in_lines(
     A name after ``%`` is a component and stays: with ``{"x": "y"}``,
     ``x = a%x + x  ! x`` becomes ``y = a%x + y  ! x``.
     """
-    if not mapping:
-        return list(lines)
+    given = list(lines)
+    if not mapping or not given:
+        return given
 
-    def rename(match: re.Match[str], code: str) -> str:
-        token = match.group(0)
-        replacement = (
-            mapping.get(token.lower())
-            if token[0].isalpha() or token[0] == "_"
-            else None
-        )
-        if replacement is None or code[: match.start()].rstrip().endswith("%"):
-            return token
-        return replacement
-
-    def rename_in_code(code: str) -> str:
-        return NAME_NUMBER_OR_OPERATOR.sub(
-            lambda match: rename(match, code), code
-        )
-
-    return [change_outside_literals(line, rename_in_code) for line in lines]
+    code = Code(given)
+    for found in NAME_NUMBER_OR_OPERATOR.finditer(code.masked):
+        name = found.group().lower()
+        if name in mapping and not code.follows_percent(found.start()):
+            code.change(found.start(), found.end(), mapping[name])
+    return code.write_lines()
 
 
 class _Change(NamedTuple):
@@ -804,8 +855,11 @@ def mask_literals(code: str) -> str:
     """
     Write code with each character constant blanked, so that a place found in
     it is that of the code: ``f('(x)', y)`` becomes ``f(     , y)``.
+    A constant that goes on over lines leaves their ends.
     """
-    return CHARACTER_LITERAL.sub(lambda found: " " * len(found.group(0)), code)
+    return CHARACTER_LITERAL.sub(
+        lambda found: re.sub(r"[^\n]", " ", found.group()), code
+    )
 
 
 class _Reference(NamedTuple):
@@ -823,13 +877,15 @@ class Code:
     """
 
     def __init__(self, lines: Sequence[str]):
-        parts = [split_comment(line) for line in lines]
-        self.comments = [comment for _code, comment in parts]
-        self.text = "\n".join(code for code, _comment in parts)
+        # The lines are read together, as a character constant may go on over
+        # several.
+        self.text, self.comments = _split_comments(
+            "\n".join(line.rstrip("\n") for line in lines)
+        )
 
         # Character constants hold no names: found places are those of the code
         # around them.
-        self.masked = "\n".join(mask_literals(code) for code, _comment in parts)
+        self.masked = mask_literals(self.text)
         self.edits: list[_Change] = []
 
     def read_plain(self) -> str:
@@ -854,16 +910,17 @@ class Code:
         List references including nested matches, so callers can skip an
         outer reference and still change an inner one.
 
+        ``text`` has the places of ``masked``, as that of ``read_plain`` has.
         Match through the opening parenthesis or just the name. For a bare
         name, look for subscripts on the same line. A missing closing
         parenthesis gives None. With skip_components, also skip names
-        separated from a percent sign by blanks.
+        separated from a percent sign by blanks or a line end.
         """
         if text is None:
             text = self.masked
 
         for match in pattern.finditer(text):
-            if skip_components and text[: match.start()].rstrip().endswith("%"):
+            if skip_components and self.follows_percent(match.start()):
                 continue
 
             opening = match.end() - 1
@@ -876,6 +933,15 @@ class Code:
                 else None
             )
             yield _Reference(match, opening, closing)
+
+    def follows_percent(self, place: int) -> bool:
+        """
+        Tell whether a percent sign stands before ``place``, so that a name
+        there is a component. Blanks and line ends may stand between them.
+        """
+        while place and self.masked[place - 1] in " \t\n&":
+            place -= 1
+        return self.masked.endswith("%", 0, place)
 
     def find_closing(self, opening: int) -> int:
         """
@@ -922,20 +988,22 @@ class Code:
         """
         Put ``text`` in place of what stands from ``first`` to ``last`` (see
         ``_Change`` for ``order``).
+        Changes do not overlap; several may stand at one place.
         """
         self.edits.append(_Change(first, last, order, text))
 
     def write_lines(self) -> list[str]:
         """Write the lines with every change made and their comments back."""
-        text = self.text
-        for first, last, _order, replacement in sorted(
-            self.edits, reverse=True
-        ):
-            text = text[:first] + replacement + text[last:]
+        parts: list[str] = []
+        cursor = 0
+        for first, last, _order, replacement in sorted(self.edits):
+            parts += [self.text[cursor:first], replacement]
+            cursor = last
+        parts.append(self.text[cursor:])
         return [
             code + comment + "\n"
             for code, comment in zip(
-                text.split("\n"), self.comments, strict=True
+                "".join(parts).split("\n"), self.comments, strict=True
             )
         ]
 

@@ -12,7 +12,8 @@ source and only there:
   takes the element's index or its fields (see ``element_versions``).
 * A call that leaves out optional arguments gets a copy of the routine of its
   own, without the absent dummies. ``present`` of each dummy is the constant it
-  is at that call, and the branches those constants decide are folded away::
+  is at that call, and the branches those constants decide are folded away,
+  except in internal routines and on lines that only OpenMP compiles::
 
       call WMFlatStress(ustar, dist, vel, wall, tan_vel, distance)
 
@@ -21,6 +22,9 @@ source and only there:
   right after the routine. It is made only where nothing names an absent dummy
   once the branches are folded, and where the copy computes what the routine
   computes (see ``versions``). It leaves the BIND clause to the original.
+  A dummy that the call gives may be absent all the same: ``b`` is in
+  ``call s(b=w)`` where the caller's ``w`` is. The copy keeps it optional, with
+  its ``present`` (see ``_GivingCall.may_be_absent``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -92,34 +96,46 @@ from collections.abc import (
     Collection,
     Hashable,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import count
+from itertools import count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
-from compiler.frontend.resolver import Resolver
+from compiler.frontend.resolver import (
+    Declared,
+    Resolver,
+    list_specification_statements,
+)
 from compiler.frontend.syntax import (
+    find_parent_begun_by,
+    find_parent_of_kind,
     find_part,
     find_statement_of,
+    get_condition,
+    get_conditional_statement,
     get_item_span,
     get_parent,
+    get_reference_name,
     kind_of,
     list_actual_arguments,
     list_children,
     list_dummy_argument_names,
-    list_entity_names,
+    list_written_in,
+    parse_alone,
     parse_fortran,
     parse_fortran_once,
     walk_ancestors,
 )
 from compiler.resident.editing import (
     INDENT,
+    Code,
     Edit,
     Numbered,
     Prefix,
@@ -128,14 +144,16 @@ from compiler.resident.editing import (
     compile_name_pattern,
     find_free_name,
     read_code,
-    read_comment,
     read_indent,
+    restore_openmp_lines,
+    uncomment_openmp_line,
 )
 from compiler.resident.elements import (
     ELEMENT_OPERATIONS,
     list_element_places,
     rewrite_element,
 )
+from compiler.resident.named_constants import collect_constant_names
 from compiler.resident.routines import (
     LOOP,
     SMALL_ARRAY_ELEMENTS,
@@ -149,6 +167,7 @@ from compiler.resident.routines import (
     find_entity_bounds,
     find_local_candidate,
     has_entry_statement,
+    list_dummy_names,
     list_routines,
     list_type_declarations,
     read_called_name,
@@ -157,11 +176,12 @@ from compiler.resident.routines import (
     read_entity_name,
     read_header,
     read_line_span,
+    read_separate_attributes,
 )
 from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.reach import compute_closure
 
-from .associations import write_out_association
+from .associations import Scopes, write_out_association
 from .calls import (
     ModuleDefinition,
     ModuleRoutines,
@@ -175,11 +195,15 @@ from .element_versions import (
     write_element_version,
 )
 from .names import (
+    ALWAYS_CALLING,
     ELEMENTAL,
     Modules,
     Names,
     Unchanged,
+    VisibleNames,
+    list_path_parts,
     list_subscripts,
+    read_path,
 )
 from .specialize import Decider, Folder
 from .versions import (
@@ -190,7 +214,10 @@ from .versions import (
     write_version,
 )
 
-_PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
+# A reference to PRESENT, on one line or over several: ``present(a=weight)``.
+_PRESENT = re.compile(
+    r"(?i)(?<![\w%])present[\s&]*\([\s&]*(?:a[\s&]*=[\s&]*)?([a-z]\w*)[\s&]*\)"
+)
 _INTEGER = re.compile(r"-?\d+")
 
 # Each rewrite takes one step per round; a routine has few of them.
@@ -205,12 +232,16 @@ class VersionRecord(TypedDict):
     """
     A call that leaves out optional arguments: the ``version`` it calls now, or
     the ``reason`` it stays.
+
+    ``undecided`` are those that this call, or another in its statement, gives
+    and that may be absent all the same.
     """
 
     caller: str
     callee: str
     line: int
     absent: list[str]
+    undecided: NotRequired[list[str]]
     reason: NotRequired[str]
     version: NotRequired[str]
 
@@ -248,14 +279,111 @@ class _Literals(Decider):
         )
 
 
+class _Without(Decider):
+    """Decides conditions as they are where the dummy ``name`` is absent."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def decide_atom(self, node: Base) -> bool | None:
+        if kind_of(node) != "Intrinsic_Function_Reference":
+            return None
+
+        asked = _PRESENT.fullmatch(str(node))
+        return (
+            False
+            if asked is not None and asked.group(1).lower() == self.name
+            else None
+        )
+
+
+def _list_conditions_at(place: Base) -> Iterator[tuple[Base, bool]]:
+    """
+    List the conditions of the IFs that decide whether ``place`` runs, each
+    with the value it has where ``place`` runs.
+    """
+    inner = place
+    for node in walk_ancestors(place):
+        if kind_of(node) == "If_Stmt":
+            if inner is get_conditional_statement(node):
+                yield get_condition(node), True
+        elif kind_of(node) == "If_Construct":
+            branches, _end = _read_branches(node)
+            for opening, body in branches:
+                if opening is inner:
+                    break
+
+                runs = any(item is inner for item in body)
+                if kind_of(opening) != "Else_Stmt":
+                    yield get_condition(opening), runs
+                if runs:
+                    break
+        inner = node
+
+
+def _decide_present(
+    scope: Routine,
+    lines: Sequence[str],
+    absent: Collection[str],
+    decided: Collection[str],
+) -> list[str]:
+    """
+    Write ``.true.`` or ``.false.`` for PRESENT of each of the ``decided``
+    dummies of a routine, as they are where a call leaves out ``absent``.
+
+    Its internal routines, and the lines that only OpenMP compiles, ask for the
+    same dummies. An internal routine may have a dummy of the name itself.
+    ``lines`` are those of the source, and as many are returned.
+    """
+    # The dummies of the internal routine that holds each line.
+    inner_dummies: dict[int, tuple[str, ...]] = {}
+    for inner in list_written_in(scope.node):
+        first, last = read_line_span(inner)
+        inner_dummies |= dict.fromkeys(
+            range(first, last + 1), list_dummy_names(inner)
+        )
+
+    first, last = read_line_span(scope.node)
+    given = lines[first - 1 : last]
+    code = Code([uncomment_openmp_line(line) for line in given])
+    for reference in code.list_references(_PRESENT, skip_components=True):
+        found = reference.match
+        name = found.group(1).lower()
+        number = first + code.masked.count("\n", 0, found.start())
+        if name not in decided or name in inner_dummies.get(number, ()):
+            continue
+
+        # What stood on several lines still does: the value stands on the last,
+        # and an ``&`` that would stand alone on the first goes.
+        value = ".false." if name in absent else ".true."
+        place = found.start()
+        breaks = "\n" * found.group(0).count("\n")
+        if breaks:
+            opening = code.masked.rfind("\n", 0, place) + 1
+            if code.masked[opening:place].strip(" \t&"):
+                breaks = f"&{breaks}"
+            else:
+                place = opening
+        code.change(place, found.end(), breaks + value)
+
+    changed = restore_openmp_lines(given, code.write_lines())
+    return [*lines[: first - 1], *changed, *lines[last:]]
+
+
 def _copy(
     scope: Routine,
     lines: list[str],
     name: str,
     absent: frozenset[str],
-    optional: set[str],
+    undecided: frozenset[str],
 ) -> list[str]:
-    """Write a Pruned copy, folding branches decided by PRESENT."""
+    """
+    Write a Pruned copy, folding branches decided by PRESENT.
+
+    It is that for calls that leave out ``absent`` and give ``undecided``, which
+    may be absent all the same: those dummies stay optional.
+    """
+    decided = _list_optional_names(scope.node) - undecided
 
     def prune(dummies: str) -> str:
         return ", ".join(
@@ -267,40 +395,26 @@ def _copy(
     def declare_kept(
         declared: TypeDeclaration | None, original: Sequence[str]
     ) -> list[str] | None:
-        if declared is None or not declared.split(optional).selected:
+        if declared is None or not declared.split(decided).selected:
             return None
 
-        entities = declared.split(absent).others
-        if not entities:
-            return []
+        # The bounds of one entity may name an earlier one: the order stays.
+        without_optional = [
+            item for item in declared.attributes if item.upper() != "OPTIONAL"
+        ]
         return [
             declared.write_line(
                 read_indent(original[0]),
                 entities,
-                [
-                    item
-                    for item in declared.attributes
-                    if item.upper() != "OPTIONAL"
-                ],
+                without_optional if known else declared.attributes,
+            )
+            for known, entities in groupby(
+                declared.split(absent).others,
+                lambda entity: read_entity_name(entity) in decided,
             )
         ]
 
-    def fold(_execution: Base, statements: list[str]) -> list[str]:
-        body = [
-            _PRESENT.sub(
-                lambda found: (
-                    (
-                        ".false."
-                        if found.group(1).lower() in absent
-                        else ".true."
-                    )
-                    if found.group(1).lower() in optional
-                    else found.group(0)
-                ),
-                line,
-            )
-            for line in statements
-        ]
+    def fold(_execution: Base, body: list[str]) -> list[str]:
         wrapped = parse_fortran_once(
             "subroutine fort_fold\n" + "".join(body) + "end subroutine\n"
         )
@@ -312,23 +426,23 @@ def _copy(
             ),
             "Execution_Part",
         )
-        return (
-            Folder(["\n", *body], _Literals(), one_line=True).fold(
-                list(folded_execution.content)
-            )
-            if folded_execution is not None
-            else []
+        if folded_execution is None:
+            return []
+
+        return Folder(["\n", *body], _Literals(), one_line=True).fold(
+            list(folded_execution.content)
         )
 
     return write_version(
         scope,
-        lines,
+        _decide_present(scope, lines, absent, decided),
         name,
         kind="pruned",
         dummies=prune,
         declaration=declare_kept,
         body=fold,
         absent=absent,
+        undecided=undecided,
     )
 
 
@@ -1350,8 +1464,8 @@ def _find_reached(
 
 
 # What ``versions`` keeps a version by: its routine, and either the dummy
-# arguments it is without or ``dummy->array`` or ``dummy->%fields`` for each
-# element.
+# arguments it is without, with ``dummy?`` for each that may be absent, or
+# ``dummy->array`` or ``dummy->%fields`` for each element.
 VersionKey = tuple[str, frozenset[str]]
 
 
@@ -1382,6 +1496,11 @@ class _Versioning:
     without ONLY sees the module's versions beside those of its own.
     ``versions`` holds the name of each version made so far, by its
     ``VersionKey``.
+    ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
+    ``storage.keep_automatic_arrays`` kept, and gets those of the new versions:
+    the internal routines of a version have arrays of their own.
+    Only **Pruned copies** need them: a routine whose internal routine has such
+    an array gets no version for elements.
     """
 
     def __init__(
@@ -1389,32 +1508,38 @@ class _Versioning:
         lines: list[str],
         versions: dict[VersionKey, str],
         others: Sequence[str],
+        kept: set[tuple[str, str]] | None = None,
     ) -> None:
         self.lines, self.versions, self.others = lines, versions, others
+        self.kept = set() if kept is None else kept
         self.edits: list[Edit] = []
 
     def ensure_version(
-        self, callee: Routine, absent: frozenset[str], optional: set[str]
+        self,
+        callee: Routine,
+        absent: frozenset[str],
+        undecided: frozenset[str],
     ) -> str:
         """
         Find the name of the version of ``callee`` without ``absent``, and make
         the version if it is not there yet.
 
-        ``optional`` are all the optional dummy arguments of ``callee``.
+        ``undecided`` are the other dummy arguments that may be absent.
 
         Raises ``Unchanged`` where a copy of ``callee`` would not compute what
-        it computes (see ``versions``) or the statements name an absent dummy,
-        and ValueError where what the absent dummies decide cannot be folded
+        it computes (see ``versions``), where the statements name an absent
+        dummy or the label of a folded branch, or where it would not parse, and
+        ValueError where what the absent dummies decide cannot be folded
         away (see ``specialize.Folder``).
         """
-        key = (callee.qualified, absent)
+        key = (callee.qualified, absent | {f"{name}?" for name in undecided})
         if key not in self.versions:
-            reason = find_reason_against_version(callee)
+            reason = find_reason_against_version(callee, self.kept)
             if reason is not None:
                 raise Unchanged(reason)
 
             name = self._find_free_name(callee)
-            copy = _copy(callee, self.lines, name, absent, optional)
+            copy = _copy(callee, self.lines, name, absent, undecided)
             self._add(key, callee, name, copy)
         return self.versions[key]
 
@@ -1467,17 +1592,31 @@ class _Versioning:
     ) -> None:
         """Add the version ``name`` of ``callee``."""
         self.versions[key] = name
+
+        # The internal routines of the version have arrays of their own.
+        original = callee.qualified
+        version = f"{original.rpartition('::')[0]}::{name}"
+        self.kept |= {
+            (version + routine.removeprefix(original), array)
+            for routine, array in self.kept
+            if routine.startswith(f"{original}::")
+        }
+
         _first, last = read_line_span(callee.node)
         self.edits.append(Edit.insert_after(last, ["\n", *copy]))
 
 
 class _Reference(NamedTuple):
-    """Call of a routine with optional dummies, including those left out."""
+    """
+    A call of a routine with optional dummies: the ``absent`` ones that it
+    leaves out, and the ``undecided`` ones, which it or another call in its
+    statement gives and which may be absent all the same.
+    """
 
     call: Base
     callee: Routine
     absent: frozenset[str]
-    optional: set[str]
+    undecided: frozenset[str]
 
     def try_version(
         self,
@@ -1499,6 +1638,9 @@ class _Reference(NamedTuple):
             "line": first,
             "absent": sorted(self.absent),
         }
+        if self.undecided:
+            record["undecided"] = sorted(self.undecided)
+
         match = None
         if kind_of(self.call) == "Call_Stmt":
             name = read_called_name(self.call)
@@ -1515,7 +1657,7 @@ class _Reference(NamedTuple):
 
         try:
             version = versioning.ensure_version(
-                self.callee, self.absent, self.optional
+                self.callee, self.absent, self.undecided
             )
         except (Unchanged, ValueError) as error:
             return {**record, "reason": str(error)}
@@ -1526,31 +1668,175 @@ class _Reference(NamedTuple):
         return {**record, "version": version}
 
 
-def _read_optional_reference(call: Base, callee: Routine) -> _Reference | None:
+def _list_optional_names(node: Base) -> set[str]:
     """
-    Find which optional dummies a call leaves out.
-
-    For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` OPTIONAL,
-    only ``b`` is absent. Return None if the arguments do not fit or the
-    routine has no optional dummy.
+    List the names that a scope declares OPTIONAL, in their type declaration or
+    in a statement for the attribute alone.
     """
-    original_header = read_header(callee.node)
-    dummies = list_dummy_argument_names(original_header)
-    optional = {
+    return {
         read_entity_name(entity)
-        for declaration in list_type_declarations(callee.node)
+        for declaration in list_type_declarations(node)
         if "OPTIONAL" in map(str.upper, declaration.attributes)
         for entity in declaration.entities
-    }
-    optional |= {
-        name
-        for statement in list_children(
-            find_part(callee.node, "Specification_Part")
+    }.union(
+        read_separate_attributes(
+            list_specification_statements(node), {"Optional_Stmt"}
         )
-        if kind_of(statement) == "Optional_Stmt"
-        for name in list_entity_names(statement)
-    }
-    optional &= set(dummies)
+    )
+
+
+class _Given(NamedTuple):
+    """What the sources show of a variable that a call gives."""
+
+    # Whether it is an allocatable or a pointer.
+    may_be_unset: bool = False
+
+    # Whether it is an optional dummy argument, of the caller or its host.
+    is_optional: bool = False
+
+
+class _GivingCall(NamedTuple):
+    """A call that gives arguments, with what its names mean."""
+
+    call: Base
+    scopes: Scopes
+
+    # The kept automatic arrays (see ``_Versioning``).
+    # They are allocatable, but always allocated.
+    kept: Collection[tuple[str, str]]
+
+    def may_be_absent(self, actual: Base, takes_unset: bool) -> bool:
+        """
+        Tell whether the dummy argument that gets ``actual`` may be absent.
+
+        It may where ``actual`` is an optional dummy argument itself, of the
+        caller or its host, unless the IFs around the call ask for that one.
+        It may also where ``actual`` is not allocated or points at nothing,
+        unless the dummy argument is an allocatable or a pointer too, as
+        ``takes_unset`` tells.
+        Where the sources do not show what ``actual`` is, it may.
+        An operator such as ``+`` counts as intrinsic: one that an interface
+        extends to give a null pointer is not found.
+        """
+        # With the keyword of a function, as in f(a=d%x), fparser reads d%x so.
+        if kind_of(actual) == "Proc_Component_Ref":
+            actual = parse_alone(Fortran2003.Data_Ref, str(actual))
+
+        if kind_of(actual) not in {"Name", "Part_Ref", "Data_Ref"}:
+            # NULL() and the result of a function may point at nothing.
+            return not takes_unset and (
+                kind_of(actual) in ALWAYS_CALLING
+                or (
+                    kind_of(actual) == "Intrinsic_Function_Reference"
+                    and get_reference_name(actual) == "null"
+                )
+            )
+
+        path = read_path(actual)
+        given = None if path is None else self._read_given(path)
+
+        # An element, a section or a substring is there.
+        # The result of a function may point at nothing, but not where the
+        # function has a type declaration here.
+        if kind_of(list_path_parts(actual)[-1]) == "Part_Ref":
+            return given is None and not takes_unset
+
+        if path is None or given is None:
+            return True
+
+        if given.is_optional and not any(
+            _Without(path[0]).decide(condition) is (not value)
+            for condition, value in _list_conditions_at(self.call)
+        ):
+            return True
+        return given.may_be_unset and not takes_unset
+
+    def _read_given(self, path: Sequence[str]) -> _Given | None:
+        """
+        Read what a path of names selects at the call (see
+        ``names.read_path``).
+
+        Returns None where the sources do not show it, for a routine without a
+        type declaration here, and where an INCLUDE line may give a variable
+        other attributes.
+        """
+        if len(path) > 1:
+            declared = self.scopes.find_component(path, self.call)
+            return (
+                None
+                if declared is None
+                else _Given(
+                    may_be_unset=any(
+                        attribute in declared.attributes
+                        for attribute in ("allocatable", "pointer")
+                    )
+                )
+            )
+
+        # ASSOCIATE and SELECT TYPE give a name to what is there.
+        # What SELECT RANK names may be an allocatable or a pointer, as its
+        # selector may be one.
+        (name,) = path
+        if self.scopes.is_associate_name(name, self.call):
+            guard = self.scopes.find_rank_guard(name, self.call)
+            return _Given(may_be_unset=guard is not None)
+
+        lookup = self.scopes.names.look_at(self.call)
+        found = lookup.find_meaning(name)
+
+        # An implicitly typed variable that no statement declares.
+        if found is None:
+            return _Given()
+
+        if not isinstance(found, Declared):
+            return None
+
+        modules = self.scopes.names.modules
+        scope = modules.read_declaring(found)
+        untyped = scope.not_variables - scope.type_specs.keys()
+        if found.name in untyped or scope.include is not None:
+            # Named constants, of which enumerators have no type declaration,
+            # are there all the same.
+            declaring = modules.resolver.find_declaring_node(found)
+            constants = collect_constant_names(declaring)
+            return _Given() if found.name in constants else None
+
+        return _Given(
+            may_be_unset=found.name in scope.allocatables | scope.pointers
+            and not self._is_kept(found, lookup),
+            is_optional=found.node is not None
+            and found.name in _list_optional_names(found.node),
+        )
+
+    def _is_kept(self, found: Declared, lookup: VisibleNames) -> bool:
+        """Tell whether a name is one of the kept automatic arrays."""
+        # ``read_scope_name`` names no BLOCK, whose own arrays are never kept.
+        if kind_of(found.node) == "Block_Construct":
+            return False
+        return (lookup.read_scope_name(found), found.name) in self.kept
+
+
+def _read_optional_reference(
+    call: Base,
+    callee: Routine,
+    read_names: Callable[[], Names],
+    kept: Collection[tuple[str, str]],
+) -> _Reference | None:
+    """
+    Find which optional dummies a call leaves out, and which others may be
+    absent.
+
+    For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` and ``c``
+    OPTIONAL, ``b`` is absent, and ``c`` may be where the caller's ``z`` is
+    optional too (see ``_GivingCall.may_be_absent``).
+    The others are read only where one is absent: another call needs no copy.
+    ``read_names`` reads the names of the caller, and ``kept`` are the kept
+    automatic arrays (see ``_Versioning``).
+    Return None if the arguments do not fit or the routine has no optional
+    dummy.
+    """
+    dummies = list_dummy_argument_names(read_header(callee.node))
+    optional = _list_optional_names(callee.node) & set(dummies)
     if not optional:
         return None
 
@@ -1558,8 +1844,23 @@ def _read_optional_reference(call: Base, callee: Routine) -> _Reference | None:
     if given is None:
         return None
 
+    absent = frozenset(optional - given.keys())
+    if not absent:
+        return _Reference(call, callee, absent, frozenset())
+
+    names = read_names()
+    giving = _GivingCall(call, Scopes(names.scope, names), kept)
+    declared = names.modules.read_scope(callee.node)
+    taking_unset = declared.allocatables | declared.pointers
     return _Reference(
-        call, callee, frozenset(optional - given.keys()), optional
+        call,
+        callee,
+        absent,
+        frozenset(
+            name
+            for name in optional - absent
+            if giving.may_be_absent(given[name], name in taking_unset)
+        ),
     )
 
 
@@ -1576,6 +1877,7 @@ def _make_optional_versions(
     versions: dict[VersionKey, str],
     also: Collection[str],
     others: Sequence[str],
+    kept: set[tuple[str, str]],
 ) -> tuple[str, list[VersionRecord]]:
     """
     Make one round of versions for the calls that leave out optional
@@ -1584,13 +1886,19 @@ def _make_optional_versions(
     The calls are those in the routines that ``selected`` and ``also`` reach
     (see ``_find_reached``). ``versions`` holds the versions the text has
     already, and gets the new ones.
+    ``kept`` are the kept automatic arrays, and gets those of the new versions
+    (see ``_Versioning``).
     ``others`` are the other sources of the project.
-    Returns the new text and one record per call.
+    Returns the new text and one record per call, but none for the functions in
+    the arguments of a CALL that this round gives a version: the next round has
+    theirs.
     """
     lines = text.splitlines(keepends=True)
     resolver = Resolver.read((text, *others))
     scopes, reached = _find_reached(text, selected, resolver, also)
-    versioning = _Versioning(lines, versions, others)
+    modules = Modules(resolver)
+    read_names = _cache_names(lambda _scope: modules)
+    versioning = _Versioning(lines, versions, others, kept)
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -1598,6 +1906,11 @@ def _make_optional_versions(
         execution = find_part(scope.node, "Execution_Part")
 
         references: dict[int, _StatementReferences] = {}
+
+        # The statements whose CALL calls a version since this round.
+        # The functions in their arguments wait for the next round, which reads
+        # the changed line.
+        changed_calls: set[int] = set()
         for call in walk(execution) if execution is not None else ():
             name = read_called_name(call)
             if name is None:
@@ -1608,13 +1921,19 @@ def _make_optional_versions(
                 continue
 
             is_function = kind_of(call) != "Call_Stmt"
-            if (
-                is_function
-                and kind_of(read_header(callee.node)) != "Function_Stmt"
+            if is_function and (
+                kind_of(read_header(callee.node)) != "Function_Stmt"
+                # A component, as f(x) of o%f(x).
+                or (
+                    find_parent_of_kind(call, "Data_Ref") is not None
+                    and find_parent_begun_by(call, "Data_Ref") is None
+                )
             ):
                 continue
 
-            reference = _read_optional_reference(call, callee)
+            reference = _read_optional_reference(
+                call, callee, lambda scope=scope: read_names(scope), kept
+            )
             if reference is None:
                 continue
             if is_function:
@@ -1627,17 +1946,24 @@ def _make_optional_versions(
             if not reference.absent:
                 continue
 
+            statement = find_statement_of(call)
             reason = find_reason_in_caller(
-                scope, find_statement_of(call), name.lower(), callee, resolver
+                scope, statement, name.lower(), callee, resolver
             )
-            records.append(
-                reference.try_version(scope, lines, edits, versioning, reason)
+            record = reference.try_version(
+                scope, lines, edits, versioning, reason
             )
+            records.append(record)
+            if "version" in record:
+                changed_calls.add(id(statement))
 
         # A function of the source that a statement refers to without some of
         # its optional arguments: the reference names the version without them.
         # One statement is rewritten once, for all its references.
         for statement, found in references.values():
+            if id(statement) in changed_calls:
+                continue
+
             first, last = read_line_span(statement)
             changed = lines[first - 1 : last]
             substitutions: Counter[str] = Counter()
@@ -1664,7 +1990,15 @@ def _make_optional_versions(
                         scope, statement, name, callee, resolver
                     )
                 )
-                record = item.try_version(
+                # The statement names one version for all these references.
+                undecided = frozenset[str]().union(
+                    *(
+                        other.undecided
+                        for other in found
+                        if other.callee is callee
+                    )
+                )
+                record = item._replace(undecided=undecided).try_version(
                     scope, lines, edits, versioning, reason
                 )
                 outcomes[key] = record
@@ -1673,11 +2007,14 @@ def _make_optional_versions(
                     continue
 
                 version = record["version"]
-                reference = compile_name_pattern(name, r"(?=\s*\()")
-                for index, line in enumerate(changed):
-                    code, count = reference.subn(version, read_code(line))
-                    changed[index] = code + read_comment(line) + "\n"
-                    substitutions[version] += count
+                code = Code(changed)
+                pattern = compile_name_pattern(name, r"(?=\s*\()")
+                for match, _opening, _closing in code.list_references(
+                    pattern, skip_components=True
+                ):
+                    code.change(match.start(), match.end(), version)
+                    substitutions[version] += 1
+                changed = code.write_lines()
 
             # A continuation between the name and "(" leaves that reference
             # untouched, even if another call on the same statement changed.
@@ -1700,7 +2037,7 @@ def _make_optional_versions(
 def _cache_names(
     read_modules: Callable[[Routine], Modules],
 ) -> Callable[[Routine], Names]:
-    """Read Names once per routine node in this round of element versions."""
+    """Read Names once per routine node in one round of versions."""
     known: dict[int, Names] = {}
 
     def read_names(scope: Routine) -> Names:
@@ -1900,13 +2237,12 @@ def _replace_element_pointer(
         return Edit.replace_with_origins(
             first,
             stop,
-            [
-                (
-                    number,
-                    change_outside_literals(lines[number - 1], replace_pointer),
+            list(
+                enumerate(
+                    change_outside_literals(lines[last:stop], replace_pointer),
+                    last + 1,
                 )
-                for number in range(last + 1, stop + 1)
-            ],
+            ),
         )
     return None
 
@@ -2393,6 +2729,7 @@ def prepare_helpers(
     also: Collection[str] = (),
     versions: dict[VersionKey, str] | None = None,
     others: Sequence[str] = (),
+    kept: set[tuple[str, str]] | None = None,
 ) -> tuple[str, list[HelperRecord]]:
     """
     Rewrite what the selected routines call so that their nests can take it
@@ -2406,6 +2743,8 @@ def prepare_helpers(
     ``_Versioning``), and gets those made here.
     ``others`` are the other sources of the project: the modules that the
     routines use are found there, and no version takes a name they have.
+    ``kept`` are the kept automatic arrays, and gets those of the versions made
+    here (see ``_Versioning``).
 
     Returns the new text and one record per rewrite, each with a ``reason``
     instead where the rewrite cannot be made:
@@ -2425,6 +2764,8 @@ def prepare_helpers(
     by_element: dict[_RecordKey, ElementVersionRecord] = {}
     if versions is None:
         versions = {}
+    if kept is None:
+        kept = set()
 
     # Each record names a line of the text as given.
     given = GivenLines(text)
@@ -2434,7 +2775,7 @@ def prepare_helpers(
         )
         handing = given.write_given_lines_and_follow(handing, text)
         text, found = _make_optional_versions(
-            text, selected, versions, also, others
+            text, selected, versions, also, others, kept
         )
         found = given.write_given_lines_and_follow(found, text)
 
@@ -2714,15 +3055,19 @@ def _make_versioning_of[Source: Hashable](
 
 
 def prepare_helpers_across[Source: Hashable](
-    texts: Mapping[Source, str], routines: RoutinePatterns
+    texts: Mapping[Source, str],
+    routines: RoutinePatterns,
+    kept: set[tuple[str, str]] | None = None,
 ) -> tuple[dict[Source, str], list[tuple[Source, HelperRecord]]]:
     """
     Run ``prepare_helpers`` on the sources of a project, and follow the calls
     that lead from one of them into another.
 
     ``texts`` are the sources, by whatever names them, and ``routines`` the
-    selected ``module::name`` patterns. Returns their new texts and the
-    records, each with its source.
+    selected ``module::name`` patterns.
+    ``kept`` are the kept automatic arrays, and gets those of the versions (see
+    ``_Versioning``).
+    Returns the new texts and the records, each with its source.
 
     A routine that the selected routines of another source reach by calls is
     rewritten like one they reach in their own.
@@ -2731,6 +3076,9 @@ def prepare_helpers_across[Source: Hashable](
     a USE statement of its own (see the module's description for the calls and
     names that are followed).
     """
+    if kept is None:
+        kept = set()
+
     selected = Selected.make(routines)
     texts = dict(texts)
     also: dict[Source, set[str]] = {source: set() for source in texts}
@@ -2762,6 +3110,7 @@ def prepare_helpers_across[Source: Hashable](
                 also[source],
                 versions[source],
                 _list_other_texts(texts, source),
+                kept,
             )
             keep(source, found)
 
@@ -2831,7 +3180,14 @@ def prepare_helpers_across[Source: Hashable](
                     if kind_of(call) != "Call_Stmt":
                         continue
 
-                    reference = _read_optional_reference(call, callee)
+                    reference = _read_optional_reference(
+                        call,
+                        callee,
+                        lambda scope=scope, resolver=resolver: Names(
+                            scope, Modules(resolver)
+                        ),
+                        kept,
+                    )
                     if reference is None or not reference.absent:
                         continue
 
