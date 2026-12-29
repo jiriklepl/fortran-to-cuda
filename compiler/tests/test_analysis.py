@@ -882,3 +882,57 @@ def test_structured_conflicts_match_bruteforce_lexical_execution(tmp_path):
             isl.DEFAULT_CONTEXT, getattr(region.report, kind)
         )
         assert actual.is_equal(expected), kind
+
+
+def test_signed_remainder_selects_exact_points_and_disjoint_neighbours(
+    tmp_path,
+):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:,:)
+            integer,intent(in)::n
+            integer::i,j,k"""),
+        dedent("""\
+            do k=1,4
+              do j=1,4
+                do i=1+mod(j-k,2),4,2
+                  a(i+1,j+1,k+1)=a(i+1,j,k+1)+a(i+1,j+1,k)+a(i+2,j+1,k+1)
+                enddo
+              enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    writes = isl.UnionMap.read_from_str(
+        isl.DEFAULT_CONTEXT, region.report.writes
+    )
+    points = writes.range().as_set()
+    for j, k, first in [(1, 2, 0), (1, 3, 1), (2, 1, 2)]:
+        row = points.fix_val(isl.dim_type.set, 1, j + 1).fix_val(
+            isl.dim_type.set, 2, k + 1
+        )
+        assert row.dim_min_val(0).to_python() == first + 1
+
+
+def test_nested_remainders_in_assigned_integer_and_subscript(tmp_path):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:)
+            integer,intent(in)::n
+            integer::i,t"""),
+        dedent("""\
+            do i=1,5
+              t=mod(i-5,3)
+              a(i,3+mod(t,2))=1
+            enddo"""),
+    )
+    writes = isl.UnionMap.read_from_str(
+        isl.DEFAULT_CONTEXT, plan.regions[0].report.writes
+    )
+    points = writes.range().as_set()
+    assert points.is_equal(
+        isl.Set(
+            "{ A0[i,j] : (i=1 or i=4) and j=2 or (i=2 or i=3 or i=5) and j=3 }"
+        )
+    )

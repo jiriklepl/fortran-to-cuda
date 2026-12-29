@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import reduce
 from types import MappingProxyType
 from typing import NamedTuple
@@ -97,6 +97,48 @@ def name_size(symbol: Symbol, dimension: int) -> str:
     return f"{_SIZE}{symbol.id}_{dimension}"
 
 
+class Remainder(NamedTuple):
+    """Fortran MOD of a modeled integer by a positive literal."""
+
+    dividend: Affine
+    divisor: int
+
+
+@dataclass
+class Constraints:
+    """Bind each signed remainder once in the constraint that uses it."""
+
+    names: dict[Remainder, str] = field(default_factory=dict)
+    definitions: list[str] = field(default_factory=list)
+
+    def render(self, value: Affine) -> str:
+        parts = [str(value.constant)]
+        for term, coefficient in (*value.terms, *value.remainders):
+            if isinstance(term, str):
+                name = term
+            else:
+                if term not in self.names:
+                    dividend = self.render(term.dividend)
+                    c = term.divisor
+                    r = f"rem{len(self.names)}"
+                    self.names[term] = r
+                    self.definitions.append(
+                        f"(({dividend}) - {r}) mod {c} = 0 and "
+                        f"((({dividend}) >= 0 and 0 <= {r} < {c}) or "
+                        f"(({dividend}) < 0 and -{c} < {r} <= 0))"
+                    )
+                name = self.names[term]
+            parts.append(f"{coefficient}*{name}")
+        return " + ".join(parts)
+
+    def bind(self, condition: str) -> str:
+        if not self.names:
+            return condition
+        names = ",".join(self.names.values())
+        facts = " and ".join(self.definitions)
+        return f"(exists {names}: {facts} and ({condition}))"
+
+
 @dataclass(frozen=True)
 class Affine:
     """
@@ -110,6 +152,31 @@ class Affine:
 
     # Each unknown by its name, with its coefficient.
     terms: tuple[tuple[str, int], ...] = ()
+    remainders: tuple[tuple[Remainder, int], ...] = ()
+
+    @classmethod
+    def from_terms(
+        cls, constant: int, terms: Mapping[str | Remainder, int]
+    ) -> Affine:
+        return cls(
+            constant,
+            tuple(
+                sorted(
+                    (k, v) for k, v in terms.items() if isinstance(k, str) and v
+                )
+            ),
+            tuple(
+                (k, v)
+                for k, v in terms.items()
+                if isinstance(k, Remainder) and v
+            ),
+        )
+
+    def list_names(self) -> Iterator[str]:
+        for name, _ in self.terms:
+            yield name
+        for term, _ in self.remainders:
+            yield from term.dividend.list_names()
 
     @classmethod
     def make_variable(cls, name: str) -> Affine:
@@ -117,21 +184,22 @@ class Affine:
         return cls(terms=((name, 1),))
 
     def add(self, other: Affine) -> Affine:
-        terms = dict(self.terms)
-        for name, coefficient in other.terms:
-            terms[name] = terms.get(name, 0) + coefficient
-        return Affine(
-            self.constant + other.constant,
-            tuple(sorted((k, v) for k, v in terms.items() if v)),
+        terms: dict[str | Remainder, int] = dict(
+            (*self.terms, *self.remainders)
         )
+        for name, coefficient in (*other.terms, *other.remainders):
+            terms[name] = terms.get(name, 0) + coefficient
+        return Affine.from_terms(self.constant + other.constant, terms)
 
     def scale(self, factor: int) -> Affine:
         return Affine(
             self.constant * factor,
             tuple((k, v * factor) for k, v in self.terms if v * factor),
+            tuple((k, v * factor) for k, v in self.remainders if v * factor),
         )
 
     def __str__(self) -> str:
+        assert not self.remainders
         return " + ".join(
             [
                 str(self.constant),
@@ -140,7 +208,7 @@ class Affine:
         )
 
 
-def convert_to_affine(
+def convert_to_model(
     expression: Expr,
     environment: Mapping[Symbol, Affine],
     iterators: Mapping[Symbol, Affine],
@@ -157,7 +225,7 @@ def convert_to_affine(
     The extent ``size(a, 1)`` becomes the parameter that ``name_size`` names.
     """
 
-    def convert_leaf(node: Expr) -> LinearTerms[str] | None:
+    def convert_leaf(node: Expr) -> LinearTerms[str | Remainder] | None:
         if isinstance(node, Literal):
             return (
                 LinearTerms({}, int(node.value))
@@ -174,8 +242,23 @@ def convert_to_affine(
             return (
                 None
                 if value is None
-                else LinearTerms(dict(value.terms), value.constant)
+                else LinearTerms(
+                    dict((*value.terms, *value.remainders)), value.constant
+                )
             )
+
+        if (
+            isinstance(node, IntrinsicCall)
+            and node.name == "mod"
+            and node.dtype is ScalarType.INTEGER
+        ):
+            dividend, divisor = node.arguments
+            if isinstance(divisor, Literal) and int(divisor.value) > 1:
+                value = convert_to_model(dividend, environment, iterators)
+                if value is not None:
+                    return LinearTerms(
+                        {Remainder(value, int(divisor.value)): 1}, 0
+                    )
 
         if isinstance(node, Size):
             return LinearTerms({name_size(node.symbol, node.dimension): 1}, 0)
@@ -185,8 +268,18 @@ def convert_to_affine(
     return (
         None
         if value is None
-        else Affine(value.constant, tuple(sorted(value.terms.items())))
+        else Affine.from_terms(value.constant, value.terms)
     )
+
+
+def convert_to_affine(
+    expression: Expr,
+    environment: Mapping[Symbol, Affine],
+    iterators: Mapping[Symbol, Affine],
+) -> Affine | None:
+    """Keep only linear terms for scheduling, fusion and array footprints."""
+    value = convert_to_model(expression, environment, iterators)
+    return value if value is not None and not value.remainders else None
 
 
 def convert_to_free_affine(expression: Expr) -> Affine | None:
@@ -1079,13 +1172,15 @@ class _EventModel:
         active: Mapping[Symbol, Affine],
     ) -> Affine | None:
         """
-        Convert an expression as ``convert_to_affine`` does, and note the
+        Convert an expression as ``convert_to_model`` does, and note the
         parameters that its value names.
         """
-        value = convert_to_affine(expression, values, active)
+        value = convert_to_model(expression, values, active)
         if value is not None:
             self.parameters.update(
-                name for name, _ in value.terms if not name.startswith(_AXIS)
+                name
+                for name in value.list_names()
+                if not name.startswith(_AXIS)
             )
         return value
 
@@ -1142,11 +1237,11 @@ class _EventModel:
         if relation is None:
             return None
 
-        lower = convert_to_affine(expression.left, values, active)
+        lower = convert_to_model(expression.left, values, active)
         upper = (
             None
             if lower is None
-            else convert_to_affine(expression.right, values, active)
+            else convert_to_model(expression.right, values, active)
         )
         if lower is None or upper is None:
             return None
@@ -1154,10 +1249,13 @@ class _EventModel:
         self.parameters.update(
             name
             for value in (lower, upper)
-            for name, _ in value.terms
+            for name in value.list_names()
             if not name.startswith(_AXIS)
         )
-        return "(" + str(lower) + ") " + relation + " (" + str(upper) + ")"
+        terms = Constraints()
+        return terms.bind(
+            f"({terms.render(lower)}) {relation} ({terms.render(upper)})"
+        )
 
     def make_axis(
         self,
@@ -1199,12 +1297,15 @@ class _EventModel:
                 value = Affine.make_variable(name)
             bounds.append(value)
 
-        lower, upper, step = bounds
+        terms = Constraints()
+        low, high, step = bounds
+        lower = terms.render(low) if low is not None else None
+        upper = terms.render(high) if high is not None else None
         self.conservative |= any(value is None for value in bounds)
 
         # The stride is a constant: its sign says whether the axis counts up or
         # down.
-        if step is not None and not step.terms:
+        if step is not None and not step.terms and not step.remainders:
             if step.constant == 0:
                 raise CompilationError(
                     "DO stride cannot be zero", item.location
@@ -1220,15 +1321,21 @@ class _EventModel:
             if upper is not None:
                 axes.append(f"{axis} {'<=' if sign > 0 else '>='} ({upper})")
             return _Axis(
-                axis, tuple(axes), axis if sign > 0 else f"-{axis}", ()
+                axis,
+                (terms.bind(" and ".join(axes)),)
+                if terms.names
+                else tuple(axes),
+                axis if sign > 0 else f"-{axis}",
+                (),
             )
 
         # The stride is affine but its sign is not known: the bounds are stated
         # for either sign.
         if step is not None:
             self.conservative = True
-            positive = [f"({step}) > 0"]
-            negative = [f"({step}) < 0"]
+            stride = terms.render(step)
+            positive = [f"({stride}) > 0"]
+            negative = [f"({stride}) < 0"]
             if lower is not None:
                 positive.append(f"{axis} >= ({lower})")
                 negative.append(f"{axis} <= ({lower})")
@@ -1240,10 +1347,12 @@ class _EventModel:
             )
             return _Axis(
                 axis,
-                tuple(axes),
+                (terms.bind(axes[0]),),
                 order_axis,
                 (
-                    f"((({step}) > 0 and {order_axis} = {axis}) or (({step}) < 0 and {order_axis} = -{axis}))",
+                    terms.bind(
+                        f"((({stride}) > 0 and {order_axis} = {axis}) or (({stride}) < 0 and {order_axis} = -{axis}))"
+                    ),
                 ),
             )
 
@@ -1444,7 +1553,7 @@ class _EventModel:
         }.get(relation)
 
         subscripts = tuple(
-            convert_to_affine(index, scalars.values, frame.active)
+            convert_to_model(index, scalars.values, frame.active)
             for index in element.indices
         )
         if bounds is None or any(item is None for item in subscripts):
@@ -1903,7 +2012,7 @@ def _list_facts_of(
         if not any(
             name.startswith(_AXIS)
             for item in offset
-            for name, _coefficient in item.terms
+            for name in item.list_names()
         ):
             found.append((fact, offset))
     return found
@@ -1952,6 +2061,7 @@ def _build_access_relation(
 
         event, symbol = space.events[access.event], access.symbol
         unknown = False
+        bounds: list[str] = []
         if symbol in certified:
             # The write-loop coordinates and the tuple stand for the element;
             # they are not its physical position.
@@ -1971,6 +2081,16 @@ def _build_access_relation(
                 replacement = squares.get((symbol, dimension), {}).get(
                     access.event
                 )
+                if (
+                    value is not None
+                    and value.remainders
+                    and replacement is None
+                ):
+                    terms = Constraints()
+                    name = f"sub{dimension}"
+                    outputs.append(name)
+                    bounds.append(terms.bind(f"{name} = {terms.render(value)}"))
+                    continue
                 unknown |= replacement is None and value is None
                 outputs.append(
                     replacement
@@ -1981,7 +2101,6 @@ def _build_access_relation(
                 )
             conservative |= unknown
 
-        bounds: list[str] = []
         facts = _list_facts_of(access, space.events)
         for position, item in enumerate(known.get(symbol, ())):
             name = f"{_VALUE}{position}"

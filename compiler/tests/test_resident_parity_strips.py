@@ -52,14 +52,9 @@ def test_prepare_one_entry_for_each_sweep(tmp_path, value, combined):
     (plan,) = read_execution_plans(project)
     host = texts["m.f90"].split("call resident_require(fort_device_run(")[0]
     assert "if (tn >= 1) then" in host
-    assert re.findall(r"do (\w+) =", host) == (
-        ["k", "j"] if value == IN_PLACE else []
-    )
-    if value == IN_PLACE:
-        assert "fastest-first [i]" in plan
-    else:
-        assert "fastest-first [j,k]" in plan
-        assert "sequential loops: 1" in plan
+    assert not re.findall(r"do (\w+) =", host)
+    assert "fastest-first [j,k]" in plan
+    assert "sequential loops: 1" in plan
 
 
 @pytest.mark.parametrize("step", ["1+1", "two"])
