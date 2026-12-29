@@ -1280,6 +1280,14 @@ def _check_section_bounds(
                 )
     _check_scopes(callee, call, resolver, bounds, bounds)
 
+    # A write through an ordinary assumed-shape dummy can change elements
+    # of its actual argument, but cannot reallocate it or retarget it.
+    assumed_shape = {
+        section.base.lower()
+        for dummy, section in given.sections.items()
+        if not _DEFERRED_SHAPE.search(callee.declared[dummy].attributes)
+    }
+
     # A declared bound is evaluated on entry.
     # An offset written into each subscript reads it again.
     for name in sorted(bounds):
@@ -1293,7 +1301,10 @@ def _check_section_bounds(
             )
             and (
                 declared.bounds is None
-                or _DEFERRED_SHAPE.search(declared.attributes)
+                or (
+                    name not in assumed_shape
+                    and _DEFERRED_SHAPE.search(declared.attributes)
+                )
                 or any(_reads_elements(bound, name, names) for bound in offsets)
             )
         ):
