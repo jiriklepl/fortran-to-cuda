@@ -26,6 +26,7 @@ readers need for the task. Use an example when it makes a rule easier to apply.
   measurements in the related issue or PR.
 - **Completeness** — Handle every case required for correct behavior. Document the steps and
   assumptions readers need to understand why the code works.
+- **Minimalism** — Limit the scope of a change to the smallest set of files and lines.
 
 ## Formatting and lint
 
