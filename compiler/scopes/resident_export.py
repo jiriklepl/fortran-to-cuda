@@ -616,6 +616,7 @@ class _RoutineScan:
             nodes,
             through.references,
             named=uses.arrays,
+            copied=uses.copied_fields,
         )
 
         # A guard or loop bound may itself need the latest device values.

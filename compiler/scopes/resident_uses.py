@@ -47,6 +47,7 @@ from compiler.frontend.component_bindings import (
     find_source_scope,
     holds_unlisted_array,
     list_array_components,
+    list_type_hierarchy,
     may_call_component_assignment,
 )
 from compiler.frontend.resolver import Unknown
@@ -423,6 +424,9 @@ class ArrayUses(NamedTuple):
     # of an element of an array of objects.
     indirect_allocation: bool = False
 
+    # Element fields of arrays copied with a whole object.
+    copied_fields: frozenset[str] = frozenset()
+
     # A reference to an assumed-rank Dummy of the enclosing Routine.
     captures_assumed_rank: bool = False
 
@@ -463,6 +467,7 @@ class _ArrayUses:
         self.needs_rank_publication = False
         self.uses_shared_storage = False
         self.indirect_allocation = False
+        self.copied_fields: set[str] = set()
         self.captures_assumed_rank = False
 
         # The names that are whole arrays handed to a routine, by identity.
@@ -733,7 +738,40 @@ class _ArrayUses:
             self.analysis, scope, binding, listed, check="copies"
         ):
             self.indirect_allocation = True
+            self._note_copied_fields(binding.declaring_scope or scope, dtype[1])
         return arrays
+
+    def _note_copied_fields(self, scope: Scope, typename: str) -> None:
+        """
+        Include Element fields copied with an object.
+
+        If an Entry keeps points%v through a Dummy argument, copying the
+        Table holding those points must also read that field.
+        """
+        resolve = self.analysis.derived_types.resolve
+        pending = [resolve(scope, typename)]
+        seen: set[int] = set()
+        while pending:
+            schema = pending.pop()
+            if schema is None or schema.reason:
+                self.calls.add(OPAQUE)
+                continue
+            if id(schema.node) in seen:
+                continue
+            seen.add(id(schema.node))
+            for current in list_type_hierarchy(schema, resolve):
+                for member in current.members.values():
+                    match = DERIVED_TYPE.fullmatch(str(member.dtype).lower())
+                    if not match or "pointer" in member.flags:
+                        continue
+                    nested = resolve(current.scope, match[1])
+                    pending.append(nested)
+                    if nested is not None and member.axes:
+                        self.copied_fields.update(
+                            f"{nested.name}%{name}"
+                            for parent in list_type_hierarchy(nested, resolve)
+                            for name in parent.members
+                        )
 
     def collect_named_arrays(self, node: Base) -> set[str]:
         """
@@ -1721,6 +1759,7 @@ class _ArrayUses:
             needs_rank_publication=self.needs_rank_publication,
             uses_shared_storage=self.uses_shared_storage,
             indirect_allocation=self.indirect_allocation,
+            copied_fields=frozenset(self.copied_fields),
             captures_assumed_rank=self.captures_assumed_rank,
             before_release=tuple(self.before_release),
             declarations=self.declarations,
@@ -2143,6 +2182,7 @@ def list_fields_inside(
     covered: Collection[int] = frozenset(),
     *,
     named: Collection[str] = (),
+    copied: Collection[str] = (),
 ) -> list[str]:
     """
     List the fields that statements reach in a way no array item records.
@@ -2158,7 +2198,7 @@ def list_fields_inside(
     count: those through the lists of a table (``find_table_uses``), where the
     statements get their access to them generated where they stand.
     """
-    found: set[str] = set()
+    found = set(copied)
     for node in nodes:
         for reference in walk_nodes(node, Data_Ref):
             if id(reference) in covered:

@@ -1,5 +1,6 @@
 """Host access to arrays handed to Entries through their owners."""
 
+from pathlib import Path
 from textwrap import dedent, indent
 
 import pytest
@@ -20,9 +21,10 @@ MAIN = RESIDENT / "array_owners/main.f90"
 
 
 def prepare_run(tmp_path, source, *, outside=()):
+    name = source.name if isinstance(source, Path) else SOURCE.name
     _, text = prepare_sources(
-        tmp_path, {"frames.f90": source}, ROUTINES, outside_code=outside
-    ).select_source("frames.f90")
+        tmp_path, {name: source}, ROUTINES, outside_code=outside
+    ).select_source(name)
     return read_routine_text(text, "run")
 
 
@@ -449,3 +451,10 @@ def test_publish_when_selector_cannot_identify_target(tmp_path, selector, read):
     before = run.split("call fill_plain(g(1)%s, 64)")[1].split("print")[0]
     assert "resident%publish()" in before
     assert "resident%held(p%s)" not in before
+
+
+def test_table_copy_protects_fields_kept_through_list(tmp_path):
+    run = prepare_run(tmp_path, RESIDENT / "array_owners/table.f90")
+    _, read, replace = run.split("call fill_plain(b(1)%items, 64)")
+    assert "resident%publish()" in read.split("copy =")[0]
+    assert "resident%publish()" in replace.split("b(1) =")[0]

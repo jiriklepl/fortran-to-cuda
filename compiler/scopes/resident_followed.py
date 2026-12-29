@@ -917,7 +917,10 @@ def build_host_routine_records(
 
         try:
             inside = list_fields_inside(
-                analysis, routine, tuple(list_children(routine.execution))
+                analysis,
+                routine,
+                tuple(list_children(routine.execution)),
+                copied=uses.copied_fields,
             )
         except CompilationError:
             inside, calls = [], calls | {OPAQUE}
