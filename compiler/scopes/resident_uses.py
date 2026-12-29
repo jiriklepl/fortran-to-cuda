@@ -1796,7 +1796,8 @@ def find_arrays_to_preserve(
     needed: set[str] = set()
     for reads in _list_expression_reads(facts, routine, uses.before_release):
         if OPAQUE in reads.calls or any(
-            "pointer" in binding.attributes for binding in reads.arrays.values()
+            _has_storage_attribute(facts, binding, "pointer")
+            for binding in reads.arrays.values()
         ):
             return uses.released
         needed.update(reads.arrays)
@@ -1981,6 +1982,8 @@ def list_fields_inside(
     routine: Routine,
     nodes: Sequence[Base],
     covered: Collection[int] = frozenset(),
+    *,
+    named: Collection[str] = (),
 ) -> list[str]:
     """
     List the fields that statements reach in a way no array item records.
@@ -2015,8 +2018,15 @@ def list_fields_inside(
                 and access.binding.rank
                 and "element_field" not in access.binding.attributes
                 and "list" not in access.binding.attributes
-                # Preserve protection for an Entry binding a field directly.
-                and "dynamic_owner" not in access.binding.attributes
+                # A scalar owner's allocation can be checked in place.
+                # A caller cannot repeat that lookup in a host Routine.
+                and (
+                    "dynamic_owner" not in access.binding.attributes
+                    or (
+                        access.binding.root in named
+                        and not access.binding.component_object.rank
+                    )
+                )
             ):
                 # So it does for an array that is a component of one object.
                 continue

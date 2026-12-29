@@ -723,7 +723,11 @@ def test_status_subscript_reads_old_values(tmp_path, statement):
     host = extract_host_code(
         prepare_step(tmp_path, statement, extra="integer :: errors(20)")
     )
-    check_access_before(host, statement, "a", take)
+    action = statement.removeprefix("if (allocated(a)) ")
+    if action != statement:
+        assert host.index("if(allocated(a))then") < host.index(take("a"))
+        assert host.index(action.replace(" ", "")) < host.rindex("endif")
+    check_access_before(host, action, "a", take)
 
 
 @pytest.mark.parametrize(
@@ -1756,3 +1760,9 @@ def test_separate_pointer_reads_old_values(
         )
     )
     check_access_before(host, f"obj = {rhs}", "obj%c", take)
+    if rhs == "holder(alias%c)":
+        assert "resident%publish" not in host
+        assert host.index("associated(alias)") < host.index(
+            "allocated(alias%c)"
+        )
+        check_access_before(host, f"obj = {rhs}", "alias%c", observe)

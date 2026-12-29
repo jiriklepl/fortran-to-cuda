@@ -610,7 +610,11 @@ class _RoutineScan:
             self.analysis, self.routine, nodes, uses.changed
         )
         inside = list_fields_inside(
-            self.analysis, self.routine, nodes, through.references
+            self.analysis,
+            self.routine,
+            nodes,
+            through.references,
+            named=uses.arrays,
         )
 
         # A guard or loop bound may itself need the latest device values.

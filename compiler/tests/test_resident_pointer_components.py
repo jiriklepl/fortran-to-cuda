@@ -105,14 +105,24 @@ def prepare_run(tmp_path, outside=("ext",), source=SOURCE):
 
 
 def test_fixed_pointer_component_follows_target(tmp_path):
-    run = prepare_run(tmp_path).split("h(2)%p =>")[0]
-    read, write, _, other, _, _ = run.split("print *, int(one%p(1,1))")
-    assert "associated(one%p)" in read
-    assert "resident%observe" in read
-    assert "resident%held(one%p)" in read
+    run = "".join(prepare_run(tmp_path).lower().split()).split("h(2)%p=>")[0]
+    show = "print*,int(one%p(1,1))"
+    read, after_read = run.split("callfill_s(d,64)", 1)[1].split(show, 1)
+    write, _ = after_read.split("one%p(1,1)=7", 1)
+    assert "associated(one%p)" in write
     assert "resident%host_takes" in write
     assert "resident%held(one%p)" in write
-    assert "resident%held(one%p)" in other
+
+    rebound = run.rsplit("one%p=>d%s", 1)[1]
+    guard = run.split("nullify(one%p)")[1]
+    assert guard.index("if(associated(one%p))then") < guard.index(
+        "resident%observe"
+    )
+    assert guard.index(show) < guard.rindex("endif")
+    for section in (read, rebound.split(show)[0], guard.split(show)[0]):
+        assert "associated(one%p)" in section
+        assert "resident%observe" in section
+        assert "resident%held(one%p)" in section
     assert "resident%publish" not in run
     assert "resident%end_epoch" not in run
 
