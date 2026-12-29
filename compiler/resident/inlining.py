@@ -79,6 +79,7 @@ from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     NAME_NUMBER_OR_OPERATOR,
+    OPENMP_ONLY_LINE,
     Code,
     Edit,
     Numbered,
@@ -122,6 +123,7 @@ from .change_summaries import (
     list_explicit_calls,
     list_referenced_variables,
     summarize_changes,
+    write_openmp_source,
 )
 from .configure import serialize_openmp
 from .names import Modules, Names, Unchanged, Variable, list_subscripts
@@ -153,6 +155,12 @@ class InlinedCall(_CallPlace):
 
 
 InlineRecord = KeptCall | InlinedCall
+
+
+def _has_openmp_line(node: Base, lines: Sequence[str]) -> bool:
+    """Check the original lines from the header through the END statement."""
+    first, last = read_line_span(node)
+    return any(OPENMP_ONLY_LINE.match(line) for line in lines[first - 1 : last])
 
 
 class _Callee:
@@ -190,7 +198,7 @@ class _Callee:
 
     execution: Base | None
 
-    def __init__(self, scope: Routine, modules: Modules):
+    def __init__(self, scope: Routine, modules: Modules, lines: Sequence[str]):
         self.scope, self.reason = scope, None
 
         # What a routine that cannot be taken in has: no dummies, declarations,
@@ -218,8 +226,12 @@ class _Callee:
         self.local_values: set[str] = set()
 
         node = scope.node
-        statement = find_part(node, "Subroutine_Stmt")
         self.execution = find_part(node, "Execution_Part")
+        if _has_openmp_line(node, lines):
+            self.reason = "the callee has an OpenMP-only line"
+            return
+
+        statement = find_part(node, "Subroutine_Stmt")
         if statement is None or self.execution is None:
             self.reason = "it is not a subroutine with statements"
             return
@@ -1275,15 +1287,32 @@ def inline_calls(
     lines, edits = rewrite.lines, rewrite.edits
     if summaries is None:
         summaries = summarize_changes([text, *others])
-    modules = Modules.read(text, others)
-    routines = {scope.qualified: scope for scope in list_routines(rewrite.tree)}
+
+    # Read the scopes that an OpenMP build sees. Apply edits to the original
+    # lines so conditional statements keep their sentinels.
+    source = write_openmp_source(text)
+    reading = rewrite
+    if source is not None and source != text:
+        reading = Rewrite(source, rewrite.selected)
+
+    summaries = summaries.with_openmp
+
+    # A bare USE of a module outside the sources may hide any name here.
+    # Only the change summaries restrict it to the names of outside code.
+    modules = Modules(Resolver(summaries.modules.find_module))
+    if summaries.compiles_openmp:
+        constants = IntegerConstants(modules.resolver)
+
+    routines = {scope.qualified: scope for scope in list_routines(reading.tree)}
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
-    for scope, execution in rewrite.list_routines():
+    for scope, execution in reading.list_routines():
         if scope.qualified in inlined:
             continue
 
+        outer = scope.hosts[0] if scope.is_internal() else scope.node
+        conditional = reading is not rewrite and _has_openmp_line(outer, lines)
         added: list[str] = []
         for call in walk(execution):
             if kind_of(call) != "Call_Stmt":
@@ -1310,7 +1339,9 @@ def inline_calls(
 
             callee = looked_at.get(target.qualified)
             if callee is None:
-                callee = looked_at[target.qualified] = _Callee(target, modules)
+                callee = looked_at[target.qualified] = _Callee(
+                    target, modules, lines
+                )
 
             # A call in an IF statement stands on the lines of the IF statement.
             first, last = read_line_span(find_statement_of(call))
@@ -1320,6 +1351,9 @@ def inline_calls(
                 "line": first,
             }
             try:
+                if source is None:
+                    raise Unchanged("cannot parse the OpenMP-only lines")
+
                 refusal = find_reason_in_caller(
                     scope, call, name, target, modules.resolver
                 )
@@ -1369,7 +1403,10 @@ def inline_calls(
                     changes,
                 )
             except (Unchanged, ValueError) as reason:
-                records.append({**record, "reason": str(reason)})
+                explanation = str(reason)
+                if conditional and explanation != callee.reason:
+                    explanation += " (including OpenMP-only lines)"
+                records.append({**record, "reason": explanation})
                 continue
 
             numbers.take()
