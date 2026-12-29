@@ -18,13 +18,17 @@ ROUTINES = ("frames::*",)
 MAIN = RESIDENT / "array_owners/main.f90"
 
 
-@pytest.mark.parametrize("dtype", ["real(8)", "integer"])
-def test_element_array_read_after_plain_argument(tmp_path, dtype):
-    source = SOURCE.read_text().replace("real(8)", dtype)
+def prepare_run(tmp_path, source):
     _, text = prepare_sources(
         tmp_path, {"frames.f90": source}, ROUTINES
     ).select_source("frames.f90")
-    run = read_routine_text(text, "run")
+    return read_routine_text(text, "run")
+
+
+@pytest.mark.parametrize("dtype", ["real(8)", "integer"])
+def test_element_array_read_after_plain_argument(tmp_path, dtype):
+    source = SOURCE.read_text().replace("real(8)", dtype)
+    run = prepare_run(tmp_path, source)
     for owner in ("d", "g(2)", "al", "p", "g(k)"):
         assert f"resident%held({owner}%s)" in run
         assert f"allocated({owner}%s)" in run
@@ -68,10 +72,7 @@ def test_host_changes_element_array_before_next_entry(
 )
 def test_publish_before_unsafe_element_lookup(tmp_path, read):
     source = SOURCE.read_text().replace("print *, int(g(k)%s(1,1))", read)
-    _, text = prepare_sources(
-        tmp_path, {"frames.f90": source}, ROUTINES
-    ).select_source("frames.f90")
-    run = read_routine_text(text, "run")
+    run = prepare_run(tmp_path, source)
     before = run.split("call fill_plain(g(k)%s, 64)")[1].split(
         read.splitlines()[0]
     )[0]
@@ -98,12 +99,7 @@ def test_condition_precedes_indexed_owner_check(tmp_path, block):
         k = 0
         if (d%s(1,1) < 0) {action}""")
     )
-    _, text = prepare_sources(
-        tmp_path, {"frames.f90": source}, ROUTINES
-    ).select_source("frames.f90")
-    run = "".join(read_routine_text(text, "run").lower().split()).split("k=0")[
-        1
-    ]
+    run = "".join(prepare_run(tmp_path, source).lower().split()).split("k=0")[1]
     assert (
         run.index("resident%held(d%s)")
         < run.index("if(d%s(1,1)<0)then")
@@ -152,10 +148,7 @@ def test_publish_when_implied_do_selects_owner(tmp_path, expression):
         k = 1
         print *, {expression}""")
     )
-    _, text = prepare_sources(
-        tmp_path, {"frames.f90": source}, ROUTINES
-    ).select_source("frames.f90")
-    run = read_routine_text(text, "run").split("k = 1")[1].split("print")[0]
+    run = prepare_run(tmp_path, source).split("k = 1")[1].split("print")[0]
     assert "resident%publish()" in run
     assert "resident%held(g(" not in run
 
@@ -199,9 +192,6 @@ def test_associate_preserves_selected_owner(tmp_path, selector, array):
           print *, int({array}(1,1))
         end associate""")
     )
-    _, text = prepare_sources(
-        tmp_path, {"frames.f90": source}, ROUTINES
-    ).select_source("frames.f90")
-    run = read_routine_text(text, "run").split("k = 1")[1].split("print")[0]
+    run = prepare_run(tmp_path, source).split("k = 1")[1].split("print")[0]
     assert "resident%publish()" in run
     assert "resident%held(g(" not in run

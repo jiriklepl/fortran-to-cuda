@@ -3,6 +3,7 @@
 import pytest
 
 from compiler.tests.resident_application_support import (
+    build_programs,
     check_queue_modes,
     prepare_sources,
     read_routine_text,
@@ -52,17 +53,8 @@ def test_stay_ends_before_polymorphic_copy(prepared):
 
 @pytest.mark.cuda
 def test_polymorphic_reads_writes_and_copies(tmp_path, resident_builder):
-    project, _ = prepare_sources(
-        tmp_path,
-        {"work.f90": SOURCE, "main.f90": MAIN},
-        ROUTINES,
-        fortran=resident_builder.get_fortran(),
-    )
-    binaries = resident_builder(
-        project,
-        tmp_path / "built",
-        programs={"poly": MAIN},
-        name="poly",
+    _, binaries = build_programs(
+        tmp_path, resident_builder, (SOURCE,), {"poly": MAIN}, ROUTINES
     )
     output = check_queue_modes(binaries, "poly", tmp_path, launches=7)
     assert output.split() == ["3", "7", "22", "3", "3", "3", "4", "7"]

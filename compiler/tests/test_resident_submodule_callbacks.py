@@ -84,6 +84,14 @@ def run_callback(tmp_path, resident_builder, report, launches, main=MAIN):
     return check_queue_modes(binaries, "main", tmp_path, launches=launches)
 
 
+def write_fortran_registration(declaration):
+    return (
+        MODULE.read_text()
+        .replace('bind(c, name="save_callback")', "")
+        .replace("type(c_funptr), value :: p", declaration)
+    )
+
+
 def test_separate_module_procedure_preserves_known_and_unknown_targets(
     tmp_path,
 ):
@@ -91,11 +99,8 @@ def test_separate_module_procedure_preserves_known_and_unknown_targets(
         module subroutine register(cb)
           procedure() :: cb
         """)
-    module = (
-        MODULE.read_text()
-        .replace("module subroutine register()", header)
-        .replace('bind(c, name="save_callback")', "")
-        .replace("type(c_funptr), value :: p", "procedure() :: p")
+    module = write_fortran_registration("procedure() :: p").replace(
+        "module subroutine register()", header
     )
     submodule = dedent("""\
         submodule (m) impl
@@ -207,11 +212,7 @@ def test_unrelated_described_call_stays_narrow(tmp_path, registration, outside):
 
 
 def test_submodule_callback_component_keeps_possible_targets(tmp_path):
-    module = (
-        MODULE.read_text()
-        .replace('bind(c, name="save_callback")', "")
-        .replace("type(c_funptr), value :: p", "procedure() :: p")
-    )
+    module = write_fortran_registration("procedure() :: p")
     module = module.replace("note() bind(c)", "note()")
     submodule = dedent("""\
         submodule (m) impl
@@ -236,11 +237,7 @@ def test_submodule_callback_component_keeps_possible_targets(tmp_path):
 
 
 def test_saved_function_pointer_guards_unknown_callback(tmp_path):
-    module = (
-        MODULE.read_text()
-        .replace('bind(c, name="save_callback")', "")
-        .replace("type(c_funptr), value :: p", "class(*) :: p")
-    )
+    module = write_fortran_registration("class(*) :: p")
     registration = dedent("""\
         type(c_funptr) :: saved
         saved = c_funloc(note)

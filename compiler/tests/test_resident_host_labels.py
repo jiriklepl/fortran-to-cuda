@@ -6,11 +6,11 @@ import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_prepared_fortran,
     check_queue_modes,
     prepare_sources,
 )
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_fortran_forms import check_prepared_fortran
 
 WORK = RESIDENT / "host_labels/work.f90"
 MAIN = RESIDENT / "host_labels/main.f90"
