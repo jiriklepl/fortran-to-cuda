@@ -1133,7 +1133,7 @@ def write_forced(declared, *, internal):
     if not internal:
         return FORCED.format(declared=declared, opening="", closing="")
 
-    opening = dedent("""\
+    opening = dedent(f"""\
         call spread()
         contains
         subroutine spread()
@@ -1142,7 +1142,7 @@ def write_forced(declared, *, internal):
         """)
     return FORCED.format(
         declared="",
-        opening=opening.format(declared=declared),
+        opening=opening,
         closing="end subroutine",
     )
 

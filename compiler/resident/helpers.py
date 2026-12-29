@@ -13,7 +13,7 @@ source and only there:
 * A call that leaves out optional arguments gets a copy of the routine of its
   own, without the absent dummies. ``present`` of each dummy is the constant it
   is at that call, and the branches those constants decide are folded away,
-  except in internal routines::
+  except in internal routines and on lines that only OpenMP compiles::
 
       call WMFlatStress(ustar, dist, vel, wall, tan_vel, distance)
 
@@ -270,10 +270,13 @@ def _decide_present(
     same dummies. An internal routine may have a dummy of the name itself.
     ``lines`` are those of the source, and as many are returned.
     """
-    own: dict[int, tuple[str, ...]] = {}
+    # The dummies of the internal routine that holds each line.
+    inner_dummies: dict[int, tuple[str, ...]] = {}
     for inner in list_written_in(scope.node):
         first, last = read_line_span(inner)
-        own |= dict.fromkeys(range(first, last + 1), list_dummy_names(inner))
+        inner_dummies |= dict.fromkeys(
+            range(first, last + 1), list_dummy_names(inner)
+        )
 
     first, last = read_line_span(scope.node)
     given = lines[first - 1 : last]
@@ -282,13 +285,21 @@ def _decide_present(
     for found in _PRESENT.finditer(code.masked):
         name = found.group(1).lower()
         number = first + code.masked.count("\n", 0, found.start())
-        if name not in optional or name in own.get(number, ()):
+        if name not in optional or name in inner_dummies.get(number, ()):
             continue
 
-        # What stood on several lines still does.
+        # What stood on several lines still does: the value stands on the last,
+        # and an ``&`` that would stand alone on the first goes.
         value = ".false." if name in absent else ".true."
-        ends = " &\n" * found.group(0).count("\n")
-        code.change(found.start(), found.end(), value + ends)
+        place = found.start()
+        breaks = "\n" * found.group(0).count("\n")
+        if breaks:
+            opening = code.masked.rfind("\n", 0, place) + 1
+            if code.masked[opening:place].strip(" \t&"):
+                breaks = f"&{breaks}"
+            else:
+                place = opening
+        code.change(place, found.end(), breaks + value)
 
     decided: list[str] = []
     for line, read, written in zip(
@@ -296,7 +307,7 @@ def _decide_present(
     ):
         if written == read:
             decided.append(line)
-        elif read == line:
+        elif read == line or not read_code(written).strip():
             decided.append(written)
         else:
             decided.append(f"!$ {written.lstrip()}")

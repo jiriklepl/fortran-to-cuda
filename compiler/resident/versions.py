@@ -48,8 +48,6 @@ from compiler.resident.editing import (
     Code,
     Edit,
     compile_name_pattern,
-    mask_literals,
-    read_code,
     read_indent,
     rename_in_lines,
     uncomment_openmp_line,
@@ -93,6 +91,7 @@ def find_reason_against_version(
         for item in copied
     ):
         return f"{routine.qualified} keeps values between calls"
+
     if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
         return f"{routine.qualified} has an INCLUDE line"
     return None
@@ -233,10 +232,8 @@ def write_version(
     version = rename_in_copy(output, routine, name)
     if absent:
         used = compile_name_pattern(sorted(absent))
-        if any(
-            used.search(mask_literals(read_code(uncomment_openmp_line(line))))
-            for line in version[1:]
-        ):
+        plain = [uncomment_openmp_line(line) for line in version[1:]]
+        if used.search(Code(plain).masked):
             raise Unchanged("the statements name an absent dummy")
 
     try:
