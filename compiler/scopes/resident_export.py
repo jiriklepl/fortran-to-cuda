@@ -211,6 +211,10 @@ def group_entry_nests(
                 if kind_of(node) == "Comment"
             )
         ):
+            # A jump to this Nest must skip the preceding ones.
+            if pending and _access_label(group) is not None:
+                yield mark(tuple(pending))
+                pending = []
             pending.append(group)
             continue
 

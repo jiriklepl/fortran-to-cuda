@@ -24,7 +24,7 @@ from pathlib import Path
 from textwrap import dedent, indent
 from typing import Any, NamedTuple
 
-from compiler.resident.editing import separate_statements
+from compiler.resident.editing import read_code, separate_statements
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     GENERATED,
@@ -2238,7 +2238,7 @@ class _Edit(NamedTuple):
     # None for other statements.
     action: str | None
 
-    # A branch to this statement must run its Host access first.
+    # A branch to this statement must run its Host access or Entry decision.
     access_label: int | None = None
 
 
@@ -2311,6 +2311,7 @@ def _collect_edits(
                     write_entry_call_block(entry_nests, item["entry"], bound),
                     None,
                     None,
+                    entry_nests.get("host_code", {}).get("access_label"),
                 )
             )
 
@@ -2354,7 +2355,7 @@ def _is_alone(lines: Sequence[str]) -> bool:
 
 def _move_access_label(lines: list[str], first: int, label: int) -> str:
     """
-    Remove the target label and return what precedes Host access.
+    Move the target before Host access or the Entry decision.
 
     Preparation already separates statements, but a manual splice can
     encounter a line like k=47; 20 v(1)=v(1)+1. Keep k=47 before the
@@ -2366,6 +2367,14 @@ def _move_access_label(lines: list[str], first: int, label: int) -> str:
         if match and int(match.group()) == label:
             parts[index] = part[match.end() :]
             lines[first - 1] = "".join(parts[index:])
+            # In "10&" followed by "& do", the continuation belongs
+            # to the label. Keep any intervening comments in place.
+            if read_code(parts[index]).strip() == "&":
+                lines[first - 1] = lines[first - 1].replace("&", "", 1)
+                for row in range(first, len(lines)):
+                    if read_code(lines[row]).strip():
+                        lines[row] = re.sub(r"^(\s*)&", r"\1 ", lines[row])
+                        break
             return "".join(parts[:index]) + f"{label} continue\n"
 
     raise ValueError(f"No statement with label {label} on line {first}")
