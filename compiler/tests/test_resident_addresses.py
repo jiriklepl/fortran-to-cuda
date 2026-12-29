@@ -523,6 +523,50 @@ def test_calls_outside_modules_count(tmp_path, unit, argument, entries):
     assert prepared["selection"]["entries"] == entries
 
 
+def write_caller(statements, declarations=""):
+    """Write a subroutine outside the module that keeps an address."""
+    return dedent("""\
+        subroutine run(q)
+          use m
+          type(c_ptr) :: q
+        {}
+        {}
+        end subroutine
+        """).format(declarations, statements)
+
+
+@pytest.mark.parametrize(
+    ("unit", "entries"),
+    [
+        # The parser shows no name in these lines.
+        (write_caller("include 'call.inc'"), 0),
+        (write_caller("", "include 'types.inc'"), 0),
+        (write_caller("contains\ninclude 'inner.inc'"), 0),
+        ("include 'units.inc'\n", 0),
+        (write_caller("!$ include 'call.inc'"), 0),
+        (write_caller("!$ call save_p(q)"), 0),
+        (write_caller("!$ call &\n!$ save_p(q)"), 0),
+        (write_caller("!$ call sav&\n!$ &e_p(q)"), 0),
+        (write_caller("!$ call sav& ! more\n\n! note\n!$&e_p(q)"), 0),
+        (write_caller("call &\n!$ & save_p(q); call &\nother()"), 0),
+        (write_caller("!$omp declare target(sav&\n!$omp& e_p)"), 0),
+        (write_caller("!$acc routine(save_p)"), 0),
+        # These lines name no Routine that takes an address.
+        (write_caller("!$ call other()"), 1),
+        (
+            write_caller(
+                "!$omp parallel do &\n!$omp& private(i)\ndo i = 1, 2\nend do",
+                "integer :: i",
+            ),
+            1,
+        ),
+    ],
+)
+def test_lines_without_parsed_names_count(tmp_path, unit, entries):
+    prepared, _ = prepare_case(tmp_path, Case(DIRECT, units=unit))
+    assert prepared["selection"]["entries"] == entries
+
+
 SAVE_F = dedent("""\
     integer(c_int) function save_f(p) bind(c)
       type(c_ptr), value :: p

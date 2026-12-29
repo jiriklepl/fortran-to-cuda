@@ -86,6 +86,7 @@ from compiler.resident.routines import (
 )
 from compiler.resident.source_types import SourceType
 from compiler.scopes.resident_calls import (
+    hides_statement,
     list_call_sites,
     list_direct_sites,
 )
@@ -100,11 +101,14 @@ _REFERENCES = frozenset(
 # What can name a Routine or a variable.
 _NAMES = frozenset({"Name", "Type_Name", "Intrinsic_Name"})
 
-# A line that only OpenMP compiles.
-_CONDITIONAL_LINE = re.compile(r"^\s*!\$\s")
+# A directive of any kind, and a line that only OpenMP compiles.
+_DIRECTIVE = re.compile(r"\s*!\$")
 
-# A directive of any kind, which may name a Routine.
-_DIRECTIVE = re.compile(r"^\s*!\$")
+# What shows that a line holds more than the parser or this line shows.
+_SHOWN_IN_PART = re.compile(r"(?i)&|\binclude\b")
+
+# What of such a line may stand in the middle of a name that goes on.
+_BETWEEN_PARTS = re.compile(r"!\$\w*|&|\s")
 
 
 class ObjectPointer(NamedTuple):
@@ -292,11 +296,7 @@ def _read_object_pointers(
         or is_separate_module_procedure(require_header(routine.node))
         # The sources may not show another use, or another argument list.
         or any(
-            kind_of(node) in {"Entry_Stmt", "Include_Stmt"}
-            or (
-                kind_of(node) == "Comment"
-                and _CONDITIONAL_LINE.match(str(node))
-            )
+            kind_of(node) == "Entry_Stmt" or hides_statement(node)
             for node in walk(routine.node)
         )
     ):
@@ -655,18 +655,20 @@ def _list_other_references(
     It may be ``f = c_funloc(save)``, ``p => save``, a type-bound ``save`` or
     an interface with its binding label. USE statements, generic interfaces
     and PUBLIC lists run nothing by themselves.
+    An included file may name every callee, and so may a statement of which
+    only OpenMP compiles some lines.
     """
     found = _list_labelled(facts, callees)
     named = _map_local_names(facts, callees)
-    word = re.compile(rf"\b(?:{'|'.join(map(re.escape, named))})\b")
     places = _map_places(facts)
+    directives: list[str] = []
     for tree in facts.analysis.trees:
         for node in walk(tree):
+            if hides_statement(node) and _SHOWN_IN_PART.search(str(node)):
+                return set(callees)
             if kind_of(node) == "Comment":
-                text = str(node).lower()
-                if _DIRECTIVE.match(text):
-                    for name in word.findall(text):
-                        found |= named[name]
+                if _DIRECTIVE.match(str(node)):
+                    directives.append(str(node).lower())
             elif (
                 kind_of(node) in _NAMES
                 and (name := str(node).lower()) in named
@@ -675,6 +677,12 @@ def _list_other_references(
             ):
                 meant = _find_routines_named(facts, places, node)
                 found |= named[name] if meant is None else meant
+
+    # A name may go on in the next line of a directive.
+    text = _BETWEEN_PARTS.sub("", "".join(directives))
+    for name, meant in named.items():
+        if name in text:
+            found |= meant
     return found & set(callees)
 
 

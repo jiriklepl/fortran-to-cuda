@@ -64,6 +64,7 @@ from compiler.resident.callees import (
     resolve_name_at,
 )
 from compiler.resident.calls import find_reason_in_caller
+from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.names import VisibleNames
 from compiler.resident.routines import list_dummy_names, normalize
 from compiler.scopes.reach import compute_closure, invert_edges
@@ -524,6 +525,19 @@ def list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
     return facts.direct_sites[name]
 
 
+def hides_statement(node: Base) -> bool:
+    """
+    Tell whether a line may hold a statement that the parser does not show.
+
+    ``include 'calls.inc'`` may, and so may a line that only OpenMP compiles,
+    such as ``!$ call save(p)``.
+    """
+    return kind_of(node) == "Include_Stmt" or (
+        kind_of(node) == "Comment"
+        and OPENMP_ONLY_LINE.match(str(node)) is not None
+    )
+
+
 def _has_only_direct_calls(
     facts: ExportFacts, name: str, designators: set[int]
 ) -> bool:
@@ -532,9 +546,7 @@ def _has_only_direct_calls(
     short = name.rsplit("::", 1)[-1]
     for node in walk_nodes(routine.hosts[0]):
         kind = kind_of(node)
-        if kind in {"Entry_Stmt", "Include_Stmt"}:
-            return False
-        if kind == "Comment" and str(node).lstrip().startswith(("!$ ", "!$\t")):
+        if kind == "Entry_Stmt" or hides_statement(node):
             return False
         if kind != "Name" or str(node).lower() != short:
             continue
