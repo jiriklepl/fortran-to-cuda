@@ -1133,10 +1133,8 @@ def test_only_allocatable_dummy_of_external_definition_gets_target():
 @pytest.mark.parametrize(
     "line", ["if (n > 0) a(1) = 1; n = n + 1", "10 if (n > 0) a(1) = 1"]
 )
-def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
-    tmp_path, line
-):
-    # A branch to a labelled IF reaches the access before the condition.
+def test_one_line_if_guards_action_access(tmp_path, line):
+    # A branch to a labelled IF reaches the condition before the access.
     # A statement that shared its line stands on a line of its own once the
     # source is prepared, and is no part of the IF.
 
@@ -1157,29 +1155,19 @@ def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     _, prepared_texts = prepare_sources(tmp_path, {"m.f90": text}, ("m::s",))
     text = prepared_texts["m.f90"]
 
-    # The array is taken before the statement, and nothing is handed back after
-    # it.
-    # The loop's entry takes it as well where the loop runs on the host.
     assert "host_modify" not in text
     statement = text[text.rindex("end do\n") :]
+    assert (
+        statement.index("if (n > 0) then")
+        < statement.index("host_takes")
+        < statement.index("a(1) = 1")
+        < statement.index("end if", statement.index("a(1) = 1"))
+    )
     if line.startswith("10"):
-        assert (
-            statement.index("10 continue")
-            < statement.index("host_takes")
-            < statement.index(line.removeprefix("10 "))
-        )
+        assert statement.count("10 continue") == 1
+        assert statement.index("10 continue") < statement.index("if (n > 0)")
     else:
-        assert (
-            statement.index("if (n > 0) then")
-            < statement.index("host_takes")
-            < statement.index("a(1) = 1")
-            < statement.index(
-                dedent("""\
-                    end if
-                    n = n + 1
-                    """)
-            )
-        )
+        assert "end if\nn = n + 1" in statement
 
 
 def test_statements_that_share_lines_bring_fields_of_both_their_tables_up_to_date():

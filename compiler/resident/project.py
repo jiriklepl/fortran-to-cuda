@@ -685,6 +685,11 @@ class HostAudit:
                 "gathering": statement["routine"] in self.gatherers,
             }
 
+            # Even a condition with no array names can read kept values
+            # through a call. Judge it before moving access into the branch.
+            if condition := statement.get("condition_uses"):
+                code["action_only"] = self.find_need(condition) is None
+
             # Keep the fallback for an unseen caller.
             # Only skip it if ordinary dispatch needs no Host access.
             if callback := statement.get("callback"):

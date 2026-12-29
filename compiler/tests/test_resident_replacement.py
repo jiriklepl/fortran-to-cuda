@@ -137,7 +137,6 @@ INCLUDING_NESTED = [*REPLACEMENTS, NESTED]
         "if (size([(1d0,j=1,int({x}(1)))]) > 3)",
         "if (size({x}) > 3)",
         "if (allocated({x}) .and. n > 3)",
-        "20 if (n > 3)",
     ],
 )
 def test_conditional_replacement_takes_before_test(
@@ -160,10 +159,16 @@ def test_replacement_when_allocated_releases(tmp_path, array, action, guard):
 
 
 @pytest.mark.parametrize(("array", "action"), INCLUDING_NESTED)
-@pytest.mark.parametrize("suffix", ["", "; print *, n"])
-def test_replacement_releases_inside_if(tmp_path, array, action, suffix):
-    statement = f"if (n > 3) {action}{suffix}"
+@pytest.mark.parametrize(
+    ("label", "suffix"), [("", ""), ("20 ", ""), ("", "; print *, n")]
+)
+def test_replacement_releases_inside_if(tmp_path, array, action, label, suffix):
+    statement = f"{label}if (n > 3) {action}{suffix}"
     host = extract_host_code(prepare_step(tmp_path, statement, array=array))
+    if label:
+        assert host.count("20") == 1
+        assert host.index("20continue") < host.index("if(n>3)then")
+    assert "resident%" not in host.split("if(n>3)then")[0]
     assert (
         host.index("if(n>3)then")
         < host.index(release(array))

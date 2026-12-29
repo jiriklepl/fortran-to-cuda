@@ -1997,18 +1997,21 @@ def write_host_access_block(
 
     condition = code.get("condition")
 
-    # The **Host access** of a one-line IF belongs to its action where the
-    # condition reads none of the arrays: a condition that is rarely true must
-    # not bring arrays back, nor end the stay on the device.
-    # The condition the access then stands in, or None.
-    inner = (
-        condition
-        if condition is not None
+    # Inquiries such as ALLOCATED(a) need no array values. Keep their
+    # replacement checks below even when the audit found no other need.
+    inner = None
+    if (
+        condition is not None
+        and code.get("action_only")
         and not code.get("reentrant")
-        and not {item["name"].split("%", 1)[0].lower() for item in arrays}
-        & set(code["condition_names"])
-        else None
-    )
+    ):
+        replacements = {
+            item["name"].split("%", 1)[0].lower()
+            for item in arrays
+            if item["access"] == "release"
+        }
+        if replacements.isdisjoint(code["condition_names"]):
+            inner = condition
 
     # A release before a loop or a condition can discard values the host
     # still needs.
@@ -2276,7 +2279,8 @@ def _collect_edits(
                 Path(statement["source"]).read_text().splitlines(),
             )
             if not _is_alone(
-                lines[statement["first_line"] - 1 : statement["last_line"]]
+                lines[statement["first_line"] - 1 : statement["last_line"]],
+                statement.get("access_label"),
             ):
                 # The access cannot go inside the condition: the lines that
                 # would be written anew hold more.
@@ -2345,15 +2349,15 @@ _LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 _LABEL = re.compile(r"\s*\d+")
 
 
-def _is_alone(lines: Sequence[str]) -> bool:
+def _is_alone(lines: Sequence[str], label: int | None) -> bool:
     """
-    Tell whether source lines hold one statement, without a label.
+    Check that rewriting the IF loses no other statement or label.
 
-    Another statement or a label would be lost.
+    A recorded label moves to a CONTINUE before the IF.
     """
     # The code of each line before its comment, with its literals emptied.
     code = " ".join(_LITERAL.sub("''", line).split("!", 1)[0] for line in lines)
-    return ";" not in code and not _LABEL.match(code)
+    return ";" not in code and (label is not None or not _LABEL.match(code))
 
 
 def _move_access_label(lines: list[str], first: int, label: int) -> str:

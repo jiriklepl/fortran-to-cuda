@@ -28,6 +28,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.component_bindings import ComponentAccess
 from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
+    get_condition,
     get_first_line,
     get_label,
     kind_of,
@@ -761,6 +762,11 @@ class _RoutineScan:
                 **used,
                 "acknowledged": acknowledged,
             }
+
+            if "condition" in used:
+                statement["condition_uses"] = self.collect_uses(
+                    (get_condition(nodes[0]),)
+                )
 
             # The test goes around the statement's lines: no other statement
             # may share them.
