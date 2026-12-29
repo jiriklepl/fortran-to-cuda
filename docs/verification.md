@@ -79,6 +79,8 @@ Tests run on each pushed tip in a temporary directory. You can keep editing.
 | Other changes under `compiler/`, `benchmarks/` or `containers/`, or to `run_on_node.sh` or `pyproject.toml` | Full suite |
 
 Deleting an unimported test alone selects nothing. Missing bases or ambiguous imports can force a full run.
+The hook compares a new branch with the commit where it left `main`, and an existing one with its commit on the remote.
+A later push can therefore select fewer tests than the whole branch needs.
 
 Watch progress, worker limits and the 20 slowest test phases (`--durations=20`).
 The hook prints each failing test's ID as it fails, including the phase for setup and teardown errors.
@@ -87,6 +89,9 @@ Add `-p scripts.ftc_pre_push_report` to a direct pytest run for the same live ou
 ```bash
 tail -f "$(git rev-parse --git-path pre-push.log)"
 ```
+
+Run this in the worktree you push from. Each has its own log.
+Every push clears it first, even when everything is up to date.
 
 - **Workers** scale with CPU load and available memory (1,500 MB per worker, minimum one).
   Set `PYTEST_XDIST_AUTO_NUM_WORKERS=4` to override both limits.
@@ -388,7 +393,7 @@ pre-push: skips: 1 (0 CUDA) ELMM_CONFIGURED names no sources
 | Report | Meaning |
 | --- | --- |
 | `selected` | Each test once. Setup and teardown errors take precedence. |
-| `cuda` | Selected GPU tests, including module marks. `no CUDA tests selected` means the selection included none. |
+| `cuda` | Selected GPU tests, including module marks. `no CUDA tests selected` means the selection included none. `all 20 CUDA tests skipped` means it included 20 and none ran. |
 | `subtests` | Counted separately, including skips |
 | `skips` | Grouped by reason, with the CUDA share in parentheses |
 | `test counts unavailable` | Interrupted run, worker failure or missing report. Pytest still determines the push result. |
