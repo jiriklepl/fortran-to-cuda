@@ -3239,7 +3239,7 @@ def test_listed_reduction_folds_whole_triangular_domain(tmp_path):
         .replace("points(k)%flux", "points(k)%flux\n          end do")
     )
     text, (record,) = lower_reductions(source, ["walls::through"])
-    assert record["listed"]
+    assert record.get("listed")
     active = text.replace(
         "!$fort active(fort_red1_now)", "fort_red1_now = .true."
     )

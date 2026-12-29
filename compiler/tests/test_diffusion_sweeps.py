@@ -48,11 +48,8 @@ def test_change_and_update_both_distribute_points(tmp_path, value):
     assert reduction["variables"] == ["s"]
     assert reduction["compiled"]
     assert "fastest-first [i,j,k]" in read_execution_plans(prepared)[-1]
-    work = (
-        next((tmp_path / "prepared" / "rewritten").glob("*m.f90"))
-        .read_text()
-        .lower()
-    )
+    (rewritten,) = (tmp_path / "prepared" / "rewritten").glob("*m.f90")
+    work = rewritten.read_text().lower()
     assert "* fort_red1_n2 * fort_red1_n3" in work
     assert "mod(fort_red1_o, fort_red1_n3)" in work
     assert "do fort_red1_v_i" not in work

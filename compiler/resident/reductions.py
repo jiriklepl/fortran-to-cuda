@@ -221,6 +221,7 @@ from compiler.scopes.segments import (
     REDUCTION_LINE,
     count_collapsed_loops,
     parse_license,
+    read_private_names,
     write_private_marker,
 )
 
@@ -1352,7 +1353,14 @@ def _lower_nest(
     """
     kept = kept or {}
     first, last = read_line_span(nest)
-    original = lines[first - 1 : last]
+    original = list(lines[first - 1 : last])
+    # The host copy runs in order after the join consumes the private names.
+    code, comment = split_comment(original[0])
+    if collapse := count_collapsed_loops(comment):
+        marker = write_private_marker(read_private_names(comment), collapse)
+        original[0] = (
+            code + comment.removeprefix(marker).lstrip()
+        ).rstrip() + "\n"
     indent = read_indent(original[0])
     slots = _Slots(tag, info.loops, info.temporaries, info.varying)
     accumulators = {
