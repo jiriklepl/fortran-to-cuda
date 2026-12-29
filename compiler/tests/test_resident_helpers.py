@@ -1910,6 +1910,109 @@ def test_helper_keeping_values_gets_no_pruned_copy(kept):
     assert prepared == text
 
 
+# `step` calls `advance` without `src`, and then with it.
+# `finish` is an internal routine of `advance`.
+ADVANCED = dedent("""\
+    module example
+    implicit none
+    contains
+    subroutine step(a, n)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      call advance(a, n, factor=2.0d0)
+      call advance(a, n, 2 * a, 3.0d0)
+    end subroutine
+    subroutine advance(a, n, src, factor)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: src(n), factor
+      integer :: i
+      do i = 1, n
+        if (present(src)) a(i) = a(i) + src(i)
+      end do
+      call finish(4.0d0)
+      {last}
+    contains
+      subroutine finish({dummy})
+        real(8), intent(in), optional :: {dummy}
+        {declared}
+        {statement}
+      end subroutine
+    end subroutine
+    end module
+    """)
+
+
+def write_advanced(
+    statement="", *, declared="", last="", dummy="unused"
+) -> str:
+    """Write the module with `statement` in the internal routine `finish`."""
+    return ADVANCED.format(
+        statement=statement, declared=declared, last=last, dummy=dummy
+    )
+
+
+def _list_reasons(records):
+    """List why the calls of `advance` get no copy."""
+    return [
+        record.get("reason")
+        for record in records
+        if record.get("callee") == "example::advance"
+    ]
+
+
+@pytest.mark.parametrize(
+    "declared", ["integer, save :: calls = 0", "integer :: calls = 0"]
+)
+def test_routine_whose_internal_routine_keeps_values_gets_no_pruned_copy(
+    declared,
+):
+    text = write_advanced(
+        "calls = calls + 1; a(1) = a(1) + calls", declared=declared
+    )
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == [
+        "example::advance keeps values between calls"
+    ]
+    assert prepared == text
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"statement": "if (present(factor)) a(1) = a(1) * factor"},
+        {"statement": "if (present(a=factor)) a(1) = a(1) * factor"},
+        {"statement": "if (.not. present(src)) a(1) = a(1) + 1"},
+        # The argument of the internal routine itself.
+        {
+            "statement": "if (present(factor)) a(1) = a(1) * factor",
+            "dummy": "factor",
+        },
+        {"last": "!$ if (present(factor)) a(1) = a(1) * factor"},
+        {"last": "if (a(1) < 0) print *, 'present(src)'"},
+        {"last": "if (present( &\n  factor) .and. n > 0) a(1) = a(1) * factor"},
+    ],
+)
+def test_pruned_copy_knows_present_arguments_everywhere(tmp_path, changes):
+    text = write_advanced(**changes)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert "advance_fort_1" in [record.get("version") for record in records]
+    original, copied = (
+        run_fortran_program(
+            tmp_path / name, [source], ["-fopenmp"], main=SCALED_MAIN
+        )
+        for name, source in (("original", text), ("copied", prepared))
+    )
+    assert copied == original
+
+
+def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
+    text = write_advanced(last="!$ if (present(src)) a(1) = src(1)")
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == ["the statements name an absent dummy"]
+    assert prepared == text
+
+
 # A function with an ENTRY statement, `doubled`, which its body reaches without
 # `factor`.
 ENTRY_SCALED = dedent("""\

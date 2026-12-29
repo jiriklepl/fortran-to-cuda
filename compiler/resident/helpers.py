@@ -12,7 +12,8 @@ source and only there:
   takes the element's index or its fields (see ``element_versions``).
 * A call that leaves out optional arguments gets a copy of the routine of its
   own, without the absent dummies. ``present`` of each dummy is the constant it
-  is at that call, and the branches those constants decide are folded away::
+  is at that call, and the branches those constants decide are folded away,
+  except in internal routines::
 
       call WMFlatStress(ustar, dist, vel, wall, tan_vel, distance)
 
@@ -114,12 +115,14 @@ from compiler.frontend.syntax import (
     list_children,
     list_dummy_argument_names,
     list_entity_names,
+    list_written_in,
     parse_fortran,
     parse_fortran_once,
     walk_ancestors,
 )
 from compiler.resident.editing import (
     INDENT,
+    Code,
     Edit,
     Numbered,
     Prefix,
@@ -130,6 +133,7 @@ from compiler.resident.editing import (
     read_code,
     read_comment,
     read_indent,
+    uncomment_openmp_line,
 )
 from compiler.resident.elements import (
     ELEMENT_OPERATIONS,
@@ -149,6 +153,7 @@ from compiler.resident.routines import (
     find_entity_bounds,
     find_local_candidate,
     has_entry_statement,
+    list_dummy_names,
     list_routines,
     list_type_declarations,
     read_called_name,
@@ -190,7 +195,10 @@ from .versions import (
     write_version,
 )
 
-_PRESENT = re.compile(r"(?i)\bpresent\s*\(\s*([a-z]\w*)\s*\)")
+# A reference to PRESENT, on one line or over several: ``present(a=weight)``.
+_PRESENT = re.compile(
+    r"(?i)(?<![\w%])present[\s&]*\([\s&]*(?:a[\s&]*=[\s&]*)?([a-z]\w*)[\s&]*\)"
+)
 _INTEGER = re.compile(r"-?\d+")
 
 # Each rewrite takes one step per round; a routine has few of them.
@@ -248,6 +256,53 @@ class _Literals(Decider):
         )
 
 
+def _decide_present(
+    scope: Routine,
+    lines: Sequence[str],
+    absent: Collection[str],
+    optional: Collection[str],
+) -> list[str]:
+    """
+    Write ``.true.`` or ``.false.`` for PRESENT of each of the ``optional``
+    dummies of a routine, as they are where a call leaves out ``absent``.
+
+    Its internal routines, and the lines that only OpenMP compiles, ask for the
+    same dummies. An internal routine may have a dummy of the name itself.
+    ``lines`` are those of the source, and as many are returned.
+    """
+    own: dict[int, tuple[str, ...]] = {}
+    for inner in list_written_in(scope.node):
+        first, last = read_line_span(inner)
+        own |= dict.fromkeys(range(first, last + 1), list_dummy_names(inner))
+
+    first, last = read_line_span(scope.node)
+    given = lines[first - 1 : last]
+    plain = [uncomment_openmp_line(line) for line in given]
+    code = Code(plain)
+    for found in _PRESENT.finditer(code.masked):
+        name = found.group(1).lower()
+        number = first + code.masked.count("\n", 0, found.start())
+        if name not in optional or name in own.get(number, ()):
+            continue
+
+        # What stood on several lines still does.
+        value = ".false." if name in absent else ".true."
+        ends = " &\n" * found.group(0).count("\n")
+        code.change(found.start(), found.end(), value + ends)
+
+    decided: list[str] = []
+    for line, read, written in zip(
+        given, plain, code.write_lines(), strict=True
+    ):
+        if written == read:
+            decided.append(line)
+        elif read == line:
+            decided.append(written)
+        else:
+            decided.append(f"!$ {written.lstrip()}")
+    return [*lines[: first - 1], *decided, *lines[last:]]
+
+
 def _copy(
     scope: Routine,
     lines: list[str],
@@ -285,22 +340,7 @@ def _copy(
             )
         ]
 
-    def fold(_execution: Base, statements: list[str]) -> list[str]:
-        body = [
-            _PRESENT.sub(
-                lambda found: (
-                    (
-                        ".false."
-                        if found.group(1).lower() in absent
-                        else ".true."
-                    )
-                    if found.group(1).lower() in optional
-                    else found.group(0)
-                ),
-                line,
-            )
-            for line in statements
-        ]
+    def fold(_execution: Base, body: list[str]) -> list[str]:
         wrapped = parse_fortran_once(
             "subroutine fort_fold\n" + "".join(body) + "end subroutine\n"
         )
@@ -322,7 +362,7 @@ def _copy(
 
     return write_version(
         scope,
-        lines,
+        _decide_present(scope, lines, absent, optional),
         name,
         kind="pruned",
         dummies=prune,
@@ -1385,6 +1425,8 @@ class _Versioning:
     ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
     ``storage.keep_automatic_arrays`` kept, and gets those of the new versions:
     a version has arrays of its own.
+    Only **Pruned copies** need them: a routine with such an array gets no
+    version for elements.
     """
 
     def __init__(
@@ -1414,12 +1456,7 @@ class _Versioning:
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
-            automatic = {
-                array
-                for routine, array in self.kept
-                if routine == callee.qualified
-            }
-            reason = find_reason_against_version(callee, automatic)
+            reason = find_reason_against_version(callee, self.kept)
             if reason is not None:
                 raise Unchanged(reason)
 
@@ -1478,13 +1515,13 @@ class _Versioning:
         """Add the version ``name`` of ``callee``."""
         self.versions[key] = name
 
-        # The version and its internal routines have the arrays of the copied.
-        copied = re.compile(rf"{re.escape(callee.qualified)}(?=::|$)")
-        version = f"{callee.qualified.rpartition('::')[0]}::{name}"
+        # The version and its internal routines have arrays of their own.
+        original = callee.qualified
+        version = f"{original.rpartition('::')[0]}::{name}"
         self.kept |= {
-            (copied.sub(version, routine), array)
+            (version + routine.removeprefix(original), array)
             for routine, array in self.kept
-            if copied.match(routine)
+            if f"{routine}::".startswith(f"{original}::")
         }
 
         _first, last = read_line_span(callee.node)
@@ -1604,8 +1641,9 @@ def _make_optional_versions(
 
     The calls are those in the routines that ``selected`` and ``also`` reach
     (see ``_find_reached``). ``versions`` holds the versions the text has
-    already, and gets the new ones, as ``kept`` does those of the kept
-    automatic arrays (see ``_Versioning``).
+    already, and gets the new ones.
+    ``kept`` are the kept automatic arrays, and gets those of the new versions
+    (see ``_Versioning``).
     ``others`` are the other sources of the project.
     Returns the new text and one record per call.
     """

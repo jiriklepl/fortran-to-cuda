@@ -414,7 +414,8 @@ def keeps_values(node: Base, automatic: Collection[str] = ()) -> bool:
     """
     Tell whether copying a routine would split storage between calls.
 
-    Include its BLOCKs and initialized pointers to routines.
+    Include its BLOCKs and initialized pointers to routines, but not the type
+    declarations of its internal routines.
     ``automatic`` are the lower-case names of the routine's arrays that are
     saved for their storage alone: no call reads what another wrote.
     """

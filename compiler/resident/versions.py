@@ -12,9 +12,10 @@ It computes what the routine computes only where:
 
 - the routine has no ENTRY statement, which the copy would define a second
   time;
-- it keeps no values between calls, which the original and the copy would
-  keep apart, and has no INCLUDE line, whose file may do either (an automatic
-  array that ``storage.keep_automatic_arrays`` kept has no such values);
+- neither it nor its internal routines have variables that keep values between
+  calls, which the original and the copy would keep apart (an automatic array
+  that ``storage.keep_automatic_arrays`` kept has no such values);
+- it has no INCLUDE line, whose file may hold either;
 - a function whose result goes by the function's name names itself as no
   keyword;
 - the name of the call means the routine where the call stands (see
@@ -39,6 +40,7 @@ from compiler.frontend.syntax import (
     has_result_clause,
     kind_of,
     list_children,
+    list_written_in,
     parse_fortran_once,
 )
 from compiler.resident.editing import (
@@ -46,9 +48,11 @@ from compiler.resident.editing import (
     Code,
     Edit,
     compile_name_pattern,
+    mask_literals,
     read_code,
     read_indent,
     rename_in_lines,
+    uncomment_openmp_line,
 )
 from compiler.resident.names import Unchanged, keeps_values
 from compiler.resident.routines import (
@@ -62,19 +66,32 @@ from compiler.resident.routines import (
 
 
 def find_reason_against_version(
-    routine: Routine, automatic: Collection[str] = ()
+    routine: Routine, kept: Collection[tuple[str, str]] = ()
 ) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
     ``walls::weighted has an ENTRY statement``.
 
-    ``automatic`` are the lower-case names of the routine's automatic arrays
-    that ``storage.keep_automatic_arrays`` kept.
+    ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
+    ``storage.keep_automatic_arrays`` kept. One that is not among them counts
+    as a value kept between calls.
     Returns None where the copy would.
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
-    if keeps_values(routine.node, automatic):
+
+    # The copy has internal routines of its own.
+    copied = [
+        routine,
+        *map(routine.read_internal, list_written_in(routine.node)),
+    ]
+    if any(
+        keeps_values(
+            item.node,
+            {array for name, array in kept if name == item.qualified},
+        )
+        for item in copied
+    ):
         return f"{routine.qualified} keeps values between calls"
     if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
         return f"{routine.qualified} has an INCLUDE line"
@@ -216,7 +233,10 @@ def write_version(
     version = rename_in_copy(output, routine, name)
     if absent:
         used = compile_name_pattern(sorted(absent))
-        if any(used.search(read_code(line)) for line in version[1:]):
+        if any(
+            used.search(mask_literals(read_code(uncomment_openmp_line(line))))
+            for line in version[1:]
+        ):
             raise Unchanged("the statements name an absent dummy")
 
     try:
