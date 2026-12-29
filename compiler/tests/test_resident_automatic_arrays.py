@@ -531,6 +531,25 @@ def test_names_of_other_scopes_need_no_array():
         # Another routine may call back what it gets.
         "call apply(scale)",
         "block; integer :: k; call scale(a, k, n8); end block",
+        # The parser puts what follows the declarations after a statement
+        # function in another execution part.
+        dedent("""\
+            end do
+            contains
+            subroutine again
+            real(8) :: half, x
+            half(x) = x / 2
+            integer :: k
+            k = 1
+            call scale(a, k, n8)
+            end subroutine
+            end subroutine
+            subroutine rest(a, w, n)
+            integer, intent(in) :: n
+            real(8), intent(inout) :: a(:,:), w(n, 1)
+            integer :: i
+            do i = 1, n
+            """),
     ],
 )
 def test_arrays_of_routine_that_calls_itself_stay(call):

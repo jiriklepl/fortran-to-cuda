@@ -50,6 +50,7 @@ from compiler.frontend.syntax import (
     is_variable_name,
     kind_of,
     list_children,
+    list_parts,
     list_prefix_specs,
     list_written_in,
     parse_fortran,
@@ -428,13 +429,8 @@ def _list_naming_parts(node: Base) -> Iterator[Base]:
     statements of their interfaces, and the routines that their types bind.
     """
     for routine in (node, *list_written_in(node)):
-        execution = find_part(routine, "Execution_Part")
-        if execution is not None:
-            yield execution
-
-        for item in walk_nodes(
-            list_children(find_part(routine, "Specification_Part"))
-        ):
+        yield from list_parts(routine, "Execution_Part")
+        for item in walk_nodes(list(list_parts(routine, "Specification_Part"))):
             kind = kind_of(item)
             if kind in {
                 "Initialization",
