@@ -499,6 +499,23 @@ def test_surviving_directive_reads_loop_variable(
         assert all("constant" in record for record in records)
 
 
+@pytest.mark.parametrize(
+    ("counter", "literal"), [("i", "ı"), ("i", "İ"), ("s", "ſ")]
+)
+def test_ambiguous_directive_match_keeps_loop(counter, literal):
+    source = FILL.format(
+        header=dedent("""\
+            subroutine step(a)
+            integer :: last"""),
+        end=dedent(f"""\
+            !$ print *, "{literal}"
+            end subroutine"""),
+    ).replace("last", counter)
+    text, records = fold(source, "m::step")
+    assert text == source
+    assert records[0].get("reason") == "a directive may read a loop variable"
+
+
 @pytest.mark.parametrize("second_array", [False, True])
 def test_module_loop_variable_keeps_final_value(tmp_path, second_array):
     main = dedent("""\

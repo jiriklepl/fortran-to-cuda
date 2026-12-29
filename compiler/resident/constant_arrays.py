@@ -467,7 +467,11 @@ def _check_directives(
                 for token in part.arguments or ()
             )
         if match := observes.search(text):
-            raise Unchanged(reads[match[0].lower()])
+            # Case-insensitive matches can include Unicode such as ı for i.
+            reason = reads.get(
+                match[0].lower(), "a directive may read a loop variable"
+            )
+            raise Unchanged(reason)
 
 
 def _check_removal(
