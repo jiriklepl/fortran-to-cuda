@@ -413,3 +413,28 @@ def test_preparation_compiles_nests_and_records_what_it_took_back(
         ("wide", True),
     ]
     assert [record["loops"] for record in prepared["strips"]] == [1, 1]
+
+
+def test_nested_construct_keeps_private_and_reduction_clauses_separate():
+    source = dedent("""\
+        !$omp parallel private(i) reduction(max:su,sv,sw)
+        !$omp parallel private(j) reduction(+:t)
+        !$omp do
+        do j = 1, n
+          t = t + x(j)
+        end do
+        !$omp end do
+        !$omp end parallel
+        !$omp do private(p) collapse(2)
+        do i = 1, n
+          do k = 1, n
+            su = max(su, x(i))
+          end do
+        end do
+        !$omp end do
+        !$omp end parallel
+        """)
+    text = serialize(source)
+    assert "!$fort reduction(+: t) private(j)" in text
+    assert "!$fort reduction(max: su, sv, sw) private(i, p)" in text
+    assert "do i = 1, n  !$fort private(i, p) collapse(2)" in text

@@ -4695,6 +4695,10 @@ class _RoutineReductions:
         # over each array.
         outer = candidate.nest
         nest = _find_nest_over_one_array(outer)
+        if nest is not outer:
+            inner = self.routine.read_candidate(nest, True)
+            if inner.stated:
+                candidate = inner
         info = None
         if candidate.is_plain(self.lines, nest) and (
             candidate.stated is not None or not candidate.in_loop

@@ -133,6 +133,7 @@ from .forms import (
     read_form,
 )
 from .names import Modules, Named, Names, Unchanged, list_subscripts
+from .reductions import find_marker_before
 
 # How many scalars deep a subscript is followed to the statements that give them
 # their values.
@@ -1435,14 +1436,15 @@ def _join(
                 read_line_span(strip.loop.end),
             )
             guarded = condition and place == 0
-            changes.append(
-                Edit(
-                    *start,
-                    [f"{indent}if ({condition}) then\n"]
-                    if guarded and joined is None
-                    else [],
-                )
-            )
+            replacement = []
+            if guarded and joined is None:
+                replacement.append(f"{indent}if ({condition}) then\n")
+                stated = find_marker_before(lines, first)
+                if stated is not None:
+                    line = stated.position + 1
+                    changes.append(Edit(line, line, []))
+                    replacement.append(lines[stated.position])
+            changes.append(Edit(*start, replacement))
             changes.append(Edit(*end, [f"{indent}end if\n"] if guarded else []))
 
         if joined is not None:
