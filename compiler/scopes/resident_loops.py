@@ -151,7 +151,9 @@ def is_around_nests(
     Either its body is more than one nest (a nest beside other statements
     or nests), or its body is one nest and its iterations may depend on each
     other (see ``_carries``). With ``conditional``, a nest also counts where
-    it stands under the conditions of the body.
+    it stands under the conditions of the body. Several nests under one
+    guard still count separately, even when a call prevents the dependence
+    check in ``_carries``.
     """
     question = (
         "around nests under conditions" if conditional else "around nests"
@@ -164,18 +166,20 @@ def is_around_nests(
 def _is_around_nests(loop: Base, conditional: bool) -> bool:
     body = list_loop_body(loop)
 
-    def has_nests(items: Iterable[Base]) -> bool:
-        return any(
-            kind_of(item) == DO_CONSTRUCT
-            or conditional
-            and kind_of(item) in {"If_Construct", "Block_Construct"}
-            and has_nests(list_children(item))
-            for item in items
-        )
+    def count_nests(items: Iterable[Base]) -> int:
+        count = 0
+        for item in items:
+            if kind_of(item) == DO_CONSTRUCT:
+                count += 1
+            elif conditional and kind_of(item) in {
+                "If_Construct",
+                "Block_Construct",
+            }:
+                count += count_nests(list_children(item))
+        return count
 
-    if not has_nests(body):
-        return False
-    return len(body) > 1 or _carries(loop)
+    nests = count_nests(body)
+    return nests > 0 and (len(body) > 1 or nests > 1 or _carries(loop))
 
 
 def is_host_stated(loop: Base) -> bool:

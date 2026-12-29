@@ -50,8 +50,6 @@ from compiler.ir import (
     walk_expr,
 )
 from compiler.ir.integers import (
-    LinearTerms,
-    collect_linear_terms,
     evaluate_integer,
     fits_integer,
     make_integer,
@@ -60,6 +58,22 @@ from compiler.ir.intrinsics import make_conversion
 from compiler.ir.nodes import walk_statements
 
 from . import effects
+from .affine import (
+    _SIZE,
+    Affine,
+    Constraints,
+    convert_to_model,
+    name_value,
+)
+from .affine import (
+    convert_to_affine as convert_to_affine,
+)
+from .affine import (
+    convert_to_free_affine as convert_to_free_affine,
+)
+from .affine import (
+    name_size as name_size,
+)
 from .proof import ParallelizationError
 from .semantics import check_expression_type
 
@@ -72,139 +86,6 @@ _AXIS, _ORDER, _EVENT, _ARRAY, _ANY = "q", "r", "S", "A", "u"
 # The first letter of the value of an element of another array, as a coordinate
 # of an array's elements.
 _VALUE = "w"
-
-# The first letter of the extent of an array, which is never negative.
-_SIZE = "d"
-
-
-def name_value(symbol: Symbol) -> str:
-    """
-    Name the parameter that stands for the value an integer scalar has when the
-    routine starts.
-
-    For the symbol with the id 3: ``p3``.
-    """
-    return f"p{symbol.id}"
-
-
-def name_size(symbol: Symbol, dimension: int) -> str:
-    """
-    Name the parameter that stands for the extent of an array along a
-    dimension, counted from one.
-
-    For the first dimension of the symbol with the id 3: ``d3_1``.
-    """
-    return f"{_SIZE}{symbol.id}_{dimension}"
-
-
-@dataclass(frozen=True)
-class Affine:
-    """
-    An integer value: a constant plus multiples of named unknowns.
-
-    The unknowns are the parameters and the axes of the sets of ISL.
-    ``Affine(2, (("p3", 1), ("q0", -1)))`` is ``2 + p3 - q0``.
-    """
-
-    constant: int = 0
-
-    # Each unknown by its name, with its coefficient.
-    terms: tuple[tuple[str, int], ...] = ()
-
-    @classmethod
-    def make_variable(cls, name: str) -> Affine:
-        """Make the value of the parameter or the axis of that name."""
-        return cls(terms=((name, 1),))
-
-    def add(self, other: Affine) -> Affine:
-        terms = dict(self.terms)
-        for name, coefficient in other.terms:
-            terms[name] = terms.get(name, 0) + coefficient
-        return Affine(
-            self.constant + other.constant,
-            tuple(sorted((k, v) for k, v in terms.items() if v)),
-        )
-
-    def scale(self, factor: int) -> Affine:
-        return Affine(
-            self.constant * factor,
-            tuple((k, v * factor) for k, v in self.terms if v * factor),
-        )
-
-    def __str__(self) -> str:
-        return " + ".join(
-            [
-                str(self.constant),
-                *(f"{value}*{name}" for name, value in self.terms),
-            ]
-        )
-
-
-def convert_to_affine(
-    expression: Expr,
-    environment: Mapping[Symbol, Affine],
-    iterators: Mapping[Symbol, Affine],
-) -> Affine | None:
-    """
-    Convert an integer expression to its affine value.
-
-    The value is affine in the parameters and the axes that ``environment``
-    and ``iterators`` give the scalars of the expression. Returns None where
-    the expression has no such value.
-
-    With ``n`` as the parameter ``p3`` and the loop variable ``i`` as the axis
-    ``q0``, ``2 * i + n - 1`` becomes ``Affine(-1, (("p3", 1), ("q0", 2)))``.
-    The extent ``size(a, 1)`` becomes the parameter that ``name_size`` names.
-    """
-
-    def convert_leaf(node: Expr) -> LinearTerms[str] | None:
-        if isinstance(node, Literal):
-            return (
-                LinearTerms({}, int(node.value))
-                if node.dtype is ScalarType.INTEGER
-                else None
-            )
-
-        if (
-            isinstance(node, Reference)
-            and node.symbol.dtype is ScalarType.INTEGER
-            and not node.symbol.rank
-        ):
-            value = iterators.get(node.symbol, environment.get(node.symbol))
-            return (
-                None
-                if value is None
-                else LinearTerms(dict(value.terms), value.constant)
-            )
-
-        if isinstance(node, Size):
-            return LinearTerms({name_size(node.symbol, node.dimension): 1}, 0)
-        return None
-
-    value = collect_linear_terms(expression, convert_leaf)
-    return (
-        None
-        if value is None
-        else Affine(value.constant, tuple(sorted(value.terms.items())))
-    )
-
-
-def convert_to_free_affine(expression: Expr) -> Affine | None:
-    """
-    Convert an integer expression to its affine value in the scalars it reads.
-
-    Each scalar is a parameter of its own, as ``name_value`` names it. Returns
-    None where the expression has no affine value.
-    """
-    return convert_to_affine(
-        expression,
-        {
-            symbol: Affine.make_variable(name_value(symbol))
-            for symbol in list_referenced_symbols(expression)
-        },
-        {},
-    )
-
 
 # The kinds of conflict between two accesses to one element, by which of them
 # comes first.
@@ -1079,13 +960,15 @@ class _EventModel:
         active: Mapping[Symbol, Affine],
     ) -> Affine | None:
         """
-        Convert an expression as ``convert_to_affine`` does, and note the
+        Convert an expression as ``convert_to_model`` does, and note the
         parameters that its value names.
         """
-        value = convert_to_affine(expression, values, active)
+        value = convert_to_model(expression, values, active)
         if value is not None:
             self.parameters.update(
-                name for name, _ in value.terms if not name.startswith(_AXIS)
+                name
+                for name in value.list_names()
+                if not name.startswith(_AXIS)
             )
         return value
 
@@ -1142,11 +1025,11 @@ class _EventModel:
         if relation is None:
             return None
 
-        lower = convert_to_affine(expression.left, values, active)
+        lower = convert_to_model(expression.left, values, active)
         upper = (
             None
             if lower is None
-            else convert_to_affine(expression.right, values, active)
+            else convert_to_model(expression.right, values, active)
         )
         if lower is None or upper is None:
             return None
@@ -1154,10 +1037,13 @@ class _EventModel:
         self.parameters.update(
             name
             for value in (lower, upper)
-            for name, _ in value.terms
+            for name in value.list_names()
             if not name.startswith(_AXIS)
         )
-        return "(" + str(lower) + ") " + relation + " (" + str(upper) + ")"
+        terms = Constraints()
+        return terms.bind(
+            f"({terms.render(lower)}) {relation} ({terms.render(upper)})"
+        )
 
     def make_axis(
         self,
@@ -1199,12 +1085,15 @@ class _EventModel:
                 value = Affine.make_variable(name)
             bounds.append(value)
 
-        lower, upper, step = bounds
+        terms = Constraints()
+        low, high, step = bounds
+        lower = terms.render(low) if low is not None else None
+        upper = terms.render(high) if high is not None else None
         self.conservative |= any(value is None for value in bounds)
 
         # The stride is a constant: its sign says whether the axis counts up or
         # down.
-        if step is not None and not step.terms:
+        if step is not None and not step.terms and not step.remainders:
             if step.constant == 0:
                 raise CompilationError(
                     "DO stride cannot be zero", item.location
@@ -1220,15 +1109,21 @@ class _EventModel:
             if upper is not None:
                 axes.append(f"{axis} {'<=' if sign > 0 else '>='} ({upper})")
             return _Axis(
-                axis, tuple(axes), axis if sign > 0 else f"-{axis}", ()
+                axis,
+                (terms.bind(" and ".join(axes)),)
+                if terms.names
+                else tuple(axes),
+                axis if sign > 0 else f"-{axis}",
+                (),
             )
 
         # The stride is affine but its sign is not known: the bounds are stated
         # for either sign.
         if step is not None:
             self.conservative = True
-            positive = [f"({step}) > 0"]
-            negative = [f"({step}) < 0"]
+            stride = terms.render(step)
+            positive = [f"({stride}) > 0"]
+            negative = [f"({stride}) < 0"]
             if lower is not None:
                 positive.append(f"{axis} >= ({lower})")
                 negative.append(f"{axis} <= ({lower})")
@@ -1240,10 +1135,12 @@ class _EventModel:
             )
             return _Axis(
                 axis,
-                tuple(axes),
+                (terms.bind(axes[0]),),
                 order_axis,
                 (
-                    f"((({step}) > 0 and {order_axis} = {axis}) or (({step}) < 0 and {order_axis} = -{axis}))",
+                    terms.bind(
+                        f"((({stride}) > 0 and {order_axis} = {axis}) or (({stride}) < 0 and {order_axis} = -{axis}))"
+                    ),
                 ),
             )
 
@@ -1444,7 +1341,7 @@ class _EventModel:
         }.get(relation)
 
         subscripts = tuple(
-            convert_to_affine(index, scalars.values, frame.active)
+            convert_to_model(index, scalars.values, frame.active)
             for index in element.indices
         )
         if bounds is None or any(item is None for item in subscripts):
@@ -1903,7 +1800,7 @@ def _list_facts_of(
         if not any(
             name.startswith(_AXIS)
             for item in offset
-            for name, _coefficient in item.terms
+            for name in item.list_names()
         ):
             found.append((fact, offset))
     return found
@@ -1952,6 +1849,7 @@ def _build_access_relation(
 
         event, symbol = space.events[access.event], access.symbol
         unknown = False
+        bounds: list[str] = []
         if symbol in certified:
             # The write-loop coordinates and the tuple stand for the element;
             # they are not its physical position.
@@ -1971,6 +1869,16 @@ def _build_access_relation(
                 replacement = squares.get((symbol, dimension), {}).get(
                     access.event
                 )
+                if (
+                    value is not None
+                    and value.remainders
+                    and replacement is None
+                ):
+                    terms = Constraints()
+                    name = f"sub{dimension}"
+                    outputs.append(name)
+                    bounds.append(terms.bind(f"{name} = {terms.render(value)}"))
+                    continue
                 unknown |= replacement is None and value is None
                 outputs.append(
                     replacement
@@ -1981,7 +1889,6 @@ def _build_access_relation(
                 )
             conservative |= unknown
 
-        bounds: list[str] = []
         facts = _list_facts_of(access, space.events)
         for position, item in enumerate(known.get(symbol, ())):
             name = f"{_VALUE}{position}"
@@ -2187,15 +2094,28 @@ def _interchange(
     Returns None where that is not the same nest: where not all the loops are
     its mapped prefix any more.
 
-    The loops of a mapped prefix are perfectly nested and none of their
-    headers reads what the nest computes, so the nest runs the same iterations
-    whichever of them is outside. A first loop whose header reads a value the
+    A header must stay inside every loop whose iterator it reads.
+    A first loop whose header reads a value the
     body assigns reads it once, before the nest: it stays where it is.
     """
     order = (
         *outer,
         *(index for index in range(len(loops)) if index not in outer),
     )
+
+    # The host snapshots skipped loops before evaluating the next mapped
+    # header. It has no row coordinate for a skipped loop with varying bounds.
+    if any(
+        index not in outer and effects.depends_on_outer(loops, index)
+        for index in range(max(outer, default=0))
+    ):
+        return None
+
+    pending = {loop.iterator for loop in loops}
+    for index in order:
+        pending.remove(loops[index].iterator)
+        if effects.collect_header_values(loops[index]) & pending:
+            return None
 
     nest: Loop | None = None
     for index in reversed(order):
@@ -2365,12 +2285,13 @@ def _prove_fewer_loops(
     # A loop outside the others pairs the same instances as the prefix does, in
     # another order: its iterations are independent where no two instances that
     # conflict differ along its axis.
-    free = [
-        index
-        for index in range(len(loops))
-        if model.has_no_conflict_along(index)
-        and _interchange(loops, body, (index,)) is not None
-    ]
+    free: list[int] = []
+    for index in range(len(loops)):
+        if (
+            model.has_no_conflict_along(index)
+            and _interchange(loops, body, (*free, index)) is not None
+        ):
+            free.append(index)
     if not free or (free[0] and len(free) < len(loops) - 1):
         return None
 

@@ -25,6 +25,7 @@ from compiler.analysis.dependence import (
     name_size,
     name_value,
 )
+from compiler.analysis.effects import depends_on_outer
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -389,6 +390,11 @@ def _build_unit(region: ParallelRegion, invariants: frozenset[Symbol]) -> Unit:
     starts and the region keeps.
     """
     accesses: list[Footprint] = []
+    # Even a store indexed only by j may skip a row if its i loop is empty.
+    varying = any(
+        depends_on_outer(region.loops, axis)
+        for axis in range(len(region.loops))
+    )
 
     # A same-point read after an unconditional assignment in this iteration
     # consumes the value just produced by the kernel, not an incoming replica.
@@ -432,7 +438,7 @@ def _build_unit(region: ParallelRegion, invariants: frozenset[Symbol]) -> Unit:
                 writes=(box,) if not is_read and box else (),
                 full_read=is_read and box is None,
                 full_write=not is_read and box is None,
-                exact=box is not None and not conditional,
+                exact=box is not None and not conditional and not varying,
             )
         )
         if (

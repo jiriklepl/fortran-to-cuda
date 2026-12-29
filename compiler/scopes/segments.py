@@ -174,6 +174,11 @@ def write_license_line(text: str) -> str | None:
         !$fort reduction(max: top) reduction(+: a, b) private(i, j)
     """
     operators, private = parse_license(text)
+    return format_license(operators, private)
+
+
+def format_license(operators: dict[str, str], private: set[str]) -> str | None:
+    """Group reductions by operator and keep private names with them."""
     if not operators:
         return None
 

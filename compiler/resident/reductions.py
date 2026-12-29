@@ -138,6 +138,7 @@ from compiler.frontend.syntax import (
     widen_to_one_line_if,
 )
 from compiler.frontend.uses import read_use_statement
+from compiler.ir.integers import INTEGER_MAX, INTEGER_MIN, write_integer
 from compiler.resident.associations import Scopes
 from compiler.resident.change_summaries import (
     FunctionSummaries,
@@ -167,12 +168,14 @@ from compiler.resident.elements import (
     list_element_places,
     rewrite_element,
 )
+from compiler.resident.iteration_space import Row, are_disjoint, describe_row
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
     Entity,
     Modules,
     Names,
+    Unchanged,
     compute_once,
     list_subscripts,
 )
@@ -218,6 +221,7 @@ from compiler.scopes.segments import (
     REDUCTION_LINE,
     count_collapsed_loops,
     parse_license,
+    read_private_names,
     write_private_marker,
 )
 
@@ -452,7 +456,7 @@ class _Reduction(NamedTuple):
 
 @dataclass
 class _Nest:
-    # The loops of the rectangular prefix, outermost first.
+    # The loops distributed among slots, outermost first.
     loops: list[Counting]
 
     # First and last line of the innermost prefix loop's body.
@@ -463,6 +467,9 @@ class _Nest:
 
     # The type spec of each scalar the nest assigns.
     temporaries: dict[str, str]
+
+    # The maximum trip count where the last loop depends on outer ones.
+    varying: Row | None = None
 
 
 class _Lowered(TypedDict):
@@ -705,6 +712,27 @@ def _analyse(
     if any(loop.variable in assigned for loop in loops):
         return "an assignment to a loop variable"
 
+    varying = None
+    inner = Loop(innermost).find_inner()
+    if inner is not None and (row := inner.read_counting()) is not None:
+        reads = {
+            name for bound in inner.limits for name in list_names_in(bound)
+        }
+        outer = {loop.variable for loop in loops}
+        if reads & outer and reads.isdisjoint(
+            set(assigned) | (scan.loop_variables - outer)
+        ):
+            try:
+                varying = describe_row(
+                    Loop(nest).list_chain(len(loops) + 1),
+                    Scopes(routine.scope, names),
+                )
+            except Unchanged:
+                pass
+            else:
+                loops.append(row)
+                innermost = inner.node
+
     body = (
         read_line_span(Loop(innermost).statement)[1] + 1,
         read_line_span(Loop(innermost).end)[0] - 1,
@@ -722,7 +750,7 @@ def _analyse(
     )
     if isinstance(temporaries, str):
         return temporaries
-    return _Nest(loops, body, described, temporaries)
+    return _Nest(loops, body, described, temporaries, varying)
 
 
 def _collect_private_scalars(
@@ -1132,6 +1160,7 @@ class _Slots:
     tag: _Tag
     loops: Sequence[Counting]
     temporaries: Mapping[str, str]
+    varying: Row | None = None
 
     def name_copies(self) -> dict[str, str]:
         """Name each slot's loop variables and private scalars."""
@@ -1151,18 +1180,44 @@ class _Slots:
         for name, dtype in self.temporaries.items():
             yield f"{dtype} :: {tag.name_copy(name)}"
 
-    def write_bounds(self) -> list[str]:
-        """Save each loop's lower bound, stride and iteration count."""
+    def write_trips(self, axis: int, upper: str) -> str:
         tag = self.tag
-        return [
-            item
-            for axis, loop in enumerate(self.loops, 1)
-            for item in (
-                f"{tag.name_low(axis)} = {loop.lower}",
-                f"{tag.name_stride(axis)} = {loop.step}",
-                f"{tag.name_trips(axis)} = max(0, (({loop.upper}) - {tag.name_low(axis)} + {tag.name_stride(axis)}) / {tag.name_stride(axis)})",
-            )
-        ]
+        step = tag.name_stride(axis)
+        low = tag.name_low(axis)
+        if self.varying:
+            # The difference can overflow even in an empty final row.
+            return f"{tag.name_trips(axis)} = int(max(0_8, (int({upper},8) - {low} + {step}) / {step}))"
+        return f"{tag.name_trips(axis)} = max(0, (({upper}) - {low} + {step}) / {step})"
+
+    def write_bounds(self) -> list[str]:
+        """Save rectangular bounds and the maximum for a varying last row."""
+        tag = self.tag
+        result = []
+        for axis, loop in enumerate(self.loops, 1):
+            if axis == len(self.loops) and self.varying:
+                # The ordinal and its signed offset must fit in the default
+                # integer before a slot can reconstruct the point.
+                trips = tag.name_trips(axis)
+                limit = min(
+                    INTEGER_MAX, 1 + INTEGER_MAX // abs(self.varying.step)
+                )
+                result.extend(
+                    [
+                        f"{tag.name_stride(axis)} = {loop.step}",
+                        f"{tag}wide = {self.varying.extent}",
+                        f"{trips} = -1",
+                        f"if ({tag}wide <= {limit}) {trips} = int({tag}wide)",
+                    ]
+                )
+            else:
+                result.extend(
+                    [
+                        f"{tag.name_low(axis)} = {loop.lower}",
+                        f"{tag.name_stride(axis)} = {loop.step}",
+                        self.write_trips(axis, loop.upper),
+                    ]
+                )
+        return result
 
     def write_count(self) -> str:
         """Count iterations with a wide integer from the first product."""
@@ -1176,10 +1231,27 @@ class _Slots:
     def write_final_variables(self) -> list[str]:
         """Leave each DO variable one step past its last iteration."""
         tag = self.tag
-        return [
-            f"  {loop.variable} = {tag.name_low(axis)} + {tag.name_trips(axis)} * {tag.name_stride(axis)}"
-            for axis, loop in enumerate(self.loops, 1)
-        ]
+        result = []
+        for axis, loop in enumerate(self.loops, 1):
+            if axis == len(self.loops) and self.varying:
+                previous = {
+                    item.variable: f"({tag.name_low(i)} + ({tag.name_trips(i)} - 1) * {tag.name_stride(i)})"
+                    for i, item in enumerate(self.loops[:-1], 1)
+                }
+                low, high = rename_in_lines(
+                    [loop.lower + "\n", loop.upper + "\n"], previous
+                )
+                result += [
+                    f"  {tag.name_low(axis)} = {low.strip()}",
+                    "  " + self.write_trips(axis, high.strip()),
+                ]
+            trips = tag.name_trips(axis)
+            if self.varying:
+                trips = f"int({trips},8)"
+            result.append(
+                f"  {loop.variable} = {tag.name_low(axis)} + {trips} * {tag.name_stride(axis)}"
+            )
+        return result
 
     def write_loop(
         self,
@@ -1209,18 +1281,50 @@ class _Slots:
             lines += _put(indent, 2, [f"{offset} = {tag}t - 1"])
             for axis in range(len(self.loops), 1, -1):
                 variable = tag.name_copy(self.loops[axis - 1].variable)
+                first = (
+                    "0"
+                    if self.varying and axis == len(self.loops)
+                    else tag.name_low(axis)
+                )
                 lines += _put(
                     indent,
                     2,
                     [
-                        f"{variable} = {tag.name_low(axis)} + mod({offset}, {tag.name_trips(axis)}) * {tag.name_stride(axis)}",
+                        f"{variable} = {first} + mod({offset}, {tag.name_trips(axis)}) * {tag.name_stride(axis)}",
                         f"{offset} = {offset} / {tag.name_trips(axis)}",
                     ],
                 )
 
         outer = tag.name_copy(self.loops[0].variable)
         lines += _put(indent, 2, [f"{outer} = {tag}l1 + {offset} * {tag}s1"])
+        if self.varying:
+            row = self.loops[-1]
+            point = tag.name_copy(row.variable)
+            low, high = rename_in_lines(
+                [row.lower + "\n", row.upper + "\n"], self.name_copies()
+            )
+            # A padded point can lie beyond the integer range even when
+            # every source iteration and final DO variable is representable.
+            if self.varying.step > 0:
+                fits = f"({low.strip()}) <= {INTEGER_MAX} - {point}"
+                within = "<="
+            else:
+                fits = (
+                    f"({low.strip()}) >= {write_integer(INTEGER_MIN)} - {point}"
+                )
+                within = ">="
+            lines += _put(
+                indent,
+                2,
+                [
+                    f"if ({fits}) then",
+                    f"  {point} = ({low.strip()}) + {point}",
+                    f"  if ({point} {within} ({high.strip()})) then",
+                ],
+            )
         lines += body
+        if self.varying:
+            lines += _put(indent, 2, ["  end if", "end if"])
         lines += _put(indent, 1, ["end do"])
         for items in store:
             lines += _put(indent, 1, items)
@@ -1249,9 +1353,16 @@ def _lower_nest(
     """
     kept = kept or {}
     first, last = read_line_span(nest)
-    original = lines[first - 1 : last]
+    original = list(lines[first - 1 : last])
+    # The host copy runs in order after the join consumes the private names.
+    code, comment = split_comment(original[0])
+    if collapse := count_collapsed_loops(comment):
+        marker = write_private_marker(read_private_names(comment), collapse)
+        original[0] = (
+            code + comment.removeprefix(marker).lstrip()
+        ).rstrip() + "\n"
     indent = read_indent(original[0])
-    slots = _Slots(tag, info.loops, info.temporaries)
+    slots = _Slots(tag, info.loops, info.temporaries, info.varying)
     accumulators = {
         name: tag.name_accumulator(index)
         for index, name in enumerate(info.reductions, 1)
@@ -2084,6 +2195,16 @@ def _list_declaration_parts(scope: Base) -> Iterator[Base]:
                     yield leading
 
 
+# A bare USE of the OpenMP library brings only omp_* and openmp_version.
+# Keep the prefix through host and module association until an ONLY list
+# limits the names. A renamed import or a project module is not this case.
+_OPENMP_LIBRARY = re.compile(r"\s*!\$\s+use\s+(?:::\s*)?omp_lib\s*", re.I)
+
+
+def _may_import(names: Collection[str], name: str) -> bool:
+    return name in names or ("omp_*" in names and name.startswith("omp_"))
+
+
 class SplitSources:
     """Declarations and call summaries for both passes over the same texts."""
 
@@ -2133,11 +2254,14 @@ class SplitSources:
         names: set[str] = set()
         for part in parts:
             if kind_of(part) != "Use_Stmt":
-                if any(
-                    OPENMP_ONLY_LINE.match(str(comment))
-                    for comment in walk(part, Fortran2003.Comment)
-                ):
-                    return None
+                for comment in walk(part, Fortran2003.Comment):
+                    if not OPENMP_ONLY_LINE.match(str(comment)):
+                        continue
+                    if not _OPENMP_LIBRARY.fullmatch(str(comment)) or (
+                        self.modules.resolver.find_module("omp_lib") is not None
+                    ):
+                        return None
+                    names.update(("omp_*", "openmp_version"))
                 continue
 
             used = read_use_statement(part)
@@ -2153,7 +2277,11 @@ class SplitSources:
             ):
                 return None
             if used.only:
-                names.update(item.local for item in used.items)
+                names.update(
+                    item.local
+                    for item in used.items
+                    if imported is None or _may_import(imported, item.local)
+                )
             elif imported is None:
                 return None
             else:
@@ -2161,8 +2289,9 @@ class SplitSources:
 
         if names:
             for part in parts:
-                if kind_of(part) != "Use_Stmt" and not names.isdisjoint(
-                    list_referenced_names(part)
+                if kind_of(part) != "Use_Stmt" and any(
+                    _may_import(names, name)
+                    for name in list_referenced_names(part)
                 ):
                     return None
         return frozenset(names)
@@ -2861,24 +2990,21 @@ def _list_kept_branches(construct: Base, kept: Collection[int]) -> list[Base]:
     raise ValueError("An IF construct without END IF")
 
 
-def _count_element_reads(part: Base, element: str) -> int:
+def _list_element_reads(part: Base, array: str) -> list[Base]:
     """
-    Count the references to one element of an array, as ``normalize`` writes
-    it: ``x(i)``, but not the component ``x(i)`` of ``cell%x(i)``.
-
-    Those in an implied DO are left out: its ``i``, in ``[(x(i), i=1,3)]``, may
-    be another variable than the loop's.
+    Exclude components and implied DOs, whose iterator may hide the loop's.
+    The caller checks that the result accounts for every read of the array.
     """
-    return sum(
-        1
+    return [
+        node
         for node in walk(part, Fortran2003.Part_Ref)
-        if normalize(node) == element
+        if get_reference_name(node) == array
         and (
             find_parent_of_kind(node, "Data_Ref") is None
             or find_parent_begun_by(node, "Data_Ref") is not None
         )
         and not is_inside(node, {"Ac_Implied_Do"}, part)
-    )
+    ]
 
 
 class _SplitBody(NamedTuple):
@@ -2996,6 +3122,7 @@ class _SplitBody(NamedTuple):
             self.find_array_order(array, taken, calls)
             for array in self.arrays & read
         }
+        orders.discard(_Order.EITHER)
         if len(orders) > 1:
             return None
         return orders.pop() if orders else _Order.WRITES_FIRST
@@ -3021,25 +3148,42 @@ class _SplitBody(NamedTuple):
                 if find_target_base(target) == array:
                     targets[position] = target
 
-        # Each iteration reads and writes one element, which is its own.
         written = next(iter(targets.values()))
         element = normalize(written)
-        if (
-            any(normalize(target) != element for target in targets.values())
-            or not self.gives_own_elements(written, calls)
-            or any(
-                _list_names_read(self.parts[position]).count(array)
-                != _count_element_reads(self.parts[position], element)
-                for position in reads
-            )
+        if any(
+            normalize(target) != element for target in targets.values()
+        ) or not self.gives_own_elements(written, calls):
+            return None
+
+        own = []
+        others = []
+        for position in reads:
+            part = self.parts[position]
+            references = _list_element_reads(part, array)
+            if len(references) != _list_names_read(part).count(array):
+                return None
+            for node in references:
+                if normalize(node) == element:
+                    own.append(position)
+                elif self.computed.intersection(list_names_in(node)):
+                    return None
+                else:
+                    others.append(node)
+
+        # A read outside the entire written set imposes no order.
+        # Ignore IF masks in both sets, even for host execution.
+        if others and not are_disjoint(
+            self.chain, calls.scopes, written, others
         ):
             return None
+        if not own:
+            return _Order.EITHER
 
         # Two branches of one construct never run both, so that the order of the
         # source is also that of each iteration.
-        if max(reads) < min(targets):
+        if max(own) < min(targets):
             return _Order.READS_FIRST
-        if min(reads) > max(targets):
+        if min(own) > max(targets):
             return _Order.WRITES_FIRST
         return None
 
@@ -3050,6 +3194,7 @@ class _Order(Enum):
     other writes, or that other one.
     """
 
+    EITHER = auto()
     READS_FIRST = auto()
     WRITES_FIRST = auto()
 
@@ -4619,6 +4764,7 @@ def _find_runs(
     accumulation of its own in every iteration; the source says which
     by stating the order of the accumulation there.
     """
+    wrappers = {"If_Construct", "Block_Construct", "Associate_Construct"}
     run: list[Base] = []
     for item in getattr(node, "content", ()):
         kind = kind_of(item)
@@ -4631,15 +4777,24 @@ def _find_runs(
         if run:
             yield run, in_loop
             run = []
-        if kind in {"If_Construct", "Block_Construct", "Associate_Construct"}:
+        if kind in wrappers:
             yield from _find_runs(item, in_loop)
 
     if run:
         yield run, in_loop
 
     for item in getattr(node, "content", ()):
-        if (loop := Loop.match(item)) is not None and loop.runs_around_nests():
+        loop = Loop.match(item)
+        if loop is None:
+            continue
+        if loop.runs_around_nests():
             yield from _find_runs(item, True)
+        else:
+            # A convergence loop can hold just an IF around both colours.
+            # Do not revisit the inner loops of a perfect nest.
+            for part in loop.list_body():
+                if kind_of(part) in wrappers:
+                    yield from _find_runs(part, True)
 
 
 class _Part(NamedTuple):
@@ -4695,6 +4850,10 @@ class _RoutineReductions:
         # over each array.
         outer = candidate.nest
         nest = _find_nest_over_one_array(outer)
+        if nest is not outer:
+            inner = self.routine.read_candidate(nest, True)
+            if inner.stated:
+                candidate = inner
         info = None
         if candidate.is_plain(self.lines, nest) and (
             candidate.stated is not None or not candidate.in_loop
@@ -4986,8 +5145,10 @@ class _RoutineReductions:
                         f"{tag}wide = {tag}wides({tag}list)",
                         tag.write_on_test(),
                         f"if ({tag}on) then",
-                        *("  " + item for item in part["bounds"]),
+                        # Save the full count before a varying row uses
+                        # the wide integer for its own extent.
                         f"  {tag}total = int({tag}wide)",
+                        *("  " + item for item in part["bounds"]),
                         f"  {tag}last = min({FINAL}, {tag}total)",
                         "end if",
                     ],

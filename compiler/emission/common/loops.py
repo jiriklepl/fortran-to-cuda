@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
+from compiler.analysis.affine import (
+    name_size,
+    name_value,
+)
+from compiler.analysis.effects import depends_on_outer
+from compiler.analysis.iteration_space import (
+    compute_maximum_trips,
+    model_bounds,
+)
 from compiler.emission.common.c_family import (
     indent,
     name_wide_iterator,
@@ -17,7 +27,7 @@ from compiler.emission.common.names import (
     name_stride,
     name_upper,
 )
-from compiler.ir import Assignment, Block, If, Loop
+from compiler.ir import Assignment, Block, If, Loop, Reference, Size, walk_expr
 
 if TYPE_CHECKING:
     from compiler.ir import ParallelRegion, RegionAddressing
@@ -101,26 +111,36 @@ def _render_wide_iteration_value(suffix: str, ordinal: str) -> str:
     return f"static_cast<long long>({name_lower(suffix)}) + static_cast<long long>({ordinal}) * {name_stride(suffix)}"
 
 
-def write_mapped_coordinates(region: ParallelRegion) -> list[str]:
+def write_mapped_coordinates(
+    region: ParallelRegion, *, device: bool
+) -> list[str]:
     """
     Write the declarations that give the region's loop variables their values.
 
     Each is reconstructed from the ordinal of its loop, as the INTEGER of the
     source. A loop variable that the addressing planned wide is, independently,
     declared as a ``long long`` too.
+
+    A triangular row starts at its own j. A parity row starts at
+    1+mod(j+k,2). Only ordinals in that row reach the body.
     """
     lines: list[str] = []
     for axis, loop in enumerate(region.loops):
         ordinal = name_ordinal(axis)
+        suffix = str(axis)
+        if depends_on_outer(region.loops, axis):
+            suffix = f"_row{axis}"
+            lines.extend(write_loop_snapshot(loop, suffix, device=device))
+            lines.append(f"if ({ordinal} < {name_extent(suffix)}) {{")
         lines.append(
-            f"const int {loop.iterator.cpp_name} = {render_iteration_value(str(axis), ordinal)};"
+            f"const int {loop.iterator.cpp_name} = {render_iteration_value(suffix, ordinal)};"
         )
         if (
             region.addressing is not None
             and loop.iterator in region.addressing.wide_iterators
         ):
             lines.append(
-                f"const long long {name_wide_iterator(loop.iterator)} = {_render_wide_iteration_value(str(axis), ordinal)};"
+                f"const long long {name_wide_iterator(loop.iterator)} = {_render_wide_iteration_value(suffix, ordinal)};"
             )
     return lines
 
@@ -220,3 +240,54 @@ def write_sequential_block(
         )
         lines.extend(indent(["}"], depth))
     return lines
+
+
+def render_row_extent(loops: tuple[Loop, ...]) -> str:
+    """Compute the exact launch extent, including zero for an empty Nest."""
+    values: dict[str, str] = {}
+    bounds = model_bounds(loops)
+    assert bounds is not None
+    for loop in loops:
+        for expression in (loop.lower, loop.upper):
+            for node in walk_expr(expression):
+                if isinstance(node, Reference):
+                    name = name_value(node.symbol)
+                elif isinstance(node, Size):
+                    name = name_size(node.symbol, node.dimension)
+                else:
+                    continue
+                values[name] = (
+                    f"static_cast<long long>({render_expression(node)})"
+                )
+
+    # ISL prints floor division separately from truncating C++ division.
+    text = compute_maximum_trips(bounds).to_C_str()
+    return re.sub(
+        r"\b\w+\b",
+        lambda m: values.get(m[0], m[0] + "LL" if m[0].isdigit() else m[0]),
+        text,
+    )
+
+
+def write_row_extent(
+    loops: tuple[Loop, ...], suffix: str, active: str
+) -> list[str]:
+    """The host needs the maximum. Each thread evaluates its own bounds."""
+    value = render_row_extent(loops)
+    helpers = []
+    if "floord(" in value:
+        helpers.append(
+            "const auto floord = [](long long a, long long b) { return a/b - (a%b < 0); };"
+        )
+    for name, op in [("min", "<"), ("max", ">")]:
+        if name + "(" in value:
+            helpers.append(
+                f"const auto {name} = [](long long a, long long b) {{ return a {op} b ? a : b; }};"
+            )
+    if helpers:
+        value = "([&]() { " + " ".join(helpers) + f" return {value}; }}())"
+    return [
+        f"const int {name_lower(suffix)} = 0;",
+        f"const int {name_stride(suffix)} = {_render_loop_step(loops[-1])};",
+        f"const std::size_t {name_extent(suffix)} = ({active}) ? ({value}) : 0;",
+    ]

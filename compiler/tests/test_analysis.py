@@ -428,8 +428,7 @@ def test_inner_bounds_cannot_change_even_with_prior_host_definition(
     function = make_function((host, outer), (arr, i, j, limit), (arr,))
     if bound_source == "outer_iterator":
         region = build_execution_plan(function).regions[0]
-        assert len(region.loops) == 1
-        assert region.body.statements == (inner,)
+        assert region.loops == (outer, inner)
     else:
         with pytest.raises(CompilationError, match="per-iteration definition"):
             build_execution_plan(function)
@@ -882,3 +881,99 @@ def test_structured_conflicts_match_bruteforce_lexical_execution(tmp_path):
             isl.DEFAULT_CONTEXT, getattr(region.report, kind)
         )
         assert actual.is_equal(expected), kind
+
+
+def test_signed_remainder_selects_exact_points_and_disjoint_neighbours(
+    tmp_path,
+):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:,:)
+            integer,intent(in)::n
+            integer::i,j,k"""),
+        dedent("""\
+            do k=1,4
+              do j=1,4
+                do i=1+mod(j-k,2),4,2
+                  a(i+1,j+1,k+1)=a(i+1,j,k+1)+a(i+1,j+1,k)+a(i+2,j+1,k+1)
+                enddo
+              enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    writes = isl.UnionMap.read_from_str(
+        isl.DEFAULT_CONTEXT, region.report.writes
+    )
+    points = writes.range().as_set()
+    for (j, k), first in {(1, 2): 0, (1, 3): 1, (2, 1): 2}.items():
+        row = points.fix_val(isl.dim_type.set, 1, j + 1).fix_val(
+            isl.dim_type.set, 2, k + 1
+        )
+        assert row.dim_min_val(0).to_python() == first + 1
+
+
+def test_nested_remainders_in_assigned_integer_and_subscript(tmp_path):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:)
+            integer,intent(in)::n
+            integer::i,t"""),
+        dedent("""\
+            do i=1,5
+              t=mod(i-5,3)
+              a(i,3+mod(t,2))=1
+            enddo"""),
+    )
+    writes = isl.UnionMap.read_from_str(
+        isl.DEFAULT_CONTEXT, plan.regions[0].report.writes
+    )
+    points = writes.range().as_set()
+    assert points.is_equal(
+        isl.Set(
+            "{ A0[i,j] : (i=1 or i=4) and j=2 or (i=2 or i=3 or i=5) and j=3 }"
+        )
+    )
+
+
+@pytest.mark.parametrize("header", ["1+mod(j,n),n,2", "j,n,n", "1+j*j,n,2"])
+def test_unknown_row_shape_stays_sequential(tmp_path, header):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:)
+            integer,intent(in)::n
+            integer::i,j"""),
+        dedent(f"""\
+            do j=1,n
+              do i={header}
+                a(i,j)=1
+              enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    assert [loop.iterator.name for loop in region.loops] == ["j"]
+
+
+@pytest.mark.parametrize("leading", ["k", "k-n+1", "i"])
+def test_keep_contiguous_writes_inside_each_triangular_row(tmp_path, leading):
+    target = "a(i,k,j)" if leading == "i" else f"a({leading},i,j)"
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:,:)
+            integer,intent(in)::n
+            integer::i,j,k"""),
+        dedent(f"""\
+            do j=1,n
+              do i=j,n
+                do k=1,n
+                  {target}=i+j
+                enddo
+              enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    expected = ["j", "i", "k"] if leading == "i" else ["j"]
+    assert [loop.iterator.name for loop in region.loops] == expected

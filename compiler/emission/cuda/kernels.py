@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
+from compiler.analysis.effects import depends_on_outer
 from compiler.emission.common.abi import list_abi_arguments
 from compiler.emission.common.c_family import (
     indent,
@@ -84,7 +85,7 @@ def _write_point_body(
     It declares the loop variables from their ordinals and the private
     scalars, then runs the body.
     """
-    lines = indent(write_mapped_coordinates(region), depth)
+    lines = indent(write_mapped_coordinates(region, device=device), depth)
     lines.extend(
         indent(
             [
@@ -97,6 +98,16 @@ def _write_point_body(
     lines.extend(
         write_sequential_block(
             region.body, depth, [0], device=device, addressing=region.addressing
+        )
+    )
+    lines.extend(
+        indent(
+            [
+                "}"
+                for axis in range(len(region.loops))
+                if depends_on_outer(region.loops, axis)
+            ],
+            depth,
         )
     )
     return lines

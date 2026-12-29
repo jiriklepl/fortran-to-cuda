@@ -58,9 +58,9 @@ from compiler.scopes.line_maps import (
     trace_changes,
 )
 from compiler.scopes.segments import (
+    format_license,
     parse_license,
     read_collapse,
-    write_license_line,
     write_private_marker,
 )
 
@@ -433,11 +433,16 @@ def read_line_markers(output: str) -> tuple[str, LineMap]:
     return "".join(lines), tuple(line_map)
 
 
-def _find_construct_privates(
+class _ConstructClauses(NamedTuple):
+    operators: dict[str, str]
+    private: set[str]
+
+
+def _find_construct_clauses(
     lines: Sequence[str], groups: Sequence[Directive]
-) -> dict[int, set[str]]:
+) -> dict[int, _ConstructClauses]:
     """
-    Find what a ``parallel`` construct makes private for its loop directives.
+    Find the reductions and safe private names for each loop directive.
 
     Returns the names, in lower case, by the line of each loop directive
     inside a construct of ``groups``.
@@ -459,39 +464,34 @@ def _find_construct_privates(
 
     these are ``i`` and ``t``, for the line of ``!$omp do``.
     """
-    directives = [(group.lines[0], group.words) for group in groups]
-    found: dict[int, set[str]] = {}
-    for place, (opening, text) in enumerate(directives):
-        if not re.match(r"(?i)parallel\b(?!\s*do\b)", text):
+    stack: list[list[Directive]] = []
+    found: dict[int, _ConstructClauses] = {}
+    for group in groups:
+        words = group.words.split()
+        if words[:1] == ["parallel"] and "do" not in words:
+            stack.append([group])
+            continue
+        if not stack:
+            continue
+        if words[:2] != ["end", "parallel"] or "do" in words:
+            stack[-1].append(group)
             continue
 
-        closing = next(
-            (
-                index
-                for index, other in directives[place + 1 :]
-                if re.match(r"(?i)end\s+parallel\b", other)
-            ),
-            None,
-        )
-
-        _, private = parse_license(groups[place].text)
-        if closing is None or not private:
-            continue
-
-        # The loop directives of the construct and the directives that end
-        # their loops.
-        inside = [
-            (index, other)
-            for index, other in directives
-            if opening < index < closing
-        ]
+        opening, *inside = stack.pop()
+        closing = group.lines[0]
+        operators, private = parse_license(opening.text)
         loops = [
-            index for index, other in inside if re.match(r"(?i)do\b", other)
+            item.lines[0] for item in inside if re.match(r"do\b", item.words)
         ]
+        for index in loops:
+            found[index] = _ConstructClauses(operators, set())
+        if not private:
+            continue
+
         ends = [
-            index
-            for index, other in inside
-            if re.match(r"(?i)end\s+do\b", other)
+            item.lines[0]
+            for item in inside
+            if re.match(r"end do\b", item.words)
         ]
         if len(loops) != len(ends) or any(
             begin > end for begin, end in zip(loops, ends, strict=True)
@@ -503,7 +503,7 @@ def _find_construct_privates(
         # The code of the construct that is in none of these loops.
         outside = [
             lines[index]
-            for index in range(groups[place].lines[-1] + 1, closing)
+            for index in range(opening.lines[-1] + 1, closing)
             if not any(
                 begin <= index <= end
                 for begin, end in zip(loops, ends, strict=True)
@@ -516,7 +516,7 @@ def _find_construct_privates(
             if not re.search(rf"(?<![\w%]){re.escape(name)}(?!\w)", code)
         }
         for index in loops:
-            found[index] = kept
+            found[index] = _ConstructClauses(operators, kept)
     return found
 
 
@@ -683,13 +683,12 @@ def serialize_openmp(
 
         do j = 1, n  !$fort private(t) collapse(2) !$fort independent(2)
 
-    A directive with a ``reduction`` clause leaves a ``!$fort reduction``
-    line: what the clause says about the order of an accumulation outlives
-    the directive. A loop directive with a ``private`` clause and no
-    reduction leaves ``!$fort private(...)`` at the end of the DO statement:
-    the names have no value when an iteration starts. So do the names that a
+    Each DO inherits the reductions of its innermost parallel construct.
+    Its ``!$fort reduction`` line keeps the order of accumulation free.
+    A private clause leaves ``!$fort private(...)`` on the DO statement.
+    The names have no value when an iteration starts. So do those a
     ``parallel`` construct around the loop directive makes private, where
-    they stand in its loops only (see ``_find_construct_privates``), and a
+    they stand in its loops only (see ``_find_construct_clauses``), and a
     ``collapse`` clause stays with them: the iterations of that many loops
     may run in any order. A PARALLEL DO that promises that the iterations of
     its loops are independent of each other leaves ``!$fort independent(n)``
@@ -703,7 +702,7 @@ def serialize_openmp(
     """
     removed: list[tuple[int, str]] = []
     directives = list(list_directives(lines, first, last))
-    constructs = _find_construct_privates(lines, directives)
+    constructs = _find_construct_clauses(lines, directives)
     for directive in directives:
         group, text = directive.lines, directive.text
         index = group[0]
@@ -713,27 +712,21 @@ def serialize_openmp(
             lines[item] = "\n"
 
         words = directive.words.split()
-        if not words or words[0] == "end":
-            continue
-
-        stated = write_license_line(text)
-        if "do" not in words:
-            # A region can reduce across several nested loops.
-            if stated is not None:
-                lines[index] = indent + stated + "\n"
+        if "do" not in words or words[0] == "end":
             continue
 
         loop = _find_associated_loop(lines, group[-1] + 1, last)
         if loop is None:
             continue
 
+        operators, private = parse_license(text)
+        inherited, names = constructs.get(index, _ConstructClauses({}, set()))
+        private |= names
+        stated = format_license(inherited | operators, private)
         if stated is not None:
             lines[index] = indent + stated + "\n"
-            continue
 
-        _, private = parse_license(text)
-        private |= constructs.get(index, set())
-        if private:
+        if private or (stated and read_collapse(text) > 1):
             code, comment = split_comment(lines[loop])
             marker = write_private_marker(private, read_collapse(text))
             lines[loop] = (

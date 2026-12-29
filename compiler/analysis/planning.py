@@ -39,7 +39,7 @@ from compiler.ir import (
 from .dependence import (
     NO_PROMISES,
     Affine,
-    convert_to_affine,
+    convert_to_model,
     distribute_loop,
     name_value,
     prove_region,
@@ -256,7 +256,7 @@ def _plan(
                 if isinstance(statement.target, Reference):
                     symbol = statement.target.symbol
                     if symbol.dtype is ScalarType.INTEGER:
-                        value = convert_to_affine(
+                        value = convert_to_model(
                             statement.value, environment, {}
                         )
                         environment[symbol] = (
