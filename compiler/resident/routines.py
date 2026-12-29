@@ -488,11 +488,13 @@ _DECLARED = re.compile(
 )
 
 
-# A word that goes on on the next line, which begins with ``&``: ``func&``
-# then ``&tion``.
-_SPLIT_WORD = re.compile(
-    r"\w&[ \t]*(?:![^\n]*)?\n(?:[ \t]*(?:![^\n]*)?\n)*[ \t]*&\w"
-)
+# The break inside a continued word, such as ``func&`` then ``&tion``.
+_SPLIT_WORD = re.compile(r"(?<=\w)&(?:[ \t]*(?:![^\n]*)?\r?\n)++[ \t]*&(?=\w)")
+
+
+def join_split_words(text: str) -> str:
+    """Join continued words for name searches, skipping intervening comments."""
+    return _SPLIT_WORD.sub("", text)
 
 
 class _Declared(NamedTuple):

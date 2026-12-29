@@ -94,12 +94,12 @@ from compiler.resident.editing import (
     Numbered,
     Prefix,
     compile_name_pattern,
-    find_free_name,
     find_top_level_parts,
     read_code,
     read_comment,
     read_indent,
     shares_lines,
+    uncomment_openmp_line,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
@@ -111,6 +111,7 @@ from compiler.resident.routines import (
     collapse_blanks,
     find_do_variable,
     find_local_candidate,
+    join_split_words,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
@@ -1029,6 +1030,24 @@ def _bind_arguments(
     return given
 
 
+def _list_construct_names(text: str, others: Sequence[str]) -> Iterator[str]:
+    """Yield names absent from the caller and every module a USE can name."""
+    pattern = re.compile(rf"\b{Prefix.INLINED}\d+\b")
+    taken: set[str] = set()
+    for source in (text, *others):
+        variants = [source]
+        if "!$" in source and "&" in source:
+            lines = source.splitlines(keepends=True)
+            variants.append("".join(map(uncomment_openmp_line, lines)))
+        for variant in variants:
+            taken.update(pattern.findall(join_split_words(variant).lower()))
+
+    for number in count(1):
+        name = f"{Prefix.INLINED}{number}"
+        if name not in taken:
+            yield name
+
+
 class _Taken(NamedTuple):
     """
     The statements of a callee as a caller takes them in, and the declarations
@@ -1074,7 +1093,7 @@ def _write_statements(
             line = lines[index]
             name = line[start:stop].lower()
             if name not in replacements:
-                replacements[name] = find_free_name(constructs, lines, ())
+                replacements[name] = next(constructs)
             renamed[index] = line[:start] + replacements[name] + line[stop:]
         lines = renamed
 
@@ -1493,7 +1512,7 @@ def inline_calls(
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
-    constructs = (f"{Prefix.INLINED}{i}" for i in count(1))
+    constructs = _list_construct_names(text, others)
     for scope, execution in reading.list_routines():
         if scope.qualified in inlined:
             continue
