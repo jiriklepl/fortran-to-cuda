@@ -371,7 +371,14 @@ def test_construct_name_avoids_caller_names_and_callee_dummy(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["fort_inl3", "FORT_IN&\n      ! between parts\n      &L3"]
+    "name",
+    [
+        "fort_inl3",
+        dedent("""\
+            FORT_IN&
+                  ! between parts
+                  &L3"""),
+    ],
 )
 def test_construct_names_avoid_imported_and_continued_names(tmp_path, name):
     data = dedent("""\
