@@ -1,5 +1,6 @@
 """Callbacks registered in submodules can run during later Outside calls."""
 
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -20,9 +21,9 @@ OUTSIDE = ("ext_set", "ext_run")
 
 def prepare(
     tmp_path,
-    module=MODULE,
-    submodule=SUBMODULE,
-    main=MAIN,
+    module: Path | str = MODULE,
+    submodule: Path | str = SUBMODULE,
+    main: Path | str = MAIN,
     outside=OUTSIDE,
     fortran=None,
 ):

@@ -1,5 +1,7 @@
 """Host access follows pointer components to arrays kept by Entries."""
 
+from pathlib import Path
+
 import pytest
 
 from compiler.tests.resident_application_support import (
@@ -11,15 +13,11 @@ from compiler.tests.source_paths import RESIDENT
 
 SOURCE = RESIDENT / "pointer_components/frames.f90"
 ROUTINES = ("frames::*",)
-
-
 MAIN = RESIDENT / "pointer_components/main.f90"
-
-
 OUTSIDE = RESIDENT / "pointer_components/outside.f90"
 
 
-def prepare_run(tmp_path, outside=("ext",), source=SOURCE):
+def prepare_run(tmp_path, outside=("ext",), source: Path | str = SOURCE):
     _, text = prepare_sources(
         tmp_path, {"frames.f90": source}, ROUTINES, outside_code=outside
     ).select_source("frames.f90")
