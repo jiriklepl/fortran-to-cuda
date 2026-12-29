@@ -82,7 +82,6 @@ from compiler.resident.editing import (
     read_code,
     read_comment,
     read_indent,
-    rename_in_lines,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
@@ -464,13 +463,20 @@ def _substitute_names(
     sections: Mapping[str, _Placed],
 ) -> list[str]:
     """Apply all edits to the callee's text so none sees another's result."""
-    if not lines:
-        return []
+    if not lines or not (mapping or sections):
+        return list(lines)
 
     code = Code(lines)
-    for match in NAME_NUMBER_OR_OPERATOR.finditer(code.masked):
+    plain = code.read_plain()
+
+    # In put(x=x, a=a) only the values belong to the callee's scope.
+    keywords = {
+        match.start(1)
+        for match in re.finditer(r"[(,]\s*(\w+)\s*=(?![=>])", plain)
+    }
+    for match in NAME_NUMBER_OR_OPERATOR.finditer(plain):
         name = match.group().lower()
-        if code.follows_percent(match.start()):
+        if match.start() in keywords or code.follows_percent(match.start()):
             continue
 
         if name in mapping:
@@ -662,7 +668,7 @@ def _substitute_locals(
             kept.append(lines[index])
         depth += opens
 
-    kept = rename_in_lines(kept, replaced)
+    kept = _substitute_names(kept, replaced, {})
     return [
         indent + line[base:] if line.strip() else line for line in kept
     ], set(replaced)
@@ -746,12 +752,8 @@ def _bind_arguments(
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
-            declaration = replace(
-                declaration,
-                bounds=rename_in_lines([declaration.bounds], scalars)[0].rstrip(
-                    "\n"
-                ),
-            )
+            (written,) = _substitute_names([declaration.bounds], scalars, {})
+            declaration = replace(declaration, bounds=written.rstrip("\n"))
         bounds = declaration.bounds
         value = collapse_blanks(actual)
         if bounds is not None:

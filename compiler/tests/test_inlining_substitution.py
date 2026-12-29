@@ -157,3 +157,117 @@ def test_sections_swap_array_names(tmp_path):
         """)
     prepared = check_inlining(tmp_path, source, ARRAY_MAIN, "1 1 10 11 10 10")
     assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+@pytest.mark.parametrize("arguments", ["x=x, a=a", "x, a"])
+@pytest.mark.parametrize(
+    ("actual", "bounds"), [("x", "(:)"), ("x(:,2)", "(:,:)")]
+)
+def test_call_keeps_keywords_and_replaces_values(
+    tmp_path, arguments, actual, bounds
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+        contains
+          subroutine put(x, a)
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: a(:)
+            x(1) = 10 * x(1) + a(1)
+          end subroutine
+          subroutine add(x, a)
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: a(:)
+            call put({arguments})
+          end subroutine
+          subroutine step(a, x)
+            integer, intent(inout) :: a(:), x{bounds}
+            call add(a, {actual})
+          end subroutine
+        end module
+        """)
+    main = dedent(f"""\
+        program main
+          use m
+          implicit none
+          integer :: a(2), x(2,2)
+          a = 1
+          x = 5
+          call step(a, {"x(:,2)" if actual == "x" else "x"})
+          print *, a, x
+        end program
+        """)
+    prepared = check_inlining(tmp_path, source, main, "15 1 5 5 5 5")
+    assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+SCALAR_MAIN = dedent("""\
+    program main
+      use m
+      implicit none
+      call step(1, 5)
+      print *, total
+    end program
+    """)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "declarations", "local", "expected"),
+    [
+        ("k, n", "n, k", "", "15"),
+        ("1, n", "n, k", "", "15"),
+        ("n", "n", "integer :: k\n            k = 1", "51"),
+    ],
+)
+def test_function_keeps_keywords_and_replaces_values(
+    tmp_path, arguments, declarations, local, expected
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: total
+        contains
+          integer function f(n, k)
+            integer, intent(in) :: n, k
+            f = 10 * n + k
+          end function
+          subroutine add({declarations})
+            integer, intent(in) :: {declarations}
+            {local}
+            total = f(n=n, &
+                      k &
+                      & = k)
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add({arguments})
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, SCALAR_MAIN, expected)
+    assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+def test_constructor_keeps_keywords_and_replaces_values(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          type t
+            integer :: n, k
+          end type
+          integer :: total
+        contains
+          subroutine add(n, k)
+            integer, intent(in) :: n, k
+            type(t) :: pair
+            pair = t(n=n, k=k)
+            total = 10 * pair%n + pair%k
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add(k, n)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, SCALAR_MAIN, "15")
+    assert [row.get("inlined") for row in prepared.records] == [True]
