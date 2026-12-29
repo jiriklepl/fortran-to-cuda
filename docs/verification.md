@@ -1,7 +1,17 @@
 # Verifying a change
 
+## Local verification
+
 Run from the [repository root](../README.md#setup) with `.venv` active.
-Start with the affected tests and [check what skipped](#passed-or-skipped).
+Start with the affected tests. Run pre-commit on the staged changes and
+[type-check](#types) the Python projects you changed.
+
+Use the [pre-push selection](#push-checks) for the final local test run.
+A successful push hook covers that selection for the tested commit.
+When working locally without pushing, apply the same table to the whole change.
+Run the full suite when the table calls for it or the selection is uncertain.
+For changes affecting GPU execution, run the affected CUDA tests on a device and
+[check what skipped](#passed-or-skipped). CI skips tests that need a device.
 
 | Command | Task |
 | --- | --- |
@@ -9,7 +19,7 @@ Start with the affected tests and [check what skipped](#passed-or-skipped).
 | `python -m pytest compiler/tests/test_language.py` | One compiler module |
 | `python -m pytest scripts/tests` | Script tests |
 | `python -m pytest containers/tests` | Node runner |
-| `python -m pytest -n auto` | Full suite |
+| `python -m pytest -n auto -p scripts.ftc_pre_push_report` | Full suite with live failure reports |
 | `python -m pyright` | [Compiler and test types](#types) |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
 | `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
@@ -71,6 +81,8 @@ Tests run on each pushed tip in a temporary directory. You can keep editing.
 Deleting an unimported test alone selects nothing. Missing bases or ambiguous imports can force a full run.
 
 Watch progress, worker limits and the 20 slowest test phases (`--durations=20`).
+The hook prints each failing test's ID as it fails, including the phase for setup and teardown errors.
+Add `-p scripts.ftc_pre_push_report` to a direct pytest run for the same live output.
 
 ```bash
 tail -f "$(git rev-parse --git-path pre-push.log)"

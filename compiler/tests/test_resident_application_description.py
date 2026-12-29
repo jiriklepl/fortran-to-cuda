@@ -2273,7 +2273,7 @@ def test_input_is_checkout_of_its_revision_or_of_descendant(tmp_path):
         check(clean=False, revision="0" * 40)
 
 
-def test_wrong_input_is_named_with_what_to_pass(tmp_path):
+def test_wrong_input_is_named_with_what_to_pass(tmp_path, monkeypatch):
     application = load(ROOT / "benchmarks/elmm/master.toml")
     pinned = application.inputs["elmm"]
 
@@ -2289,7 +2289,8 @@ def test_wrong_input_is_named_with_what_to_pass(tmp_path):
         check_inputs(application, {"elmm": absent}, ["elmm"])
     assert str(error.value) == f"Input elmm does not exist: {absent}"
 
-    # A directory that is no checkout.
+    # Git must stop before any checkout containing the temporary directory.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     absent.mkdir()
     with pytest.raises(ValueError, match="Input elmm must be a git checkout"):
         check_inputs(application, {"elmm": absent}, ["elmm"])

@@ -54,7 +54,7 @@ After [setup](#setup), enable the hooks in this checkout and run the checks you 
 ```bash
 git config core.hooksPath scripts
 scripts/pre-commit
-python -m pytest -n auto
+python -m pytest -n auto -p scripts.ftc_pre_push_report
 ```
 
 Pre-commit checks formatting, lint, [glossary](GLOSSARY.md) and [coding standards](CODING_STANDARDS.md).

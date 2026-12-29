@@ -1,4 +1,4 @@
-"""Summarize one pre-push pytest run on the xdist controller."""
+"""Show failures as tests run and summarize results for pre-push."""
 
 import os
 from collections import Counter
@@ -6,6 +6,19 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 import pytest
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_report_teststatus(report: pytest.TestReport | pytest.CollectReport):
+    """Replace the progress letter for a failure with its test and phase."""
+    status = yield
+    if not report.failed:
+        return status
+
+    category, _, word = status
+    label = word if isinstance(word, str) else word[0]
+    phase = "" if report.when == "call" else f" ({report.when})"
+    return category, f"\n{label} {report.nodeid}{phase}\n", word
 
 
 @pytest.hookimpl(wrapper=True)
@@ -18,8 +31,10 @@ def pytest_runtest_makereport(item: pytest.Item):
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Collect results only on the controller."""
-    if not hasattr(config, "workerinput"):
+    """Collect counts only on the pre-push controller."""
+    if os.environ.get("FTC_PRE_PUSH_REPORT") and not hasattr(
+        config, "workerinput"
+    ):
         config.pluginmanager.register(Report())
 
 
