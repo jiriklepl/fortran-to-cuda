@@ -96,7 +96,7 @@ def _read_values(node: Base) -> _Values:
     return values
 
 
-def _collect_constant_names(node: Base) -> frozenset[str]:
+def collect_constant_names(node: Base) -> frozenset[str]:
     """
     Collect the lower-case names of the named constants of any type that a
     module or a routine declares.
@@ -132,7 +132,7 @@ class IntegerConstants:
         self._values = NodeCache(_read_values)
 
         # The names of the constants of any type that they declare.
-        self._constant_names = NodeCache(_collect_constant_names)
+        self._constant_names = NodeCache(collect_constant_names)
 
     def find_values(self, routine: Routine) -> Mapping[str, int]:
         """

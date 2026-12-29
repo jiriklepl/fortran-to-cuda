@@ -993,21 +993,47 @@ class Scopes:
     def goes_through_pointer_component(self, reference: Base, at: Base) -> bool:
         """Tell whether a reference goes through a known pointer component."""
         path = self.read_variable_path(reference, at)
-        if path is None:
-            return False
+        return path is not None and any(
+            component is not None and "pointer" in component.attributes
+            for component in self._list_components(path, at)
+        )
+
+    def find_component(
+        self, path: Sequence[str], at: Base
+    ) -> Declaration | None:
+        """
+        Find the declaration of the component that a path of names selects at
+        ``at``, also in the type that a SELECT TYPE guard names.
+
+        Returns None where the sources do not show it.
+        """
+        *_, selected = [None, *self._list_components(path, at)]
+        return selected
+
+    def _list_components(
+        self, path: Sequence[str], at: Base
+    ) -> Iterator[Declaration | None]:
+        """
+        List the declarations of the components that a path of names goes
+        through: those of ``b`` and ``c`` for ``a%b%c``.
+
+        The last one is None where the sources do not show the next component.
+        """
         start = self.locate_receiver(path, at)
         if not isinstance(start, Receiver):
-            return False
+            yield None
+            return
+
         type_spec, lookup, components = start
         for name in components:
             component = lookup.select_component(type_spec, name)
             if component is None:
-                return False
-            if "pointer" in component.declaration.attributes:
-                return True
+                yield None
+                return
+
+            yield component.declaration
             type_spec = component.declaration.dtype
             lookup = component.owner
-        return False
 
     def may_go_through_pointer(self, path: Sequence[str], at: Base) -> bool:
         """

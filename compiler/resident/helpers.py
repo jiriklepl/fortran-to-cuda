@@ -151,6 +151,7 @@ from compiler.resident.elements import (
     list_element_places,
     rewrite_element,
 )
+from compiler.resident.named_constants import collect_constant_names
 from compiler.resident.routines import (
     LOOP,
     SMALL_ARRAY_ELEMENTS,
@@ -1695,10 +1696,10 @@ class _Given(NamedTuple):
     """What the sources show of a variable that a call gives."""
 
     # Whether it is an allocatable or a pointer.
-    may_be_unset: bool
+    may_be_unset: bool = False
 
     # Whether it is an optional dummy argument, of the caller or its host.
-    is_optional: bool
+    is_optional: bool = False
 
 
 def _read_given(
@@ -1707,11 +1708,11 @@ def _read_given(
     """
     Read what a path of names selects at a call (see ``names.read_path``).
 
-    Returns None where no type declaration shows it, and where an INCLUDE line
-    may give it other attributes.
+    Returns None where the sources do not show it, for a name that is no
+    variable, and where an INCLUDE line may give it other attributes.
     """
     if len(path) > 1:
-        declared = scopes.find_selected_declaration(path, call)
+        declared = scopes.find_component(path, call)
         return (
             None
             if declared is None
@@ -1719,8 +1720,7 @@ def _read_given(
                 may_be_unset=any(
                     attribute in declared.attributes
                     for attribute in ("allocatable", "pointer")
-                ),
-                is_optional=False,
+                )
             )
         )
 
@@ -1729,23 +1729,30 @@ def _read_given(
     # may be one.
     if scopes.is_associate_name(path[0], call):
         return _Given(
-            may_be_unset=scopes.find_rank_guard(path[0], call) is not None,
-            is_optional=False,
+            may_be_unset=scopes.find_rank_guard(path[0], call) is not None
         )
 
     names = scopes.names
     found = names.look_at(call).find_meaning(path[0])
+
+    # An implicitly typed variable that no statement declares.
+    if found is None:
+        return _Given()
+
     if not isinstance(found, Declared):
         return None
 
-    scope = names.modules.read_declaring(found)
-    if found.name not in scope.type_specs or scope.include is not None:
+    declaring = names.modules.resolver.find_declaring_node(found)
+    if found.name in collect_constant_names(declaring):
+        return _Given()
+
+    scope = names.modules.read_scope(declaring)
+    if found.name in scope.not_variables or scope.include is not None:
         return None
 
     return _Given(
         may_be_unset=found.name in scope.allocatables | scope.pointers,
-        is_optional=found.node is not None
-        and found.name in _list_optional_names(found.node),
+        is_optional=found.name in _list_optional_names(declaring),
     )
 
 

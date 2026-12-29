@@ -2171,9 +2171,16 @@ HANDING = dedent("""\
       real(8), allocatable :: part
       real(8) :: plain = 2
     end type
+    type, extends(holder) :: wide
+      real(8) :: more = 3
+      real(8), allocatable :: rest
+    end type
     type loose
       real(8), allocatable :: plain
     end type
+    enum, bind(c)
+      enumerator :: wall = 2
+    end enum
     interface operator(.first.)
       module procedure first
     end interface
@@ -2227,6 +2234,20 @@ HANDING = dedent("""\
       end do
       if (present(factor)) a(1) = a(1) * 2
     end subroutine
+    subroutine count_up(a, n, src, step)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: src
+      integer, intent(in), optional :: step
+      if (present(src)) a(1) = src
+      if (present(step)) a(1) = a(1) + step
+    end subroutine
+    integer function own(a, n)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      own = 2
+      call count_up(a, n, step=own)
+    end function
     real(8) function scaled(x, src, factor)
       real(8), intent(in) :: x
       real(8), intent(in), optional :: src
@@ -2476,6 +2497,24 @@ associate (w => local(1), kept => held)
 end associate""",
             [None, None, ["factor"]],
         ),
+        # The type of the guard has components that `holder` has not.
+        (
+            """\
+block
+  class(holder), allocatable :: any
+  allocate(wide :: any)
+  select type (any)
+  type is (wide)
+    call advance(a, n, factor=any%more)
+    call advance(a, n, factor=any%plain)
+    call advance(a, n, factor=any%rest)
+  end select
+end block""",
+            [None, None, ["factor"]],
+        ),
+        # An enumerator and a function's own result are there.
+        ("call count_up(a, n, step=wall)", [None]),
+        ("a(1) = own(a, n)", [None]),
         # Three ways to call a function whose result points at nothing.
         (
             """\
@@ -2498,6 +2537,16 @@ def test_calls_decide_for_themselves_what_may_be_absent(
     prepared, records = prepare_helpers(text, ["example::step"])
     made = [record for record in records if "version" in record]
     assert [record.get("undecided") for record in made] == undecided
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+def test_variable_without_declaration_is_present(tmp_path):
+    text = _write_handing("other = 2\ncall advance(a, n, factor=other)")
+    text = text.replace("implicit none", "implicit real(8) (o)")
+    prepared, records = prepare_helpers(text, ["example::step"])
+    (record,) = [item for item in records if "version" in item]
+    assert "undecided" not in record
     before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
     assert before == after
 
