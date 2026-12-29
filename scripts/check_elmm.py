@@ -80,7 +80,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -89,6 +89,8 @@ from git_tools import SetupError, export_commit, find_root, resolve_commit
 
 # Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from compiler.resident.comparison import Preparation
     from compiler.resident.yields import EntryKey
 
@@ -365,16 +367,16 @@ def hash_tree(root: Path) -> str:
     return hashlib.sha256(json.dumps(files).encode()).hexdigest()
 
 
-def cache_root() -> Path:
+def get_cache_root() -> Path:
     """Worktrees share this folder even when a side cannot be cached."""
     home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return home.resolve() / "ftc/check-elmm"
 
 
 @contextmanager
-def preparation_lock() -> Generator[None]:
+def lock_preparation() -> Generator[None]:
     """Let one comparison prepare a side and publish it at a time."""
-    path = cache_root() / "prepare.lock"
+    path = get_cache_root() / "prepare.lock"
     with ExitStack() as stack:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -428,7 +430,7 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             sources,
         ]
     )
-    return cache_root() / hashlib.sha256(key.encode()).hexdigest()
+    return get_cache_root() / hashlib.sha256(key.encode()).hexdigest()
 
 
 def make_completion_record(side: Side) -> str:
@@ -521,7 +523,7 @@ def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
     if result is not None:
         return result
 
-    with preparation_lock():
+    with lock_preparation():
         # Both the inputs and the available preparations may have changed.
         cache = find_cache_folder(side, options)
         result = reuse_preparation(side, options, cache)
