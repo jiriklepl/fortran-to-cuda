@@ -1,0 +1,159 @@
+"""Names keep their meaning in statements copied from an inlined routine."""
+
+from textwrap import dedent
+
+import pytest
+
+from compiler.tests.inlining_support import check_inlining
+
+ARRAY_MAIN = dedent("""\
+    program main
+      use m
+      implicit none
+      integer :: a(2), u(2,2)
+      a = 1
+      u = 10
+      call step(a, u, 2)
+      print *, a, u
+    end program
+    """)
+
+
+@pytest.mark.parametrize("second", ["a", "y"])
+def test_whole_array_keeps_name_of_section_dummy(tmp_path, second):
+    source = dedent(f"""\
+        module m
+          implicit none
+        contains
+          subroutine add(x, {second}, n)
+            integer, intent(in) :: n
+            integer, contiguous, intent(inout) :: x(:)
+            integer, contiguous, intent(in) :: {second}(:)
+            integer :: i
+            do i = 1, n
+              x(i) = x(i) + {second}(i)
+            end do
+          end subroutine
+          subroutine step(a, u, n)
+            integer, intent(in) :: n
+            integer, contiguous, intent(inout) :: a(:), u(:,:)
+            call add(a, u(:,2), n)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, ARRAY_MAIN, "11 11 10 10 10 10")
+    assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+def test_unrequested_call_keeps_whole_array_and_section_distinct(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(a, u, n)
+            integer, intent(in) :: n
+            integer, contiguous, intent(inout) :: a(:), u(:,:)
+            integer :: j
+            do j = 1, n
+              call add(a, u(:,j))
+            end do
+          contains
+            subroutine add(x, a)
+              integer, contiguous, intent(inout) :: x(:)
+              integer, contiguous, intent(in) :: a(:)
+              integer :: i
+              do i = 1, n
+                x(i) = x(i) + a(i)
+              end do
+            end subroutine
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(
+        tmp_path, source, ARRAY_MAIN, "21 21 10 10 10 10", inline=()
+    )
+    assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+def test_section_dummy_leaves_callers_expressions_intact(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine add(x, k, n)
+            integer, intent(in) :: k, n
+            integer, intent(inout) :: x(:)
+            x(:) = x(:) + k
+            x(n) = x(n) + k
+          end subroutine
+          subroutine step(x, u, n)
+            integer, intent(in) :: x, n
+            integer, intent(inout) :: u(x+1:,:)
+            call add(u(:,x+1), x + 1, n)
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          implicit none
+          integer :: u(2,2)
+          u = 100
+          call step(1, u, 2)
+          print *, u
+        end program
+        """)
+    prepared = check_inlining(tmp_path, source, main, "100 100 102 104")
+    assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+@pytest.mark.parametrize(
+    "component", ["c%a(1)", "c % a(1)", "c % &\n        & a(1)"]
+)
+def test_section_dummy_leaves_components_intact(tmp_path, component):
+    source = dedent(f"""\
+        module m
+          implicit none
+          type fields
+            integer :: a(1) = [3], u(1) = [8]
+          end type
+          type(fields) :: c
+        contains
+          subroutine add(a, n)
+            integer, intent(in) :: n
+            integer, intent(inout) :: a(:)
+            a(1) = a(1) + {component}
+          end subroutine
+          subroutine step(a, u, n)
+            integer, intent(in) :: n
+            integer, intent(inout) :: a(:), u(:,:)
+            call add(u(:,2), n)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, ARRAY_MAIN, "1 1 10 10 13 10")
+    assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+def test_sections_swap_array_names(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine add(x, u, n)
+            integer, intent(in) :: n
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: u(:)
+            x(n) = x(n) + u(1)
+          end subroutine
+          subroutine step(a, u, n)
+            integer, intent(in) :: n
+            integer, intent(inout) :: a(:), u(:,:)
+            integer :: x(2,2)
+            x(:,2) = a
+            call add(u(:,1), x(:,2), n)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, ARRAY_MAIN, "1 1 10 11 10 10")
+    assert [row.get("inlined") for row in prepared.records] == [True]

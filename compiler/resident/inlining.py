@@ -71,6 +71,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
+    NAME_NUMBER_OR_OPERATOR,
     Code,
     Edit,
     Numbered,
@@ -457,14 +458,33 @@ def _place_dummy(
     )
 
 
-def _resubscript(
-    lines: Sequence[str], sections: Mapping[str, _Placed]
+def _substitute_names(
+    lines: Sequence[str],
+    mapping: Mapping[str, str],
+    sections: Mapping[str, _Placed],
 ) -> list[str]:
-    """
-    Write the statements with each reference to an array dummy as the elements
-    it stands for.
+    """Apply all edits to the callee's text so none sees another's result."""
+    if not lines:
+        return []
 
-    ``sections`` says where the elements of each such dummy are. Where ``a``
+    code = Code(lines)
+    for match in NAME_NUMBER_OR_OPERATOR.finditer(code.masked):
+        name = match.group().lower()
+        if code.follows_percent(match.start()):
+            continue
+
+        if name in mapping:
+            code.change(match.start(), match.end(), mapping[name])
+        elif name in sections:
+            _resubscript(code, match, sections[name])
+    return code.write_lines()
+
+
+def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
+    """
+    Write one reference to an array dummy as the elements it stands for.
+
+    ``placed`` says where the elements of this dummy are. Where ``a``
     stands for ``u(:,j,k)``, ``a(i)`` becomes ``u(i, j, k)`` and ``a`` alone
     becomes ``u(:, j, k)``. Where the lower bound of ``a`` is 0 and that of
     ``u`` is 1, ``a(i)`` becomes ``u(i - (0) + (1), j, k)``.
@@ -473,80 +493,64 @@ def _resubscript(
     which the array it stands for does not have, and where one does not give
     a subscript for each dimension of the dummy.
     """
-    code = Code(lines)
-    for dummy, placed in sections.items():
-        whole = (
-            placed.base
-            + "("
-            + ", ".join(item or ":" for item in placed.subscripts)
-            + ")"
+    dummy = match.group().lower()
+    following = code.skip_blanks(match.end())
+    if code.masked[following : following + 1] != "(":
+        if find_called_before(code.masked, match.start()) in {
+            "lbound",
+            "ubound",
+        }:
+            raise Unchanged(f"the bounds of {dummy} are asked for")
+
+        subscripts = ", ".join(item or ":" for item in placed.subscripts)
+        code.change(match.start(), match.end(), f"{placed.base}({subscripts})")
+        return
+
+    closing = code.find_closing(following)
+    given = [
+        (first + following + 1, last + following + 1)
+        for first, last in find_top_level_parts(
+            code.masked[following + 1 : closing], ","
         )
-        for match in compile_name_pattern(dummy).finditer(code.masked):
-            following = code.skip_blanks(match.end())
-            if code.masked[following : following + 1] != "(":
-                if find_called_before(code.masked, match.start()) in {
-                    "lbound",
-                    "ubound",
-                }:
-                    raise Unchanged(f"the bounds of {dummy} are asked for")
+    ]
+    if len(given) != len(placed.lowers):
+        raise Unchanged(f"{dummy} is not given a subscript for each dimension")
 
-                code.change(match.start(), match.end(), whole)
-                continue
+    code.change(match.start(), match.end(), placed.base)
+    for (first, last), (lower, there) in zip(given, placed.lowers, strict=True):
+        if normalize(lower) == normalize(there):
+            continue
 
-            closing = code.find_closing(following)
-            given = [
-                (first + following + 1, last + following + 1)
-                for first, last in find_top_level_parts(
-                    code.masked[following + 1 : closing], ","
+        # Each bound of a section, and the subscript of an element,
+        # moves with the lower bound.
+        for start, stop in find_top_level_parts(code.masked[first:last], ":")[
+            :2
+        ]:
+            if code.masked[first + start : first + stop].strip():
+                end = (
+                    first
+                    + start
+                    + len(code.masked[first + start : first + stop].rstrip())
                 )
-            ]
-            if len(given) != len(placed.lowers):
-                raise Unchanged(
-                    f"{dummy} is not given a subscript for each dimension"
-                )
+                code.change(end, end, f" - ({lower}) + ({there})")
 
-            code.change(match.start(), match.end(), placed.base)
-            for (first, last), (lower, there) in zip(
-                given, placed.lowers, strict=True
-            ):
-                if normalize(lower) == normalize(there):
-                    continue
+    # The subscripts the call gives stand where the array has them.
+    order, position = 0, 0
+    for item in placed.subscripts:
+        if item is None:
+            position += 1
+            continue
 
-                # Each bound of a section, and the subscript of an element,
-                # moves with the lower bound.
-                for start, stop in find_top_level_parts(
-                    code.masked[first:last], ":"
-                )[:2]:
-                    if code.masked[first + start : first + stop].strip():
-                        end = (
-                            first
-                            + start
-                            + len(
-                                code.masked[
-                                    first + start : first + stop
-                                ].rstrip()
-                            )
-                        )
-                        code.change(end, end, f" - ({lower}) + ({there})")
-
-            # The subscripts the call gives stand where the array has them.
-            order, position = 0, 0
-            for item in placed.subscripts:
-                if item is None:
-                    position += 1
-                    continue
-
-                order += 1
-                if position < len(given):
-                    code.change(
-                        given[position][0],
-                        given[position][0],
-                        item + ", ",
-                        order - len(placed.subscripts),
-                    )
-                else:
-                    code.change(closing, closing, ", " + item, order)
-    return code.write_lines()
+        order += 1
+        if position < len(given):
+            code.change(
+                given[position][0],
+                given[position][0],
+                item + ", ",
+                order - len(placed.subscripts),
+            )
+        else:
+            code.change(closing, closing, ", " + item, order)
 
 
 def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
@@ -838,13 +842,11 @@ def _write_statements(
         for name in fresh
         if any(compile_name_pattern(name).search(line) for line in body_lines)
     }
-    body_lines = rename_in_lines(
-        body_lines, {**{name: fresh[name] for name in used}, **given.mapping}
+    body_lines = _substitute_names(
+        body_lines,
+        {**{name: fresh[name] for name in used}, **given.mapping},
+        given.sections,
     )
-    if given.sections:
-        # After the names of the callee are those of the caller: the call's
-        # subscripts are the caller's.
-        body_lines = _resubscript(body_lines, given.sections)
 
     return _Taken(
         body_lines,
