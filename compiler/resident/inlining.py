@@ -67,6 +67,7 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_assignment_target,
     get_assignment_value,
+    get_construct_name,
     kind_of,
     list_children,
     read_index_scope,
@@ -76,6 +77,7 @@ from compiler.frontend.syntax import (
 from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
+    NAME_NUMBER_OR_OPERATOR,
     Code,
     Edit,
     Numbered,
@@ -86,7 +88,6 @@ from compiler.resident.editing import (
     read_code,
     read_comment,
     read_indent,
-    rename_in_lines,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
@@ -169,6 +170,9 @@ class _Callee:
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
 
+    # Construct names, such as rows in rows: do i = 1, n.
+    constructs: set[str]
+
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
     # module's, its host's, or those of intrinsic functions.
@@ -195,6 +199,7 @@ class _Callee:
             {},
         )
         self.free: set[str] = set()
+        self.constructs = set()
 
         # Constructs can hide names in an actual argument or in a value
         # substituted for a local. BLOCKs need the resolver for USE statements.
@@ -247,6 +252,9 @@ class _Callee:
         passed: set[str] = set()
         for item in walk(self.execution):
             kind = kind_of(item)
+            if construct := get_construct_name(item):
+                self.constructs.add(construct.lower())
+
             if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
                 self.reason = (
                     "it has a "
@@ -335,6 +343,7 @@ class _Callee:
             }
             - set(self.dummies)
             - set(self.locals)
+            - self.constructs
         )
 
 
@@ -480,14 +489,40 @@ def _place_dummy(
     )
 
 
-def _resubscript(
-    lines: Sequence[str], sections: Mapping[str, _Placed]
+def _substitute_names(
+    lines: Sequence[str],
+    mapping: Mapping[str, str],
+    sections: Mapping[str, _Placed],
 ) -> list[str]:
-    """
-    Write the statements with each reference to an array dummy as the elements
-    it stands for.
+    """Apply all edits to the callee's text so none sees another's result."""
+    if not lines or not (mapping or sections):
+        return list(lines)
 
-    ``sections`` says where the elements of each such dummy are. Where ``a``
+    code = Code(lines)
+    plain = code.read_plain()
+
+    # In put(x=x, a=a) only the values belong to the callee's scope.
+    keywords = {
+        match.start(1)
+        for match in re.finditer(r"[(,]\s*(\w+)\s*=(?![=>])", plain)
+    }
+    for match in NAME_NUMBER_OR_OPERATOR.finditer(plain):
+        name = match.group().lower()
+        if match.start() in keywords or code.follows_percent(match.start()):
+            continue
+
+        if name in mapping:
+            code.change(match.start(), match.end(), mapping[name])
+        elif name in sections:
+            _resubscript(code, match, sections[name])
+    return code.write_lines()
+
+
+def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
+    """
+    Write one reference to an array dummy as the elements it stands for.
+
+    ``placed`` says where the elements of this dummy are. Where ``a``
     stands for ``u(:,j,k)``, ``a(i)`` becomes ``u(i, j, k)`` and ``a`` alone
     becomes ``u(:, j, k)``. Where the lower bound of ``a`` is 0 and that of
     ``u`` is 1, ``a(i)`` becomes ``u(i - (0) + (1), j, k)``.
@@ -496,80 +531,65 @@ def _resubscript(
     which the array it stands for does not have, and where one does not give
     a subscript for each dimension of the dummy.
     """
-    code = Code(lines)
-    for dummy, placed in sections.items():
-        whole = (
-            placed.base
-            + "("
-            + ", ".join(item or ":" for item in placed.subscripts)
-            + ")"
+    dummy = match.group().lower()
+    plain = match.string
+    following = match.end()
+    while following < len(plain) and plain[following].isspace():
+        following += 1
+    if plain[following : following + 1] != "(":
+        if find_called_before(plain, match.start()) in {
+            "lbound",
+            "ubound",
+        }:
+            raise Unchanged(f"the bounds of {dummy} are asked for")
+
+        subscripts = ", ".join(item or ":" for item in placed.subscripts)
+        code.change(match.start(), match.end(), f"{placed.base}({subscripts})")
+        return
+
+    closing = code.find_closing(following)
+    given = [
+        (first + following + 1, last + following + 1)
+        for first, last in find_top_level_parts(
+            plain[following + 1 : closing], ","
         )
-        for match in compile_name_pattern(dummy).finditer(code.masked):
-            following = code.skip_blanks(match.end())
-            if code.masked[following : following + 1] != "(":
-                if find_called_before(code.masked, match.start()) in {
-                    "lbound",
-                    "ubound",
-                }:
-                    raise Unchanged(f"the bounds of {dummy} are asked for")
+    ]
+    if len(given) != len(placed.lowers):
+        raise Unchanged(f"{dummy} is not given a subscript for each dimension")
 
-                code.change(match.start(), match.end(), whole)
-                continue
+    code.change(match.start(), match.end(), placed.base)
+    for (first, last), (lower, there) in zip(given, placed.lowers, strict=True):
+        if normalize(lower) == normalize(there):
+            continue
 
-            closing = code.find_closing(following)
-            given = [
-                (first + following + 1, last + following + 1)
-                for first, last in find_top_level_parts(
-                    code.masked[following + 1 : closing], ","
+        # Each bound of a section, and the subscript of an element,
+        # moves with the lower bound.
+        for start, stop in find_top_level_parts(plain[first:last], ":")[:2]:
+            if plain[first + start : first + stop].strip():
+                end = (
+                    first
+                    + start
+                    + len(plain[first + start : first + stop].rstrip())
                 )
-            ]
-            if len(given) != len(placed.lowers):
-                raise Unchanged(
-                    f"{dummy} is not given a subscript for each dimension"
-                )
+                code.change(end, end, f" - ({lower}) + ({there})")
 
-            code.change(match.start(), match.end(), placed.base)
-            for (first, last), (lower, there) in zip(
-                given, placed.lowers, strict=True
-            ):
-                if normalize(lower) == normalize(there):
-                    continue
+    # The subscripts the call gives stand where the array has them.
+    order, position = 0, 0
+    for item in placed.subscripts:
+        if item is None:
+            position += 1
+            continue
 
-                # Each bound of a section, and the subscript of an element,
-                # moves with the lower bound.
-                for start, stop in find_top_level_parts(
-                    code.masked[first:last], ":"
-                )[:2]:
-                    if code.masked[first + start : first + stop].strip():
-                        end = (
-                            first
-                            + start
-                            + len(
-                                code.masked[
-                                    first + start : first + stop
-                                ].rstrip()
-                            )
-                        )
-                        code.change(end, end, f" - ({lower}) + ({there})")
-
-            # The subscripts the call gives stand where the array has them.
-            order, position = 0, 0
-            for item in placed.subscripts:
-                if item is None:
-                    position += 1
-                    continue
-
-                order += 1
-                if position < len(given):
-                    code.change(
-                        given[position][0],
-                        given[position][0],
-                        item + ", ",
-                        order - len(placed.subscripts),
-                    )
-                else:
-                    code.change(closing, closing, ", " + item, order)
-    return code.write_lines()
+        order += 1
+        if position < len(given):
+            code.change(
+                given[position][0],
+                given[position][0],
+                item + ", ",
+                order - len(placed.subscripts),
+            )
+        else:
+            code.change(closing, closing, ", " + item, order)
 
 
 def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
@@ -681,7 +701,7 @@ def _substitute_locals(
             kept.append(lines[index])
         depth += opens
 
-    kept = rename_in_lines(kept, replaced)
+    kept = _substitute_names(kept, replaced, {})
     return [
         indent + line[base:] if line.strip() else line for line in kept
     ], set(replaced)
@@ -765,12 +785,8 @@ def _bind_arguments(
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
-            declaration = replace(
-                declaration,
-                bounds=rename_in_lines([declaration.bounds], scalars)[0].rstrip(
-                    "\n"
-                ),
-            )
+            (written,) = _substitute_names([declaration.bounds], scalars, {})
+            declaration = replace(declaration, bounds=written.rstrip("\n"))
         bounds = declaration.bounds
         value = collapse_blanks(actual)
         if bounds is not None:
@@ -853,21 +869,20 @@ def _write_statements(
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
-        for name in callee.locals
+        for name in callee.locals.keys() | callee.constructs
         if name not in gone
     }
     used = {
         name
         for name in fresh
-        if any(compile_name_pattern(name).search(line) for line in body_lines)
+        if name in callee.locals
+        and any(compile_name_pattern(name).search(line) for line in body_lines)
     }
-    body_lines = rename_in_lines(
-        body_lines, {**{name: fresh[name] for name in used}, **given.mapping}
+    body_lines = _substitute_names(
+        body_lines,
+        {**fresh, **given.mapping},
+        given.sections,
     )
-    if given.sections:
-        # After the names of the callee are those of the caller: the call's
-        # subscripts are the caller's.
-        body_lines = _resubscript(body_lines, given.sections)
 
     return _Taken(
         body_lines,
