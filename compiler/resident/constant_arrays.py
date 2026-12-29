@@ -54,7 +54,7 @@ import re
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from typing import NotRequired, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base
 
@@ -553,6 +553,13 @@ def _mask_split_names(code: Code) -> str:
     )
 
 
+class _Read(NamedTuple):
+    """An element reference and the statement that uses it."""
+
+    reference: Base
+    statement: Base
+
+
 class _Array:
     """
     One array of a routine that may hold one constant: what goes, and what its
@@ -576,7 +583,7 @@ class _Array:
         # The statements and constructs that go, by id.
         self.gone: dict[int, Base] = {}
 
-        reads: list[tuple[Base, Base]] = []
+        reads: list[_Read] = []
         others: list[Base] = []
         for item in walk_nodes(execution):
             if kind_of(item) != "Name" or str(item).lower() != name:
@@ -604,7 +611,7 @@ class _Array:
             ):
                 self._note_assignment(statement, logical)
             elif reference is not None:
-                reads.append((reference, statement))
+                reads.append(_Read(reference, statement))
             else:
                 others.append(item)
 
@@ -614,10 +621,10 @@ class _Array:
         self.directives: set[int] = set()
         _mark_emptied(self.gone, self.directives, lines, scopes)
         continued: Counter[tuple[int, int]] = Counter()
-        for read, statement in reads:
-            if not _goes(read, self.gone):
-                self._check_read(read, statement)
-                first, last = read_line_span(find_statement_of(read))
+        for read in reads:
+            if not _goes(read.reference, self.gone):
+                self._check_read(read.reference, read.statement)
+                first, last = read_line_span(find_statement_of(read.reference))
                 if first != last:
                     continued[first, last] += 1
 
