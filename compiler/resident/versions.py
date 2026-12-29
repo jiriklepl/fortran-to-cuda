@@ -13,8 +13,7 @@ It computes what the routine computes only where:
 - the routine has no ENTRY statement, which the copy would define a second
   time;
 - neither it nor its internal routines have variables that keep values between
-  calls, which the original and the copy would keep apart (an automatic array
-  that ``storage.keep_automatic_arrays`` kept has no such values);
+  calls, which the original and the copy would keep apart;
 - it has no INCLUDE line, whose file may hold either;
 - a function whose result goes by the function's name names itself as no
   keyword;
@@ -74,24 +73,23 @@ def find_reason_against_version(
     ``walls::weighted has an ENTRY statement``.
 
     ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
-    ``storage.keep_automatic_arrays`` kept. One that is not among them counts
-    as a value kept between calls.
+    ``storage.keep_automatic_arrays`` kept.
+    No call reads what another wrote to them, so those of its internal routines
+    do not prevent a copy.
+    Its own do all the same: edits, stays and ``reorder_sums`` know the routine
+    by its name, and would not reach the copy.
     Returns None where the copy would.
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
 
     # The copy has internal routines of its own.
-    copied = [
-        routine,
-        *map(routine.read_internal, list_written_in(routine.node)),
-    ]
-    if any(
+    if keeps_values(routine.node) or any(
         keeps_values(
             item.node,
             {array for name, array in kept if name == item.qualified},
         )
-        for item in copied
+        for item in map(routine.read_internal, list_written_in(routine.node))
     ):
         return f"{routine.qualified} keeps values between calls"
 

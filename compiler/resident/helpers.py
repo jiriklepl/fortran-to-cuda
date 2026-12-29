@@ -1507,7 +1507,7 @@ class _Versioning:
     ``VersionKey``.
     ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
     ``storage.keep_automatic_arrays`` kept, and gets those of the new versions:
-    a version has arrays of its own.
+    the internal routines of a version have arrays of their own.
     Only **Pruned copies** need them: a routine with such an array gets no
     version for elements.
     """
@@ -1602,7 +1602,7 @@ class _Versioning:
         """Add the version ``name`` of ``callee``."""
         self.versions[key] = name
 
-        # The version and its internal routines have arrays of their own.
+        # The internal routines of the version have arrays of their own.
         original = callee.qualified
         version = f"{original.rpartition('::')[0]}::{name}"
         self.kept |= {

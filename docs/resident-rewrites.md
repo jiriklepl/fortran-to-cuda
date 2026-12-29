@@ -257,6 +257,7 @@ Look in `helpers` and `associations` for rewrites or refusals.
 | Uncontrolled `DO` with an iteration cap | Peel the first iteration, then use a guarded counted loop. |
 
 A selected Pruned copy is selected with its original. Mixed presence in one statement can prevent rewriting.
+A Routine with a converted automatic array of its own gets no Pruned copy.
 An argument that a call gives can still be absent when the program runs: an optional dummy argument of the caller,
 an unallocated variable, a disassociated pointer or the result of a function, unless it is intrinsic or the caller
 declares it as in `real :: f`. The copy keeps it `OPTIONAL` and its `PRESENT` undecided unless an `IF` around the call

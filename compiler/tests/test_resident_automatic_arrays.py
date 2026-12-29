@@ -1160,17 +1160,19 @@ def write_forced(declared, *, internal):
     )
 
 
-@pytest.mark.parametrize("place", ["routine", "internal"])
-@pytest.mark.parametrize(
-    "declared",
-    [
-        "real(8), dimension(n) :: f",
-        "double precision :: f(n)",
-        "real(8) :: f(n)",
-    ],
-)
-def test_pruned_copy_has_kept_array_of_its_own(tmp_path, declared, place):
-    source = write_forced(declared, internal=place == "internal")
+# The forms of an automatic array that both tests below keep.
+FORCED_FORMS = [
+    "real(8), dimension(n) :: f",
+    "double precision :: f(n)",
+    "real(8) :: f(n)",
+]
+
+
+@pytest.mark.parametrize("declared", FORCED_FORMS)
+def test_pruned_copy_has_kept_arrays_of_its_own_internal_routines(
+    tmp_path, declared
+):
+    source = write_forced(declared, internal=True)
     prepared, texts = prepare_sources(
         tmp_path / "project",
         {"steps.f90": source},
@@ -1199,6 +1201,24 @@ def test_pruned_copy_has_kept_array_of_its_own(tmp_path, declared, place):
     assert "advance_fort_1" in text
     before, after = run_before_and_after(tmp_path, source, STEPPING, text)
     assert before == after
+
+
+@pytest.mark.parametrize("declared", FORCED_FORMS)
+def test_routine_with_kept_array_gets_no_pruned_copy(tmp_path, declared):
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"steps.f90": write_forced(declared, internal=False)},
+        ("steps::*",),
+    )
+    (record,) = [item for item in prepared["helpers"] if "callee" in item]
+    assert record["reason"] == "steps::advance keeps values between calls"
+
+    # The nest that asks for `src` stays, and those of `f` become entries.
+    summary = prepared["selection"]
+    assert [item["routine"] for item in summary["rejected"]] == [
+        "steps::advance"
+    ]
+    assert summary["nests"] == 2
 
 
 # `step` hands its automatic array `w` to an optional argument of `add`, which
