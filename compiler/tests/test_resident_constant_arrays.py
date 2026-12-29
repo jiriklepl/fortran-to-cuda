@@ -548,3 +548,79 @@ def test_read_in_subscript_of_constant_array_becomes_outer_constant():
     assert expected in text
     assert "use(" not in text.lower()
     assert "other" not in text.lower()
+
+
+INDEXED_READ = dedent("""\
+    module masks
+    {imports}
+    implicit none
+    contains
+    subroutine smooth(y)
+    integer, allocatable, intent(out) :: y(:)
+    integer, allocatable :: use(:)
+    integer :: idx(2) = [1, 2]
+    allocate(use(2))
+    use = 1
+    y = {value}
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "subscript", ["idx", "[1, 2]", "idx + 0", "idx([2, 1])"]
+)
+def test_vector_subscript_keeps_array(subscript):
+    source = INDEXED_READ.format(imports="", value=f"use({subscript})")
+    text, records = fold(source)
+    assert text == source
+    assert records == [
+        {
+            "routine": "masks::smooth",
+            "array": "use",
+            "reason": "it is read by sections",
+        }
+    ]
+
+
+def test_vector_subscript_allocates_result(tmp_path):
+    source = INDEXED_READ.format(imports="", value="use(idx)")
+    text, _ = fold(source)
+    main = dedent("""\
+        program main
+        use masks
+        integer, allocatable :: y(:)
+        call smooth(y)
+        print *, size(y), y
+        end program
+        """)
+    assert (
+        run_before_and_after(
+            tmp_path, source, main, text, flags=["-fcheck=all"]
+        )
+        == [["2", "1", "1"]] * 2
+    )
+
+
+def test_unknown_subscript_rank_keeps_array():
+    source = INDEXED_READ.format(
+        imports="use elsewhere, only: indices", value="use(indices)"
+    )
+    text, records = fold(source)
+    assert text == source
+    assert records == [
+        {
+            "routine": "masks::smooth",
+            "array": "use",
+            "reason": "the rank of a subscript is unknown",
+        }
+    ]
+
+
+def test_scalar_element_of_index_array_allows_folding():
+    source = INDEXED_READ.format(imports="", value="[use(idx(1))]")
+    text, records = fold(source)
+    assert "y = [1]" in text
+    assert records == [
+        {"routine": "masks::smooth", "array": "use", "constant": "1"}
+    ]
