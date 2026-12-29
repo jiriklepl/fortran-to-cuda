@@ -603,8 +603,16 @@ class _RoutineScan:
         # A guard or loop bound may itself need the latest device values.
         # Keep even inquiries in their original scope, where a rank
         # associate may have the same name as a runtime import.
-        needs_rank_publication = uses.needs_rank_publication or any(
-            record.get("captures_assumed_rank") for record in records
+        # Storage association can expose a kept field as numeric data.
+        # Publish at the call even when the callee checks its dummy by name.
+        needs_publication = (
+            uses.needs_rank_publication
+            or uses.uses_shared_storage
+            or any(
+                record.get("captures_assumed_rank")
+                or record.get("uses_shared_storage")
+                for record in records
+            )
         )
         found: HostCode = {
             "arrays": list_touched_arrays(
@@ -615,14 +623,14 @@ class _RoutineScan:
                 self.facts,
                 self.routine,
                 nodes,
-                conditional_access=not needs_rank_publication,
+                conditional_access=not needs_publication,
             ),
         }
 
         if nodes and (label := _access_label(nodes[0])) is not None:
             found["access_label"] = label
 
-        if not needs_rank_publication and (
+        if not needs_publication and (
             runs := self._write_runs_condition(nodes)
         ):
             found["runs"] = runs
@@ -639,7 +647,7 @@ class _RoutineScan:
         # An unsplit loop may read the result in the same span, before
         # another publication is possible.
         may_read_after_launch = (
-            needs_rank_publication
+            needs_publication
             and not (len(nodes) == 1 and kind_of(nodes[0]) == "Call_Stmt")
             and any(name in self.launching for name in uses.calls)
         )
@@ -651,10 +659,9 @@ class _RoutineScan:
             found["reentrant"] = True
 
         # A rank associate can return from a fixed-rank Entry.
-        # Publish before host access here, where the array cannot be
-        # requested by rank, even if the caller took it before the call.
+        # Publish even if the caller took the array before the call.
         if (
-            needs_rank_publication
+            needs_publication
             or OPAQUE in uses.calls
             or through.changed
             or any(record["opaque"] for record in records)

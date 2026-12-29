@@ -399,6 +399,9 @@ class ArrayUses(NamedTuple):
     # cannot name the array in a runtime block.
     needs_rank_publication: bool = False
 
+    # A scalar or a view of another type may overlap a kept array.
+    uses_shared_storage: bool = False
+
     # A reference to an assumed-rank Dummy of the enclosing Routine.
     captures_assumed_rank: bool = False
 
@@ -430,6 +433,7 @@ class _ArrayUses:
         self.released: set[str] = set()
         self.changed: set[int] = set()
         self.needs_rank_publication = False
+        self.uses_shared_storage = False
         self.captures_assumed_rank = False
 
         # The names that are whole arrays handed to a routine, by identity.
@@ -1194,6 +1198,8 @@ class _ArrayUses:
         binding = declaring.bindings.get(variable.name)
         if binding is None:
             return None
+        if self.facts.find_storage_association(binding) is not None:
+            self.uses_shared_storage = True
 
         scope = find_source_scope(self.analysis, statement, self.routine.scope)
         name = next(
@@ -1305,6 +1311,19 @@ class _ArrayUses:
 
         return binding
 
+    def _shares_storage(self, name: Base, binding: Binding | None) -> bool:
+        """Include implicit scalars without a binding."""
+        if binding is not None:
+            return self.facts.find_storage_association(binding) is not None
+
+        scopes = self.facts.get_routine_scopes(self.routine)
+        found = scopes.find_declaration(str(name).lower(), name)
+        return (
+            found is not None
+            and found.name
+            in scopes.names.modules.read_declaring(found).storage_associations
+        )
+
     def note_names_in(self, node: Base, inquired: Collection[int]) -> None:
         """
         Note the arrays and the pointers that ``node`` names, and the arrays of
@@ -1345,6 +1364,10 @@ class _ArrayUses:
                     continue
 
             binding = self.find_binding(name)
+            # Include scalars and the owners of fields recorded above.
+            if id(name) not in inquired and self._shares_storage(name, binding):
+                self.uses_shared_storage = True
+
             if binding is None or id(name) in skipped:
                 continue
 
@@ -1419,6 +1442,7 @@ class _ArrayUses:
         return ArrayUses(
             arrays=self.arrays,
             needs_rank_publication=self.needs_rank_publication,
+            uses_shared_storage=self.uses_shared_storage,
             captures_assumed_rank=self.captures_assumed_rank,
             before_release=tuple(self.before_release),
             calls=self.calls | ({OPAQUE} if unknown else set()),

@@ -788,6 +788,7 @@ class HostRecord(TypedDict):
     calls: list[str]
     opaque: bool
     captures_assumed_rank: NotRequired[bool]
+    uses_shared_storage: NotRequired[bool]
     reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
@@ -923,6 +924,9 @@ def build_host_routine_records(
         # an internal Routine reaches through host association.
         if uses.captures_assumed_rank:
             records[name]["captures_assumed_rank"] = True
+        # A local declaration of COMMON can alias another scope's array.
+        if uses.uses_shared_storage:
+            records[name]["uses_shared_storage"] = True
         return records[name]
 
     return scan, records

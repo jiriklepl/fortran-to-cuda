@@ -93,6 +93,7 @@ from compiler.resident.routines import (
     read_separate_attributes,
     read_unit_name,
 )
+from compiler.scopes.reach import compute_closure
 
 # Intrinsic functions whose result for arrays is the function of each element.
 ELEMENTAL = frozenset(
@@ -438,6 +439,16 @@ def keeps_values(node: Base, automatic: Collection[str] = ()) -> bool:
     )
 
 
+class StorageAssociation(NamedTuple):
+    """Names sharing storage in one scope and the block they may extend."""
+
+    scope: int
+    aliases: frozenset[str]
+
+    # Empty for blank COMMON and None outside COMMON.
+    common_block: str | None
+
+
 class _Scope(NamedTuple):
     """
     What a module, a routine or a BLOCK construct declares and brings.
@@ -489,8 +500,7 @@ class _Scope(NamedTuple):
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
 
-    # The COMMON block of each member, empty for blank COMMON.
-    common_blocks: Mapping[str, str]
+    storage_associations: Mapping[str, StorageAssociation]
 
     # The first INCLUDE line of the scope's own, whose file may add attributes
     # (see ``resolver.ScopeNames``).
@@ -731,8 +741,8 @@ def _read_exposures(
     return found
 
 
-def _read_common_blocks(node: Base) -> dict[str, str]:
-    """Read each variable's COMMON block, including through EQUIVALENCE."""
+def _read_storage_associations(node: Base) -> dict[str, StorageAssociation]:
+    """Group connected EQUIVALENCE sets, including links to COMMON."""
     blocks: dict[str, str] = {}
     aliases: dict[str, set[str]] = {}
 
@@ -748,14 +758,17 @@ def _read_common_blocks(node: Base) -> dict[str, str]:
                 for other in others:
                     aliases.setdefault(other, set()).add(first)
 
-    pending = list(blocks)
-    while pending:
-        name = pending.pop()
-        for alias in aliases.get(name, ()):
-            if alias not in blocks:
-                blocks[alias] = blocks[name]
-                pending.append(alias)
-    return blocks
+    groups: dict[str, StorageAssociation] = {}
+    for name in blocks.keys() | aliases.keys():
+        if name in groups:
+            continue
+        members = frozenset(
+            compute_closure([name], lambda item: aliases.get(item, ()))
+        )
+        block_name = next((blocks[m] for m in members if m in blocks), None)
+        group = StorageAssociation(id(node), members, block_name)
+        groups.update(dict.fromkeys(members, group))
+    return groups
 
 
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
@@ -817,7 +830,7 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         ),
         not_variables=names.not_variables,
         exposures=_read_exposures(node, declared),
-        common_blocks=_read_common_blocks(node),
+        storage_associations=_read_storage_associations(node),
         include=names.include,
     )
 
