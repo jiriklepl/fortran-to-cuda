@@ -402,10 +402,10 @@ If only the comparison process is killed, its compiler holds the lock until it e
 - **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
   Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
   Changing output paths can change Entry hashes through `__FILE__`.
-- **Reuse** — `Reusing` requires matching compiler, description, variant, preprocessor and inputs,
-  including their paths and local edits. Moving a checkout forces `Preparing`.
-  Inputs are rechecked on cache hits. Extra search paths from `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH`
-  can force it too.
+- **Reuse** — `Reusing` requires the same compiler commit, description, variant, preprocessor and inputs,
+  including input paths, commits and local edits. Moving an input checkout or amending a commit message
+  forces `Preparing`. So does setting `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH`.
+  Inputs are rechecked on cache hits.
 
 ### GPU builds
 
