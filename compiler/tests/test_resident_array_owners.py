@@ -350,3 +350,40 @@ def test_whole_owner_handed_to_outside_code(tmp_path, owner):
     run = prepare_run(tmp_path, source, outside=("consume",))
     before = run.split("64)")[1].split("call consume")[0]
     assert "resident%publish()" in before
+
+
+def write_list_copy(attribute, parent):
+    owner = f"{parent}%items(1)"
+    source = write_run(
+        dedent(f"""\
+        type(frame) :: copy
+        allocate({parent}%items(2))
+        allocate({owner}%s(64,1), source=-5d0)
+        call fill_plain({owner}%s, 64)
+        copy = {owner}
+        print *, int(copy%s(1,1))
+        call fill_plain({owner}%s, 64)
+        {owner} = other
+        call increment({owner}%s, 64)
+        print *, int({owner}%s(1,1))""")
+    )
+    return source.replace(
+        "type(frame) :: d, g(2)", f"type(frame), {attribute} :: items(:)"
+    )
+
+
+@pytest.mark.parametrize("attribute", ["allocatable", "pointer"])
+@pytest.mark.parametrize("parent", ["b(2)", "c"])
+def test_separate_array_in_list_element(tmp_path, attribute, parent):
+    run = prepare_run(tmp_path, write_list_copy(attribute, parent))
+    owner = f"{parent}%items(1)"
+    _, read, replace = run.split(f"call fill_plain({owner}%s, 64)")
+    assert "resident%publish()" in read.split("copy =")[0]
+    assert "resident%publish()" in replace.split(f"{owner} =")[0]
+
+
+@pytest.mark.cuda
+def test_copy_list_element_in_both_directions(tmp_path, resident_builder):
+    source = write_list_copy("allocatable", "b(2)")
+    output = check_owners(tmp_path, resident_builder, source, launches=3)
+    assert output.split() == ["2", "-4"]

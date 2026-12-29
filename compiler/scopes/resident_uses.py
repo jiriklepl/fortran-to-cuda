@@ -2358,20 +2358,23 @@ def find_host_component(
                 allocated=field is parts[-1],
             )
         except CompilationError:
-            # The Table covers a change to an element of its List.
-            if field is parts[-1]:
-                declared = find_member(analysis, defining, scalar.dtype, member)
-                if (
-                    declared
-                    and declared.rank
-                    and DERIVED_TYPE.fullmatch(declared.dtype)
-                ):
-                    return missing
-            return unsafe
+            # A Table can cover its List even when binding the component fails.
+            # Check what the elements hold in either case.
+            declared = find_member(analysis, defining, scalar.dtype, member)
+            if not (
+                field is parts[-1]
+                and declared
+                and declared.rank
+                and DERIVED_TYPE.fullmatch(declared.dtype)
+            ):
+                return unsafe
+            current = replace(
+                scalar, dtype=declared.dtype, declaring_scope=declared.scope
+            )
 
     if DERIVED_TYPE.fullmatch(current.dtype):
-        # A whole object can hold allocations separate from its own
-        # storage. A check of the enclosing array would miss them.
+        # A whole object can hold allocations separate from its own storage.
+        # A check of the enclosing array would miss them.
         if holds_unlisted_array(analysis, scope, current, ()):
             return unsafe
         return missing

@@ -403,7 +403,10 @@ class HostAudit:
         self.indirect_allocation = any(
             resource["rank"]
             and (
-                is_dummy_resource(resource["resource"])
+                (
+                    is_dummy_resource(resource["resource"])
+                    and "element_field" not in resource["attributes"]
+                )
                 or "pointer" in resource["attributes"]
             )
             for package in packages
