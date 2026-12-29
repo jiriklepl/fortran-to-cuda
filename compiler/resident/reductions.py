@@ -113,7 +113,6 @@ from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     find_header,
-    find_index_of,
     find_parent_begun_by,
     find_parent_of_kind,
     find_part,
@@ -133,7 +132,6 @@ from compiler.frontend.syntax import (
     parse_fortran_once,
     require_part,
     walk_ancestors,
-    walk_parent_pairs,
     walk_variable_names,
     widen_to_one_line_if,
 )
@@ -205,6 +203,7 @@ from compiler.resident.routines import (
     read_header,
     read_line_span,
 )
+from compiler.resident.scalar_reads import ScalarReads
 from compiler.resident.switches import write_switch, write_switch_test
 from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.numerical import ARRAY_INQUIRIES
@@ -626,8 +625,6 @@ def _analyse(
     routine: _Routine,
     operators: Mapping[str, str],
     private: Collection[str],
-    lines: Sequence[str],
-    last_line: int,
     left_out: Collection[str] | None = None,
 ) -> _Nest | str | None:
     """
@@ -740,12 +737,10 @@ def _analyse(
 
     temporaries = _collect_private_scalars(
         nest,
-        names,
+        routine,
         assigned,
         (innermost, loops[-1].variable),
         private,
-        lines,
-        last_line,
         accumulated=described,
     )
     if isinstance(temporaries, str):
@@ -755,12 +750,10 @@ def _analyse(
 
 def _collect_private_scalars(
     nest: Base,
-    names: Names,
+    routine: _Routine,
     assigned: Collection[str],
     innermost: tuple[Base, str],
     private: Collection[str],
-    lines: Sequence[str],
-    last_line: int,
     *,
     accumulated: Collection[str] = (),
 ) -> dict[str, str] | str:
@@ -776,17 +769,15 @@ def _collect_private_scalars(
     read after the nest, or a ``private`` clause names it, and no iteration
     reads what one before it left.
     """
+    names, reads = routine.names, routine.scalar_reads
     loop, variable = innermost
     inner_variables = _scan(loop).loop_variables - {variable}
     escaping = collect_escaping_names(names.node)
     temporaries: dict[str, str] = {}
-    after = "".join(
-        read_code(line) + "\n"
-        for line in lines[read_line_span(nest)[1] : last_line]
-    )
-    following = _list_following_statements(nest, names.node)
+    scalars = (set(assigned) | inner_variables) - set(accumulated)
+    later = reads.find_later(nest, scalars.difference(private))
 
-    for name in sorted((set(assigned) | inner_variables) - set(accumulated)):
+    for name in sorted(scalars):
         declaration = names.find_host_declaration(name, nest)
         if (
             declaration is None
@@ -804,146 +795,16 @@ def _collect_private_scalars(
                 or name in escaping
             ):
                 return f"{name} is not local to the routine and no private clause names it"
-            if (
-                _find_first_read(following, {name}, set()) is not None
-                if following is not None
-                else compile_name_pattern(name).search(after)
-            ):
+            if name in later:
                 return f"{name} is read after the nest and no private clause names it"
 
         temporaries[name] = declaration.dtype
 
-    carried = _find_first_read(Loop(loop).list_body(), set(temporaries), set())
-    if carried is not None:
+    for name in reads.find_carried(Loop(loop).list_body(), temporaries):
         # Each iteration computes in copies of its own: none sees the value an
         # iteration before it left.
-        return f"{carried} carries a value from one iteration to the next"
+        return f"{name} carries a value from one iteration to the next"
     return temporaries
-
-
-# The statements that end the part of a construct a statement stands in: what
-# runs next follows the construct.
-_PART_ENDS = frozenset(
-    {
-        "Else_If_Stmt",
-        "Else_Stmt",
-        "End_If_Stmt",
-        "Case_Stmt",
-        "End_Select_Stmt",
-        "End_Block_Stmt",
-        "End_Associate_Stmt",
-    }
-)
-
-# What may go back to a statement before the nest.
-_JUMPS = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
-
-
-def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
-    """
-    List the statements that run after a nest, in their order, to the end of the
-    routine.
-
-    None where that is not known: the nest stands in a loop, whose next
-    iteration runs what stands before it, or a jump may go back.
-    """
-    if any(kind_of(item) in _JUMPS for item in walk(routine)):
-        return None
-
-    found: list[Base] = []
-    for node, parent in walk_parent_pairs(nest):
-        if Loop.match(parent) is not None or not hasattr(parent, "content"):
-            return None
-
-        index = find_index_of(parent.content, node)
-        if kind_of(parent) == "Execution_Part":
-            return found + list(parent.content[index + 1 :])
-
-        for item in parent.content[index + 1 :]:
-            if kind_of(item) in _PART_ENDS:
-                break
-            found.append(item)
-    return None
-
-
-def _find_first_read(
-    statements: Sequence[Base], names: Collection[str], assigned: set[str]
-) -> str | None:
-    """
-    Find the first of ``names`` that the statements read before they assign it.
-
-    None where they read none so. ``assigned`` holds the names assigned
-    before the statements, and gets those that the statements assign in every
-    case.
-
-    A branch, and the body of a loop, may not run: what they assign counts
-    within them only, but for what all branches of an IF construct with an
-    ELSE assign. A loop leaves its variable assigned.
-    """
-
-    def find_first(read: Iterable[str]) -> str | None:
-        return next(
-            (name for name in read if name in names and name not in assigned),
-            None,
-        )
-
-    for node in statements:
-        kind = kind_of(node)
-        if kind == "Assignment_Stmt":
-            target = get_assignment_target(node)
-            found = find_first(
-                list_names_in(get_assignment_value(node))
-                + list_names_in(target)[1:]
-            )
-            if found is not None:
-                return found
-
-            if kind_of(target) == "Name":
-                assigned.add(str(target).lower())
-        elif kind == "If_Stmt":
-            found = find_first(
-                list_names_in(node.items[0])
-            ) or _find_first_read([node.items[1]], names, set(assigned))
-            if found is not None:
-                return found
-        elif kind == LOOP:
-            loop = Loop(node)
-            found = find_first(list_names_in(loop.limits)) or _find_first_read(
-                loop.list_body(),
-                names,
-                assigned | ({loop.variable} if loop.variable else set()),
-            )
-            if found is not None:
-                return found
-
-            if loop.variable:
-                assigned.add(loop.variable)
-        elif kind == "If_Construct":
-            # What every branch assigns is assigned after the construct, where
-            # one of them always runs.
-            branches: list[set[str]] = []
-            for item in node.content:
-                part = kind_of(item)
-                if part in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}:
-                    branches.append(set(assigned))
-                    found = (
-                        find_first(list_names_in(item.items[0]))
-                        if part != "Else_Stmt"
-                        else None
-                    )
-                elif part not in {"End_If_Stmt", "Comment"}:
-                    found = _find_first_read([item], names, branches[-1])
-                else:
-                    found = None
-                if found is not None:
-                    return found
-            if any(kind_of(item) == "Else_Stmt" for item in node.content):
-                assigned.update(set.intersection(*branches))
-        elif kind != "Comment":
-            found = find_first(list_names_in(node))
-            if found is not None:
-                return found
-    return None
 
 
 def _find_nest_over_one_array(nest: Base) -> Base:
@@ -1628,6 +1489,10 @@ class _Routine:
     @cached_property
     def names(self) -> Names:
         return Names(self.scope, self.modules)
+
+    @cached_property
+    def scalar_reads(self) -> ScalarReads:
+        return ScalarReads(self.names)
 
     def read_candidate(self, nest: Base, in_loop: bool) -> _Candidate:
         """Read the nest's original lines, operators and private names."""
@@ -2579,11 +2444,9 @@ def _is_data_only(nest: Base, names: Names) -> bool:
 
 def _find_scattered_sums(
     nest: Base,
-    names: Names,
+    routine: _Routine,
     operators: Mapping[str, str],
     private: Collection[str],
-    lines: Sequence[str],
-    unordered: bool,
 ) -> _Scattered | None:
     """
     Find what a nest sums into elements that its values choose.
@@ -2602,9 +2465,10 @@ def _find_scattered_sums(
     scalar the nest computes (``k = points(l)%zk``) or reads an element
     (``a(idx(i))``). Every other scalar the nest assigns is its own for one
     iteration (see ``_collect_private_scalars``). The directive names each array
-    with ``+`` (``operators``), unless ``unordered`` says that the order of the
-    routine's sums is free.
+    with ``+`` (``operators``), unless ``routine.unordered`` says that the order
+    of the routine's sums is free.
     """
+    names = routine.names
     scan = _scan(nest)
     if scan.reason is not None:
         return None
@@ -2698,7 +2562,7 @@ def _find_scattered_sums(
                 variable=path[0] if len(path) == 1 else None,
             )
             is not None
-            or not unordered
+            or not routine.unordered
             and not (len(path) == 1 and operators.get(array) == "+")
         ):
             return None
@@ -2714,12 +2578,10 @@ def _find_scattered_sums(
 
     temporaries = _collect_private_scalars(
         nest,
-        names,
+        routine,
         scalars,
         (innermost, loops[-1].variable),
         private,
-        lines,
-        read_line_span(names.node.content[-1])[1],
     )
     if isinstance(temporaries, str):
         return None
@@ -3501,11 +3363,9 @@ def lower_scattered_sums(
             nest = candidate.nest
             found = _find_scattered_sums(
                 nest,
-                routine.names,
+                routine,
                 candidate.operators,
                 candidate.private,
-                lines,
-                routine.unordered,
             )
             written = (
                 _sum_in_copies(
@@ -4837,7 +4697,6 @@ class _RoutineReductions:
         self.lines = routine.rewrite.lines
         self.edits = routine.rewrite.edits
         self.records: list[ReductionRecord] = []
-        self.last_line = read_line_span(routine.scope.node.content[-1])[1]
         self.runs = [
             [self.analyse(candidate) for candidate in run]
             for run in routine.list_runs()
@@ -4863,8 +4722,6 @@ class _RoutineReductions:
                 self.routine,
                 candidate.operators,
                 candidate.private,
-                self.lines,
-                self.last_line,
                 left_out,
             )
         return _Analysed(outer, nest, info)
