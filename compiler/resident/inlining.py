@@ -78,6 +78,7 @@ from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     NAME_NUMBER_OR_OPERATOR,
+    OPENMP_ONLY_LINE,
     Code,
     Edit,
     Numbered,
@@ -180,7 +181,7 @@ class _Callee:
 
     execution: Base | None
 
-    def __init__(self, scope: Routine):
+    def __init__(self, scope: Routine, lines: Sequence[str]):
         self.scope, self.reason = scope, None
 
         # What a routine that cannot be taken in has: no dummies, declarations,
@@ -208,8 +209,15 @@ class _Callee:
         self.local_values: set[str] = set()
 
         node = scope.node
-        statement = find_part(node, "Subroutine_Stmt")
         self.execution = find_part(node, "Execution_Part")
+        first, last = read_line_span(node)
+        if any(
+            OPENMP_ONLY_LINE.match(line) for line in lines[first - 1 : last]
+        ):
+            self.reason = "the callee has an OpenMP-only line"
+            return
+
+        statement = find_part(node, "Subroutine_Stmt")
         if statement is None or self.execution is None:
             self.reason = "it is not a subroutine with statements"
             return
@@ -1215,7 +1223,7 @@ def inline_calls(
 
             callee = looked_at.get(target.qualified)
             if callee is None:
-                callee = looked_at[target.qualified] = _Callee(target)
+                callee = looked_at[target.qualified] = _Callee(target, lines)
 
             # A call in an IF statement stands on the lines of the IF statement.
             first, last = read_line_span(find_statement_of(call))
