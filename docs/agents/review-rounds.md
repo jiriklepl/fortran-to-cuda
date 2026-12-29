@@ -15,14 +15,17 @@ or a mask, check both rows with a rank-two integer array `a`.
 | Dimension | `sum(a, 1)` | `sum(a, dim=1)` | Vector |
 | Mask | `sum(a, a > 0)` | `sum(a, mask=a > 0)` | Scalar |
 
-If a decision keeps missing forms, prefer an allowlist: accept the forms it recognizes and take the
-safe path for the rest.
+Once a decision has missed two forms, prefer an allowlist: accept the forms it recognizes. For the
+rest, keep the Nest on the host or publish the arrays.
 
 ## Decide what blocks
 
-Fix what the branch caused and any acceptance criterion it misses. Pre-existing faults usually don't
-block unless a benchmark hits them. [Add them to the issue for their rule](issue-tracker.md#scope) instead.
-In later rounds, focus on what changed since the last one.
+Run a failing input on the base too. A finding blocks if the base handles the input correctly, if the
+branch misses an acceptance criterion, or if code that a description in `benchmarks/` selects hits it.
+[Add other faults to the issue for their rule](issue-tracker.md#scope).
+
+From the third round on, focus on the diff since the previous round and the callers that rely on it.
+The review is done when a round finds nothing that blocks.
 
 ## Carry decisions between rounds
 
