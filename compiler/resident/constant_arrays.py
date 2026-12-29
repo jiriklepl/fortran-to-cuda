@@ -32,19 +32,20 @@ with the loops and the IF constructs that they leave empty:
       end do
     end do
 
-An emptied construct stays where its condition or its bounds call a function.
-One that goes leaves its labels on CONTINUE statements, since a GOTO may name
-them.
+An emptied construct stays where its condition or its bounds call a function,
+or it holds a directive that does not go with a loop. A loop that goes takes
+its directives with it. Labels stay on CONTINUE statements, since a GOTO may
+name them.
 
 The array is an allocatable INTEGER or LOGICAL array of default kind that the
 routine declares for itself and that is no dummy argument. It stays where
 anything but assignments of one constant to it or to its elements could give it
 a value, or where it is used other than element by element: as an argument, in
 input or output, in an inquiry, or by an internal routine. It also stays where a
-loop that would go leaves its variable to a later statement, or where a
-statement that names it and would go has a label, shares its lines or calls a
-function, or where a subscript that reads it calls one. The record of such an
-array holds the reason.
+loop that would go leaves its variable to another statement or routine.
+A statement that names the array and would go keeps it if it has a label,
+shares its lines or calls a function. A subscript that reads the array and
+calls a function keeps it too. The record of such an array holds the reason.
 """
 
 from __future__ import annotations
@@ -57,6 +58,14 @@ from typing import NotRequired, TypedDict
 from fparser.two.utils import Base
 
 from compiler.frontend.changed_references import list_reassociated_objects
+from compiler.frontend.openmp import (
+    LOOP_CONSTRUCTS,
+    Directive,
+    is_ordinary_comment,
+    join_directive,
+    read_openmp_line,
+    skip_comments,
+)
 from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_statement_of,
@@ -86,6 +95,7 @@ from compiler.resident.routines import (
     Loop,
     Rewrite,
     RoutinePatterns,
+    collect_escaping_names,
     list_dummy_names,
     list_type_declarations,
     normalize,
@@ -104,6 +114,7 @@ from .names import (
     ELEMENTAL,
     Modules,
     Names,
+    Reach,
     Unchanged,
     list_subscripts,
 )
@@ -204,6 +215,79 @@ def _list_content(node: Base) -> list[Base]:
     return [item for item in node.content if kind_of(item) not in own]
 
 
+def _read_openmp(lines: Sequence[str], index: int) -> Directive | None:
+    """Read an OpenMP directive starting at the given line index."""
+    if (
+        index == len(lines)
+        or (opening := read_openmp_line(lines[index])) is None
+    ):
+        return None
+    following = ((i, lines[i]) for i in range(index + 1, len(lines)))
+    return join_directive(index, opening, following)
+
+
+def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
+    """List the lines of directives that go with a loop."""
+    first, last = read_line_span(loop)
+    start = first - 1
+    while start and (
+        not lines[start - 1].strip()
+        or lines[start - 1].lstrip().startswith("!")
+    ):
+        start -= 1
+
+    attached: set[int] = set()
+    name = ""
+    while start < first - 1:
+        line = lines[start]
+        if is_ordinary_comment(line):
+            start += 1
+            continue
+        if re.match(r"(?i)\s*!\$fort\s+(?:independent|private|alone)\b", line):
+            attached.add(start + 1)
+            start += 1
+            continue
+
+        opening = _read_openmp(lines, start)
+        # Drop trailing clauses without arguments, as in "do ordered".
+        name = opening.words if opening else ""
+        while name and name not in LOOP_CONSTRUCTS:
+            name = name.rpartition(" ")[0]
+        if opening and name:
+            attached.update(i + 1 for i in opening.lines)
+        else:
+            attached.clear()
+        start = opening.lines[-1] + 1 if opening else start + 1
+
+    if name:
+        after = skip_comments(lines, last, len(lines))
+        closing = _read_openmp(lines, after)
+        if closing and closing.words.removesuffix(" nowait") == f"end {name}":
+            attached.update(i + 1 for i in closing.lines)
+    return attached
+
+
+def _holds_directive(node: Base, lines: Sequence[str]) -> bool:
+    """
+    Check for directives inside a construct whose statements all go.
+
+    fparser can put a leading comment in the construct it precedes.
+    Count only directives between its opening and closing statements,
+    excluding those that go with inner loops.
+    """
+    first, last = read_line_span(node)
+    directives = {
+        number
+        for number in range(first + 1, last)
+        if lines[number - 1].lstrip().startswith("!$")
+    }
+    if directives:
+        for loop in walk_nodes(node):
+            if kind_of(loop) == LOOP:
+                directives.difference_update(_list_loop_directives(loop, lines))
+    return bool(directives)
+
+
 def _goes(node: Base, gone: Mapping[int, Base]) -> bool:
     """Tell whether a node, or a construct that holds it, is among ``gone``."""
     return any(id(part) in gone for part in (node, *walk_ancestors(node)))
@@ -235,7 +319,8 @@ def _mark_emptied(
     Note in ``gone`` the loops and the IF constructs of one branch that hold
     nothing but what goes: they go too.
 
-    A construct whose opening statement calls a function stays.
+    A construct stays if it holds a directive that stays or its opening
+    statement calls a function.
     """
     for node in list(gone.values()):
         for parent in walk_ancestors(node):
@@ -249,19 +334,24 @@ def _mark_emptied(
             else:
                 break
 
-            if any(
-                id(item) not in gone for item in _list_content(parent)
-            ) or _calls(statement, scopes):
+            if (
+                any(id(item) not in gone for item in _list_content(parent))
+                or _calls(statement, scopes)
+                or _holds_directive(parent, lines)
+            ):
                 break
 
             _mark_gone(parent, gone, lines)
 
 
-def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
+def _check_loop_variables(
+    gone: Mapping[int, Base], execution: Base, scopes: Scopes
+) -> None:
     """
-    Check that no loop that goes leaves its variable to a statement that stays.
+    Raise ``Unchanged`` if a loop variable may be read after its loop goes.
 
-    Raises ``Unchanged`` where one does.
+    Only a local scalar that no internal routine names can be checked by
+    looking at the routine's own statements alone.
     """
     counted = {
         variable
@@ -271,6 +361,13 @@ def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
         if kind_of(loop) == LOOP
         and (variable := Loop(loop).variable) is not None
     }
+    escaping = collect_escaping_names(scopes.routine.node)
+    for name in sorted(counted):
+        if name in escaping or not scopes.names.is_own_scalar(name):
+            raise Unchanged(f"loop variable {name} is not local to one call")
+        if scopes.names.find_reach(name) != Reach.NOTHING:
+            raise Unchanged(f"an internal routine names loop variable {name}")
+
     for item in walk_nodes(execution):
         if (
             kind_of(item) != "Name"
@@ -380,7 +477,7 @@ class _Array:
         if any(not _goes(item, self.gone) for item in others):
             raise Unchanged("it is used by more than its elements")
 
-        _check_loop_variables(self.gone, execution)
+        _check_loop_variables(self.gone, execution, scopes)
 
     def _note_allocation(self, statement: Base) -> None:
         """
@@ -555,7 +652,7 @@ def _fold(
     together = dict(gone)
     try:
         _mark_emptied(together, lines, scopes)
-        _check_loop_variables(together, execution)
+        _check_loop_variables(together, execution, scopes)
         gone = together
     except Unchanged:
         # Such a construct stays, empty.
@@ -569,6 +666,10 @@ def _fold(
             read_line_span(node)[0], read_line_span(node)[1] + 1
         )
     }
+
+    for node in gone.values():
+        if kind_of(node) == LOOP:
+            removed.update(_list_loop_directives(node, lines))
 
     changes: list[tuple[int, int, str]] = []
 
@@ -630,6 +731,14 @@ def _fold(
             ],
         )
     ]
+
+    # Directives around the first or last loop can fall outside the span of
+    # the executable statements.
+    edits.extend(
+        Edit(number, number, [])
+        for number in removed
+        if not first <= number <= last
+    )
 
     # The declarations lose the arrays, and go where they declare nothing else.
     folded = {array.name for array in arrays}

@@ -51,6 +51,97 @@ def test_reads_become_constant_and_what_made_array_goes():
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
+@pytest.mark.parametrize(
+    ("above", "below"),
+    [
+        ("!$omp parallel do", "!$omp end parallel do"),
+        ("!$fort independent", ""),
+        ("!$fort private(i)", ""),
+        ("!$fort private(i)\n!$fort independent(1)", ""),
+        ("!$OMP DO private(i)", "!$omp enddo nowait"),
+        ("!$omp simd", "!$omp end simd"),
+        ("!$omp parallel &\n!$omp& do", "!$omp end &\n!$omp& parallel do"),
+    ],
+)
+def test_loop_directives_go_with_emptied_loop(above, below):
+    source = FILLED_MASK.format(
+        jump=above,
+        above="! note",
+        opening="do i = 1, 1",
+        closing=f"end do\n{below}",
+    )
+    text, records = fold(source, "m::step")
+    assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
+    assert "do i = 1, 1" not in text
+    assert "do i = 1, n" in text
+    assert "!$" not in text
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("do i = 1, 1", "end do"), ("if (n > 0) then", "end if")],
+)
+@pytest.mark.parametrize(
+    "inside",
+    ["!$fort publish", "!$unknown", "!$fort independent", "! note"],
+)
+def test_directive_inside_emptied_construct_keeps_construct(
+    opening, closing, inside
+):
+    source = FILLED_MASK.format(
+        jump="",
+        above="!$fort publish",
+        opening=f"{opening}\n  {inside}",
+        closing=closing,
+    )
+    text, records = fold(source, "m::step")
+    assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
+    if inside == "! note":
+        assert opening not in text
+        assert inside not in text
+        assert "!$fort publish" in text
+    else:
+        assert f"!$fort publish\n{opening}\n  {inside}\n{closing}" in text
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("do j = 1, 1", "end do"), ("if (n > 0) then", "end if")],
+)
+def test_directives_of_inner_loop_do_not_keep_outer_construct(opening, closing):
+    source = FILLED_MASK.format(
+        jump="",
+        above=opening,
+        opening="!$omp parallel do\ndo i = 1, 1",
+        closing=f"end do\n!$omp end parallel do\n{closing}",
+    ).replace("integer :: i\n", "integer :: i, j\n")
+    text, _ = fold(source, "m::step")
+    assert opening not in text
+    assert "!$" not in text
+
+
+def test_directives_go_with_only_executable_construct():
+    source = dedent("""\
+        module masks
+        contains
+        subroutine smooth()
+        integer, allocatable :: use(:)
+        integer :: i
+        !$omp parallel do
+        do i = 1, 1
+          allocate(use(1))
+          use(i) = 1
+          deallocate(use)
+        end do
+        !$omp end parallel do
+        end subroutine
+        end module
+        """)
+    text, _ = fold(source)
+    assert "do i" not in text
+    assert "!$" not in text
+
+
 def test_folded_routine_computes_same_result_as_original(tmp_path):
     fortran = require_fortran()
     text, _records = fold(MASKS)
@@ -84,6 +175,121 @@ def test_folded_routine_computes_same_result_as_original(tmp_path):
 def change_masks(old, new):
     assert old in MASKS
     return MASKS.replace(old, new)
+
+
+FILL = dedent("""\
+    module m
+    implicit none
+    integer :: last = 0
+    contains
+    {header}
+    integer, intent(out) :: a
+    integer, allocatable :: use(:)
+    allocate(use(3))
+    do last = 1, 3
+      use(last) = 1
+    end do
+    a = use(1)
+    {end}
+    end module
+    """)
+
+
+def test_module_loop_variable_keeps_final_value(tmp_path):
+    main = dedent("""\
+        program main
+        use m
+        integer :: a
+        call step(a)
+        print *, a, last
+        end program
+        """)
+    source = FILL.format(header="subroutine step(a)", end="end subroutine")
+    text, _ = fold(source, "m::step")
+    assert (
+        run_before_and_after(tmp_path, source, main, text) == [["1", "4"]] * 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("header", "end", "routine"),
+    [
+        ("subroutine step(a)", "end subroutine", "m::step"),
+        (
+            dedent("""\
+                subroutine host()
+                integer :: last, value
+                call step(value)
+                print *, last
+                contains
+                subroutine step(a)"""),
+            "end subroutine step\nend subroutine host",
+            "m::host::step",
+        ),
+        (
+            "subroutine step(a, last)\ninteger :: last",
+            "end subroutine",
+            "m::step",
+        ),
+        (
+            dedent("""\
+                subroutine step(a)
+                integer :: last
+                common /state/ last"""),
+            "end subroutine",
+            "m::step",
+        ),
+        (
+            "function step(a) result(last)\ninteger :: last",
+            "end function",
+            "m::step",
+        ),
+    ],
+    ids=["module", "host", "dummy", "common", "result"],
+)
+def test_nonlocal_loop_variable_keeps_array(header, end, routine):
+    source = FILL.format(header=header, end=end)
+    text, records = fold(source, routine)
+    assert text == source
+    assert records == [
+        {
+            "routine": routine,
+            "array": "use",
+            "reason": "loop variable last is not local to one call",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "local", ["", "integer :: last = 9"], ids=["host", "shadowed"]
+)
+def test_internal_routine_keeps_only_loop_whose_variable_it_reads(local):
+    source = FILL.format(
+        header="subroutine step(a)\ninteger :: last",
+        end=dedent(f"""\
+            call report()
+            contains
+            subroutine report()
+            {local}
+            print *, last
+            end subroutine
+            end subroutine"""),
+    )
+    text, records = fold(source, "m::step")
+    if local:
+        assert "do last" not in text
+        assert records == [
+            {"routine": "m::step", "array": "use", "constant": "1"}
+        ]
+    else:
+        assert text == source
+        assert records == [
+            {
+                "routine": "m::step",
+                "array": "use",
+                "reason": "an internal routine names loop variable last",
+            }
+        ]
 
 
 def test_internal_function_hides_only_arrays_it_declares():

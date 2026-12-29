@@ -58,6 +58,7 @@ from compiler.frontend.changed_references import (
     list_reassociated_objects,
 )
 from compiler.frontend.openmp import (
+    LOOP_CONSTRUCTS,
     NAME,
     DirectivePart,
     list_tokens,
@@ -257,15 +258,6 @@ _OPENMP_DIRECTIVES = frozenset(
         *("section", "barrier", "taskwait", "taskyield", "flush", "scan"),
         *("depobj", "threadprivate"),
         *_DECLARING,
-    }
-)
-
-# The constructs that a DO loop makes, which may go without an end
-# directive.
-_LOOP_CONSTRUCTS = frozenset(
-    {
-        *("do", "parallel do", "do simd", "parallel do simd", "simd"),
-        *("taskloop", "taskloop simd", "loop", "parallel loop"),
     }
 )
 
@@ -1779,7 +1771,7 @@ def _list_construct_statements(
     ``!$omp parallel``, ``k = mode`` and ``!$omp end parallel`` give
     ``k = mode``.
     Returns None where no end directive follows, or no DO loop follows a
-    directive of ``_LOOP_CONSTRUCTS``.
+    directive of ``LOOP_CONSTRUCTS``.
     """
     nodes = [
         node
@@ -1794,7 +1786,7 @@ def _list_construct_statements(
         return None
 
     after = nodes[place + 1 :]
-    if name in _LOOP_CONSTRUCTS:
+    if name in LOOP_CONSTRUCTS:
         loop = next(
             (node for node in after if kind_of(node).endswith("_Stmt")), None
         )
