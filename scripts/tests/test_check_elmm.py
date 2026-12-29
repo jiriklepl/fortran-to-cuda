@@ -2266,11 +2266,17 @@ def run_in_background(repository, report, *options, **settings):
 
 
 @needs_fortran
-def test_waiter_reuses_preparation_from_other_comparison(repository, tmp_path):
+@pytest.mark.parametrize("kill_driver", [False, True])
+def test_waiter_reuses_only_published_preparation(
+    repository, tmp_path, kill_driver
+):
     # Hold the first comparison in preprocessing until the second waits.
     gate = tmp_path / "gate"
     wrapper = tmp_path / "fortran"
-    wrapper.write_text(f'#!/bin/sh\nexec flock -s "{gate}" gfortran "$@"\n')
+    started = tmp_path / "started"
+    wrapper.write_text(
+        f'#!/bin/sh\ntouch "{started}"\nexec flock -s "{gate}" gfortran "$@"\n'
+    )
     wrapper.chmod(0o755)
     options = ("--fortran", str(wrapper))
     with gate.open("w") as hold:
@@ -2278,7 +2284,16 @@ def test_waiter_reuses_preparation_from_other_comparison(repository, tmp_path):
         with run_in_background(
             repository, tmp_path / "first", *options
         ) as first:
-            first.wait_for_progress("Preparing base")
+            deadline = time.monotonic() + 60
+            while not started.exists():
+                assert time.monotonic() < deadline, first.output.read_text()
+                time.sleep(0.05)
+
+            if kill_driver:
+                # The compiler can outlive the comparison that started it.
+                first.process.kill()
+                first.process.wait(timeout=10)
+
             with run_in_background(
                 repository, tmp_path / "second", *options
             ) as second:
@@ -2286,11 +2301,15 @@ def test_waiter_reuses_preparation_from_other_comparison(repository, tmp_path):
                 assert str(tmp_path / PREPARATION_LOCK) in out
                 repository.run_git("commit", "--allow-empty", "-m", "Move main")
                 fcntl.flock(hold, fcntl.LOCK_UN)
-                first.finish()
+                if not kill_driver:
+                    first.finish()
                 result = second.finish()
-                assert "Reusing base" in result
                 assert "Reusing HEAD" in result
-                assert "Preparing" not in result
+                if kill_driver:
+                    assert "Preparing base" in result
+                else:
+                    assert "Reusing base" in result
+                    assert "Preparing" not in result
 
 
 @needs_fortran

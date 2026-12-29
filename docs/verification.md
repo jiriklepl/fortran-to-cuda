@@ -297,6 +297,7 @@ even for different revisions or when reuse is disabled.
 The command names `prepare.lock` in the cache folder when it has to wait.
 After waiting it checks again for a completed preparation. Cache hits and comparisons of prepared results
 do not take the lock. If the lock is unavailable, the command warns and continues without it.
+If only the comparison process is killed, its compiler holds the lock until it exits.
 
 - **Report** — Inspect `export/`, `preparation/` and `preparation.log` under `base/` and `head/`.
   Treat linked files as read-only. Clearing the cache breaks report links.

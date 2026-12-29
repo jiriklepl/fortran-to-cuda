@@ -287,7 +287,9 @@ class PreparationOptions(NamedTuple):
     jobs: int
 
 
-def prepare(side: Side, options: PreparationOptions) -> None:
+def prepare(
+    side: Side, options: PreparationOptions, lock_fd: int | None
+) -> None:
     """Prepare the description with the side's compiler, into its folder."""
     command = [
         sys.executable,
@@ -314,6 +316,8 @@ def prepare(side: Side, options: PreparationOptions) -> None:
         status = subprocess.run(
             command,
             cwd=side.export,
+            # Keep the lock if the compiler outlives this comparison.
+            pass_fds=() if lock_fd is None else (lock_fd,),
             stdout=log,
             stderr=subprocess.STDOUT,
             check=False,
@@ -374,8 +378,8 @@ def get_cache_root() -> Path:
 
 
 @contextmanager
-def lock_preparation() -> Generator[None]:
-    """Let one comparison prepare a side and publish it at a time."""
+def lock_preparation() -> Generator[int | None]:
+    """Share the lock with the compiler until the result is published."""
     path = get_cache_root() / "prepare.lock"
     with ExitStack() as stack:
         try:
@@ -391,7 +395,9 @@ def lock_preparation() -> Generator[None]:
                 f"Cannot lock {path}: {error}. Continuing without a lock.",
                 file=sys.stderr,
             )
-        yield
+            yield None
+        else:
+            yield lock.fileno()
 
 
 def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
@@ -523,17 +529,20 @@ def prepare_side(side: Side, options: PreparationOptions) -> Preparation:
     if result is not None:
         return result
 
-    with lock_preparation():
+    with lock_preparation() as lock_fd:
         # Both the inputs and the available preparations may have changed.
         cache = find_cache_folder(side, options)
         result = reuse_preparation(side, options, cache)
         if result is not None:
             return result
-        return prepare_new(side, options, cache)
+        return prepare_new(side, options, cache, lock_fd)
 
 
 def prepare_new(
-    side: Side, options: PreparationOptions, cache: Path | None
+    side: Side,
+    options: PreparationOptions,
+    cache: Path | None,
+    lock_fd: int | None,
 ) -> Preparation:
     """Prepare in a new, permanent folder and publish the completed result."""
     if cache is not None:
@@ -549,7 +558,7 @@ def prepare_new(
             side.export.symlink_to(folder / "export")
             link_preparation(side, folder)
 
-    prepare(side, options)
+    prepare(side, options, lock_fd)
     result = read_preparation(side)
 
     # Do not publish under an old key if an input changed while preparing.
