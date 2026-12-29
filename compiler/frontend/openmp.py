@@ -6,6 +6,15 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from typing import NamedTuple
 
+# The constructs that a DO loop makes, which may go without an end
+# directive.
+LOOP_CONSTRUCTS = frozenset(
+    {
+        *("do", "parallel do", "do simd", "parallel do simd", "simd"),
+        *("taskloop", "taskloop simd", "loop", "parallel loop"),
+    }
+)
+
 # A line of an OpenMP directive, and what follows its sentinel:
 # `` parallel`` of ``!$omp parallel``.
 _OPENMP_DIRECTIVE = re.compile(r"(?i)\s*!\$omp\b(.*)")
