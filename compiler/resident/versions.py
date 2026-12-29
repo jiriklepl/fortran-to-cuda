@@ -31,7 +31,7 @@ from typing import Literal
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
-from compiler.frontend.resolver import read_imports
+from compiler.frontend.resolver import list_scope_statements, read_imports
 from compiler.frontend.syntax import (
     find_part,
     get_construct_name,
@@ -159,14 +159,15 @@ def _write_header(
     )
 
 
-def _collect_labels(statements: Base) -> set[str]:
+def _collect_labels(routine: Base) -> set[str]:
     """
-    Collect the labels of statements and the names they give constructs:
-    ``10`` and ``outer`` of ``10 outer: do i = 1, n``.
+    Collect the labels of a routine's own statements and the names they give
+    constructs: ``10`` and ``outer`` of ``10 outer: do i = 1, n``.
     """
     return {
         str(label).lower()
-        for item in walk(statements)
+        for statement in list_scope_statements(routine)
+        for item in walk(statement)
         for label in (get_label(item), get_construct_name(item))
         if label is not None
     }
@@ -176,8 +177,8 @@ def _find_lost_label(
     original: Base, copy: Base, lines: Sequence[str]
 ) -> str | None:
     """
-    Find a label or construct name that the copy of some statements lost with a
-    folded branch, although the ``lines`` of the copy hold it.
+    Find a label or construct name that the copy of a routine lost with a folded
+    branch, although the ``lines`` of its statements hold it.
 
     It is ``999`` where ``999 if (.true.) status = 1`` became ``status = 1``
     beside ``goto 999``.
@@ -294,13 +295,11 @@ def write_version(
             f"a {what} of {routine.qualified} would not parse"
         ) from None
 
-    copied = find_part(
-        next(item for item in walk(parsed) if kind_of(item) == kind_of(node)),
-        "Execution_Part",
-    )
-    if execution is not None and copied is not None:
+    copy = next(item for item in walk(parsed) if kind_of(item) == kind_of(node))
+    copied = find_part(copy, "Execution_Part")
+    if copied is not None:
         start, stop = read_line_span(copied)
-        lost = _find_lost_label(execution, copied, version[start - 1 : stop])
+        lost = _find_lost_label(node, copy, version[start - 1 : stop])
         if lost is not None:
             raise Unchanged(
                 f"a statement names {lost}, which goes with a folded branch"

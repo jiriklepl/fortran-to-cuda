@@ -2127,6 +2127,33 @@ def test_pruned_copy_is_made_beside_labels(tmp_path, last):
     assert before == after
 
 
+def test_pruned_copy_may_begin_with_format(tmp_path):
+    text = dedent("""\
+        module example
+        implicit none
+        contains
+        subroutine step(a, n)
+          integer, intent(in) :: n
+          real(8), intent(inout) :: a(n)
+          call show(a)
+        end subroutine
+        subroutine show(a, src)
+          real(8), intent(inout) :: a(:)
+          real(8), intent(in), optional :: src
+          character(9) :: line
+          if (present(src)) a(1) = src
+          30 format(f9.3)
+          write (line, 30) a(1)
+          read (line, 30) a(2)
+        end subroutine
+        end module
+        """)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("reason") for record in records] == [None]
+    before, after = run_before_and_after(tmp_path, text, SCALED_MAIN, prepared)
+    assert before == after
+
+
 def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
     text = _write_advanced(last="!$ if (present(src)) a(1) = src(1)")
     prepared, records = prepare_helpers(text, ["example::step"])
