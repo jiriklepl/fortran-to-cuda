@@ -39,6 +39,7 @@ acceptance criteria.
   cases and distinguish confirmed failures from suspected ones.
 - **Tickets** — Give each ticket independently testable acceptance criteria. When splitting work,
   check that the tickets together cover the rule and its limits.
+- **Findings** — Prefer one issue per rule. If an open issue covers the rule, add the case there.
 - **PRs** — Check the diff and tests against the agreed scope. Flag missing cases and unrelated changes.
 
 ## Writing issues, agent briefs and PR descriptions
