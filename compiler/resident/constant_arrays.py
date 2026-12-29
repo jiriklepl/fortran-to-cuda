@@ -98,7 +98,7 @@ from compiler.scopes.resident_syntax import (
 )
 
 from .associations import Scopes, calls_function
-from .callees import may_run_redefined_operator
+from .callees import OperandRanks, may_run_redefined_operator
 from .names import (
     DEFINED_OPERATIONS,
     ELEMENTAL,
@@ -449,21 +449,23 @@ class _Array:
         """
         Check that a read is a plain read of one element.
 
-        Raises ``Unchanged`` for a read of a section, a read whose subscripts
-        call a function, a read in a statement that may give its arguments a
-        value, and a read as an argument of a function that is not an elemental
-        intrinsic one. The function of an operator cannot change its operands.
+        Raises ``Unchanged`` for a section or a read of unknown rank, a read
+        whose subscripts call a function, a read in a statement that may give
+        its arguments a value, and a read as an argument of a function that is
+        not an elemental intrinsic one.
+        The function of an operator cannot change its operands.
         """
-        if any(
-            kind_of(item) == "Subscript_Triplet"
-            for item in list_subscripts(reference)
-        ):
+        rank = OperandRanks(self.scopes).infer_rank(reference)
+        if rank.minimum:
             raise Unchanged("it is read by sections")
 
         if any(
             _calls(item, self.scopes) for item in list_subscripts(reference)
         ):
             raise Unchanged("a subscript that reads it calls a function")
+
+        if not rank.exact:
+            raise Unchanged("the rank of a subscript is unknown")
 
         statement = find_statement_of(reference)
         if kind_of(statement) not in _READING:
