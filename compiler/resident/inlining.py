@@ -62,6 +62,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
+    ASSOCIATION_HEADERS,
     find_part,
     find_statement_of,
     kind_of,
@@ -69,6 +70,7 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
+from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     Code,
@@ -966,6 +968,19 @@ def _check_names_keep_meaning(
     ``flag`` in ``run`` is the constant of ``unrelated``, not that of
     ``config`` that ``step`` means.
     """
+    for node in walk_ancestors(call):
+        kind = kind_of(node)
+        if kind in ASSOCIATION_HEADERS:
+            construct = (
+                kind.removesuffix("_Construct").replace("_", " ").upper()
+            )
+            for name in list_associate_names(node):
+                if name in callee.free:
+                    article = "an" if construct == "ASSOCIATE" else "a"
+                    raise Unchanged(
+                        f"{article} {construct} construct around the call names {name}"
+                    )
+
     # The callee's hosts are its module, or a host routine and its module.
     around = [
         node
