@@ -71,6 +71,7 @@ from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_statement_of,
     get_assignment_target,
+    get_condition,
     get_conditional_statement,
     get_label,
     get_parent,
@@ -98,6 +99,7 @@ from compiler.resident.routines import (
     RoutinePatterns,
     collect_escaping_names,
     list_dummy_names,
+    list_names_in,
     list_type_declarations,
     normalize,
     read_declarations,
@@ -449,6 +451,11 @@ class _Array:
                 continue
 
             statement = find_statement_of(item)
+            if kind_of(statement) == "If_Stmt":
+                action = get_conditional_statement(statement)
+                if any(part is action for part in walk_ancestors(item)):
+                    statement = action
+
             kind = kind_of(statement)
             if kind in {"Allocate_Stmt", "Deallocate_Stmt"} and any(
                 item is changed
@@ -457,15 +464,10 @@ class _Array:
                 self._note_allocation(statement)
                 continue
 
-            if kind == "If_Stmt":
-                action = get_conditional_statement(statement)
-                if any(part is action for part in walk_ancestors(item)):
-                    statement = action
-
             reference = find_parent_begun_by(item, "Part_Ref")
             variable = reference or item
             if (
-                kind_of(statement) == "Assignment_Stmt"
+                kind == "Assignment_Stmt"
                 and get_assignment_target(statement) is variable
             ):
                 self._note_assignment(statement, logical)
@@ -499,7 +501,8 @@ class _Array:
         Note that the statement which allocates or deallocates the array goes.
 
         Raises ``Unchanged`` where the statement cannot go: it names other
-        arrays or options, or its bounds call a function.
+        arrays or options, its bounds or condition call a function, or the
+        condition needs the array.
         """
         typed, listed, options = (
             statement.items
@@ -518,7 +521,15 @@ class _Array:
         if _calls(statement, self.scopes):
             raise Unchanged("its bounds call a function")
 
-        _mark_gone(statement, self.gone, self.lines)
+        whole = widen_to_one_line_if(statement)
+        if whole is not statement:
+            condition = get_condition(whole)
+            if _calls(condition, self.scopes):
+                raise Unchanged("its allocation condition calls a function")
+            if self.name in list_names_in(condition):
+                raise Unchanged("it is used by more than its elements")
+
+        _mark_gone(whole, self.gone, self.lines)
 
     def _note_assignment(self, statement: Base, logical: bool) -> None:
         """

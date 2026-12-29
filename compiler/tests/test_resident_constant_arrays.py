@@ -696,6 +696,35 @@ def test_one_line_if_assigns_only_constant(tmp_path, target, before, constant):
     )
 
 
+def test_one_line_if_allocates_and_deallocates_mask(tmp_path):
+    source = (
+        mask_with_statement("")
+        .replace("allocate(use(n))", "if (n > 0) allocate(use(n))")
+        .replace("a = use(1)", "a = use(1)\nif (n > 0) deallocate(use)")
+    )
+    text, records = fold(source)
+    assert "if (n > 0)" not in text
+    assert "a = 1" in text
+    assert records == [
+        {"routine": "masks::smooth", "array": "use", "constant": "1"}
+    ]
+    assert (
+        run_before_and_after(tmp_path, source, MASK_MAIN, text) == [["1"]] * 2
+    )
+
+
+@pytest.mark.parametrize("action", ["allocate(use(n))", "deallocate(use)"])
+def test_one_line_if_allocation_keeps_call_in_condition(action):
+    source = FILLED_MASK.format(
+        jump="", above="", opening="", closing=""
+    ).replace(f"\n{action}", f"\nif (ask(n) > 0) {action}")
+    text, records = fold(source, "m::step")
+    assert text == source
+    assert (
+        records[0].get("reason") == "its allocation condition calls a function"
+    )
+
+
 def test_one_line_if_call_may_change_element(tmp_path):
     source = mask_with_statement("if (n > 0) call clear(use(1))")
     text, records = fold(source)
