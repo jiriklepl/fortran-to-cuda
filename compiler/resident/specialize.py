@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_argument_list,
     get_assignment_target,
+    get_condition,
     get_construct_name,
     get_item_span,
     get_left_operand,
@@ -576,31 +577,32 @@ class Folder:
         """
         self._check_alone(first, last)
         output: list[str] = []
-        branches: list[tuple[Base, list[Base]]] = []
+        branches: list[_Branch] = []
         for item in node.content:
             if kind_of(item) in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}:
-                branches.append((item, []))
+                branches.append(_Branch(item, [], None))
             elif kind_of(item) == "End_If_Stmt":
                 break
             elif branches:
-                branches[-1][1].append(item)
+                branches[-1].body.append(item)
             else:
                 # A comment the parser attached in front of the construct's
                 # first statement.
                 output += _collect_leading_lines([item], self.lines)
 
         kept: list[_Branch] = []
-        for header, body in branches:
+        for branch in branches:
+            header = branch.header
             value = (
                 True
                 if kind_of(header) == "Else_Stmt"
-                else self.conditions.decide(header.items[0])
+                else self.conditions.decide(get_condition(header))
             )
             if value is False:
                 self.decided += 1
                 continue
 
-            kept.append(_Branch(header, body, value))
+            kept.append(branch._replace(value=value))
             if value:
                 self.decided += kind_of(header) != "Else_Stmt"
                 break
@@ -611,7 +613,7 @@ class Folder:
         elif kept:
             # A named IF needs its opener to match ELSE IF and END IF.
             # Keep its empty branch when an ELSE IF would take its place.
-            opening = branches[0][0]
+            opening = branches[0].header
             if kept[0].header is not opening and get_construct_name(opening):
                 kept.insert(0, _Branch(opening, [], False))
 
