@@ -33,6 +33,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_argument_list,
     get_assignment_target,
+    get_construct_name,
     get_item_span,
     get_left_operand,
     kind_of,
@@ -554,7 +555,7 @@ class Folder:
         Where they rule out every branch before one they choose, the
         statements of that branch are all that is written. Otherwise a branch
         they rule out goes, a branch they choose becomes the ELSE, and an
-        ELSE IF that is now the first branch becomes the IF. With
+        ELSE IF that becomes the first branch replaces an unnamed IF. With
         ``bc(west) == PERIODIC`` known:
 
             if (mode==2) then
@@ -608,6 +609,12 @@ class Folder:
             self.covered = max(self.covered, get_item_span(kept[0].header)[1])
             output += self.fold(kept[0].body)
         elif kept:
+            # A named IF needs its opener to match ELSE IF and END IF.
+            # Keep its empty branch when an ELSE IF would take its place.
+            opening = branches[0][0]
+            if kept[0].header is not opening and get_construct_name(opening):
+                kept.insert(0, _Branch(opening, [], False))
+
             for position, branch in enumerate(kept):
                 start, stop = get_item_span(branch.header)
                 text = list(self.lines[start - 1 : stop])

@@ -315,6 +315,32 @@ def test_each_inlined_call_gets_distinct_loop_name(tmp_path, name):
     assert [row.get("inlined") for row in prepared.records] == [True, True]
 
 
+@pytest.mark.parametrize("suffix", ["", " rows"])
+def test_named_if_keeps_opener_when_first_condition_is_false(tmp_path, suffix):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: total = 0, g = 1
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            rows: if (n == 3) then
+              total = 9
+            else if (g > 0) then{suffix}
+              total = total + n
+            end if rows
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add(1)
+            call add(2)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, SCALAR_MAIN, "3")
+    assert [row.get("inlined") for row in prepared.records] == [True, True]
+
+
 def test_io_implied_do_renames_local_counter_and_keeps_keyword(tmp_path):
     source = dedent("""\
         module m
