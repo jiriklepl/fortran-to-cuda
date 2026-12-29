@@ -12,7 +12,7 @@ The loops that it writes get ``d % u`` and ``d % scale`` back.
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Collection, Hashable, Mapping, Sequence
 from copy import copy
 from typing import NamedTuple
 
@@ -36,7 +36,14 @@ from compiler.ir.intrinsics import MODEL_INQUIRIES
 from compiler.resident.editing import Numbered, Prefix
 from compiler.resident.routines import Declaration, collapse_blanks, normalize
 
-from .names import Located, Names, Unchanged, Variable, read_path
+from .names import (
+    ALWAYS_CALLING,
+    Located,
+    Names,
+    Unchanged,
+    Variable,
+    read_path,
+)
 
 
 class ComponentNames(Names):
@@ -67,6 +74,8 @@ class ComponentNames(Names):
 
         Raises ``Unchanged`` too for a component of an array of objects, for
         one that a pointer component leads to and for one of a derived type.
+        A scalar pointer raises it as well: loops would read its target again
+        after they have assigned elements.
         """
         path = self.paths.get(name.lower(), ())
         for end in range(1, len(path)):
@@ -84,12 +93,13 @@ class ComponentNames(Names):
 
         rank = super().read_rank(name)
         found = self.find(name)
-        if (
-            path
-            and found is not None
-            and normalize(found.dtype).startswith(("type(", "class("))
-        ):
-            raise Unchanged(f"{name} is of a derived type")
+        if path and found is not None:
+            if "pointer" in found.attributes:
+                raise Unchanged(
+                    f"{name} is a pointer and may share storage with another array"
+                )
+            if normalize(found.dtype).startswith(("type(", "class(")):
+                raise Unchanged(f"{name} is of a derived type")
         return rank
 
 
@@ -195,16 +205,21 @@ def name_components(assignment: Base, names: Names) -> NamedComponents:
     return NamedComponents(named, ComponentNames(names, paths), components)
 
 
-def check_components(statement: Base, names: Names) -> None:
+def check_components(
+    statement: Base, named: NamedComponents, scalars: Collection[str]
+) -> None:
     """
     Check that loops may stand for an assignment that names components.
 
-    Raises ``Unchanged`` where another variable may share the storage of the
-    assigned one, as two pointers or targets may: the loops would read it after
+    The loops evaluate the value, the subscripts and most bounds again after
     they have assigned elements.
-    Raises it too where a construct around the statement gives a variable
-    another meaning than ``names`` finds.
+    Raises ``Unchanged`` for a name or a call that may then give another value,
+    and where a construct around the statement gives a variable another meaning
+    than the names in ``named`` have.
+    ``scalars`` are the names of the assignment that stand for values computed
+    before the loops.
     """
+    names = named.names
     other = collect_other_names(statement)
     variables = [
         str(name).lower()
@@ -229,6 +244,17 @@ def check_components(statement: Base, names: Names) -> None:
                 f"{name} has another meaning in a construct around it"
             )
 
+    for node in walk(named.assignment):
+        if kind_of(node) in ALWAYS_CALLING or names.is_call(node):
+            raise Unchanged("it may call a function: " + collapse_blanks(node))
+
+    # The storage of each component is now part of its object's own.
+    other = collect_other_names(named.assignment)
+    for name in walk(named.assignment, Fortran2003.Name):
+        if id(name) not in other and str(name).lower() not in scalars:
+            names.read_rank(str(name))
+
+    # Two pointers or targets may share their storage, objects included.
     assigned = read_base_name(get_assignment_target(statement))
     if any(names.read_aliasing([[assigned]])):
         for name in variables:

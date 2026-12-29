@@ -6,6 +6,7 @@ module frames
   type frame
     real(8), allocatable :: u(:,:,:), surface(:,:,:,:)
     real(8) :: v(3,8,8)
+    real(8), pointer :: factor
     type(inner) :: in
   end type frame
 contains
@@ -166,4 +167,15 @@ contains
       end do
     end do
   end subroutine shift
+
+  subroutine scale(d, n)
+    class(frame), target, intent(inout) :: d
+    integer, intent(in) :: n
+    integer :: i, j
+    do j = 2, n
+      do i = 2, n
+        d%u(:,i,j) = d%u(:,i,j) * d%factor
+      end do
+    end do
+  end subroutine scale
 end module frames

@@ -1965,12 +1965,12 @@ def _write_section_loops(
         if not _needs_loops(named, reductions):
             return None
 
+        # Known fault: plain sections alone skip this check and that of the
+        # subscripts below.
+        # The loops of ``k(1:n, k(1, 1)) = 2`` read ``k(1, 1)`` again after
+        # they have changed it.
         if named.components:
-            check_components(statement, names)
-        if named.components or reductions:
-            _check_subscripts(named.assignment)
-        if reductions:
-            _check_names(statement, names)
+            check_components(statement, named, reductions)
 
         made = write_nest(
             named.assignment,
@@ -1982,6 +1982,13 @@ def _write_section_loops(
         )
         if made is None:
             raise Unchanged("it assigns no array of this file")
+
+        # The parentheses of a function call would look like subscripts here.
+        # ``write_nest`` takes no call in the value.
+        if named.components or reductions:
+            _check_subscripts(named.assignment)
+        if reductions:
+            _check_names(statement, names)
     except Unchanged as reason:
         # A rejected subscript, for example, can contain a reduction.
         (original,) = rename_in_lines(
