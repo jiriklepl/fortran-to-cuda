@@ -315,6 +315,47 @@ def test_namelist_reads_final_loop_variable(output):
     assert records[0].get("reason") == "namelist state names loop variable last"
 
 
+def add_second_array(source):
+    return source.replace(
+        "allocate(use(3))",
+        dedent("""\
+            integer, allocatable :: other(:)
+            allocate(other(3))
+            allocate(use(3))"""),
+    ).replace("  use(last) = 1", "  use(last) = 1\n  other(last) = 2")
+
+
+@pytest.mark.parametrize("second_array", [False, True])
+@pytest.mark.parametrize(
+    ("directive", "reads"),
+    [
+        ("!$ print *, last", True),
+        ("!$omp parallel num_threads(last)\n!$omp end parallel", True),
+        ("!$omp parallel num_threads(la&\n!$omp&st)\n!$omp end parallel", True),
+        ("!$omp parallel private(last)\n!$omp end parallel", False),
+        ("! print *, last", False),
+    ],
+)
+def test_surviving_directive_reads_loop_variable(
+    directive, reads, second_array
+):
+    source = FILL.format(
+        header="subroutine step(a)\ninteger :: last",
+        end=f"{directive}\nend subroutine",
+    )
+    if second_array:
+        source = add_second_array(source)
+    text, records = fold(source, "m::step")
+    assert ("do last = 1, 3" in text) == reads
+    assert directive in text
+    if reads and not second_array:
+        assert (
+            records[0].get("reason") == "a directive reads loop variable last"
+        )
+    else:
+        assert all("constant" in record for record in records)
+
+
 @pytest.mark.parametrize("second_array", [False, True])
 def test_module_loop_variable_keeps_final_value(tmp_path, second_array):
     main = dedent("""\
@@ -327,13 +368,7 @@ def test_module_loop_variable_keeps_final_value(tmp_path, second_array):
         """)
     source = FILL.format(header="subroutine step(a)", end="end subroutine")
     if second_array:
-        source = source.replace(
-            "allocate(use(3))",
-            dedent("""\
-                integer, allocatable :: other(:)
-                allocate(other(3))
-                allocate(use(3))"""),
-        ).replace("  use(last) = 1", "  use(last) = 1\n  other(last) = 2")
+        source = add_second_array(source)
     text, records = fold(source, "m::step")
     assert "do last = 1, 3" in text
     if second_array:

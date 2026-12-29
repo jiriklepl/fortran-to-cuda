@@ -64,6 +64,7 @@ from compiler.frontend.openmp import (
     Directive,
     join_directive,
     read_openmp_line,
+    read_parts,
 )
 from compiler.frontend.syntax import (
     find_parent_begun_by,
@@ -296,25 +297,19 @@ def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
     return attached
 
 
-def _holds_directive(node: Base, lines: Sequence[str]) -> bool:
+def _holds_directive(
+    node: Base, lines: Sequence[str], removed: set[int]
+) -> bool:
     """
-    Check for directives inside a construct whose statements all go.
+    Check for surviving directives between the opening and closing lines.
 
     fparser can put a leading comment in the construct it precedes.
-    Count only directives between its opening and closing statements,
-    excluding those that go with inner loops.
     """
     first, last = read_line_span(node)
-    directives = {
-        number
+    return any(
+        number not in removed and lines[number - 1].lstrip().startswith("!$")
         for number in range(first + 1, last)
-        if lines[number - 1].lstrip().startswith("!$")
-    }
-    if directives:
-        for loop in walk_nodes(node):
-            if kind_of(loop) == LOOP:
-                directives.difference_update(_list_loop_directives(loop, lines))
-    return bool(directives)
+    )
 
 
 def _goes(node: Base, gone: Mapping[int, Base]) -> bool:
@@ -338,17 +333,17 @@ def _mark_gone(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
             "a statement that names it shares its lines, or has a label"
         )
 
-    if simple and _holds_directive(node, lines):
+    if simple and _holds_directive(node, lines, set()):
         raise Unchanged("a directive interrupts a statement")
-
-    if kind_of(node) == LOOP:
-        _list_loop_directives(node, lines)
 
     gone[id(node)] = node
 
 
 def _mark_emptied(
-    gone: dict[int, Base], lines: Sequence[str], scopes: Scopes
+    gone: dict[int, Base],
+    removed: set[int],
+    lines: Sequence[str],
+    scopes: Scopes,
 ) -> None:
     """
     Note in ``gone`` the loops and the IF constructs of one branch that hold
@@ -359,6 +354,8 @@ def _mark_emptied(
     """
     for node in list(gone.values()):
         for parent in walk_ancestors(node):
+            if id(parent) in gone:
+                continue
             if kind_of(parent) == LOOP:
                 statement = Loop(parent).statement
             elif kind_of(parent) == "If_Construct" and not any(
@@ -372,18 +369,63 @@ def _mark_emptied(
             if (
                 any(id(item) not in gone for item in _list_content(parent))
                 or _calls(statement, scopes)
-                or _holds_directive(parent, lines)
+                or _holds_directive(parent, lines, removed)
             ):
                 break
 
+            if kind_of(parent) == LOOP:
+                removed.update(_list_loop_directives(parent, lines))
             _mark_gone(parent, gone, lines)
 
 
-def _check_loop_variables(
-    gone: Mapping[int, Base], execution: Base, scopes: Scopes
+def _check_directives(
+    lines: Sequence[str],
+    routine: Base,
+    removed: set[int],
+    counted: set[str],
+    array: str | None,
+) -> None:
+    """Check directives that stay for array names and loop variable reads."""
+    first, last = read_line_span(routine)
+    named = compile_name_pattern(array) if array else None
+    reads = compile_name_pattern(counted) if counted else None
+    index = first - 1
+    while index < last:
+        line = lines[index]
+        if index + 1 in removed or not line.lstrip().startswith("!$"):
+            index += 1
+            continue
+        directive = _read_openmp(lines, index)
+        index = directive.lines[-1] + 1 if directive else index + 1
+        text = directive.text if directive else line
+        if named and named.search(text):
+            raise Unchanged("a directive names it")
+
+        if not reads or is_loop_marker(line):
+            continue
+        if directive and (parts := read_parts(text)):
+            text = " ".join(
+                token
+                for part in parts
+                if part.word not in {"private", "shared"}
+                for token in part.arguments or ()
+            )
+        if match := reads.search(text):
+            raise Unchanged(
+                f"a directive reads loop variable {match[0].lower()}"
+            )
+
+
+def _check_removal(
+    gone: Mapping[int, Base],
+    removed: set[int],
+    execution: Base,
+    lines: Sequence[str],
+    scopes: Scopes,
+    array: str | None = None,
 ) -> None:
     """
-    Raise ``Unchanged`` if a loop variable may be read after its loop goes.
+    Check whether a directive or statement needs what would go.
 
     Only a local scalar that no internal routine names can be checked by
     looking at the routine's own statements alone.
@@ -392,10 +434,9 @@ def _check_loop_variables(
         variable
         for node in gone.values()
         if kind_of(node) == LOOP
-        for loop in walk_nodes(node)
-        if kind_of(loop) == LOOP
-        and (variable := Loop(loop).variable) is not None
+        and (variable := Loop(node).variable) is not None
     }
+    _check_directives(lines, scopes.routine.node, removed, counted, array)
     escaping = collect_escaping_names(scopes.routine.node)
     for name in sorted(counted):
         if name in escaping or not scopes.names.is_own_scalar(name):
@@ -517,7 +558,8 @@ class _Array:
         if self.constant is None:
             raise Unchanged("nothing assigns it a constant")
 
-        _mark_emptied(self.gone, lines, scopes)
+        self.directives: set[int] = set()
+        _mark_emptied(self.gone, self.directives, lines, scopes)
         continued: Counter[tuple[int, int]] = Counter()
         for read, statement in reads:
             if not _goes(read, self.gone):
@@ -532,33 +574,9 @@ class _Array:
         if any(not _goes(item, self.gone) for item in others):
             raise Unchanged("it is used by more than its elements")
 
-        _check_loop_variables(self.gone, execution, scopes)
-        self._check_directives()
-
-    def _check_directives(self) -> None:
-        """A directive that stays must not refer to a removed array."""
-        first, last = read_line_span(self.scopes.routine.node)
-        pattern = compile_name_pattern(self.name)
-        named: set[int] = set()
-        index = first - 1
-        while index < last:
-            line = self.lines[index]
-            if not line.lstrip().startswith("!$"):
-                index += 1
-                continue
-            directive = _read_openmp(self.lines, index)
-            if pattern.search(directive.text if directive else line):
-                named.add(index + 1)
-            index = directive.lines[-1] + 1 if directive else index + 1
-
-        if not named:
-            return
-
-        for node in self.gone.values():
-            if kind_of(node) == LOOP:
-                named.difference_update(_list_loop_directives(node, self.lines))
-        if named:
-            raise Unchanged("a directive names it")
+        _check_removal(
+            self.gone, self.directives, execution, lines, scopes, name
+        )
 
     def _note_allocation(self, statement: Base) -> None:
         """
@@ -757,11 +775,13 @@ def _fold(
     gone: dict[int, Base] = {
         key: node for array in arrays for key, node in array.gone.items()
     }
+    directives = {line for array in arrays for line in array.directives}
     together = dict(gone)
+    combined = directives.copy()
     try:
-        _mark_emptied(together, lines, scopes)
-        _check_loop_variables(together, execution, scopes)
-        gone = together
+        _mark_emptied(together, combined, lines, scopes)
+        _check_removal(together, combined, execution, lines, scopes)
+        gone, directives = together, combined
     except Unchanged:
         # Such a construct stays, empty.
         pass
@@ -775,9 +795,7 @@ def _fold(
         )
     }
 
-    for node in gone.values():
-        if kind_of(node) == LOOP:
-            removed.update(_list_loop_directives(node, lines))
+    removed.update(directives)
 
     changes: list[tuple[int, int, str]] = []
 
