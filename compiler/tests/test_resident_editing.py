@@ -207,6 +207,13 @@ def test_component_after_line_end_keeps_its_name():
         "  x + a%x + y\n",
     ]
 
+    # The continuing line may open with an ``&`` too.
+    lines = ["x = a % &\n", "  & x + x\n"]
+    assert rename_in_lines(lines, {"x": "y"}) == [
+        "y = a % &\n",
+        "  & x + y\n",
+    ]
+
 
 def test_character_constant_may_go_on_over_lines():
     lines = [

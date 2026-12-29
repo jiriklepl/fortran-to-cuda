@@ -886,6 +886,7 @@ class Code:
         List references including nested matches, so callers can skip an
         outer reference and still change an inner one.
 
+        ``text`` has the places of ``masked``, as that of ``read_plain`` has.
         Match through the opening parenthesis or just the name. For a bare
         name, look for subscripts on the same line. A missing closing
         parenthesis gives None. With skip_components, also skip names
@@ -914,7 +915,9 @@ class Code:
         Tell whether a percent sign stands before ``place``, so that a name
         there is a component. Blanks and line ends may stand between them.
         """
-        return self.masked[:place].rstrip(" \t\n&").endswith("%")
+        while place and self.masked[place - 1] in " \t\n&":
+            place -= 1
+        return self.masked.endswith("%", 0, place)
 
     def find_closing(self, opening: int) -> int:
         """
@@ -966,15 +969,16 @@ class Code:
 
     def write_lines(self) -> list[str]:
         """Write the lines with every change made and their comments back."""
-        text = self.text
-        for first, last, _order, replacement in sorted(
-            self.edits, reverse=True
-        ):
-            text = text[:first] + replacement + text[last:]
+        parts: list[str] = []
+        cursor = 0
+        for first, last, _order, replacement in sorted(self.edits):
+            parts += [self.text[cursor:first], replacement]
+            cursor = last
+        parts.append(self.text[cursor:])
         return [
             code + comment + "\n"
             for code, comment in zip(
-                text.split("\n"), self.comments, strict=True
+                "".join(parts).split("\n"), self.comments, strict=True
             )
         ]
 
