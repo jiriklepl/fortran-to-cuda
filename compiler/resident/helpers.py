@@ -1382,6 +1382,9 @@ class _Versioning:
     without ONLY sees the module's versions beside those of its own.
     ``versions`` holds the name of each version made so far, by its
     ``VersionKey``.
+    ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
+    ``storage.keep_automatic_arrays`` kept, and gets those of the new versions:
+    a version has arrays of its own.
     """
 
     def __init__(
@@ -1389,8 +1392,10 @@ class _Versioning:
         lines: list[str],
         versions: dict[VersionKey, str],
         others: Sequence[str],
+        kept: set[tuple[str, str]] | None = None,
     ) -> None:
         self.lines, self.versions, self.others = lines, versions, others
+        self.kept = set() if kept is None else kept
         self.edits: list[Edit] = []
 
     def ensure_version(
@@ -1409,7 +1414,12 @@ class _Versioning:
         """
         key = (callee.qualified, absent)
         if key not in self.versions:
-            reason = find_reason_against_version(callee)
+            automatic = {
+                array
+                for routine, array in self.kept
+                if routine == callee.qualified
+            }
+            reason = find_reason_against_version(callee, automatic)
             if reason is not None:
                 raise Unchanged(reason)
 
@@ -1467,6 +1477,16 @@ class _Versioning:
     ) -> None:
         """Add the version ``name`` of ``callee``."""
         self.versions[key] = name
+
+        # The version and its internal routines have the arrays of the copied.
+        copied = re.compile(rf"{re.escape(callee.qualified)}(?=::|$)")
+        version = f"{callee.qualified.rpartition('::')[0]}::{name}"
+        self.kept |= {
+            (copied.sub(version, routine), array)
+            for routine, array in self.kept
+            if copied.match(routine)
+        }
+
         _first, last = read_line_span(callee.node)
         self.edits.append(Edit.insert_after(last, ["\n", *copy]))
 
@@ -1576,6 +1596,7 @@ def _make_optional_versions(
     versions: dict[VersionKey, str],
     also: Collection[str],
     others: Sequence[str],
+    kept: set[tuple[str, str]],
 ) -> tuple[str, list[VersionRecord]]:
     """
     Make one round of versions for the calls that leave out optional
@@ -1583,14 +1604,15 @@ def _make_optional_versions(
 
     The calls are those in the routines that ``selected`` and ``also`` reach
     (see ``_find_reached``). ``versions`` holds the versions the text has
-    already, and gets the new ones.
+    already, and gets the new ones, as ``kept`` does those of the kept
+    automatic arrays (see ``_Versioning``).
     ``others`` are the other sources of the project.
     Returns the new text and one record per call.
     """
     lines = text.splitlines(keepends=True)
     resolver = Resolver.read((text, *others))
     scopes, reached = _find_reached(text, selected, resolver, also)
-    versioning = _Versioning(lines, versions, others)
+    versioning = _Versioning(lines, versions, others, kept)
     edits = versioning.edits
     records: list[VersionRecord] = []
     for qualified in sorted(reached):
@@ -2393,6 +2415,7 @@ def prepare_helpers(
     also: Collection[str] = (),
     versions: dict[VersionKey, str] | None = None,
     others: Sequence[str] = (),
+    kept: set[tuple[str, str]] | None = None,
 ) -> tuple[str, list[HelperRecord]]:
     """
     Rewrite what the selected routines call so that their nests can take it
@@ -2406,6 +2429,8 @@ def prepare_helpers(
     ``_Versioning``), and gets those made here.
     ``others`` are the other sources of the project: the modules that the
     routines use are found there, and no version takes a name they have.
+    ``kept`` are the kept automatic arrays, and gets those of the versions made
+    here (see ``_Versioning``).
 
     Returns the new text and one record per rewrite, each with a ``reason``
     instead where the rewrite cannot be made:
@@ -2425,6 +2450,8 @@ def prepare_helpers(
     by_element: dict[_RecordKey, ElementVersionRecord] = {}
     if versions is None:
         versions = {}
+    if kept is None:
+        kept = set()
 
     # Each record names a line of the text as given.
     given = GivenLines(text)
@@ -2434,7 +2461,7 @@ def prepare_helpers(
         )
         handing = given.write_given_lines_and_follow(handing, text)
         text, found = _make_optional_versions(
-            text, selected, versions, also, others
+            text, selected, versions, also, others, kept
         )
         found = given.write_given_lines_and_follow(found, text)
 
@@ -2714,15 +2741,19 @@ def _make_versioning_of[Source: Hashable](
 
 
 def prepare_helpers_across[Source: Hashable](
-    texts: Mapping[Source, str], routines: RoutinePatterns
+    texts: Mapping[Source, str],
+    routines: RoutinePatterns,
+    kept: set[tuple[str, str]] | None = None,
 ) -> tuple[dict[Source, str], list[tuple[Source, HelperRecord]]]:
     """
     Run ``prepare_helpers`` on the sources of a project, and follow the calls
     that lead from one of them into another.
 
     ``texts`` are the sources, by whatever names them, and ``routines`` the
-    selected ``module::name`` patterns. Returns their new texts and the
-    records, each with its source.
+    selected ``module::name`` patterns.
+    ``kept`` are the kept automatic arrays, and gets those of the versions (see
+    ``_Versioning``).
+    Returns the new texts and the records, each with its source.
 
     A routine that the selected routines of another source reach by calls is
     rewritten like one they reach in their own.
@@ -2762,6 +2793,7 @@ def prepare_helpers_across[Source: Hashable](
                 also[source],
                 versions[source],
                 _list_other_texts(texts, source),
+                kept,
             )
             keep(source, found)
 

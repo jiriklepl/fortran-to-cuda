@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.resident.helpers import prepare_helpers
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.pairwise_support import PairwiseCases
@@ -1064,6 +1065,96 @@ def test_loops_through_array_of_three_dimensions_become_one_entry(tmp_path):
         "REAL(KIND = 8), ALLOCATABLE, SAVE, TARGET :: flux(:, :, :)\n" in text
     )
     assert "allocate(flux(1:nx, 1:ny, 1:nz))\n" in text
+
+
+# `step` calls `advance` with its optional argument and without.
+FORCED = dedent("""\
+    module steps
+    implicit none
+    real(8) :: gains(41,3) = 0.5d0
+    contains
+    subroutine step(s, n, m)
+    integer, intent(in) :: n, m
+    real(8), contiguous, intent(inout) :: s(:,:)
+    call advance(s, n, m)
+    call advance(s, n, m, gains)
+    end subroutine
+    subroutine advance(s, n, m, src)
+    integer, intent(in) :: n, m
+    real(8), contiguous, intent(inout) :: s(:,:)
+    real(8), contiguous, intent(in), optional :: src(:,:)
+    {declared}
+    integer :: k, l
+    do l = 1, m
+      do k = 1, n
+        s(k,l) = 0.5d0*s(k,l)
+        if (present(src)) s(k,l) = s(k,l) + src(k,l)
+      end do
+    end do
+    f = s(2:n+1,1)
+    do l = 1, m
+      do k = 1, n
+        s(k,l) = s(k,l) + f(k)
+      end do
+    end do
+    end subroutine
+    end module
+    """)
+
+# The same, with the work on `f` in an internal routine.
+FORCED_INSIDE = (
+    FORCED.replace("{declared}\n", "")
+    .replace(
+        "f = s(2:n+1,1)\n",
+        "call spread()\ncontains\nsubroutine spread()\n{declared}\n"
+        "integer :: k, l\nf = s(2:n+1,1)\n",
+    )
+    .replace(
+        "end subroutine\nend module", "end subroutine\n" * 2 + "end module"
+    )
+)
+
+
+@pytest.mark.parametrize("template", [FORCED, FORCED_INSIDE])
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "real(8), dimension(n) :: f",
+        "double precision :: f(n)",
+        "real(8) :: f(n)",
+    ],
+)
+def test_pruned_copy_has_kept_array_of_its_own(tmp_path, template, declared):
+    source = template.format(declared=declared)
+    prepared, texts = prepare_sources(
+        tmp_path / "project",
+        {"steps.f90": source},
+        ("steps::*",),
+        minimum_nests=5,
+    )
+
+    # Only the nest that asks for `src` stays, and only in the routine itself.
+    # The nests that fill and read `f` are one entry in each: the kept array has
+    # the shape of its declaration.
+    summary = prepared["selection"]
+    assert (summary["entries"], summary["nests"]) == (3, 5)
+    assert [
+        (item["routine"], item["reason"]) for item in summary["rejected"]
+    ] == [
+        (
+            "steps::advance",
+            "inline capture association is uncertain: argument::src",
+        )
+    ]
+    assert "subroutine advance_fort_1(s, n, m)" in texts["steps.f90"].lower()
+
+    # The bounds change between calls of the routine and of the copy.
+    text, records = keep_automatic_arrays(source, ["steps::*"])
+    kept = {(record["routine"], record["array"]) for record in records}
+    text, _ = prepare_helpers(text, ["steps::*"], kept=kept)
+    assert "advance_fort_1" in text
+    before, after = run_before_and_after(tmp_path, source, STEPPING, text)
+    assert before == after
 
 
 # A profile that the routine fills and only a loop of its internal routine

@@ -1671,12 +1671,18 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     passes["private_arrays"].records[:] = kept + list(scratch.values())
 
+    # The automatic arrays that live from call to call, those of the versions
+    # among them once these are made.
+    kept_arrays = {
+        (record["routine"], record["array"])
+        for record in passes["automatic"].records
+    }
     run(
         _Pass("strips", apply_to_each(join_strips)),
         _Pass(
             "helpers",
             lambda chosen: sources.rewrite_across(
-                lambda texts: prepare_helpers_across(texts, chosen)
+                lambda texts: prepare_helpers_across(texts, chosen, kept_arrays)
             ),
         ),
     )
@@ -1702,11 +1708,6 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     )
     selected = selection.selected
 
-    # Kept automatic arrays have the shape of their declaration.
-    shaped = {
-        (record["routine"], record["array"])
-        for record in passes["automatic"].records
-    }
     unordered = selection.reorder_sums
     run(
         _Pass(
@@ -1720,7 +1721,8 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         _Pass("section_operations", apply_to_each(lower_section_operations)),
         _Pass(
             "array_statements",
-            apply_to_each(partial(lower_array_statements, shaped=shaped)),
+            # Kept automatic arrays have the shape of their declaration.
+            apply_to_each(partial(lower_array_statements, shaped=kept_arrays)),
             ("tag", "arrays", "text"),
         ),
         _Pass(

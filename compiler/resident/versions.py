@@ -13,7 +13,8 @@ It computes what the routine computes only where:
 - the routine has no ENTRY statement, which the copy would define a second
   time;
 - it keeps no values between calls, which the original and the copy would
-  keep apart, and has no INCLUDE line, whose file may do either;
+  keep apart, and has no INCLUDE line, whose file may do either (an automatic
+  array that ``storage.keep_automatic_arrays`` kept has no such values);
 - a function whose result goes by the function's name names itself as no
   keyword;
 - the name of the call means the routine where the call stands (see
@@ -23,7 +24,7 @@ It computes what the routine computes only where:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Literal
 
 from fparser.two import Fortran2003
@@ -60,16 +61,20 @@ from compiler.resident.routines import (
 )
 
 
-def find_reason_against_version(routine: Routine) -> str | None:
+def find_reason_against_version(
+    routine: Routine, automatic: Collection[str] = ()
+) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
     ``walls::weighted has an ENTRY statement``.
 
+    ``automatic`` are the lower-case names of the routine's automatic arrays
+    that ``storage.keep_automatic_arrays`` kept.
     Returns None where the copy would.
     """
     if has_entry_statement(routine.node):
         return f"{routine.qualified} has an ENTRY statement"
-    if keeps_values(routine.node):
+    if keeps_values(routine.node, automatic):
         return f"{routine.qualified} keeps values between calls"
     if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
         return f"{routine.qualified} has an INCLUDE line"
