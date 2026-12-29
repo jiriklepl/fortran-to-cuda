@@ -1076,7 +1076,7 @@ def compare_files(base: Side, head: Side) -> None:
 def print_refusals(before: Preparation, found: Preparation) -> None:
     """Compare every refusal, even if the total for a Routine stayed put."""
 
-    def refusals(side: Preparation) -> Counter[str]:
+    def count_refusals(side: Preparation) -> Counter[str]:
         counts: Counter[str] = Counter()
         for nest in side.yields["rejected"]:
             first, last = nest["first_line"], nest["last_line"]
@@ -1084,7 +1084,7 @@ def print_refusals(before: Preparation, found: Preparation) -> None:
             counts[f"{nest['routine']}{span}: {nest['reason']}"] += 1
         return counts
 
-    old, new = refusals(before), refusals(found)
+    old, new = count_refusals(before), count_refusals(found)
     for action, changes in (("Removed", old - new), ("Added", new - old)):
         for message in changes.elements():
             print(f"{action} refusal: {message}")
