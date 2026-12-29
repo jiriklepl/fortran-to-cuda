@@ -166,6 +166,8 @@ a runtime bounds test cannot exclude overlap.
 
 Inside loops, a section adds a dimension. Small fixed extents can snapshot the right side.
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
+`d%u(:,i,j) = 0` becomes a loop over the bounds of the component `u` of a scalar object `d`.
+If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` names the component.
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.

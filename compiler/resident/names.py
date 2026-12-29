@@ -2221,6 +2221,30 @@ class Names(VisibleNames):
             found = Located(selected.owner.module, selected.declaration)
         return found
 
+    def drop_parent_components(self, path: Sequence[str]) -> tuple[str, ...]:
+        """
+        Leave the parent components out of a path that ``locate_component``
+        takes.
+
+        ``d%base%u`` and ``d%u`` name one component where the type of ``d``
+        extends ``base``: both paths give ``("d", "u")``.
+        """
+        kept = [path[0]]
+        for end, name in enumerate(path[1:], 1):
+            holder = self.locate_component(path[:end])
+            selected = (
+                None
+                if holder is None
+                else self._find_component(
+                    holder.module,
+                    read_derived_type_name(holder.declaration.dtype),
+                    name,
+                )
+            )
+            if selected is None or selected.owner.value.parent != name:
+                kept.append(name)
+        return tuple(kept)
+
     def has_trivial_finalization(self, declared: Declaration) -> bool:
         """
         Prove that a local of derived type runs no FINAL routine.

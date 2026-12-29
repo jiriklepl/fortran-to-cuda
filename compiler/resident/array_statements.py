@@ -53,7 +53,13 @@ its target.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import (
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from itertools import takewhile
 from typing import NamedTuple, NotRequired
 
@@ -75,6 +81,7 @@ from compiler.frontend.syntax import (
     list_actual_arguments,
     list_children,
     parse_alone,
+    read_base_name,
     walk_ancestors,
     walk_nodes,
     walk_parent_pairs,
@@ -109,6 +116,11 @@ from compiler.scopes.resident_syntax import (
     is_whole_axis,
 )
 
+from .component_names import (
+    NamedComponents,
+    check_components,
+    name_components,
+)
 from .forms import Form, parse_strict_form
 from .names import (
     ELEMENTAL,
@@ -1741,18 +1753,13 @@ def _list_section_numbers(source_names: Iterable[str]) -> set[int]:
     }
 
 
-def _check_combined_assignment(
-    statement: Base, assignment: Base, names: Names
-) -> None:
+def _check_subscripts(assignment: Base) -> None:
     """
-    Check the names and bounds of a section assignment with reductions.
+    Check that no subscript reads the array that an assignment assigns.
 
-    A loop can drop a bound, as in b(1:m) assigned to a(1:n). Check m even
-    when only n will appear in the loop. A literal like 1_wp also names wp.
+    The loops can evaluate the subscripts on either side again after a write.
     """
-    # The loop can reevaluate subscripts on either side after a write.
-    # Check what remains after replacing reductions with scalars.
-    name = get_reference_name(get_assignment_target(assignment))
+    name = read_base_name(get_assignment_target(assignment))
     excluded = collect_other_names(assignment)
     for reference in walk(assignment, Fortran2003.Part_Ref):
         for node in walk(list_subscripts(reference), Fortran2003.Name):
@@ -1773,6 +1780,14 @@ def _check_combined_assignment(
                 f"it reads {name} in a subscript while assigning to it"
             )
 
+
+def _check_names(statement: Base, names: Names) -> None:
+    """
+    Check the names of a section assignment with reductions.
+
+    A loop can drop a bound, as in b(1:m) assigned to a(1:n). Check m even
+    when only n will appear in the loop. A literal like 1_wp also names wp.
+    """
     other = collect_other_names(statement)
     for node in walk_nodes(statement):
         if kind_of(node) in {"Name", "Type_Name"} and id(node) not in other:
@@ -1785,6 +1800,196 @@ def _check_combined_assignment(
             and names.find_kind_source(kind.lower(), names.chain) is None
         ):
             names.read_rank(kind)
+
+
+def _is_section(node: Base) -> bool:
+    """Check whether a node is a section of an array, such as ``a(2:n, j)``."""
+    return kind_of(node) == "Part_Ref" and any(
+        kind_of(item) == "Subscript_Triplet" for item in list_subscripts(node)
+    )
+
+
+def _is_fixed_vector(reference: Base, names: Names) -> bool:
+    """
+    Check whether the front end takes an array-valued reference as a fixed
+    vector.
+
+    It takes one dimension of constant extent, such as ``u(1:3, i)``.
+    It knows the bounds that ``:`` leaves out for a **Private array** and a
+    **Constant array** only.
+    """
+    name = read_base_name(reference)
+    found = names.find(name)
+    if names.is_private(name) or (
+        found is not None and "parameter" in found.attributes
+    ):
+        sections = _read_declared_shape(reference, names)
+        return len(sections) == 1 and _has_constant_extent(sections[0], names)
+
+    triplets = [
+        item.items
+        for item in (
+            list_subscripts(reference) if _is_section(reference) else ()
+        )
+        if kind_of(item) == "Subscript_Triplet"
+    ]
+    if len(triplets) != 1:
+        return False
+
+    ((first, last, step),) = triplets
+    return (
+        first is not None
+        and last is not None
+        and _has_constant_extent(
+            _Section(
+                str(first), str(last), None if step is None else str(step)
+            ),
+            names,
+        )
+    )
+
+
+def _assigns_array(assignment: Base, names: Names) -> bool:
+    """
+    Check whether an assignment assigns an array or a section of one.
+
+    A substring such as ``name(1:3)`` only looks like a section.
+    """
+    target = get_assignment_target(assignment)
+    found = names.find(read_base_name(target))
+    if found is None:
+        return _is_section(target)
+
+    return found.bounds is not None and (
+        kind_of(target) == "Name" or _is_section(target)
+    )
+
+
+def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
+    """
+    Check whether an assignment names a section that the front end cannot take.
+
+    The front end takes fixed vectors, as in ``u(1:3, i) = d%v(1:3, i)``.
+    It writes the loops of ``u(:, i) = b(:, i)`` itself, but none for a
+    statement that assigns or combines components.
+    ``reductions`` names the scalars that replace reductions in the value.
+    """
+    names = named.names
+    target, _, value = named.assignment.items
+    sections = [
+        reference
+        for reference in (target, *walk(value, Fortran2003.Part_Ref))
+        if _is_section(reference)
+    ]
+    if not named.components:
+        # The sections that name a bound or a step, and not only ``:``.
+        partial = [
+            section
+            for section in sections
+            if any(
+                kind_of(item) == "Subscript_Triplet" and not is_whole_axis(item)
+                for item in list_subscripts(section)
+            )
+        ]
+        return (
+            _is_section(target) and bool(partial) and _runs_long(partial, names)
+        )
+
+    if not sections or not _assigns_array(named.assignment, names):
+        return False
+
+    # The front end takes no other section of a component, wherever it stands.
+    components = [
+        section
+        for section in sections
+        if get_reference_name(section) in named.components
+    ]
+    if not all(
+        _is_fixed_vector(reference, names)
+        for reference in (target, *components)
+    ):
+        return True
+
+    operands: list[Base] = []
+    try:
+        _collect_operands(value, names, operands, reductions=reductions)
+    except Unchanged:
+        # The front end takes more than loops can, such as ``(/ x, y, z /)``.
+        return False
+    return not all(_is_fixed_vector(operand, names) for operand in operands)
+
+
+def _name_component_section(reason: str, statement: Base, names: Names) -> str:
+    """
+    Add the component whose section stays to a reason that does not name it.
+
+    "it stands in a WHERE construct, which allows no loop" gets ": d % u" for
+    ``d%u(:, i) = 0``.
+    """
+    named = name_components(statement, names)
+    stay = [
+        named.components[get_reference_name(reference)]
+        for reference in walk(named.assignment, Fortran2003.Part_Ref)
+        if _is_section(reference)
+        and get_reference_name(reference) in named.components
+    ]
+    if (
+        not stay
+        or not _assigns_array(named.assignment, named.names)
+        or any(component in reason for component in stay)
+    ):
+        return reason
+
+    return f"{reason}: {stay[0]}"
+
+
+def _write_section_loops(
+    statement: Base,
+    assignment: Base,
+    names: Names,
+    reductions: Mapping[str, str],
+    number: int,
+    indent: str,
+) -> LoopNest | None:
+    """
+    Write the loops of an assignment to a section in a nest.
+
+    ``assignment`` is what the statement assigns, with the scalars that
+    ``reductions`` names in place of its reductions.
+    Returns None for an assignment to no section, and for one that the front
+    end takes as it stands.
+    Raises ``Unchanged``, with the reason, for a section that has to stay.
+    """
+    named = name_components(assignment, names)
+    try:
+        if not _needs_loops(named, reductions):
+            return None
+
+        if named.components:
+            check_components(statement, names)
+        if named.components or reductions:
+            _check_subscripts(named.assignment)
+        if reductions:
+            _check_names(statement, names)
+
+        made = write_nest(
+            named.assignment,
+            named.names,
+            number,
+            indent,
+            prefix=Prefix.SECTION_LOOP,
+            reductions=reductions,
+        )
+        if made is None:
+            raise Unchanged("it assigns no array of this file")
+    except Unchanged as reason:
+        # A rejected subscript, for example, can contain a reduction.
+        (original,) = rename_in_lines(
+            [str(reason)], {**reductions, **named.components}
+        )
+        raise Unchanged(original.rstrip()) from reason
+
+    return made._replace(lines=rename_in_lines(made.lines, named.components))
 
 
 def _write_section_statement(
@@ -1849,59 +2054,19 @@ def _write_section_statement(
             else None
         )
 
-    # The sections of the assignment, where it assigns one.
-    assignment = (
+    skip_reserved()
+    made = _write_section_loops(
+        statement,
         parse_alone(Fortran2003.Assignment_Stmt, text)
         if written.lines
-        else statement
+        else statement,
+        names,
+        reductions,
+        numbers.next,
+        indent,
     )
-    target = assignment.items[0]
-    sections: list[Base] = []
-    if kind_of(target) == "Part_Ref" and any(
-        kind_of(item) == "Subscript_Triplet" for item in list_subscripts(target)
-    ):
-        sections.append(target)
-        sections += [
-            item
-            for item in walk(assignment.items[2])
-            if kind_of(item) == "Part_Ref"
-            and any(
-                kind_of(sub) == "Subscript_Triplet"
-                for sub in list_subscripts(item)
-            )
-        ]
-
-    # The sections that name a bound or a step, and not only ``:``.
-    partial = [
-        item
-        for item in sections
-        if any(
-            kind_of(sub) == "Subscript_Triplet" and not is_whole_axis(sub)
-            for sub in list_subscripts(item)
-        )
-    ]
-    if partial and _runs_long(partial, names):
-        if reductions:
-            _check_combined_assignment(statement, assignment, names)
-
-        skip_reserved()
-        try:
-            made = write_nest(
-                assignment,
-                names,
-                numbers.take(),
-                indent,
-                prefix=Prefix.SECTION_LOOP,
-                reductions=reductions,
-            )
-        except Unchanged as reason:
-            # A rejected subscript, for example, can contain a reduction.
-            (original,) = rename_in_lines([str(reason)], reductions)
-            raise Unchanged(original.rstrip()) from reason
-
-        if made is None:
-            raise Unchanged("it assigns no array of this file")
-
+    if made is not None:
+        numbers.take()
         return _Written(
             [*written.lines, *made.lines],
             [*written.variables, *made.variables],
@@ -1989,6 +2154,9 @@ def lower_section_operations(
     the few cases its loops cannot (see ``_write_reduction``). An array
     assignment of run-time extent becomes the loops it stands for (see
     ``write_nest``).
+    So does one like ``d%u(:,i) = 0`` that assigns or combines components of
+    objects: the front end does not know their bounds, and writes the loops of
+    whole dimensions for plain arrays alone.
 
     Outside every nest (outside loops, and in loops that run around nests)
     the loops of a reduction are a nest of their own, which accumulates a
@@ -2105,7 +2273,9 @@ def lower_section_operations(
                     {
                         "routine": scope.qualified,
                         "line": first,
-                        "reason": str(reason),
+                        "reason": _name_component_section(
+                            str(reason), statement, names
+                        ),
                     }
                 )
                 continue
