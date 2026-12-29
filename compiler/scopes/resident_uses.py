@@ -387,8 +387,8 @@ class ArrayUses(NamedTuple):
     # an associate name is no ALLOCATABLE or POINTER array.
     objects: dict[str, str]
 
-    # The pointers that the statements write through, or that a READ statement
-    # or a namelist group names, by resource (see ``may_point_at_kept``): ``p``
+    # The pointers that supply scalar values, that statements write through,
+    # or that READ or a namelist names (see ``may_point_at_kept``): ``p``
     # for ``p(1) = 0`` and for ``read (10, *) x(p(2))``.
     through: set[str]
 
@@ -449,6 +449,9 @@ class _ArrayUses:
 
         # The names that are whole arrays handed to a routine, by identity.
         self.passed: set[int] = set()
+
+        # A scalar overload can require the same argument in the caller.
+        self.scalar_arguments: set[int] = set()
 
         # Of those, the names of arrays handed as sections (see
         # ``note_arguments``).
@@ -655,7 +658,7 @@ class _ArrayUses:
 
     def note_arguments(
         self,
-        arguments: Sequence[Base],
+        site: CallSite,
         target: Callee | None = None,
     ) -> None:
         """
@@ -670,8 +673,23 @@ class _ArrayUses:
         """
         analysis = self.analysis
         callee = find_routine(analysis, target.routine) if target else None
+        arguments = site.list_written_arguments()
         for actual in bind_actuals(callee, arguments, target):
             value, dummy = actual.value, actual.dummy
+            scalar = (
+                dummy is not None
+                and not _is_array_or_pointer(dummy)
+                and not DERIVED_TYPE.fullmatch(dummy.dtype)
+            )
+            # A scalar Dummy argument sees only the value of an element
+            # or a pointer target. Its caller must request the array.
+            if scalar:
+                self._note_pointers_in(value)
+
+            # Operands of a possible defined operation or assignment
+            # count as local uses until the call is resolved.
+            if not site.call.actuals:
+                continue
             if actual.assumed_rank:
                 # The callee cannot request Host access without a known
                 # rank, so the caller takes the array before handing it on.
@@ -680,6 +698,14 @@ class _ArrayUses:
 
             if may_change_actual(self.facts, callee, dummy):
                 self._note_written_argument(value)
+            if scalar:
+                named = (
+                    find_leading_name(value)
+                    if kind_of(value) == "Part_Ref"
+                    else value
+                )
+                self.scalar_arguments.add(id(named))
+                continue
             if kind_of(value) == "Data_Ref" and self.list_held_arrays(value):
                 self.passed.add(id(value))
                 continue
@@ -957,7 +983,7 @@ class _ArrayUses:
                         self.written.add(array.root)
         if found.reason or found.outside:
             self.calls.add(UNRESOLVED)
-            self.note_arguments(call.actuals)
+            self.note_arguments(site)
             if call.receiver is not None:
                 self.written.update(self.note_handed_object(call.receiver))
 
@@ -966,7 +992,7 @@ class _ArrayUses:
                 for actual in bind_actuals(None, call.actuals):
                     self._note_written_argument(actual.value)
                 continue
-            self.note_arguments(call.actuals, target)
+            self.note_arguments(site, target)
             if not self.checking_reads:
                 self._note_declarations(site, target)
             if target.passed and call.receiver is not None:
@@ -1485,6 +1511,7 @@ class _ArrayUses:
             self.calls.add(REENTRANT)
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
+        self.passed.difference_update(self.scalar_arguments)
         self.note_writes_in(node)
         for statement in walk(node, Read_Stmt):
             self._note_pointers_in(statement)
@@ -1779,8 +1806,8 @@ def collect_array_uses(
     old value before a replacement.
 
     The result has the arrays they name, the routines they call, and the arrays
-    that are used outside a call. A whole array that is an actual argument is
-    the called routine's business, and so is a part of one that stands in memory
+    that are used outside a call. A whole array handed to an array Dummy
+    argument is the callee's business, and so is a part that stands in memory
     as an array of its own (see ``is_whole_part``). Any other section or an
     expression of it is evaluated here, so it counts as a use, like any other
     mention. Asking for an array's bounds or allocation, or allocating it, reads
