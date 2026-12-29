@@ -8,50 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from scripts.listing_order import TEST_DIRS, find_lines_taking_the_first_listed
+
 ROOT = Path(__file__).resolve().parents[2]
-
-# The names of the functions and methods that list a directory.
-# A call counts by its name, so `os.listdir(path)`, `path.glob("*.f90")` and
-# `glob.glob("*.f90")` all count.
-_LISTING_CALLS = {"glob", "rglob", "iterdir", "listdir", "scandir"}
-
-
-def _lists_a_directory(node: ast.expr) -> bool:
-    """Tell whether an expression lists a directory, as `path.iterdir()`."""
-    match node:
-        case ast.Call(func=ast.Name(id="list"), args=[listing]):
-            return _lists_a_directory(listing)
-        case ast.Call(func=ast.Attribute(attr=name) | ast.Name(id=name)):
-            return name in _LISTING_CALLS
-
-    return False
-
-
-def _takes_the_first_listed(node: ast.expr) -> bool:
-    """Tell whether an expression takes the first file a directory lists."""
-    match node:
-        case ast.Call(func=ast.Name(id="next"), args=[listing, *_]):
-            return _lists_a_directory(listing)
-        case ast.Subscript(value=listing, slice=ast.Constant(value=0)):
-            return _lists_a_directory(listing)
-
-    return False
-
-
-def find_lines_taking_the_first_listed(source: str) -> list[int]:
-    """
-    Find the lines of a module that take the first file a directory lists.
-
-    It finds only `next(...)` and `[0]` applied directly to a listing, also
-    through `list(...)`.
-
-    For `first = next(path.glob("*.f90"))` on line 3 of the module: `[3]`.
-    """
-    return sorted(
-        node.lineno
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.expr) and _takes_the_first_listed(node)
-    )
 
 
 def test_no_test_takes_first_file_that_directory_lists():
@@ -62,9 +21,11 @@ def test_no_test_takes_first_file_that_directory_lists():
     # with `(path,) = directory.glob(...)`, or sort the listing.
     found = [
         f"{path.relative_to(ROOT)}:{line}"
-        for directory in ("compiler/tests", "containers/tests")
+        for directory in TEST_DIRS
         for path in sorted((ROOT / directory).rglob("*.py"))
-        for line in find_lines_taking_the_first_listed(path.read_text())
+        for line in find_lines_taking_the_first_listed(
+            ast.parse(path.read_text())
+        )
     ]
 
     # The message names every place, where pytest would shorten a long list.
@@ -77,9 +38,12 @@ def test_no_test_takes_first_file_that_directory_lists():
         ('next(path.glob("*.f90"))', [1]),
         ("os.listdir(path)[0]", [1]),
         ("list(path.iterdir())[0]", [1]),
+        ('next(rglob("*.f90"), None)', [1]),
+        ("next(os.scandir(path))", [1]),
+        ("files = os.listdir(path)\nfiles[0]", []),
         ('sorted(path.glob("*.f90"))[0]', []),
         ('(only,) = path.glob("*.f90")', []),
     ],
 )
 def test_only_first_file_taken_directly_from_listing_is_found(source, lines):
-    assert find_lines_taking_the_first_listed(source) == lines
+    assert find_lines_taking_the_first_listed(ast.parse(source)) == lines

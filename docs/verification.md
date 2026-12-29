@@ -103,6 +103,8 @@ When the glossary's terms or _Avoid_ words change, it also checks glossary terms
 - `compiler/` — Comment and docstring length, positional fparser reads, multiline Fortran and glossary terms.
 - `scripts/` — Comment and docstring length.
 - Tests in both trees and `containers/tests/` — No articles (`a`, `an` or `the`) in test names.
+- `compiler/tests/` and `containers/tests/` — No `next(...)` or `[0]` on a
+  [directory listing](../CODING_STANDARDS.md#directory-listing-order), including through `list(...)`.
 
 | Setting or option | Scope |
 | --- | --- |

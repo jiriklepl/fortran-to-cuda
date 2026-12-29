@@ -23,9 +23,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 if __package__:
-    from . import check_glossary
+    from . import check_glossary, listing_order
 else:
     import check_glossary
+    import listing_order
 
 TEST_DIRS = ("compiler/tests/", "scripts/tests/", "containers/tests/")
 PROSE_DIRS = ("compiler/", "scripts/")
@@ -48,7 +49,8 @@ READS = "positional fparser reads"
 DEDENT = "Fortran built without dedent"
 GLOSSARY = "glossary terms"
 ARTICLES = "articles in test names"
-RULES = (LENGTH, READS, DEDENT, GLOSSARY, ARTICLES)
+LISTING = "directory listing order"
+RULES = (LENGTH, READS, DEDENT, GLOSSARY, ARTICLES, LISTING)
 
 
 @cache
@@ -463,6 +465,14 @@ def check_source(
 
     if path.startswith(TEST_DIRS):
         yield from find_articles(tree)
+
+    if path.startswith(listing_order.TEST_DIRS):
+        for line in listing_order.find_lines_taking_the_first_listed(tree):
+            yield Finding(
+                line,
+                "unpack a single match or sort the directory listing",
+                LISTING,
+            )
 
     if path.startswith(PROSE_DIRS):
         for line in find_long_lines(source, tree):
