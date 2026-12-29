@@ -370,10 +370,19 @@ def test_construct_name_avoids_caller_names_and_callee_dummy(tmp_path):
     assert record.get("inlined")
 
 
-def test_construct_names_avoid_imported_and_continued_names(tmp_path):
+@pytest.mark.parametrize(
+    "name", ["fort_inl3", "FORT_IN&\n      ! between parts\n      &L3"]
+)
+def test_construct_names_avoid_imported_and_continued_names(tmp_path, name):
     data = dedent("""\
         module data
-          integer :: fort_inl1 = 0
+          !$ integer :: fort_in&
+          !$&l1 = 0
+          integer :: fort_inl2 = 0
+          !$ integer :: & ! foo&
+          !$&fort_in& ! continued name
+          ! between parts
+          !$&l4 = 0
         end module
         """)
     source = dedent("""\
@@ -390,18 +399,15 @@ def test_construct_names_avoid_imported_and_continued_names(tmp_path):
           subroutine step(k, n)
             use data
             integer, intent(in) :: k, n
-            integer :: FORT_IN&  ! continued name
-              ! between parts
-              &L2
-            fort_in&  ! input
-              &l2 = k
-            call add(fort_in&
-              ! first argument
-              &l2)
+            integer :: & ! foo&
+              ! before name
+              &{name} = 7
+            call add( & ! foo&
+              &{name})
             call add(n)
           end subroutine
         end module
-        """)
+        """).format(name=name)
     project, texts = prepare_sources(
         tmp_path,
         {"data.f90": data, "m.f90": source},
@@ -410,9 +416,13 @@ def test_construct_names_avoid_imported_and_continued_names(tmp_path):
     )
     assert [row.get("inlined") for row in project["inlined"]] == [True, True]
     outputs = run_before_and_after(
-        tmp_path, data + source, SCALAR_MAIN, "".join(texts.values())
+        tmp_path,
+        data + source,
+        SCALAR_MAIN,
+        "".join(texts.values()),
+        ["-fopenmp"],
     )
-    assert outputs == [["6"], ["6"]]
+    assert outputs == [["12"], ["12"]]
 
 
 @pytest.mark.parametrize("suffix", ["", " rows"])

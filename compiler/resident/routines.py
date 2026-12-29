@@ -67,6 +67,7 @@ from compiler.resident.editing import (
     apply_edits,
     find_top_level_parts,
     make_margin,
+    mask_source,
     wrap_statement,
 )
 from compiler.scopes.resident_syntax import find_do_variable as find_do_variable
@@ -493,8 +494,9 @@ _SPLIT_WORD = re.compile(r"(?<=\w)&(?:[ \t]*(?:![^\n]*)?\r?\n)++[ \t]*&(?=\w)")
 
 
 def join_split_words(text: str) -> str:
-    """Join continued words for name searches, skipping intervening comments."""
-    return _SPLIT_WORD.sub("", text)
+    """Join continued words in code for name searches."""
+    # A comment ending in foo& cannot continue into the next line's name.
+    return _SPLIT_WORD.sub("", mask_source(text))
 
 
 class _Declared(NamedTuple):

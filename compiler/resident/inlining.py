@@ -1035,8 +1035,11 @@ def _list_construct_names(text: str, others: Sequence[str]) -> Iterator[str]:
     pattern = re.compile(rf"\b{Prefix.INLINED}\d+\b")
     taken: set[str] = set()
     for source in (text, *others):
+        taken.update(pattern.findall(source.lower()))
+        if "&" not in source:
+            continue
         variants = [source]
-        if "!$" in source and "&" in source:
+        if "!$" in source:
             lines = source.splitlines(keepends=True)
             variants.append("".join(map(uncomment_openmp_line, lines)))
         for variant in variants:
