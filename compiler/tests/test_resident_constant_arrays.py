@@ -290,7 +290,9 @@ def test_atomic_write_keeps_assignment(opening, closing, index, directive):
 
 @pytest.mark.parametrize("atomic_first", [False, True])
 def test_atomic_write_of_different_constant_excludes_array(atomic_first):
-    atomic = "!$omp atomic write\nuse(1) = 1"
+    atomic = dedent("""\
+        !$omp atomic write
+        use(1) = 1""")
     other = "use(1) = 2"
     source = mask_with_statement(
         other if atomic_first else atomic,
@@ -300,27 +302,45 @@ def test_atomic_write_of_different_constant_excludes_array(atomic_first):
 
 
 @pytest.mark.parametrize(
-    ("directive", "body", "closing"),
+    "operation",
     [
-        ("compare", "if (use(1) == 1) use(1) = 1", ""),
-        ("compare", "if (use(1) == 1) then\nuse(1) = 1\nend if", ""),
-        (
-            "&\n!$omp& compare",
-            "if (use(1) == 1) then\nuse(1) = 1\nend if",
-            "!$omp end atomic",
-        ),
-        (
-            "compare capture",
-            "if (use(1) == 1) then\nuse(1) = 1\nelse\na = use(1)\nend if",
-            "!$omp end atomic",
-        ),
-        ("capture", "a = use(1)\nuse(1) = 1", "!$omp end atomic"),
+        dedent("""\
+            !$omp atomic compare
+            ! comment
+            if (use(1) == 1) use(1) = 1"""),
+        dedent("""\
+            !$omp atomic compare
+            ! comment
+            if (use(1) == 1) then
+              use(1) = 1
+            end if"""),
+        dedent("""\
+            !$omp atomic &
+            !$omp& compare
+            ! comment
+            if (use(1) == 1) then
+              use(1) = 1
+            end if
+            !$omp end atomic"""),
+        dedent("""\
+            !$omp atomic compare capture
+            ! comment
+            if (use(1) == 1) then
+              use(1) = 1
+            else
+              a = use(1)
+            end if
+            !$omp end atomic"""),
+        dedent("""\
+            !$omp atomic capture
+            ! comment
+            a = use(1)
+            use(1) = 1
+            !$omp end atomic"""),
     ],
 )
-def test_atomic_operation_keeps_governed_statements(directive, body, closing):
-    source = mask_with_statement(
-        f"!$omp atomic {directive}\n! comment\n{body}\n{closing}"
-    )
+def test_atomic_operation_keeps_governed_statements(operation):
+    source = mask_with_statement(operation)
     text, records = fold(source)
     assert text == source
     assert records[0].get("reason") == "an OpenMP directive governs a statement"
@@ -414,6 +434,11 @@ FILL = dedent("""\
     """)
 
 
+LOCAL_COUNTER = dedent("""\
+    subroutine step(a)
+    integer :: last""")
+
+
 @pytest.mark.parametrize("second_array", [False, True])
 @pytest.mark.parametrize("prefix", ["", "!$ "])
 @pytest.mark.parametrize("output", ["write(*, nml=state)", "write(*, state)"])
@@ -432,10 +457,7 @@ def test_namelist_reads_final_loop_variable(output, prefix, second_array):
     assert "do last = 1, 3" in text
     assert prefix + output in text
     if second_array:
-        assert {row["array"]: row.get("constant") for row in records} == {
-            "use": "1",
-            "other": "2",
-        }
+        assert_both_arrays_folded(records)
     else:
         assert text == source
         assert (
@@ -449,9 +471,7 @@ def test_namelist_reads_final_loop_variable(output, prefix, second_array):
 )
 def test_namelist_keeps_only_member_array(output):
     source = FILL.format(
-        header=dedent("""\
-            subroutine step(a)
-            integer :: last"""),
+        header=LOCAL_COUNTER,
         end=dedent(f"""\
             {output}
             end subroutine"""),
@@ -486,10 +506,17 @@ def add_second_array(source):
     ).replace("  use(last) = 1", "  use(last) = 1\n  other(last) = 2")
 
 
+def assert_both_arrays_folded(records):
+    assert {row["array"]: row.get("constant") for row in records} == {
+        "use": "1",
+        "other": "2",
+    }
+
+
 @pytest.mark.parametrize("reference", ["la&\n!$&st", "u&\n!$ &se(1)"])
 def test_split_name_in_conditional_line_keeps_array(reference):
     source = FILL.format(
-        header="subroutine step(a)\ninteger :: last",
+        header=LOCAL_COUNTER,
         end=f"!$ print *, {reference}\nend subroutine",
     )
     text, records = fold(source, "m::step")
@@ -515,7 +542,7 @@ def test_surviving_directive_reads_loop_variable(
     directive, reads, second_array
 ):
     source = FILL.format(
-        header="subroutine step(a)\ninteger :: last",
+        header=LOCAL_COUNTER,
         end=f"{directive}\nend subroutine",
     )
     if second_array:
@@ -536,9 +563,7 @@ def test_surviving_directive_reads_loop_variable(
 )
 def test_ambiguous_directive_match_keeps_loop(counter, literal):
     source = FILL.format(
-        header=dedent("""\
-            subroutine step(a)
-            integer :: last"""),
+        header=LOCAL_COUNTER,
         end=dedent(f"""\
             !$ print *, "{literal}"
             end subroutine"""),
@@ -564,10 +589,7 @@ def test_module_loop_variable_keeps_final_value(tmp_path, second_array):
     text, records = fold(source, "m::step")
     assert "do last = 1, 3" in text
     if second_array:
-        assert {row["array"]: row.get("constant") for row in records} == {
-            "use": "1",
-            "other": "2",
-        }
+        assert_both_arrays_folded(records)
     assert (
         run_before_and_after(tmp_path, source, main, text) == [["1", "4"]] * 2
     )
