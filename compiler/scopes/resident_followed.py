@@ -789,6 +789,7 @@ class HostRecord(TypedDict):
     opaque: bool
     captures_assumed_rank: NotRequired[bool]
     uses_shared_storage: NotRequired[bool]
+    indirect_allocation: NotRequired[bool]
     reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
@@ -860,6 +861,7 @@ def build_host_routine_records(
             )
 
         calls = uses.calls
+        indirect = uses.indirect_allocation
 
         outside: dict[str, OutsideArray] = {}
         # A wrapper must include the declarations of the calls it makes.
@@ -871,9 +873,11 @@ def build_host_routine_records(
         for root, binding in (uses.declarations | uses.arrays).items():
             # A caller cannot repeat the callee's choice of owner, index
             # or pointer target.
-            if "dynamic_owner" in binding.attributes or (
-                "pointer" in binding.attributes
-                and hasattr(binding, "component_object")
+            if "dynamic_owner" in binding.attributes:
+                indirect = True
+                continue
+            if "pointer" in binding.attributes and hasattr(
+                binding, "component_object"
             ):
                 calls = calls | {OPAQUE}
                 continue
@@ -934,6 +938,8 @@ def build_host_routine_records(
         # A local declaration of COMMON can alias another scope's array.
         if uses.uses_shared_storage:
             records[name]["uses_shared_storage"] = True
+        if indirect:
+            records[name]["indirect_allocation"] = True
         return records[name]
 
     return scan, records

@@ -698,6 +698,10 @@ class _RoutineScan:
             found["through"] = through.fields
         if inside:
             found["inside"] = inside
+        if uses.indirect_allocation or any(
+            record.get("indirect_allocation") for record in records
+        ):
+            found["indirect_allocation"] = True
 
         # A standalone CALL can launch an Entry and publish at the next
         # host statement.
@@ -767,6 +771,7 @@ class _RoutineScan:
             or used.get("reentrant")
             or used.get("through")
             or used.get("inside")
+            or used.get("indirect_allocation")
         ):
             first = min(self.spans(node)[0] for node in nodes)
             last = max(self.spans(node)[1] for node in nodes)

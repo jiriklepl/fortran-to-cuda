@@ -410,6 +410,9 @@ class ArrayUses(NamedTuple):
     # A scalar or a view of another type may overlap a kept array.
     uses_shared_storage: bool = False
 
+    # A deallocation through a pointer that Host access cannot name.
+    indirect_allocation: bool = False
+
     # A reference to an assumed-rank Dummy of the enclosing Routine.
     captures_assumed_rank: bool = False
 
@@ -449,6 +452,7 @@ class _ArrayUses:
         self.changed: set[int] = set()
         self.needs_rank_publication = False
         self.uses_shared_storage = False
+        self.indirect_allocation = False
         self.captures_assumed_rank = False
 
         # The names that are whole arrays handed to a routine, by identity.
@@ -1216,6 +1220,14 @@ class _ArrayUses:
         self.before_release.extend(
             item for item in walk(reference) if kind_of(item) == SUBSCRIPTS
         )
+        if (
+            self.is_through_pointer_component(reference)
+            and self._find_held_array(reference) is None
+        ):
+            # A pointer can free only an allocation. Check whether an
+            # Entry could bind it, and still visit every subscript.
+            self.indirect_allocation = True
+            self.moved.add(id(reference))
         self.written.update(self.find_component_array(reference))
         self.released.update(
             self.collect_named_arrays(find_leading_name(reference))
@@ -1549,6 +1561,7 @@ class _ArrayUses:
             arrays=self.arrays,
             needs_rank_publication=self.needs_rank_publication,
             uses_shared_storage=self.uses_shared_storage,
+            indirect_allocation=self.indirect_allocation,
             captures_assumed_rank=self.captures_assumed_rank,
             before_release=tuple(self.before_release),
             declarations=self.declarations,

@@ -571,6 +571,28 @@ def test_buffer_that_host_code_reaches_through_address_stays_on_host(
     ] == []
 
 
+def test_buffer_handed_to_plain_dummy_is_published_before_writer(tmp_path):
+    source = (
+        ADDRESSED.read_text()
+        .replace("fill(this,", "fill(buffer,")
+        .replace(
+            "type(frame), intent(inout) :: this",
+            "real(4), intent(inout) :: buffer(:)",
+        )
+        .replace("this%buffer(i)", "buffer(i)")
+        .replace("fill(last,", "fill(last%buffer,")
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"addressed.f90": source}, (), reach=("advance",)
+    )
+    assert report["selection"]["entries"] == 2
+    assert any(
+        item["calls"] == ["addressed::write_frame"]
+        and item["access"] == "publish"
+        for item in report["audit"]
+    )
+
+
 ADDRESSED_MAIN = RESIDENT / "stays/addressed/main.f90"
 
 

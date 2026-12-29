@@ -99,7 +99,11 @@ from compiler.scopes.resident_splice import (
     may_hold_kept,
     splice_resident_entries,
 )
-from compiler.scopes.resident_syntax import OPAQUE, UNRESOLVED
+from compiler.scopes.resident_syntax import (
+    OPAQUE,
+    UNRESOLVED,
+    is_dummy_resource,
+)
 
 type _Edit = Callable[[dict[Path, str]], Mapping[Path, str]]
 
@@ -393,6 +397,20 @@ class HostAudit:
         # names (``inside``).
         self.fields = collect_bound_fields(packages)
 
+        # A component whose owner the caller cannot name may still be
+        # kept through a Dummy argument or a pointer. Direct field
+        # bindings are already checked against "inside".
+        self.indirect_allocation = any(
+            resource["rank"]
+            and (
+                is_dummy_resource(resource["resource"])
+                or "pointer" in resource["attributes"]
+            )
+            for package in packages
+            for item in package["entries"]
+            for resource in item["entry_nests"]["resources"]
+        )
+
         self.forwarders: Mapping[str, Any] = extracted.get("forwarders", {})
         self.followed = set(extracted.get("followed", ()))
 
@@ -556,6 +574,10 @@ class HostAudit:
         opaque = (
             opaque
             or code.get("opaque", False)
+            or (
+                self.indirect_allocation
+                and code.get("indirect_allocation", False)
+            )
             or not self.fields.isdisjoint(code.get("inside", ()))
         )
         forgets = False
@@ -604,9 +626,9 @@ class HostAudit:
             if not items[resource].get("unnameable")
         ]
         arrays = _list_host_names(kept)
-        if forgets:
-            # Host code in there may deallocate an array: nothing of it may stay
-            # registered.
+        # Publication alone cannot protect an unknown access after a
+        # launch in the same call, or a call that can free kept storage.
+        if forgets or (opaque and any(map(self.reaches, code["calls"]))):
             return Need(arrays, LEAVE, kept)
 
         if opaque:

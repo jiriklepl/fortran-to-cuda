@@ -207,6 +207,7 @@ class HostUses(TypedDict):
     reached: NotRequired[list[ArrayItem]]
     through: NotRequired[list[TableField]]
     inside: NotRequired[list[str]]
+    indirect_allocation: NotRequired[bool]
     opaque: NotRequired[bool]
     reentrant: NotRequired[bool]
 
