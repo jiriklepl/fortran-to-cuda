@@ -419,7 +419,8 @@ class ArrayUses(NamedTuple):
     # A scalar or a view of another type may overlap a kept array.
     uses_shared_storage: bool = False
 
-    # A deallocation through a pointer that Host access cannot name.
+    # An allocation that Host access cannot name, such as a component
+    # of an element of an array of objects.
     indirect_allocation: bool = False
 
     # A reference to an assumed-rank Dummy of the enclosing Routine.
@@ -602,9 +603,10 @@ class _ArrayUses:
         type-bound routine is called through, ``average`` above (see
         ``note_handed_object``).
         """
+        part = find_parent_begun_by(name, "Part_Ref")
         if (
             id(name) in self.others
-            or find_parent_begun_by(name, "Data_Ref") is not None
+            or find_parent_begun_by(part or name, "Data_Ref") is not None
             or find_parent_of_kind(name, "Procedure_Designator") is not None
         ):
             return []
@@ -630,43 +632,54 @@ class _ArrayUses:
             binding = access.binding if access is not None else None
         elif kind_of(name) == "Name":
             binding = self.find_binding(name)
-        elif outside and kind_of(name) == "Part_Ref":
+        elif kind_of(name) == "Part_Ref":
             binding = self.find_binding(find_leading_name(name))
         else:
             return []
         if (
             binding is None
-            or (binding.rank and not outside)
             or (dtype := DERIVED_TYPE.fullmatch(binding.dtype.lower())) is None
         ):
             return []
-        if outside:
-            # The call model includes the runtime modules. Passing a C
-            # pointer to Outside code cannot expose Fortran components.
-            resolver = self.facts.get_call_model().modules.resolver
-            origins = resolver.find_origins(
-                list_scope_nodes(binding.declaring_scope or scope),
-                dtype[1],
-                type_name=True,
-            )
-            if is_interoperable_pointer(origins):
-                return []
+        # The call model includes the runtime modules.
+        # Passing a C pointer cannot expose Fortran components.
+        resolver = self.facts.get_call_model().modules.resolver
+        origins = resolver.find_origins(
+            list_scope_nodes(binding.declaring_scope or scope),
+            dtype[1],
+            type_name=True,
+        )
+        if is_interoperable_pointer(origins):
+            return []
         if (
             kind_of(name) == "Name"
             and find_stand_in(self.analysis, self.routine, name) is None
         ):
             binding = rename_binding_as_written(binding, name)
-        arrays = list_array_components(
-            self.analysis, scope, binding, scope, host_pointers=outside
+        # A scalar pointer or allocatable owner can be checked before
+        # asking about its components, just as when naming p%s directly.
+        dynamic = bool(binding.attributes & ABSENT)
+        owner = (
+            replace(binding, attributes=binding.attributes - ABSENT)
+            if dynamic
+            else binding
         )
+        arrays = list_array_components(
+            self.analysis, scope, owner, scope, host_pointers=outside
+        )
+        if dynamic:
+            for array in arrays:
+                array.attributes |= {"dynamic_owner"}
+                array.component_object = binding
+        listed = {array.root for array in arrays}
         if outside and holds_unlisted_array(
-            self.analysis,
-            scope,
-            binding,
-            {array.root for array in arrays},
-            pointers_only=True,
+            self.analysis, scope, binding, listed, check="pointers"
         ):
             self.calls.add(OPAQUE)
+        elif holds_unlisted_array(
+            self.analysis, scope, binding, listed, check="copies"
+        ):
+            self.indirect_allocation = True
         return arrays
 
     def collect_named_arrays(self, node: Base) -> set[str]:
@@ -1398,7 +1411,8 @@ class _ArrayUses:
             return False
 
         # A READ can assign the index through a USE rename or an
-        # associate name. Only a distinct known variable is safe.
+        # associate name.
+        # Only a distinct known variable is safe.
         for item in walk_nodes(node):
             if item is target or id(item) not in self.changed:
                 continue
@@ -2301,7 +2315,11 @@ def find_host_component(
             owner.dtype,
             str(find_leading_name(parts[-1])).lower(),
         )
-        if member and member.rank and _NUMERIC_COMPONENT.match(member.dtype):
+        if member and (
+            member.rank
+            and _NUMERIC_COMPONENT.match(member.dtype)
+            or DERIVED_TYPE.fullmatch(member.dtype)
+        ):
             return unsafe
         return missing
 
@@ -2351,7 +2369,13 @@ def find_host_component(
                     return missing
             return unsafe
 
-    if not current.rank or DERIVED_TYPE.fullmatch(current.dtype):
+    if DERIVED_TYPE.fullmatch(current.dtype):
+        # A whole object can hold allocations separate from its own
+        # storage. A check of the enclosing array would miss them.
+        if holds_unlisted_array(analysis, scope, current, ()):
+            return unsafe
+        return missing
+    if not current.rank:
         return missing
     if owner.attributes & {"volatile", "asynchronous"} or any(
         not _is_repeatable_index(analysis, scope, i)

@@ -18,9 +18,9 @@ ROUTINES = ("frames::*",)
 MAIN = RESIDENT / "array_owners/main.f90"
 
 
-def prepare_run(tmp_path, source):
+def prepare_run(tmp_path, source, *, outside=()):
     _, text = prepare_sources(
-        tmp_path, {"frames.f90": source}, ROUTINES
+        tmp_path, {"frames.f90": source}, ROUTINES, outside_code=outside
     ).select_source("frames.f90")
     return read_routine_text(text, "run")
 
@@ -298,3 +298,56 @@ def test_nested_owner_read_and_write(tmp_path, resident_builder):
         tmp_path, resident_builder, write_run("\n".join(body)), launches=8
     )
     assert output.split() == ["2", "8"] * 4
+
+
+@pytest.mark.parametrize(
+    "owner", ["g(2)", "e(2)%frame", "b(2)%d", "c%g(k)", "b(k)%g(2)", "al", "p"]
+)
+def test_whole_owner_copy_protects_both_directions(tmp_path, owner):
+    direct = owner.replace("%frame", "")
+    source = write_run(
+        dedent(f"""\
+        type(frame) :: copy
+        k = 2
+        call fill_plain({direct}%s, 64)
+        copy = {owner}
+        call fill_plain({direct}%s, 64)
+        {owner} = other""")
+    )
+    _, read, replace = prepare_run(tmp_path, source).split(
+        f"call fill_plain({direct}%s, 64)"
+    )
+    read = read.split("copy =")[0]
+    replace = replace.split(f"{owner} =")[0]
+    if owner in {"p", "al"}:
+        check = "associated(p)" if owner == "p" else "allocated(al)"
+        for before in (read, replace):
+            assert before.index(check) < before.index(f"allocated({owner}%s)")
+        assert f"resident%held({owner}%s)" in read
+        assert f"resident%release({owner}%s)" in replace
+    else:
+        assert "resident%publish()" in read
+        assert "resident%publish()" in replace
+
+
+@pytest.mark.cuda
+def test_whole_owner_shape_change(tmp_path, resident_builder):
+    source = write_run((RESIDENT / "array_owners/copy.f90").read_text())
+    output = check_owners(tmp_path, resident_builder, source, launches=5)
+    assert output.split() == ["64", "2", "72", "8", "2", "2"]
+
+
+@pytest.mark.parametrize(
+    "owner", ["e(2)%frame", "g(k)", "c%g(2)", "b(2)%d", "c%al", "c"]
+)
+def test_whole_owner_handed_to_outside_code(tmp_path, owner):
+    array = "c%g(2)" if owner == "c" else owner.replace("%frame", "")
+    source = write_run(
+        dedent(f"""\
+        k = 2
+        call fill_plain({array}%s, 64)
+        call consume({owner})""")
+    )
+    run = prepare_run(tmp_path, source, outside=("consume",))
+    before = run.split("64)")[1].split("call consume")[0]
+    assert "resident%publish()" in before

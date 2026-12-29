@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Collection, Iterator
 from copy import copy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, NamedTuple, overload
+from typing import TYPE_CHECKING, Literal, NamedTuple, overload
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base
@@ -421,7 +421,7 @@ def holds_unlisted_array(
     owner: Binding,
     listed: Collection[str],
     *,
-    pointers_only: bool = False,
+    check: Literal["all", "pointers", "copies"] = "all",
 ) -> bool:
     """
     Tell whether a variable of derived type may hold an array that is not
@@ -438,7 +438,9 @@ def holds_unlisted_array(
     a type that the sources do not show, and in a CLASS object, whose type can
     extend the declared one.
     Characters and complex numbers do not count: no entry keeps them.
-    With ``pointers_only``, check for reachable targets behind pointers.
+    With ``check="pointers"``, check for reachable targets behind pointers.
+    With ``check="copies"``, check arrays of the declared type that a whole
+    object assignment copies, excluding pointer targets.
     """
 
     def visit(
@@ -448,6 +450,8 @@ def holds_unlisted_array(
             return False
 
         typename = _read_typename(dtype)
+        if check == "copies" and not typename:
+            typename = _read_classname(dtype)
         schema = (
             analysis.derived_types.resolve(defining, typename)
             if typename
@@ -467,10 +471,12 @@ def holds_unlisted_array(
             ):
                 continue
 
+            if check == "copies" and "pointer" in component.flags:
+                continue
             if (
                 "pointer" in component.flags
                 or (
-                    not pointers_only
+                    check != "pointers"
                     and (component.axes or "allocatable" in component.flags)
                 )
                 or visit(schema.scope, member_type, member, ancestors)

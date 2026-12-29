@@ -92,17 +92,22 @@ runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt
     )
 
 
+@pytest.mark.parametrize("source", ["other", "runs(1)%profs"])
 def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
-    tmp_path,
+    tmp_path, source
 ):
-    text = PROFILING.replace(
-        "runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt\n",
-        "if (dt < 0) current = runs(1)%profs\n",
+    text = PROFILING.replace(":: current", ":: current, other").replace(
+        "runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt",
+        f"if (dt < 0) current = {source}",
     )
     prepared, text = prepare_text(tmp_path, text)
     finding = next(
-        item for item in prepared["audit"] if "current = runs" in item["text"]
+        item for item in prepared["audit"] if "current =" in item["text"]
     )
+    if source == "runs(1)%profs":
+        # The source can hold allocations separate from runs itself.
+        assert finding["access"] == "publish"
+        return
     assert (finding["access"], finding["arrays"]) == (
         "arrays",
         ["current%energy", "current%flux"],
