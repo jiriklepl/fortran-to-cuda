@@ -108,6 +108,7 @@ from compiler.scopes.resident_uses import (
     ArrayUses,
     ListChosenInside,
     build_statement_form,
+    can_name_resource,
     check_lists_as_bound,
     collect_array_uses,
     collect_structure_fields,
@@ -677,11 +678,8 @@ class _RoutineScan:
             for item in (*found["arrays"], *reached):
                 if item.get("use"):
                     continue
-                owner = item["name"].split("%", 1)[0]
-                visible = self.analysis._find_binding(scope, owner)
-                if (
-                    visible is None
-                    or visible.root != item["resource"].split("%", 1)[0]
+                if not can_name_resource(
+                    self.analysis, scope, item["name"], item["resource"]
                 ):
                     item["unnameable"] = True
 

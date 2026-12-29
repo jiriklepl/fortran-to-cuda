@@ -2127,6 +2127,14 @@ def collect_array_uses(
     return uses.build_uses()
 
 
+def can_name_resource(
+    analysis: SourceEffects, scope: Scope, name: str, resource: str
+) -> bool:
+    """Tell whether Host access can use the same owner as the reference."""
+    visible = analysis._find_binding(scope, name.split("%", 1)[0])
+    return visible is not None and visible.root == resource.split("%", 1)[0]
+
+
 class _TableFieldKey(NamedTuple):
     """The names, in lower case, that tell one field of a table from another."""
 
@@ -2201,8 +2209,18 @@ def find_table_uses(
                 continue
 
             scope = find_source_scope(analysis, reference, routine.scope)
-            table = analysis._find_binding(scope, find_leading_name(reference))
+            name = str(find_leading_name(reference))
+            table = analysis._find_binding(scope, name)
             if table is None or not table.rank:
+                continue
+
+            # A BLOCK bound or an unsplit loop can use a local Table.
+            # Leave hidden references to list_fields_inside before grouping
+            # fields with the same name.
+            access_scope = find_source_scope(analysis, nodes[0], routine.scope)
+            if scope is not access_scope and not can_name_resource(
+                analysis, access_scope, name, table.root
+            ):
                 continue
 
             component = find_member(
@@ -2229,12 +2247,12 @@ def find_table_uses(
                 continue
 
             key = _TableFieldKey(
-                str(parts[0].items[0]).lower(),
+                name.lower(),
                 str(listed).lower(),
                 str(parts[2]).lower(),
             )
             found[key] = {
-                "table": str(parts[0].items[0]),
+                "table": name,
                 "rank": table.rank,
                 "component": key.component,
                 "field": key.field,

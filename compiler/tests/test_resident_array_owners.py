@@ -8,6 +8,7 @@ import pytest
 from compiler.resident.build import FORTRAN_OPTIONS
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_prepared_fortran,
     check_queue_modes,
     prepare_sources,
     read_routine_text,
@@ -568,3 +569,63 @@ def test_block_import_hiding_integer_reaches_list_field(tmp_path, vector):
             assert "resident%publish()" not in observe
     for access in (change, write):
         assert "resident%publish()" in access.split(" = 3")[0]
+
+
+def write_table_bounds(alias):
+    source = TABLE.read_text().split("    copy = b(1)")[0]
+    source = source.replace(
+        "type(container) :: copy", "type(container) :: other(2)"
+    )
+    return source + indent(
+        dedent(f"""\
+        block
+          use tables, only: {alias} => b
+          real :: arr(int({alias}(1)%items(1)%v))
+          print *, size(arr)
+        end block
+        call fill_plain(b(1)%items, 64)
+        do k = 1, 2
+          block
+            use tables, only: other => b
+            real :: arr(int(other(1)%items(1)%v))
+            print *, size(arr)
+          end block
+        end do
+        call fill_plain(b(1)%items, 64)
+        block
+          real :: arr(int(b(1)%items(1)%v))
+          print *, size(arr)
+        end block
+        end subroutine
+        end module
+        """),
+        "    ",
+    )
+
+
+@pytest.mark.parametrize("alias", ["k", "other", "hidden"])
+def test_block_bound_reads_visible_table_only(tmp_path, alias):
+    prepared, texts = prepare_sources(
+        tmp_path, {"frames.f90": write_table_bounds(alias)}, ROUTINES
+    )
+    check_prepared_fortran(tmp_path, prepared)
+    run = read_routine_text(texts["frames.f90"], "run")
+    _, local, loop, direct = run.split("call fill_plain(b(1)%items, 64)")
+    for access in (local, loop):
+        assert "resident%publish()" in access.split("use tables")[0]
+        assert "resident%observe_field" not in access
+    assert "resident%observe_field" in direct.split("real :: arr")[0]
+    assert "resident%publish()" not in direct
+
+
+@pytest.mark.cuda
+def test_block_bounds_use_current_list_field(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"frames.f90": write_table_bounds("k")},
+        {"owners": RESIDENT / "array_owners/table_main.f90"},
+        ROUTINES,
+    )
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=3)
+    assert output.split() == ["2"] * 5
