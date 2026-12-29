@@ -195,3 +195,51 @@ def test_associate_preserves_selected_owner(tmp_path, selector, array):
     run = prepare_run(tmp_path, source).split("k = 1")[1].split("print")[0]
     assert "resident%publish()" in run
     assert "resident%held(g(" not in run
+
+
+def write_input(first):
+    initial = 2 if first == "other_index" else 0
+    source = write_run(
+        dedent(f"""\
+        character(10) :: buf = '2 7'
+        integer, pointer :: pindex
+        integer :: other_index
+        pindex => k
+        k = {initial}
+        call fill_plain(g(2)%s, 64)
+        associate (alias => k)
+          read(buf,*) {first},g(k)%s(1,1)
+        end associate
+        print *, int(g(2)%s(1,1))""")
+    )
+    return dedent("""\
+        module idx
+          integer, target :: k
+        end module
+        """) + source.replace("integer :: k", "use idx, only: k, j=>k")
+
+
+@pytest.mark.parametrize("first", ["k", "j", "alias", "pindex", "other_index"])
+def test_read_may_change_owner_index(tmp_path, first):
+    run = prepare_run(tmp_path, write_input(first))
+    before = run.split("call fill_plain(g(2)%s, 64)")[1].split("read(buf")[0]
+    if first == "other_index":
+        assert "resident%held(g(k)%s)" in before
+        assert "resident%publish()" not in before
+    else:
+        assert "resident%publish()" in before
+        assert "allocated(g(k)%s)" not in before
+
+
+@pytest.mark.cuda
+def test_renamed_input_sets_owner_index(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"frames.f90": write_input("j")},
+        {"owners": MAIN},
+        ROUTINES,
+        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
+    )
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=1)
+    assert output.split() == ["7"]

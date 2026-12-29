@@ -1374,13 +1374,35 @@ class _ArrayUses:
         indices = list_subscripts_of(owner)
         if any(id(index) in self.others for index in indices):
             return True
-        names = {
-            str(index).lower() for index in indices if kind_of(index) == "Name"
-        }
-        return bool(names and self.changed) and any(
-            id(name) in self.changed and str(name).lower() in names
-            for name in walk_nodes(node, Name)
-        )
+        roots = set()
+        for index in indices:
+            if kind_of(index) != "Name":
+                continue
+            binding = self.find_binding(index)
+            if binding is None:
+                return True
+            roots.add(binding.root)
+
+        if not roots or not self.changed:
+            return False
+
+        # A READ can assign the index through a USE rename or an
+        # associate name. Only a distinct known variable is safe.
+        for item in walk_nodes(node):
+            if item is target or id(item) not in self.changed:
+                continue
+            if kind_of(item) != "Name":
+                if isinstance(node, Read_Stmt):
+                    return True
+                continue
+            changed = self.find_binding(item)
+            if (
+                changed is None
+                or changed.root in roots
+                or _has_storage_attribute(self.facts, changed, "pointer")
+            ):
+                return True
+        return False
 
     def note_components_in(self, node: Base, inquired: Collection[int]) -> None:
         """
