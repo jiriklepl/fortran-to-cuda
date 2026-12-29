@@ -177,6 +177,121 @@ def change_masks(old, new):
     return MASKS.replace(old, new)
 
 
+FILL = dedent("""\
+    module m
+    implicit none
+    integer :: last = 0
+    contains
+    {header}
+    integer, intent(out) :: a
+    integer, allocatable :: use(:)
+    allocate(use(3))
+    do last = 1, 3
+      use(last) = 1
+    end do
+    a = use(1)
+    {end}
+    end module
+    """)
+
+
+def test_module_loop_variable_keeps_final_value(tmp_path):
+    main = dedent("""\
+        program main
+        use m
+        integer :: a
+        call step(a)
+        print *, a, last
+        end program
+        """)
+    source = FILL.format(header="subroutine step(a)", end="end subroutine")
+    text, _ = fold(source, "m::step")
+    assert (
+        run_before_and_after(tmp_path, source, main, text) == [["1", "4"]] * 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("header", "end", "routine"),
+    [
+        ("subroutine step(a)", "end subroutine", "m::step"),
+        (
+            dedent("""\
+                subroutine host()
+                integer :: last, value
+                call step(value)
+                print *, last
+                contains
+                subroutine step(a)"""),
+            "end subroutine step\nend subroutine host",
+            "m::host::step",
+        ),
+        (
+            "subroutine step(a, last)\ninteger :: last",
+            "end subroutine",
+            "m::step",
+        ),
+        (
+            dedent("""\
+                subroutine step(a)
+                integer :: last
+                common /state/ last"""),
+            "end subroutine",
+            "m::step",
+        ),
+        (
+            "function step(a) result(last)\ninteger :: last",
+            "end function",
+            "m::step",
+        ),
+    ],
+    ids=["module", "host", "dummy", "common", "result"],
+)
+def test_nonlocal_loop_variable_keeps_array(header, end, routine):
+    source = FILL.format(header=header, end=end)
+    text, records = fold(source, routine)
+    assert text == source
+    assert records == [
+        {
+            "routine": routine,
+            "array": "use",
+            "reason": "loop variable last is not local to one call",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "local", ["", "integer :: last = 9"], ids=["host", "shadowed"]
+)
+def test_internal_routine_keeps_only_loop_whose_variable_it_reads(local):
+    source = FILL.format(
+        header="subroutine step(a)\ninteger :: last",
+        end=dedent(f"""\
+            call report()
+            contains
+            subroutine report()
+            {local}
+            print *, last
+            end subroutine
+            end subroutine"""),
+    )
+    text, records = fold(source, "m::step")
+    if local:
+        assert "do last" not in text
+        assert records == [
+            {"routine": "m::step", "array": "use", "constant": "1"}
+        ]
+    else:
+        assert text == source
+        assert records == [
+            {
+                "routine": "m::step",
+                "array": "use",
+                "reason": "an internal routine names loop variable last",
+            }
+        ]
+
+
 def test_internal_function_hides_only_arrays_it_declares():
     source = change_masks(
         "end subroutine",
@@ -639,3 +754,79 @@ def test_read_in_subscript_of_constant_array_becomes_outer_constant():
     assert expected in text
     assert "use(" not in text.lower()
     assert "other" not in text.lower()
+
+
+INDEXED_READ = dedent("""\
+    module masks
+    {imports}
+    implicit none
+    contains
+    subroutine smooth(y)
+    integer, allocatable, intent(out) :: y(:)
+    integer, allocatable :: use(:)
+    integer :: idx(2) = [1, 2]
+    allocate(use(2))
+    use = 1
+    y = {value}
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "subscript", ["idx", "[1, 2]", "idx + 0", "idx([2, 1])"]
+)
+def test_vector_subscript_keeps_array(subscript):
+    source = INDEXED_READ.format(imports="", value=f"use({subscript})")
+    text, records = fold(source)
+    assert text == source
+    assert records == [
+        {
+            "routine": "masks::smooth",
+            "array": "use",
+            "reason": "it is read by sections",
+        }
+    ]
+
+
+def test_vector_subscript_allocates_result(tmp_path):
+    source = INDEXED_READ.format(imports="", value="use(idx)")
+    text, _ = fold(source)
+    main = dedent("""\
+        program main
+        use masks
+        integer, allocatable :: y(:)
+        call smooth(y)
+        print *, size(y), y
+        end program
+        """)
+    assert (
+        run_before_and_after(
+            tmp_path, source, main, text, flags=["-fcheck=all"]
+        )
+        == [["2", "1", "1"]] * 2
+    )
+
+
+def test_unknown_subscript_rank_keeps_array():
+    source = INDEXED_READ.format(
+        imports="use elsewhere, only: indices", value="use(indices)"
+    )
+    text, records = fold(source)
+    assert text == source
+    assert records == [
+        {
+            "routine": "masks::smooth",
+            "array": "use",
+            "reason": "the rank of a subscript is unknown",
+        }
+    ]
+
+
+def test_scalar_element_of_index_array_allows_folding():
+    source = INDEXED_READ.format(imports="", value="[use(idx(1))]")
+    text, records = fold(source)
+    assert "y = [1]" in text
+    assert records == [
+        {"routine": "masks::smooth", "array": "use", "constant": "1"}
+    ]
