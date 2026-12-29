@@ -103,6 +103,56 @@ def test_uncertain_directive_binding_keeps_loop(above, below):
     assert records[0].get("reason") == "unclear OpenMP loop directives"
 
 
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$omp parallel do shared(use)",
+        "!$omp parallel do &\n!$omp& shared(use)",
+        "!$omp parallel do shared(u&\n!$omp&se)",
+    ],
+)
+@pytest.mark.parametrize("other_work", ["", "a(i) = 0"])
+def test_array_named_by_loop_directive_stays_only_with_loop(
+    directive, other_work
+):
+    source = FILLED_MASK.format(
+        jump="! shared(use)",
+        above=directive,
+        opening=f"do i = 1, 1\n  {other_work}",
+        closing="end do\n!$omp end parallel do",
+    )
+    text, records = fold(source, "m::step")
+    if other_work:
+        assert text == source
+        assert records[0].get("reason") == "a directive names it"
+    else:
+        assert "!$omp" not in text
+        assert "! shared(use)" in text
+        assert records[0].get("constant") == "1"
+
+
+def test_split_name_in_directive_does_not_match_other_array():
+    source = FILLED_MASK.format(
+        jump="",
+        above="!$omp parallel do shared(u&\n!$omp&se)",
+        opening="do i = 1, 1\n  a(i) = 0",
+        closing="end do",
+    ).replace(
+        "allocate(use(n))",
+        dedent("""\
+        integer, allocatable :: se(:)
+        allocate(se(1))
+        se = 2
+        allocate(use(n))"""),
+    )
+    text, records = fold(source, "m::step")
+    assert "!$omp parallel do shared(u&\n!$omp&se)" in text
+    assert {row["array"]: row.get("constant") for row in records} == {
+        "use": None,
+        "se": "2",
+    }
+
+
 @pytest.mark.parametrize("marker", ["!$fort publish", "!$unknown"])
 @pytest.mark.parametrize("before", [False, True])
 def test_loop_directives_pair_across_standalone_comments(marker, before):

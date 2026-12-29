@@ -533,6 +533,32 @@ class _Array:
             raise Unchanged("it is used by more than its elements")
 
         _check_loop_variables(self.gone, execution, scopes)
+        self._check_directives()
+
+    def _check_directives(self) -> None:
+        """A directive that stays must not refer to a removed array."""
+        first, last = read_line_span(self.scopes.routine.node)
+        pattern = compile_name_pattern(self.name)
+        named: set[int] = set()
+        index = first - 1
+        while index < last:
+            line = self.lines[index]
+            if not line.lstrip().startswith("!$"):
+                index += 1
+                continue
+            directive = _read_openmp(self.lines, index)
+            if pattern.search(directive.text if directive else line):
+                named.add(index + 1)
+            index = directive.lines[-1] + 1 if directive else index + 1
+
+        if not named:
+            return
+
+        for node in self.gone.values():
+            if kind_of(node) == LOOP:
+                named.difference_update(_list_loop_directives(node, self.lines))
+        if named:
+            raise Unchanged("a directive names it")
 
     def _note_allocation(self, statement: Base) -> None:
         """
@@ -777,7 +803,8 @@ def _fold(
         for match, opening, closing in code.list_references(
             pattern, text=masked
         ):
-            if first + bisect_right(starts, match.start()) - 1 in removed:
+            number = first + bisect_right(starts, match.start()) - 1
+            if number in removed or lines[number - 1].lstrip().startswith("!$"):
                 continue
 
             if code.masked[opening : opening + 1] != "(":
