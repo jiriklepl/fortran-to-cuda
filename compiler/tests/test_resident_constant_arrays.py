@@ -299,6 +299,33 @@ def test_atomic_write_of_different_constant_excludes_array(atomic_first):
     assert fold(source) == (source, [])
 
 
+@pytest.mark.parametrize(
+    ("directive", "body", "closing"),
+    [
+        ("compare", "if (use(1) == 1) use(1) = 1", ""),
+        ("compare", "if (use(1) == 1) then\nuse(1) = 1\nend if", ""),
+        (
+            "&\n!$omp& compare",
+            "if (use(1) == 1) then\nuse(1) = 1\nend if",
+            "!$omp end atomic",
+        ),
+        (
+            "compare capture",
+            "if (use(1) == 1) then\nuse(1) = 1\nelse\na = use(1)\nend if",
+            "!$omp end atomic",
+        ),
+        ("capture", "a = use(1)\nuse(1) = 1", "!$omp end atomic"),
+    ],
+)
+def test_atomic_operation_keeps_governed_statements(directive, body, closing):
+    source = mask_with_statement(
+        f"!$omp atomic {directive}\n! comment\n{body}\n{closing}"
+    )
+    text, records = fold(source)
+    assert text == source
+    assert records[0].get("reason") == "an OpenMP directive governs a statement"
+
+
 def test_atomic_read_keeps_element(tmp_path):
     source = mask_with_statement("!$omp atomic read")
     text, records = fold(source)

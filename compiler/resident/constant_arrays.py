@@ -251,7 +251,7 @@ def _is_comment(line: str) -> bool:
     return not line.strip() or line.lstrip().startswith("!")
 
 
-def _comment_start(lines: Sequence[str], first: int) -> int:
+def _find_comment_start(lines: Sequence[str], first: int) -> int:
     """Find the start index of the comments before line ``first``."""
     start = first - 1
     while start and _is_comment(lines[start - 1]):
@@ -262,7 +262,7 @@ def _comment_start(lines: Sequence[str], first: int) -> int:
 def _check_statement_directives(statement: Base, lines: Sequence[str]) -> None:
     """Keep a statement that an OpenMP directive such as ATOMIC may govern."""
     first, _ = read_line_span(statement)
-    index = _comment_start(lines, first)
+    index = _find_comment_start(lines, first)
     while index < first - 1:
         directive = _read_openmp(lines, index)
         if directive is None:
@@ -305,7 +305,7 @@ def _check_loop_clauses(directive: Directive, words: str) -> None:
 def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
     """List directives to remove, raising Unchanged for unclear ownership."""
     first, last = read_line_span(loop)
-    start = _comment_start(lines, first)
+    start = _find_comment_start(lines, first)
     attached: set[int] = set()
     name = ""
     while start < first - 1:
@@ -384,10 +384,10 @@ def _mark_gone(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
             "a statement that names it shares its lines, or has a label"
         )
 
-    if simple:
+    if kind_of(node) != LOOP:
         _check_statement_directives(node, lines)
-        if _holds_directive(node, lines, set()):
-            raise Unchanged("a directive interrupts a statement")
+    if simple and _holds_directive(node, lines, set()):
+        raise Unchanged("a directive interrupts a statement")
 
     gone[id(node)] = node
 
@@ -745,7 +745,7 @@ class _Array:
         not an elemental intrinsic one.
         The function of an operator cannot change its operands.
         """
-        if kind_of(statement) == "Assignment_Stmt":
+        if kind_of(statement) in {"Assignment_Stmt", "If_Stmt", "If_Then_Stmt"}:
             _check_statement_directives(
                 widen_to_one_line_if(statement), self.lines
             )
