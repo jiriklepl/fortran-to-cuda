@@ -565,6 +565,8 @@ def _fold(
         )
     }
 
+    changes: list[tuple[int, int, str]] = []
+
     # What takes the place of the labelled lines of constructs that go.
     label_lines = {
         read_line_span(item)[0]: f"{label} continue\n"
@@ -592,8 +594,8 @@ def _fold(
                     f"{scope.qualified}: {array.name} is used by more than its elements"
                 )
 
-            code.change(
-                match.start(), code.require_closing(closing) + 1, written
+            changes.append(
+                (match.start(), code.require_closing(closing) + 1, written)
             )
 
         records.append(
@@ -604,6 +606,14 @@ def _fold(
             }
         )
 
+    applied_until = -1
+    for start, end, written in sorted(
+        changes, key=lambda change: (change[0], change[0] - change[1])
+    ):
+        if start < applied_until:
+            continue
+        code.change(start, end, written)
+        applied_until = end
     edits = [
         Edit(
             first,
