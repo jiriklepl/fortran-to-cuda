@@ -58,7 +58,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import NamedTuple, TypedDict
 
-from fparser.two.utils import Base, walk
+from fparser.two import Fortran2003
+from fparser.two.utils import Base, NoMatchError, walk
 
 from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
@@ -76,6 +77,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_children,
+    parse_alone,
     read_index_scope,
     require_part,
     walk_ancestors,
@@ -1199,6 +1201,31 @@ def _check_construct_names(
     _check_scopes(callee, call, resolver, around, inside)
 
 
+def _reads_elements(bound: str, array: str, names: Names) -> bool:
+    """Tell whether a bound may read values of the array's elements."""
+    try:
+        expression = parse_alone(Fortran2003.Expr, bound)
+    except NoMatchError:
+        return True
+
+    # A change of idx(1) cannot affect size(idx) or lbound(idx, 1).
+    inquiries = {
+        id(get_actual_value(argument))
+        for item in walk(expression)
+        if kind_of(item) == "Intrinsic_Function_Reference"
+        and (function := get_reference_name(item))
+        in {"size", "lbound", "ubound"}
+        and names.find_meaning(function) is None
+        for argument in list_actual_arguments(item)
+    }
+    return any(
+        kind_of(item) in {"Name", "Intrinsic_Name"}
+        and str(item).lower() == array
+        and id(item) not in inquiries
+        for item in walk(expression)
+    )
+
+
 def _check_section_bounds(
     callee: _Callee,
     call: Base,
@@ -1207,13 +1234,15 @@ def _check_section_bounds(
     changes: FollowedChanges,
 ) -> None:
     """Check names in the offsets that adjust each subscript."""
-    bounds = {
-        name.lower()
+    offsets = {
+        bound
         for section in given.sections.values()
         for lower, there in section.lowers
         if normalize(lower) != normalize(there)
         for bound in (lower, there)
-        for name in _BOUND_NAME.findall(bound)
+    }
+    bounds = {
+        name.lower() for bound in offsets for name in _BOUND_NAME.findall(bound)
     }
     if not bounds:
         return
@@ -1233,17 +1262,20 @@ def _check_section_bounds(
                 )
     _check_scopes(callee, call, resolver, bounds, bounds)
 
-    # A declared scalar bound is evaluated on entry.
+    # A declared bound is evaluated on entry.
     # An offset written into each subscript reads it again.
     for name in sorted(bounds):
         declared = names.find(name)
         if (
             declared is not None
-            and declared.bounds is None
             and may_change_variable(
                 changes,
                 names.find_variable(name),
                 any(names.read_aliasing([[name]])),
+            )
+            and (
+                declared.bounds is None
+                or any(_reads_elements(bound, name, names) for bound in offsets)
             )
         ):
             raise Unchanged(

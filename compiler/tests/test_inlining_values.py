@@ -315,19 +315,31 @@ def test_associate_selector_can_return_changed_target(tmp_path, pointer):
         assert record.get("inlined")
 
 
-def test_changed_lower_bound_keeps_call(tmp_path):
-    source = dedent("""\
+@pytest.mark.parametrize(
+    ("bound", "changed"),
+    [
+        ("g", "g"),
+        ("idx(1)", "idx"),
+        ("sum(idx)", "idx"),
+        ("size(idx)", None),
+        ("lbound(dim=1, array=idx)", None),
+        ("size(idx) + idx(1)", "idx"),
+    ],
+)
+def test_call_keeps_lower_bound_value(tmp_path, bound, changed):
+    source = dedent(f"""\
         module m
           implicit none
-          integer :: g = 1, h(2) = 0
+          integer :: g = 1, idx(1) = 1, h(2) = 0
         contains
           subroutine add(x)
             integer, intent(inout) :: x(:)
             g = 2
+            idx(1) = 2
             x(1) = 5
           end subroutine
           subroutine step(a)
-            integer :: a(g:)
+            integer :: a({bound}:)
             call add(a)
           end subroutine
         end module
@@ -335,6 +347,9 @@ def test_changed_lower_bound_keeps_call(tmp_path):
     _, (record,) = check_inlining(
         tmp_path, source, MAIN.replace("step()", "step(h)"), "5 0"
     )
-    assert (
-        record.get("reason") == "the statements may change g in a lower bound"
-    )
+    if changed:
+        assert record.get("reason") == (
+            f"the statements may change {changed} in a lower bound"
+        )
+    else:
+        assert record.get("inlined")
