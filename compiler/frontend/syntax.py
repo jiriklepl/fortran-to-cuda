@@ -1667,6 +1667,13 @@ def list_shape_axes(shape: Base | None) -> tuple[Base, ...]:
     return tuple(list_children(shape))
 
 
+def find_lower_bound(axis: Base) -> Base | None:
+    """Read an explicit lower bound, including the 0 in a(1:n, 0:*)."""
+    return (
+        axis.items[1] if kind_of(axis) == "Assumed_Size_Spec" else axis.items[0]
+    )
+
+
 def list_entity_names(statement: Base) -> list[str]:
     """
     List the lower-case names that the list of an attribute statement holds

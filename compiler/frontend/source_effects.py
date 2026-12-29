@@ -55,6 +55,7 @@ from compiler.frontend.syntax import (
     find_entity_shape,
     find_header,
     find_kind_selector,
+    find_lower_bound,
     find_parent_past,
     find_part,
     find_result_type_spec,
@@ -969,10 +970,7 @@ class SourceEffects:
         else:
             base, width = str(dtype).lower(), None
         dimensions = list_shape_axes(separate.shapes.get(variable, shape))
-        lower_nodes = tuple(
-            d.items[1] if kind_of(d) == "Assumed_Size_Spec" else d.items[0]
-            for d in dimensions
-        )
+        lower_nodes = tuple(find_lower_bound(axis) for axis in dimensions)
         lowers = tuple(
             str(lower) if lower is not None else "1" for lower in lower_nodes
         )
