@@ -1,0 +1,741 @@
+"""Nests that fill an object which a call hands over by its C address."""
+
+from textwrap import dedent, indent
+from typing import NamedTuple
+
+import pytest
+
+from compiler.tests.resident_application_support import (
+    prepare_sources,
+    read_routine_text,
+)
+
+DIRECT = "call save_p(c_loc(d))"
+THREAD = "call pcreate(c_funloc(save_p), c_loc(d))"
+
+FRAME = "type(frame), target, intent(inout) :: d"
+SFRAME = "type(sframe), target, intent(inout) :: d"
+ANY_FRAME = "class(frame), target, intent(inout) :: d"
+
+POINTER = "type(frame), pointer :: d"
+ASSOCIATE = "call c_f_pointer(p, d)"
+
+# The start of the reason that keeps a Nest on the host.
+UNNAMED = "host code that the selection calls reaches fields the entry would"
+
+
+class Case(NamedTuple):
+    """A program whose Nest fills `d%u`, and what differs from the others."""
+
+    # What runs after the Nest.
+    statements: str
+
+    # The declaration of `d` in `step`.
+    d: str = FRAME
+
+    # What `save_p` does with the object, and what its source says instead.
+    body: str = "print *, d%u"
+    edits: tuple[tuple[str, str], ...] = ()
+
+    # Further declarations of `step` and of the module, and Routines.
+    locals: str = ""
+    declarations: str = ""
+    routines: str = ""
+
+    # Further program units.
+    units: str = ""
+
+
+def write_source(case: Case) -> str:
+    """Write the module of a case and its further program units."""
+
+    def fit(text: str, margin: int) -> str:
+        return indent(text, " " * margin).strip()
+
+    source = dedent(f"""\
+        module m
+          use iso_c_binding
+          implicit none
+          type grid
+            real(8), allocatable :: v(:)
+          end type
+          type frame
+            real(8), allocatable :: u(:)
+          end type
+          type, extends(frame) :: sframe
+            integer :: extra = 0
+          end type
+          {fit(case.declarations, 10)}
+          interface
+            subroutine pcreate(f, p) bind(c)
+              import
+              type(c_funptr), value :: f
+              type(c_ptr), value :: p
+            end subroutine
+            subroutine other() bind(c)
+            end subroutine
+          end interface
+        contains
+          subroutine step(a, d, n)
+            integer, intent(in) :: n
+            real(8), contiguous, intent(inout) :: a(:)
+            {case.d}
+            {fit(case.locals, 12)}
+            integer :: i
+            do i = 1, n
+              d%u(i) = a(i)
+            end do
+            {fit(case.statements, 12)}
+          end subroutine
+          subroutine save_p(p) bind(c)
+            type(c_ptr), value :: p
+            type(frame), pointer :: d
+            call c_f_pointer(p, d)
+            {fit(case.body, 12)}
+          end subroutine
+          subroutine save_d(d)
+            type(frame) :: d
+            print *, d%u
+          end subroutine
+          {fit(case.routines, 10)}
+        end module
+        """)
+    for old, new in case.edits:
+        assert source.count(old) == 1, old
+        source = source.replace(old, new)
+    return source + case.units
+
+
+def prepare_case(tmp_path, case, *routines):
+    return prepare_sources(
+        tmp_path, {"m.f90": write_source(case)}, ("m::step", *routines)
+    )
+
+
+def list_accesses(prepared, routine="m::step"):
+    """List each Host access of a Routine by its kind and arrays."""
+    return [
+        (finding["access"], finding["arrays"])
+        for finding in prepared["audit"]
+        if finding["routine"] == routine
+    ]
+
+
+def write_associated(call):
+    return dedent(f"""\
+        associate (f => d%frame)
+          {call}
+        end associate""")
+
+
+def write_guarded(call, guard="type is (frame)"):
+    return dedent(f"""\
+        select type (f => d)
+        {guard}
+          {call}
+        end select""")
+
+
+@pytest.mark.parametrize("call", [DIRECT, THREAD], ids=["direct", "thread"])
+@pytest.mark.parametrize(
+    ("write_statements", "d", "arrays"),
+    [
+        (lambda call: call, FRAME, ["d%u"]),
+        (
+            lambda call: call.replace("(d)", "(d%frame)"),
+            SFRAME,
+            ["d%frame%u"],
+        ),
+        (
+            lambda call: write_associated(call.replace("(d)", "(f)")),
+            SFRAME,
+            ["d%frame%u"],
+        ),
+        (
+            lambda call: write_guarded(call.replace("(d)", "(f)")),
+            ANY_FRAME,
+            ["d%u"],
+        ),
+    ],
+    ids=["object", "parent", "associated parent", "guarded"],
+)
+def test_call_with_address_passes_object(
+    tmp_path, call, write_statements, d, arrays
+):
+    prepared, texts = prepare_case(tmp_path, Case(write_statements(call), d=d))
+    assert prepared["selection"]["entries"] == 1
+
+    # The callee may change the object, but no other array comes back.
+    assert list_accesses(prepared) == [("arrays", arrays)]
+    step = read_routine_text(texts["m.f90"], "step")
+    *_, before = (
+        step.split("call pcreate")[0].split("call save_p")[0].split("end do")
+    )
+    assert "resident%host_takes" in before
+    assert "resident%publish" not in before
+
+    # C may run the callee on a thread of its own.
+    assert "resident" not in read_routine_text(texts["m.f90"], "save_p")
+
+
+@pytest.mark.parametrize(
+    ("statements", "body", "accesses"),
+    [
+        ("call save_d(d)", "print *, d%u", []),
+        (DIRECT, "call save_d(d)", [("arrays", ["d%u"])]),
+    ],
+    ids=["dummy argument", "handed on"],
+)
+def test_callee_with_plain_dummy_asks_for_array(
+    tmp_path, statements, body, accesses
+):
+    prepared, _ = prepare_case(tmp_path, Case(statements, body=body))
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == accesses
+    assert list_accesses(prepared, "m::save_d") == [("arrays", ["d%u"])]
+
+
+SAVE_GRID = dedent("""\
+    subroutine save_grid(p) bind(c)
+      type(c_ptr), value :: p
+      type(grid), pointer :: g
+      call c_f_pointer(p, g)
+      print *, g%v
+    end subroutine
+    """)
+
+# Interfaces of further C routines.
+SORT = dedent("""\
+    interface
+      subroutine sort(p, f) bind(c)
+        import
+        type(c_ptr), value :: p
+        type(c_funptr), value :: f
+      end subroutine
+    end interface
+    """)
+
+
+def test_other_callbacks_leave_proof_alone(tmp_path):
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            dedent(f"""\
+                {THREAD}
+                call pcreate(c_funloc(save_grid), c_loc(g))
+                call sort(c_loc(keys(1)), c_funloc(compare))
+                call other()
+                """),
+            locals=dedent(f"""\
+                type(grid), target :: g
+                integer, target :: keys(4)
+                {SORT}
+                """),
+            routines=dedent(f"""\
+                {SAVE_GRID}
+                integer(c_int) function compare(p, q) bind(c)
+                  type(c_ptr), value :: p, q
+                  integer, pointer :: left, right
+                  call c_f_pointer(p, left)
+                  call c_f_pointer(q, right)
+                  compare = left - right
+                end function
+                """),
+        ),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [
+        ("arrays", ["d%u"]),
+        ("arrays", ["g%v"]),
+    ]
+
+
+KEPT = "type(c_ptr) :: q"
+
+START = dedent("""\
+    interface
+      subroutine start(f, g, p, q) bind(c)
+        import
+        type(c_funptr), value :: f, g
+        type(c_ptr), value :: p, q
+      end subroutine
+    end interface
+    """)
+
+# A second object that only `save_p` knows.
+LOCAL = (POINTER, f"{POINTER}\ntype(frame), target :: t")
+
+REFUSED = {
+    # A call hands over something else.
+    "kept address": Case("q = c_loc(d)\ncall save_p(q)", locals=KEPT),
+    "kept address beside proven": Case(
+        f"{DIRECT}\nq = c_loc(d)\ncall save_p(q)", locals=KEPT
+    ),
+    "kept address beside thread": Case(
+        f"{THREAD}\ncall save_p(q)", locals=KEPT
+    ),
+    "kept address to thread": Case(
+        "call pcreate(c_funloc(save_p), q)", locals=KEPT
+    ),
+    "chosen address": Case("call save_p(merge(c_loc(d), c_null_ptr, n > 2))"),
+    "other type": Case(
+        f"{DIRECT}\ncall save_p(c_loc(g))", locals="type(grid), target :: g"
+    ),
+    "field": Case("call save_p(c_loc(d%u(1)))"),
+    "extension": Case(DIRECT, d=SFRAME),
+    "extension to thread": Case(THREAD, d=SFRAME),
+    "class": Case(DIRECT, d=ANY_FRAME),
+    "class guard": Case(
+        write_guarded("call save_p(c_loc(f))", "class is (frame)"),
+        d=ANY_FRAME,
+    ),
+    "class default": Case(
+        write_guarded("call save_p(c_loc(f))", "class default"), d=ANY_FRAME
+    ),
+    "element": Case(
+        "call save_p(c_loc(o(2)))", locals="type(frame), target :: o(2)"
+    ),
+    "associated element": Case(
+        "associate (f => o(2))\ncall save_p(c_loc(f))\nend associate",
+        locals="type(frame), target :: o(2)",
+    ),
+    "array": Case(
+        "call save_p(c_loc(o))", locals="type(frame), target :: o(2)"
+    ),
+    # The callee does more than make one pointer.
+    "stored address": Case(
+        DIRECT,
+        body="kept = p\nprint *, d%u",
+        declarations="type(c_ptr) :: kept",
+    ),
+    "tested address": Case(DIRECT, body="if (c_associated(p)) print *, d%u"),
+    "other address of same name": Case(
+        DIRECT,
+        edits=(
+            (
+                ASSOCIATE,
+                f"associate (p => kept)\n{ASSOCIATE}\nend associate",
+            ),
+        ),
+        declarations="type(c_ptr) :: kept",
+    ),
+    "two pointers": Case(
+        DIRECT, edits=((ASSOCIATE, f"{ASSOCIATE}\n{ASSOCIATE}"),)
+    ),
+    "array of objects": Case(
+        DIRECT,
+        body="print *, d(1)%u",
+        edits=(
+            (POINTER, f"{POINTER}(:)"),
+            (ASSOCIATE, "call c_f_pointer(p, d, [2])"),
+        ),
+    ),
+    "address by reference": Case(
+        DIRECT,
+        edits=(
+            (
+                "save_p(p) bind(c)\n    type(c_ptr), value",
+                "save_p(p) bind(c)\n    type(c_ptr), intent(in)",
+            ),
+        ),
+    ),
+    # The pointer may have another target.
+    "second target": Case(DIRECT, body="d => t\nprint *, d%u", edits=(LOCAL,)),
+    "second target with OpenMP": Case(
+        DIRECT, body="!$ d => t\nprint *, d%u", edits=(LOCAL,)
+    ),
+    "pointer dummy": Case(
+        DIRECT,
+        body="call move(d)\nprint *, d%u",
+        routines=dedent("""\
+            subroutine move(d)
+              type(frame), pointer :: d
+            end subroutine
+            """),
+    ),
+    "freed object": Case(DIRECT, body="print *, d%u\ndeallocate(d)"),
+    "saved pointer": Case(
+        DIRECT, edits=((POINTER, "type(frame), pointer, save :: d"),)
+    ),
+    "initialized pointer": Case(
+        DIRECT, edits=((POINTER, f"{POINTER} => null()"),)
+    ),
+    "SAVE statement": Case(DIRECT, edits=((POINTER, f"{POINTER}\nsave"),)),
+    "second pointer": Case(
+        DIRECT,
+        body="e => d\nprint *, e%u",
+        edits=((POINTER, f"{POINTER}, e"),),
+    ),
+    # Something else may run the callee.
+    "kept Routine": Case(
+        f"{THREAD}\nf = c_funloc(save_p)", locals="type(c_funptr) :: f"
+    ),
+    "call with OpenMP": Case(
+        DIRECT,
+        routines=dedent("""\
+            subroutine run(q)
+              type(c_ptr) :: q
+              !$ call save_p(q)
+            end subroutine
+            """),
+    ),
+    "actual argument": Case(
+        f"{DIRECT}\ncall apply(save_p)",
+        routines=dedent("""\
+            subroutine apply(run)
+              external :: run
+            end subroutine
+            """),
+    ),
+    "binding": Case(
+        DIRECT,
+        edits=(
+            (
+                "allocatable :: v(:)",
+                dedent("""\
+                    allocatable :: v(:)
+                    contains
+                      procedure, nopass :: keep => save_p"""),
+            ),
+        ),
+    ),
+    "binding label": Case(
+        f"{DIRECT}\ncall alias(c_loc(d))",
+        locals=dedent("""\
+            interface
+              subroutine alias(p) bind(c, name="save_p")
+                import
+                type(c_ptr), value :: p
+              end subroutine
+            end interface
+            """),
+    ),
+    "second argument for thread": Case(
+        THREAD,
+        edits=(
+            ("save_p(p) bind", "save_p(p, k) bind"),
+            (POINTER, f"{POINTER}\ninteger, value :: k"),
+        ),
+    ),
+    "two addresses for thread": Case(
+        "call start(c_funloc(save_p), c_null_funptr, c_loc(d), c_loc(d))",
+        locals=START,
+    ),
+    "two Routines for thread": Case(
+        "call start(c_funloc(save_p), c_funloc(save_p), c_loc(d), c_null_ptr)",
+        locals=START,
+    ),
+    "sort callback": Case(
+        dedent(f"""\
+            {DIRECT}
+            call sort(c_loc(o(1)), c_funloc(compare))
+            """),
+        locals=dedent(f"""\
+            type(frame), target :: o(2)
+            {SORT}
+            """),
+        routines=dedent("""\
+            integer(c_int) function compare(p, q) bind(c)
+              type(c_ptr), value :: p, q
+              type(frame), pointer :: left, right
+              call c_f_pointer(p, left)
+              call c_f_pointer(q, right)
+              compare = int(left%u(1) - right%u(1))
+            end function
+            """),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED.values(), ids=REFUSED.keys())
+def test_unproven_address_keeps_nest_on_host(tmp_path, case):
+    prepared, _ = prepare_case(tmp_path, case)
+    assert prepared["selection"]["entries"] == 0
+    reason = prepared["selection"]["rejected"][0]["reason"]
+    assert reason.startswith(UNNAMED)
+    assert "frame%u" in reason
+
+
+# A module that knows `save_p` under another name.
+ELSEWHERE = dedent("""\
+    module elsewhere
+      use m, only: sv => save_p, moved => frame, pcreate
+      use iso_c_binding, address => c_funloc
+      implicit none
+      type frame
+        real(8), allocatable :: u(:)
+      end type
+    contains
+      subroutine run(q)
+        {}
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    ("body", "entries"),
+    [
+        ("type(moved), target :: q\ncall sv(c_loc(q))", 1),
+        ("type(moved), target :: q\ncall pcreate(address(sv), c_loc(q))", 1),
+        ("type(frame), target :: q\ncall sv(c_loc(q))", 0),
+        ("type(c_ptr) :: q\ncall sv(q)", 0),
+    ],
+    ids=["same type", "thread", "type of same name", "kept address"],
+)
+def test_calls_under_other_names_count(tmp_path, body, entries):
+    prepared, _ = prepare_case(
+        tmp_path, Case(DIRECT, units=ELSEWHERE.format(indent(body, " " * 8)))
+    )
+    assert prepared["selection"]["entries"] == entries
+
+
+@pytest.mark.parametrize(
+    ("argument", "entries"),
+    [("type(frame), target :: q", 1), ("type(c_ptr) :: q", 0)],
+    ids=["object", "kept address"],
+)
+@pytest.mark.parametrize(
+    "unit",
+    [
+        dedent("""\
+            program main
+              use m
+              {}
+              {}
+            end program
+            """),
+        dedent("""\
+            subroutine run(q)
+              use m
+              {}
+              {}
+            end subroutine
+            """),
+    ],
+    ids=["main program", "external subroutine"],
+)
+def test_calls_outside_modules_count(tmp_path, unit, argument, entries):
+    call = "call save_p(c_loc(q))" if entries else "call save_p(q)"
+    prepared, _ = prepare_case(
+        tmp_path, Case(DIRECT, units=unit.format(argument, call))
+    )
+    assert prepared["selection"]["entries"] == entries
+
+
+SAVE_F = dedent("""\
+    integer(c_int) function save_f(p) bind(c)
+      type(c_ptr), value :: p
+      type(frame), pointer :: d
+      call c_f_pointer(p, d)
+      save_f = int(d%u(1))
+    end function
+    """)
+
+PASSED = {
+    "keywords": Case(
+        "call save_p(p=c_loc(x=d))",
+        edits=((ASSOCIATE, "call c_f_pointer(fptr=d, cptr=p)"),),
+    ),
+    "generic": Case(
+        "call save(c_loc(d))",
+        declarations=dedent("""\
+            interface save
+              module procedure save_p, save_grid
+            end interface
+            """),
+        routines=dedent("""\
+            subroutine save_grid(g)
+              type(grid) :: g
+              print *, g%v
+            end subroutine
+            """),
+    ),
+    "function": Case("i = save_f(c_loc(d))", routines=SAVE_F),
+    "condition": Case("if (save_f(c_loc(d)) > 0) i = 1", routines=SAVE_F),
+    "condition of call": Case(f"if (n > 3) {DIRECT}"),
+    "guard without alias": Case(
+        dedent("""\
+            select type (d)
+            type is (frame)
+              call save_p(c_loc(d))
+            end select
+            """),
+        d=ANY_FRAME,
+    ),
+    "tested pointer": Case(DIRECT, body="if (associated(d)) print *, d%u"),
+    "unrelated name": Case(
+        DIRECT,
+        routines=dedent("""\
+            subroutine count
+              integer :: save_p
+              save_p = 1
+            end subroutine
+            """),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", PASSED.values(), ids=PASSED.keys())
+def test_equivalent_forms_pass_object(tmp_path, case):
+    prepared, _ = prepare_case(tmp_path, case)
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [("arrays", ["d%u"])]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "designator", "array"),
+    [
+        ("type(frame), target :: s", "s", "s%u"),
+        ("type(frame), allocatable, target :: s", "s", "s%u"),
+        ("type(frame), pointer :: s", "s", "s%u"),
+        ("type(run), target :: s", "s%last", "s%last%u"),
+    ],
+    ids=["variable", "allocatable", "pointer", "component"],
+)
+def test_module_object_may_be_kept_under_other_name(
+    tmp_path, declaration, designator, array
+):
+    # A caller of `step` may pass the module's object as `d`.
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            f"call save_p(c_loc({designator}))",
+            declarations=dedent(f"""\
+                type run
+                  type(frame) :: last
+                end type
+                {declaration}
+                """),
+        ),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [("arrays", [array])]
+
+
+def add_component(component):
+    return (("  type frame\n", f"  type frame\n    {component}\n"),)
+
+
+@pytest.mark.parametrize(
+    ("component", "arrays"),
+    [
+        ("real(8) :: w(4)", ["d%u", "d%w"]),
+        ("type(grid) :: g", ["d%g%v", "d%u"]),
+        ("type(c_ptr) :: thread", ["d%u"]),
+        ("real(8), allocatable :: scale", ["d%u"]),
+        ("type(grid), allocatable :: g", ["d%u"]),
+        ("real(8), pointer :: w(:)", ["d%u"]),
+    ],
+)
+def test_each_array_of_object_comes_back(tmp_path, component, arrays):
+    prepared, _ = prepare_case(
+        tmp_path, Case(DIRECT, edits=add_component(component))
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [("arrays", arrays)]
+
+
+@pytest.mark.parametrize(
+    ("component", "reference"),
+    [
+        ("type(grid), allocatable :: g", "d%g%v"),
+        ("real(8), pointer :: w(:)", "d%w"),
+    ],
+    ids=["allocatable object", "pointer"],
+)
+def test_arrays_apart_from_object_are_published(tmp_path, component, reference):
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            DIRECT,
+            body=f"print *, d%u, {reference}",
+            edits=add_component(component),
+        ),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [("publish", ["d%u"])]
+
+
+def test_element_of_kept_array_is_published(tmp_path):
+    # A caller may pass `objects(2)` as `d`.
+    # Its field stands in a copy that holds the field of every element.
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            DIRECT,
+            body="print *, d%w",
+            declarations="type(frame), target :: objects(100)",
+            edits=(
+                *add_component("real(8) :: w(4)"),
+                ("d%u(i) = a(i)", "objects(i)%w(2) = a(i)"),
+            ),
+        ),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [("publish", ["d%u", "d%w"])]
+
+
+def test_unnameable_arrays_are_published(tmp_path):
+    # `d` has no component `frame`, and `f` alone tells its type.
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            write_guarded("call save_p(c_loc(f%frame))", "type is (sframe)"),
+            d=ANY_FRAME,
+        ),
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert list_accesses(prepared) == [("publish", [])]
+
+
+@pytest.mark.parametrize(
+    "routine",
+    [
+        dedent("""\
+            subroutine flush(d)
+              type(frame), target :: d
+              call save_p(c_loc(d))
+            end subroutine
+            """),
+        dedent("""\
+            subroutine flush(d)
+              type(frame), target :: d
+              type(frame), pointer :: last
+              last => d
+              call pcreate(c_funloc(save_p), c_loc(last))
+            end subroutine
+            """),
+    ],
+    ids=["direct", "thread through pointer"],
+)
+def test_wrapper_without_access_is_published_before(tmp_path, routine):
+    # Host code runs all of this loop, so `flush` asks for nothing itself.
+    _, texts = prepare_case(
+        tmp_path,
+        Case("do i = 1, 2\ncall flush(d)\nend do", routines=routine),
+    )
+    text = texts["m.f90"]
+    assert "fort_device_run" in text
+    assert "resident" not in read_routine_text(text, "flush")
+    before, _ = read_routine_text(text, "step").split("call flush")
+    assert "resident%publish" in before.rsplit("end do", 1)[-1]
+
+
+@pytest.mark.parametrize(
+    ("call", "asks"),
+    [(DIRECT, True), (THREAD, False)],
+    ids=["direct", "thread"],
+)
+def test_thread_never_asks_for_arrays(tmp_path, call, asks):
+    _, texts = prepare_case(
+        tmp_path,
+        Case(
+            f"{call}\ncall save_d(d)",
+            body="call save_d(d)\nprint *, shared",
+            declarations="real(8), allocatable :: shared(:)",
+        ),
+    )
+    for name in ("save_p", "save_d"):
+        text = read_routine_text(texts["m.f90"], name)
+        assert ("resident" in text) == asks, name

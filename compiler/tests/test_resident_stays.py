@@ -543,34 +543,35 @@ def test_entry_has_same_names_wherever_it_is_prepared(tmp_path):
     assert names[0] == names[1]
 
 
-# A writer that reaches the buffer it writes out through a C address: no access
-# can name that buffer.
+# A writer that reaches the buffer it writes out through a C address.
+# Only its caller can name that buffer.
 ADDRESSED = RESIDENT / "stays/addressed/addressed.f90"
 
 
-def test_buffer_that_host_code_reaches_through_address_stays_on_host(
+def list_writer_accesses(prepared):
+    """List each Host access before `write_frame` by its kind and arrays."""
+    return [
+        (finding["access"], finding["arrays"])
+        for finding in prepared["audit"]
+        if finding["calls"] == ["addressed::write_frame"]
+    ]
+
+
+def test_buffer_that_host_code_reaches_through_address_comes_back_alone(
     tmp_path,
 ):
     reached, _ = prepare_sources(
         tmp_path, (ADDRESSED,), (), reach=("advance",), output="reached"
     )
 
-    # Kept on the device, the buffer would bring every value back wherever
-    # write_frame runs.
-    # The fill stays on the host, and the call of the writer needs nothing.
-    assert reached["selection"]["entries"] == 1
-    assert [item["routine"] for item in reached["selection"]["rejected"]] == [
-        "addressed::fill"
-    ]
-    assert "frame%buffer" in reached["selection"]["rejected"][0]["reason"]
-    assert [
-        finding["access"]
-        for finding in reached["audit"]
-        if finding["access"] != "arrays"
-    ] == []
+    # Every call of write_frame hands over the address of a frame.
+    # Its caller asks for the buffer, and no other value comes back.
+    assert reached["selection"]["entries"] == 2
+    assert reached["selection"]["rejected"] == []
+    assert list_writer_accesses(reached) == [("arrays", ["last%buffer"])]
 
 
-def test_buffer_handed_to_plain_dummy_is_published_before_writer(tmp_path):
+def test_buffer_handed_to_plain_dummy_comes_back_alone(tmp_path):
     source = (
         ADDRESSED.read_text()
         .replace("fill(this,", "fill(buffer,")
@@ -585,11 +586,7 @@ def test_buffer_handed_to_plain_dummy_is_published_before_writer(tmp_path):
         tmp_path, {"addressed.f90": source}, (), reach=("advance",)
     )
     assert report["selection"]["entries"] == 2
-    assert any(
-        item["calls"] == ["addressed::write_frame"]
-        and item["access"] == "publish"
-        for item in report["audit"]
-    )
+    assert list_writer_accesses(report) == [("arrays", ["last%buffer"])]
 
 
 ADDRESSED_MAIN = RESIDENT / "stays/addressed/main.f90"
@@ -607,10 +604,11 @@ def test_buffer_that_host_code_reaches_through_address_has_its_values_there(
         {"main": ADDRESSED_MAIN},
         (),
         reach=("advance",),
-        minimum_nests=1,
+        minimum_nests=2,
     )
     device, native = run_twins(binaries, "main", tmp_path)
     assert device.output == native.output
+    assert count_launches(device.trace) == 6
 
     # One stay throughout: nothing brings every value back.
     assert (

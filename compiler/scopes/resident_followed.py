@@ -25,6 +25,7 @@ from compiler.resident.callees import (
     list_lifetime_and_io_sites,
 )
 from compiler.scopes.reach import compute_closure, invert_edges
+from compiler.scopes.resident_addresses import bind_objects, get_address_proof
 from compiler.scopes.resident_calls import (
     find_routine,
     is_followable,
@@ -51,6 +52,7 @@ from compiler.scopes.resident_uses import (
     ArrayUses,
     collect_array_uses,
     list_fields_inside,
+    list_object_fields,
 )
 from compiler.scopes.segments import (
     group_nodes,
@@ -407,9 +409,22 @@ def _find_handed_to_c(
         if routine.execution is not None
         for match in _TO_C.finditer(str(routine.execution))
     }
+    # A USE statement can rename the routine or C_FUNLOC.
+    proven = get_address_proof(facts).handed
     return {
-        name for name in routines if name.rsplit("::", 1)[-1].lower() in handed
+        name
+        for name in routines
+        if name.rsplit("::", 1)[-1].lower() in handed or name in proven
     }
+
+
+def find_run_on_threads(facts: ExportFacts) -> set[str]:
+    """
+    Find what a callee may run that is handed to C with its object.
+
+    Its thread runs beside the caller, so none of it may ask the domain.
+    """
+    return _collect_with_their_calls(facts, get_address_proof(facts).handed)
 
 
 def _find_naming_routines(
@@ -793,6 +808,7 @@ class HostRecord(TypedDict):
     reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
+    addressed: NotRequired[list[str]]
 
 
 def build_host_routine_records(
@@ -815,7 +831,8 @@ def build_host_routine_records(
     belongs to if it is no module array (an internal routine sees the variables
     of its host). Under ``inside`` stand the fields it reaches in elements of
     arrays of derived type that none of these arrays stands for
-    (``list_fields_inside``).
+    (``list_fields_inside``). ``addressed`` names the fields of objects that it
+    hands over by their addresses.
 
     For a routine that only doubles its dummy argument ``arr``:
 
@@ -843,8 +860,10 @@ def build_host_routine_records(
         if not statements:
             return None
 
+        # Whoever hands over an object by its address names its arrays.
         try:
-            uses = collect_array_uses(facts, routine, statements)
+            with bind_objects(facts, routine):
+                uses = collect_array_uses(facts, routine, statements)
         except CompilationError:
             uses = ArrayUses(
                 arrays={},
@@ -916,12 +935,13 @@ def build_host_routine_records(
             }
 
         try:
-            inside = list_fields_inside(
-                analysis,
-                routine,
-                tuple(list_children(routine.execution)),
-                copied=uses.copied_fields,
-            )
+            with bind_objects(facts, routine):
+                inside = list_fields_inside(
+                    analysis,
+                    routine,
+                    tuple(list_children(routine.execution)),
+                    copied=uses.copied_fields,
+                )
         except CompilationError:
             inside, calls = [], calls | {OPAQUE}
 
@@ -941,7 +961,14 @@ def build_host_routine_records(
         # A local declaration of COMMON can alias another scope's array.
         if uses.uses_shared_storage:
             records[name]["uses_shared_storage"] = True
-        if indirect:
+        # The callers may know such an object by another name, or not at all.
+        if uses.addressed:
+            records[name]["addressed"] = list_object_fields(
+                analysis,
+                routine.scope,
+                (uses.arrays[root] for root in uses.addressed),
+            )
+        if indirect or uses.addressed:
             records[name]["indirect_allocation"] = True
         return records[name]
 

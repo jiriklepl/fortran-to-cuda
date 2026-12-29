@@ -5,7 +5,7 @@ again.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from importlib.resources import files
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from compiler.resident.associations import Scopes
     from compiler.resident.change_summaries import CallModel
     from compiler.resident.names import StorageAssociation
+    from compiler.scopes.resident_addresses import AddressProof, PassedObject
 
 
 class CallSite(NamedTuple):
@@ -146,6 +147,14 @@ class ExportFacts:
     # Sites after adding known callback targets and checking generic calls.
     resolved_sites: dict[str, list[CallSite]] = field(default_factory=dict)
 
+    # The callees that calls provably hand objects by their C addresses.
+    # See ``resident_addresses.get_address_proof``.
+    address_proof: AddressProof | None = None
+
+    # The names in C_F_POINTER calls of the pointers that stand for those
+    # objects (``resident_addresses.bind_objects``).
+    associated_names: set[int] = field(default_factory=set)
+
     given: dict[DummyRoutine, Callees] | None = None
     complete_callbacks: set[DummyRoutine] = field(default_factory=set)
 
@@ -155,6 +164,11 @@ class ExportFacts:
     answers: NodeAnswers = field(default_factory=NodeAnswers)
 
     _model: CallModel | None = field(default=None, init=False)
+
+    def map_passed_objects(self) -> Mapping[int, PassedObject]:
+        """Map the objects that proven calls hand over by their addresses."""
+        proof = self.address_proof
+        return {} if proof is None else proof.objects
 
     def get_call_model(self) -> CallModel:
         """Read the scopes and call targets of the prepared sources once."""
