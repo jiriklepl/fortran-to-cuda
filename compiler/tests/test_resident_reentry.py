@@ -1,6 +1,6 @@
 """Callbacks can launch Entries before reading module data on the host."""
 
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -8,6 +8,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     check_queue_modes,
     prepare_sources,
+    write_if_action,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -844,12 +845,15 @@ def test_equivalent_dispatch_launches_for_guarded_targets(
 
 def write_guarded_callback(block=False):
     action = "call p(other)"
-    guarded = f"then\n  {action}\nend if" if block else action
+    guarded = write_if_action(action, block=block)
+    calls = dedent("""\
+        if (k == 2) {guarded}
+        call advance()""").format(guarded=guarded)
     return (
         (REENTRY / "external.f90")
         .read_text()
         .replace("call apply(touch)", "")
-        .replace(action, f"if (k == 2) {guarded}\n    call advance()")
+        .replace(f"    {action}", indent(calls, "    "))
     )
 
 

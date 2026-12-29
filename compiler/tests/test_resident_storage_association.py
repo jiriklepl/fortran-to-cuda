@@ -10,6 +10,7 @@ from compiler.tests.resident_application_support import (
     check_queue_modes,
     prepare_sources,
     read_routine_text,
+    write_if_action,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -110,9 +111,7 @@ def test_array_free_condition_guards_shared_action(
     tmp_path, array, action, block
 ):
     statement = action.format(array)
-    source = write_guarded_action(
-        f"then\n  {statement}\nend if" if block else statement
-    )
+    source = write_guarded_action(write_if_action(statement, block=block))
     report, text = prepare_sources(
         tmp_path, {"work.f90": source}, ("solver::run", "solver::fill")
     ).select_source("work.f90")

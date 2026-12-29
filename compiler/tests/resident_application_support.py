@@ -476,6 +476,16 @@ _NAMED_SOURCE = dedent("""\
     """)
 
 
+def write_if_action(action: str, *, block: bool) -> str:
+    """Write what follows an IF condition for a logical or block IF."""
+    if not block:
+        return action
+    return dedent(f"""\
+        then
+          {action}
+        end if""")
+
+
 def write_named_source(body: str) -> str:
     """Write the module `work` with `body` as the body of its routine."""
     return _NAMED_SOURCE.format(body=body)

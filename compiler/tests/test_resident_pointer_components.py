@@ -1,6 +1,7 @@
 """Host access follows pointer components to arrays kept by Entries."""
 
 from pathlib import Path
+from textwrap import dedent, indent
 
 import pytest
 
@@ -69,7 +70,9 @@ def test_handed_object_reaches_arrays_behind_pointer(tmp_path, outside):
     ("declarations", "actual"),
     [
         (
-            "use iso_c_binding, only: device_ptr => c_ptr\n      type(device_ptr) :: stream",
+            dedent("""\
+                use iso_c_binding, only: device_ptr => c_ptr
+                type(device_ptr) :: stream"""),
             "stream",
         ),
         (
@@ -82,9 +85,15 @@ def test_runtime_arguments_keep_device_handles_live(
     tmp_path, declarations, actual
 ):
     action = f"call ext({actual})"
+    block = dedent("""\
+        block
+        {declarations}
+          {action}
+        end block""").format(
+        declarations=indent(declarations, "  "), action=action
+    )
     source = SOURCE.read_text().replace(
-        "call ext(link)",
-        f"block\n      {declarations}\n      {action}\n    end block",
+        "    call ext(link)", indent(block, "    ")
     )
     run = prepare_run(tmp_path, source=source)
     before = run.rsplit("call fill_s(d,64)", 1)[1].split(action)[0]

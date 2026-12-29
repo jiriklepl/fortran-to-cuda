@@ -10,6 +10,7 @@ from compiler.tests.resident_application_support import (
     check_queue_modes,
     prepare_sources,
     read_routine_text,
+    write_if_action,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -95,8 +96,7 @@ def write_run(body):
 @pytest.mark.parametrize("block", [False, True])
 def test_condition_precedes_indexed_owner_check(tmp_path, block):
     action = "print *, int(g(k)%s(1,1))"
-    if block:
-        action = f"then\n  {action}\nend if"
+    action = write_if_action(action, block=block)
     source = write_run(
         dedent(f"""\
         call fill_plain(d%s, 64)
@@ -284,15 +284,14 @@ def test_nested_owner_read_and_write(tmp_path, resident_builder):
     body = ["k = 2"]
     for array in ("e(k)%frame%s", "b(k)%d%s", "c%g(k)%s", "b(k)%g(k)%s"):
         direct = array.replace("%frame", "")
-        body.extend(
-            [
-                f"allocate({direct}(64,1), source=-5d0)",
-                f"call fill_plain({direct}, 64)",
-                f"print *, int({array}(1,1))",
-                f"{array}(1,1) = 7",
-                f"call increment({direct}, 64)",
-                f"print *, int({array}(1,1))",
-            ]
+        body.append(
+            dedent(f"""\
+            allocate({direct}(64,1), source=-5d0)
+            call fill_plain({direct}, 64)
+            print *, int({array}(1,1))
+            {array}(1,1) = 7
+            call increment({direct}, 64)
+            print *, int({array}(1,1))""")
         )
     output = check_owners(
         tmp_path, resident_builder, write_run("\n".join(body)), launches=8

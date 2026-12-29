@@ -1,5 +1,7 @@
 """Host access to polymorphic arrays and copies handed to Entries."""
 
+from textwrap import dedent, indent
+
 import pytest
 
 from compiler.tests.resident_application_support import (
@@ -83,9 +85,10 @@ def test_leave_for_polymorphic_copy_stays_inside_branch(tmp_path):
 
 @pytest.mark.cuda
 def test_untaken_copy_preserves_later_launch(tmp_path, resident_builder):
-    main = MAIN.read_text().replace(
-        "call field(total)", "call field(total)\n  call fill(w,64)"
-    )
+    calls = dedent("""\
+        call field(total)
+        call fill(w,64)""")
+    main = MAIN.read_text().replace("  call field(total)", indent(calls, "  "))
     _, binaries = build_programs(
         tmp_path,
         resident_builder,
