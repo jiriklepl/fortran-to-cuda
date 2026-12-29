@@ -322,3 +322,27 @@ def test_io_implied_do_renames_local_counter_and_keeps_keyword(tmp_path):
         """)
     prepared = check_inlining(tmp_path, source, main, "1 2")
     assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+@pytest.mark.parametrize(
+    ("inquiry", "expected"),
+    [("lbound(array=x, dim=1)", "0"), ("ubound(dim=1, array=x)", "1")],
+)
+def test_keyword_inquiry_keeps_dummy_bounds(tmp_path, inquiry, expected):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: total, u(2, 2) = 0
+        contains
+          subroutine add(x)
+            integer, intent(in) :: x(0:)
+            total = {inquiry}
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add(u(:,2))
+          end subroutine
+        end module
+        """)
+    _, (record,) = check_inlining(tmp_path, source, SCALAR_MAIN, expected)
+    assert record.get("reason") == "the bounds of x are asked for"

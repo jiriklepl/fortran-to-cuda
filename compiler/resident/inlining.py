@@ -67,10 +67,13 @@ from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
     find_trailing_construct_name,
+    get_actual_value,
     get_assignment_target,
     get_assignment_value,
     get_construct_name,
+    get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
     read_index_scope,
     require_part,
@@ -86,7 +89,6 @@ from compiler.resident.editing import (
     Numbered,
     Prefix,
     compile_name_pattern,
-    find_called_before,
     find_top_level_parts,
     read_code,
     read_comment,
@@ -221,6 +223,9 @@ class _Callee:
         self.free: set[str] = set()
         self.constructs = {}
 
+        # Arrays whose own bounds the statements need.
+        self.inquiries: set[str] = set()
+
         # Constructs can hide names in an actual argument or in a value
         # substituted for a local. BLOCKs need the resolver for USE statements.
         self.inner_scopes: list[_ConstructNames] = []
@@ -290,6 +295,17 @@ class _Callee:
                     self.reason = f"cannot locate the construct name {name}"
                 else:
                     self.constructs[index] = match
+
+            if kind in {
+                "Intrinsic_Function_Reference",
+                "Part_Ref",
+                "Function_Reference",
+            } and get_reference_name(item) in {"lbound", "ubound"}:
+                self.inquiries.update(
+                    str(value).lower()
+                    for argument in list_actual_arguments(item)
+                    if kind_of(value := get_actual_value(argument)) == "Name"
+                )
 
             if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
                 self.reason = (
@@ -578,9 +594,8 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
     becomes ``u(:, j, k)``. Where the lower bound of ``a`` is 0 and that of
     ``u`` is 1, ``a(i)`` becomes ``u(i - (0) + (1), j, k)``.
 
-    Raises ``Unchanged`` where a reference asks for the dummy's own bounds,
-    which the array it stands for does not have, and where one does not give
-    a subscript for each dimension of the dummy.
+    Raises ``Unchanged`` where a reference does not give a subscript for each
+    dimension of the dummy.
     """
     dummy = match.group().lower()
     plain = match.string
@@ -588,12 +603,6 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
     while following < len(plain) and plain[following].isspace():
         following += 1
     if plain[following : following + 1] != "(":
-        if find_called_before(plain, match.start()) in {
-            "lbound",
-            "ubound",
-        }:
-            raise Unchanged(f"the bounds of {dummy} are asked for")
-
         subscripts = ", ".join(item or ":" for item in placed.subscripts)
         code.change(match.start(), match.end(), f"{placed.base}({subscripts})")
         return
@@ -945,6 +954,8 @@ def _bind_arguments(
                 # The whole array, with the dummy's lower bounds: every
                 # reference means the same.
                 given.mapping[dummy] = value
+            elif dummy in callee.inquiries:
+                raise Unchanged(f"the bounds of {dummy} are asked for")
             else:
                 given.sections[dummy] = placed
         elif kind_of(actual) == "Name" and value.lower() in callee.assigned:
