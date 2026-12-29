@@ -1303,6 +1303,7 @@ def test_block_hiding_stand_in_keeps_declaration_before_host_access(tmp_path):
 
     body = routine[routine.index("associate (part") : routine.index("v = sum")]
     assert "block\n    integer :: d" in body
+    assert "resident%end_epoch()" not in body.split("call write_values")[0]
     assert "resident%held(d%bcs)" not in body
     assert "resident%publish()" in body
 

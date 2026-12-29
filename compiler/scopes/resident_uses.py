@@ -761,7 +761,9 @@ class _ArrayUses:
                 # An associate name hands over all of an array only where it
                 # stands for all of it.
                 stand_in = find_stand_in(self.analysis, self.routine, value)
-                if stand_in is None or stand_in.names_whole_variable:
+                if stand_in is None or (
+                    stand_in.whole and self._is_whole_array(stand_in.reference)
+                ):
                     self.passed.add(id(value))
                 continue
 
