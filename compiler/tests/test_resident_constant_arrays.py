@@ -86,6 +86,40 @@ def test_loop_directives_go_with_emptied_loop(above, below):
 
 
 @pytest.mark.parametrize(
+    ("clause", "calls"),
+    [
+        ("if(ask(n) < 0)", 1),
+        ("if(.ask. n < 0)", 1),
+        ("num_threads(ask(1))", 1),
+        ("&\n!$omp& schedule(static, ask(1)) num_threads(1)", 1),
+        ("if(.false.) schedule(static, 1)", 0),
+    ],
+)
+def test_loop_directive_keeps_clause_calls(tmp_path, clause, calls):
+    directive = f"!$omp parallel do {clause}"
+    source = FILLED_MASK.format(
+        jump="",
+        above=directive,
+        opening="do i = 1, n",
+        closing="end do\n!$omp end parallel do",
+    ).replace("  use = 1", "  use(i) = 1")
+    text, records = fold(source, "m::step")
+    assert (directive in text) == bool(calls)
+    if calls:
+        assert (
+            records[0].get("reason") == "an OpenMP loop clause may have effects"
+        )
+    else:
+        assert records[0].get("constant") == "1"
+    assert (
+        run_before_and_after(
+            tmp_path, source, FILLED_MASK_MAIN, text, flags=["-fopenmp"]
+        )
+        == [[str(calls), "6", "4"]] * 2
+    )
+
+
+@pytest.mark.parametrize(
     ("above", "below"),
     [
         ("!$omp unknown", ""),

@@ -61,6 +61,7 @@ from fparser.two.utils import Base
 from compiler.frontend.changed_references import list_reassociated_objects
 from compiler.frontend.openmp import (
     LOOP_CONSTRUCTS,
+    NAME,
     Directive,
     join_directive,
     read_openmp_line,
@@ -272,6 +273,35 @@ def _check_statement_directives(statement: Base, lines: Sequence[str]) -> None:
         index = directive.lines[-1] + 1
 
 
+def _check_loop_clauses(directive: Directive, words: str) -> None:
+    """Drop only known clauses with simple names or literal arguments."""
+    parts = read_parts(directive.text)
+    if not parts:
+        raise Unchanged("unclear OpenMP loop directives")
+
+    for part in parts[len(words.split()) :]:
+        if part.word not in {
+            "collapse",
+            "default",
+            "if",
+            "nowait",
+            "num_threads",
+            "ordered",
+            "private",
+            "safelen",
+            "schedule",
+            "shared",
+            "simdlen",
+        } or any(
+            token != ","
+            and not NAME.fullmatch(token)
+            and not _INTEGER.fullmatch(token)
+            and not _LOGICAL.fullmatch(token.lower())
+            for token in part.arguments or ()
+        ):
+            raise Unchanged("an OpenMP loop clause may have effects")
+
+
 def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
     """List directives to remove, raising Unchanged for unclear ownership."""
     first, last = read_line_span(loop)
@@ -297,6 +327,7 @@ def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
             words = words.rpartition(" ")[0]
         if not words or name:
             raise Unchanged("unclear OpenMP loop directives")
+        _check_loop_clauses(opening, words)
         name = words.replace(" ", "")
         attached.update(i + 1 for i in opening.lines)
 
@@ -311,6 +342,7 @@ def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
             if not words or (words.startswith("end") and words != "end" + name):
                 raise Unchanged("unclear OpenMP loop directives")
             if words == "end" + name:
+                _check_loop_clauses(closing, closing.words)
                 attached.update(i + 1 for i in closing.lines)
             break
     return attached
