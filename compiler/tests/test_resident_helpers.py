@@ -2855,12 +2855,20 @@ NAMED_IN_CONSTANT = dedent("""\
     """)
 
 
-@pytest.mark.parametrize("sentinel", ["", "!$ "])
-def test_function_naming_itself_as_keyword_gets_no_pruned_copy(sentinel):
-    statement = "scaled = keep(scaled=scaled)"
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("scaled = keep(scaled=scaled)", id="plain"),
+        pytest.param("!$ scaled = keep(scaled=scaled)", id="openmp_only"),
+        pytest.param(
+            "scaled = keep( & ! on\n\n  & scaled &\n  = scaled)", id="continued"
+        ),
+    ],
+)
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy(statement):
     text = _write_scaled_module(
         "    a(i) = scaled(a(i))\n",
-        KEYWORD_SCALED.replace(statement, sentinel + statement),
+        KEYWORD_SCALED.replace("scaled = keep(scaled=scaled)", statement),
     )
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
@@ -2869,6 +2877,20 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy(sentinel):
 
     # A copy would rename the keyword, which `keep` does not take.
     assert prepared == text
+
+
+@pytest.mark.parametrize("sentinel", ["", "!$ "])
+def test_result_after_list_that_ends_in_constant_is_no_keyword(sentinel):
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        PLAIN_SCALED.replace(
+            "  scaled = ",
+            f"  {sentinel}if (x < 0) print *, x, ' K'\n  scaled = ",
+            1,
+        ),
+    )
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
 
 
 @pytest.mark.parametrize(

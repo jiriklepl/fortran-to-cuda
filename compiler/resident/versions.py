@@ -357,8 +357,9 @@ def rename_in_copy(
     )
 
     # No source has the copy's name: before ``=`` in a list it is a keyword.
-    code = Code(plain).read_plain()
-    if re.search(rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])", code):
+    # A list goes on over a line end only after an ``&``.
+    code = re.sub(r"&\s*", " ", Code(plain).masked)
+    if re.search(rf"(?i)[(,][ \t]*{re.escape(name)}[ \t]*=(?![=>])", code):
         raise Unchanged(f"{routine.qualified} names itself as a keyword")
     return [renamed[0], *restore_openmp_lines(renamed[1:], plain)]
 
