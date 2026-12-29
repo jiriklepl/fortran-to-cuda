@@ -250,13 +250,32 @@ def _is_comment(line: str) -> bool:
     return not line.strip() or line.lstrip().startswith("!")
 
 
-def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
-    """List directives to remove, raising Unchanged for unclear ownership."""
-    first, last = read_line_span(loop)
+def _comment_start(lines: Sequence[str], first: int) -> int:
+    """Find the start index of the comments before line ``first``."""
     start = first - 1
     while start and _is_comment(lines[start - 1]):
         start -= 1
+    return start
 
+
+def _check_statement_directives(statement: Base, lines: Sequence[str]) -> None:
+    """Keep a statement that an OpenMP directive such as ATOMIC may govern."""
+    first, _ = read_line_span(statement)
+    index = _comment_start(lines, first)
+    while index < first - 1:
+        directive = _read_openmp(lines, index)
+        if directive is None:
+            index += 1
+            continue
+        if not directive.words.startswith("end "):
+            raise Unchanged("an OpenMP directive governs a statement")
+        index = directive.lines[-1] + 1
+
+
+def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
+    """List directives to remove, raising Unchanged for unclear ownership."""
+    first, last = read_line_span(loop)
+    start = _comment_start(lines, first)
     attached: set[int] = set()
     name = ""
     while start < first - 1:
@@ -333,8 +352,10 @@ def _mark_gone(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
             "a statement that names it shares its lines, or has a label"
         )
 
-    if simple and _holds_directive(node, lines, set()):
-        raise Unchanged("a directive interrupts a statement")
+    if simple:
+        _check_statement_directives(node, lines)
+        if _holds_directive(node, lines, set()):
+            raise Unchanged("a directive interrupts a statement")
 
     gone[id(node)] = node
 
@@ -670,6 +691,11 @@ class _Array:
         not an elemental intrinsic one.
         The function of an operator cannot change its operands.
         """
+        if kind_of(statement) == "Assignment_Stmt":
+            _check_statement_directives(
+                widen_to_one_line_if(statement), self.lines
+            )
+
         rank = OperandRanks(self.scopes).infer_rank(reference)
         if rank.minimum:
             raise Unchanged("it is read by sections")

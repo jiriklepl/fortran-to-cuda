@@ -226,6 +226,47 @@ def test_directive_inside_continued_assignment_stays(inside):
         assert records[0].get("reason") == "a directive interrupts a statement"
 
 
+@pytest.mark.parametrize(
+    ("opening", "closing", "index"),
+    [
+        ("do i = 1, n", "end do", "i"),
+        ("if (n > 0) then", "end if", "1"),
+        ("", "", "1"),
+    ],
+)
+@pytest.mark.parametrize(
+    "directive",
+    ["!$omp atomic write", "!$OMP ATOMIC &\n!$OMP& WRITE", "! note"],
+)
+def test_atomic_write_keeps_assignment(opening, closing, index, directive):
+    source = mask_with_statement(
+        f"{opening}\n{directive}\n! comment\nuse({index}) = 1\n{closing}",
+        before="",
+    ).replace("allocate(use(n))", "integer :: i\nallocate(use(n))")
+    text, records = fold(source)
+    if directive == "! note":
+        assert records[0].get("constant") == "1"
+    else:
+        assert text == source
+        assert (
+            records[0].get("reason")
+            == "an OpenMP directive governs a statement"
+        )
+
+
+def test_atomic_read_keeps_element(tmp_path):
+    source = mask_with_statement("!$omp atomic read")
+    text, records = fold(source)
+    assert text == source
+    assert records[0].get("reason") == "an OpenMP directive governs a statement"
+    assert (
+        run_before_and_after(
+            tmp_path, source, MASK_MAIN, text, flags=["-fopenmp"]
+        )
+        == [["1"]] * 2
+    )
+
+
 def test_directives_go_with_only_executable_construct():
     source = dedent("""\
         module masks
