@@ -66,6 +66,7 @@ from compiler.frontend.syntax import (
     find_parent_of_kind,
     find_part,
     find_statement_of,
+    find_trailing_construct_name,
     get_assignment_target,
     get_assignment_value,
     get_construct_name,
@@ -90,6 +91,7 @@ from compiler.resident.editing import (
     read_code,
     read_comment,
     read_indent,
+    shares_lines,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
@@ -189,7 +191,7 @@ class _Callee:
     locals: dict[str, str]
 
     # Construct names, such as rows in rows: do i = 1, n.
-    constructs: set[str]
+    constructs: dict[int, re.Match[str]]
 
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
@@ -217,7 +219,7 @@ class _Callee:
             {},
         )
         self.free: set[str] = set()
-        self.constructs = set()
+        self.constructs = {}
 
         # Constructs can hide names in an actual argument or in a value
         # substituted for a local. BLOCKs need the resolver for USE statements.
@@ -274,8 +276,20 @@ class _Callee:
         passed: set[str] = set()
         for item in walk(self.execution):
             kind = kind_of(item)
-            if construct := get_construct_name(item):
-                self.constructs.add(construct.lower())
+            opening = get_construct_name(item)
+            trailing = find_trailing_construct_name(item)
+            if opening or trailing is not None:
+                first, last = read_line_span(item)
+                index = (first if opening else last) - 1
+                name = opening or str(trailing)
+                pattern = compile_name_pattern(
+                    name, r"(?=\s*:)" if opening else r"(?=\s*$)"
+                )
+                match = pattern.search(read_code(lines[index]))
+                if match is None or shares_lines(lines[first - 1 : last]):
+                    self.reason = f"cannot locate the construct name {name}"
+                else:
+                    self.constructs[index] = match
 
             if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
                 self.reason = (
@@ -369,7 +383,7 @@ class _Callee:
             }
             - set(self.dummies)
             - set(self.locals)
-            - self.constructs
+            - {match.group().lower() for match in self.constructs.values()}
         )
 
 
@@ -977,6 +991,19 @@ def _write_statements(
     away.
     """
     execution = require_part(callee.scope.node, "Execution_Part")
+
+    # A construct named do also has DO as a keyword on the same line.
+    # Rename only the construct before folding can move or drop its lines.
+    if callee.constructs:
+        renamed = list(lines)
+        for index, match in callee.constructs.items():
+            line = lines[index]
+            place = match.start()
+            renamed[index] = (
+                line[:place] + f"{Prefix.INLINED}{number}_" + line[place:]
+            )
+        lines = renamed
+
     known = constants.find_values(callee.scope)
     if given.facts:
         folder = Folder(lines, Conditions(given.facts, known))
@@ -994,14 +1021,13 @@ def _write_statements(
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
-        for name in callee.locals.keys() | callee.constructs
+        for name in callee.locals
         if name not in gone
     }
     used = {
         name
         for name in fresh
-        if name in callee.locals
-        and any(compile_name_pattern(name).search(line) for line in body_lines)
+        if any(compile_name_pattern(name).search(line) for line in body_lines)
     }
     body_lines = _substitute_names(
         body_lines,

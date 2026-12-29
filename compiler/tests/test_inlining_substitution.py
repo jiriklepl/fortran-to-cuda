@@ -274,8 +274,9 @@ def test_constructor_keeps_keywords_and_replaces_values(tmp_path):
     assert [row.get("inlined") for row in prepared.records] == [True]
 
 
-def test_each_inlined_call_gets_distinct_loop_name(tmp_path):
-    source = dedent("""\
+@pytest.mark.parametrize("name", ["rows", "do", "end"])
+def test_each_inlined_call_gets_distinct_loop_name(tmp_path, name):
+    source = dedent(f"""\
         module m
           implicit none
           integer :: total = 0
@@ -283,9 +284,9 @@ def test_each_inlined_call_gets_distinct_loop_name(tmp_path):
           subroutine add(n)
             integer, intent(in) :: n
             integer :: i
-            rows: do i = 1, n
+            {name}: do i = 1, n
               total = total + 5
-            end do rows
+            end do {name}
           end subroutine
           subroutine step(k, n)
             integer, intent(in) :: k, n
