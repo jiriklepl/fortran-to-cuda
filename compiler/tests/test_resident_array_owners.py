@@ -387,3 +387,65 @@ def test_copy_list_element_in_both_directions(tmp_path, resident_builder):
     source = write_list_copy("allocatable", "b(2)")
     output = check_owners(tmp_path, resident_builder, source, launches=3)
     assert output.split() == ["2", "-4"]
+
+
+def write_pointer_copy(change):
+    return write_run(
+        dedent(f"""\
+        type(frame) :: copy
+        associate (a => p)
+          {change}
+          call fill_plain(g(1)%s, 64)
+          copy = a
+          print *, int(copy%s(1,1))
+          call fill_plain(g(1)%s, 64)
+          print *, int(a%s(1,1))
+          a%s(1,1) = 7
+          call increment(g(1)%s, 64)
+          print *, int(g(1)%s(1,1))
+          call fill_plain(g(2)%s, 64)
+          a = other
+          print *, int(g(2)%s(1,1))
+        end associate""")
+    )
+
+
+@pytest.mark.parametrize("change", ["", "p => g(2)", "nullify(p)"])
+def test_associate_captures_pointer_target(tmp_path, change):
+    run = prepare_run(tmp_path, write_pointer_copy(change))
+    _, read, component = run.split("call fill_plain(g(1)%s, 64)")
+    direct, replace = component.split("call fill_plain(g(2)%s, 64)")
+    assert "resident%held(a%s)" in read.split("copy = a")[0]
+    assert direct.count("resident%held(a%s)") == 2
+    assert "resident%release(a%s)" in replace.split("a = other")[0]
+    assert "associated(p)" not in read + component
+    assert "resident%publish" not in read + component
+
+
+@pytest.mark.cuda
+def test_changed_pointer_keeps_original_owner(tmp_path, resident_builder):
+    source = write_pointer_copy("p => g(2)")
+    output = check_owners(tmp_path, resident_builder, source, launches=4)
+    assert output.split() == ["2", "2", "8", "2"]
+
+
+@pytest.mark.parametrize(
+    ("selector", "read"),
+    [
+        ("p", "a%s(1,1), p%s(1,1)"),
+        ("p%s", "a(1,1)"),
+    ],
+)
+def test_publish_when_selector_cannot_identify_target(tmp_path, selector, read):
+    source = write_run(
+        dedent(f"""\
+        associate (a => {selector})
+          p => g(2)
+          call fill_plain(g(1)%s, 64)
+          print *, {read}
+        end associate""")
+    )
+    run = prepare_run(tmp_path, source)
+    before = run.split("call fill_plain(g(1)%s, 64)")[1].split("print")[0]
+    assert "resident%publish()" in before
+    assert "resident%held(p%s)" not in before

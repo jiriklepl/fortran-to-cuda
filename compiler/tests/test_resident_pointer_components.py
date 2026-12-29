@@ -151,3 +151,19 @@ def test_pointer_components_and_outside_writes(tmp_path, resident_builder):
     )
     output = check_queue_modes(binaries, "links", tmp_path, launches=7)
     assert output.split() == ["2", "8", "-5", "2", "2", "8", "21"]
+
+
+def test_associate_captures_pointer_component_target(tmp_path):
+    body = dedent("""\
+        associate (a => one%p)
+          one%p => other%s
+          call fill_s(d,64)
+          print *, int(a(1,1))
+        end associate""")
+    source = SOURCE.read_text().replace(
+        "    call fill_s(d,64)", indent(body, "    "), 1
+    )
+    run = prepare_run(tmp_path, source=source)
+    before = run.split("call fill_s(d,64)")[1].split("print")[0]
+    assert "resident%publish()" in before
+    assert "resident%held(one%p)" not in before

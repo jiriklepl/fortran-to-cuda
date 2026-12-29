@@ -482,6 +482,9 @@ class _ArrayUses:
         self.objects: dict[str, str] = {}
         self.through: set[str] = set()
 
+        # Associate names for the original targets of scalar pointers.
+        self.captured_owners: dict[str, str] = {}
+
         # The names of the statement at hand that are components or keywords: a
         # component or a keyword may be written like an array of the scope; it
         # is not that array.
@@ -545,22 +548,72 @@ class _ArrayUses:
             and bool(_list_owner_indices(stand_in.reference))
         )
 
-    def note_hidden_names(self, node: Base) -> None:
-        """
-        Note the references of ``node`` through associate names whose stand-in
-        is hidden (see ``StandIn.hidden``).
-
-        The access cannot name what they reach.
-        """
+    def note_associate_names(self, node: Base) -> None:
+        """Keep captured targets and publish for hidden or lost owners."""
         for reference in walk_nodes(node, (Name, Data_Ref)):
             if id(reference) in self.others:
                 continue
 
             stand_in = find_stand_in(self.analysis, self.routine, reference)
-            if stand_in is not None and (
-                stand_in.hidden or self._loses_array_owner(stand_in)
+            if stand_in is None:
+                continue
+            if stand_in.hidden or self._loses_array_owner(stand_in):
+                self.calls.add(OPAQUE)
+                continue
+            if kind_of(reference) != "Name":
+                continue
+
+            # ASSOCIATE captures the target, even if a call later
+            # redirects the pointer or a statement nullifies it.
+            # Only a whole scalar owner can replace the original pointer
+            # in every component and allocation check below.
+            if self.is_through_pointer_component(stand_in.reference):
+                self.calls.add(OPAQUE)
+                continue
+
+            owner = self.analysis._find_binding(
+                stand_in.scope, find_leading_name(stand_in.reference)
+            )
+            if (
+                owner is None
+                or not DERIVED_TYPE.fullmatch(owner.dtype)
+                or not _has_storage_attribute(self.facts, owner, "pointer")
+            ):
+                continue
+            alias = str(reference).lower()
+            if (
+                not stand_in.names_whole_variable
+                or owner.rank
+                or "pointer" not in owner.attributes
+                or kind_of(node).endswith("_Construct")
+                or alias in HOST_IMPORTS
+                or alias.startswith(GENERATED)
             ):
                 self.calls.add(OPAQUE)
+            else:
+                self.captured_owners[owner.root] = alias
+
+    def _name_captured_owners(self) -> dict[str, Binding]:
+        """Name pointer targets by their associate names for Host access."""
+        if not self.captured_owners:
+            return self.arrays
+
+        arrays = self.arrays.copy()
+        for root, array in arrays.items():
+            owner = getattr(array, "component_object", array)
+            alias = self.captured_owners.get(owner.root)
+            if alias is None:
+                continue
+            captured = replace(
+                owner, name=alias, attributes=owner.attributes - ABSENT
+            )
+            if array is owner:
+                arrays[root] = captured
+            else:
+                name = alias + array.name[len(owner.name) :]
+                arrays[root] = replace(array, name=name)
+                arrays[root].component_object = captured
+        return arrays
 
     def find_access(self, reference: Base) -> ComponentAccess | None:
         """
@@ -1573,6 +1626,14 @@ class _ArrayUses:
                     continue
 
             binding = self.find_binding(name)
+
+            # One resource cannot stand for both a%s and p%s when
+            # ASSOCIATE captured p before its target changed.
+            if binding is not None and self.captured_owners:
+                alias = self.captured_owners.get(binding.root)
+                if alias is not None and alias != str(name).lower():
+                    self.calls.add(OPAQUE)
+
             # Include scalars and the owners of fields recorded above.
             if id(name) not in inquired and self._shares_storage(name, binding):
                 self.uses_shared_storage = True
@@ -1618,7 +1679,7 @@ class _ArrayUses:
         arrays.
         """
         self.others = collect_other_names(node)
-        self.note_hidden_names(node)
+        self.note_associate_names(node)
         if self.facts.finalizations and any(
             id(item) in self.facts.finalizations for item in walk(node)
         ):
@@ -1656,7 +1717,7 @@ class _ArrayUses:
             for root in self.through & named
         )
         return ArrayUses(
-            arrays=self.arrays,
+            arrays=self._name_captured_owners(),
             needs_rank_publication=self.needs_rank_publication,
             uses_shared_storage=self.uses_shared_storage,
             indirect_allocation=self.indirect_allocation,
