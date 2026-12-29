@@ -76,6 +76,12 @@ def test_handed_object_reaches_arrays_behind_pointer(tmp_path, outside):
             "stream",
         ),
         (
+            dedent("""\
+                use fort_scoped_memory, only: request => fort_scope_access
+                type(request) :: access"""),
+            "access",
+        ),
+        (
             "use fort_resident_application, only: state => resident",
             "state%context",
         ),

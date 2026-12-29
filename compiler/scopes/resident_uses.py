@@ -50,7 +50,7 @@ from compiler.frontend.component_bindings import (
     list_type_hierarchy,
     may_call_component_assignment,
 )
-from compiler.frontend.resolver import Unknown
+from compiler.frontend.resolver import Declared, Origins, Unknown
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -699,15 +699,20 @@ class _ArrayUses:
             or (dtype := DERIVED_TYPE.fullmatch(binding.dtype.lower())) is None
         ):
             return []
-        # The call model includes the runtime modules.
-        # Passing a C pointer cannot expose Fortran components.
+        # The call model includes the runtime interface. Its access
+        # descriptor holds only scalars and C pointers. Publishing before
+        # device access would invalidate the handles it needs.
         resolver = self.facts.get_call_model().modules.resolver
         origins = resolver.find_origins(
             list_scope_nodes(binding.declaring_scope or scope),
             dtype[1],
             type_name=True,
         )
-        if is_interoperable_pointer(origins):
+        if is_interoperable_pointer(origins) or (
+            "fort_scoped_memory" not in self.analysis.modules
+            and origins
+            == Origins((Declared("fort_scoped_memory", "fort_scope_access"),))
+        ):
             return []
         if (
             kind_of(name) == "Name"
