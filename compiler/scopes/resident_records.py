@@ -153,6 +153,9 @@ class ArrayItem(TypedDict):
     # The inquiries that say whether the array is there, such as ``allocated``.
     exists: list[str]
 
+    # Tests before asking about an array of an element or dynamic object.
+    owner_checks: NotRequired[list[str]]
+
     # A pointer whose association can be asked where the statements start (see
     # ``resident_uses.is_askable_pointer``).
     pointer: NotRequired[bool]

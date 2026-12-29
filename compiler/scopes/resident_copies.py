@@ -75,7 +75,6 @@ from compiler.scopes.associate_names import (
     find_leading_name,
     follow_selectors,
 )
-from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     calls_pure_scalar_function,
@@ -93,7 +92,7 @@ from compiler.scopes.resident_syntax import (
     normalize_text_of,
     write_text_of,
 )
-from compiler.scopes.resident_uses import _takes_sections
+from compiler.scopes.resident_uses import _takes_sections, find_host_component
 
 # The types of the arrays a call copies into a temporary of its own, or points
 # at, declared as ``type(kind(array))``.
@@ -327,7 +326,7 @@ def _find_actual(
             )
         )
 
-        access = find_known_access(analysis, scope, whole)
+        access = find_host_component(analysis, scope, whole).access
         if (
             access is None
             or not access.binding.rank
@@ -514,7 +513,10 @@ def _is_untracked_component(
     temporary: bool,
 ) -> bool:
     """Tell whether Host access cannot name an INTEGER array component."""
-    if not temporary and find_known_access(analysis, scope, value) is not None:
+    if (
+        not temporary
+        and find_host_component(analysis, scope, value).access is not None
+    ):
         return False
 
     # An array Dummy argument can receive an Element field such as points%i.

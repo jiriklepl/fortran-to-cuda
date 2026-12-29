@@ -1530,9 +1530,15 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
     can be asked where it points (``ArrayItem.pointer``) is known by its name
     only as well: it may point at an array, or at a field, that entries bind
     under its own name, and whether the domain holds what it points at is
-    asked when the statement runs.
+    asked when the statement runs. A variable index or a change of owner
+    can name the same allocation through different resources. Ask for the
+    allocation of that component whenever Entries can keep arrays.
     """
-    return may_be_kept(item["resource"], bound) or item.get("pointer", False)
+    return (
+        may_be_kept(item["resource"], bound)
+        or item.get("pointer", False)
+        or ("owner_checks" in item and bool(bound))
+    )
 
 
 def _holds_fields(resource: str, bound: Iterable[str]) -> bool:
@@ -1697,7 +1703,11 @@ def _write_precise_block(
     read through the lists of a table. With ``opening`` the block ends before
     the statements; otherwise ``@ORIGINAL@`` marks them in it.
     """
-    maybe = [item for item in arrays if item.get("exists")]
+    maybe = [
+        item
+        for item in arrays
+        if item.get("exists") or item.get("owner_checks")
+    ]
     flags = {
         id(item): f"{_HOST}{number}" for number, item in enumerate(maybe, 1)
     }
@@ -1706,7 +1716,7 @@ def _write_precise_block(
         """
         Find the variable that says whether the domain is asked about an array.
         """
-        return flags[id(item)] if item.get("exists") else _HOST
+        return flags.get(id(item), _HOST)
 
     def write_handles(items: Iterable[Mapping[str, Any]]) -> str:
         """Write the handles of arrays, one to a line."""
@@ -1724,8 +1734,8 @@ def _write_precise_block(
         that may not.
         """
         groups = [
-            [item for item in items if not item.get("exists")],
-            *([item] for item in items if item.get("exists")),
+            [item for item in items if id(item) not in flags],
+            *([item] for item in items if id(item) in flags),
         ]
         extra = (
             ", gathering=.true." if gathering and action == "host_takes" else ""
@@ -1743,14 +1753,20 @@ def _write_precise_block(
         Each is asked only where the one before holds, whether it is present
         first.
         """
-        first, *rest = sorted(
-            item["exists"], key=lambda inquiry: inquiry != "present"
-        )
         owner = item.get("object", item["name"])
-        return [
-            f"{margin}  {find_flag(item)} = {first}({owner})",
+        first, *rest = [
+            *item.get("owner_checks", ()),
             *(
-                f"{margin}  if ({find_flag(item)}) {find_flag(item)} = {inquiry}({owner})"
+                f"{inquiry}({owner})"
+                for inquiry in sorted(
+                    item["exists"], key=lambda inquiry: inquiry != "present"
+                )
+            ),
+        ]
+        return [
+            f"{margin}  {find_flag(item)} = {first}",
+            *(
+                f"{margin}  if ({find_flag(item)}) {find_flag(item)} = {inquiry}"
                 for inquiry in rest
             ),
         ]

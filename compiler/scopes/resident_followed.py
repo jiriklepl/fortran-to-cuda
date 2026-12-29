@@ -861,6 +861,11 @@ def build_host_routine_records(
 
         outside: dict[str, OutsideArray] = {}
         for root, binding in uses.arrays.items():
+            # A caller cannot repeat the callee's choice of owner or index.
+            if "dynamic_owner" in binding.attributes:
+                calls = calls | {OPAQUE}
+                continue
+
             # A pointer of its own may point at anything: what the statements
             # read or change through it, the callers cannot name.
             if root.startswith(name + "::") and root in uses.through:

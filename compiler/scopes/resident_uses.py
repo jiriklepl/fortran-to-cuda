@@ -107,6 +107,7 @@ from compiler.scopes.resident_records import (
     TableField,
 )
 from compiler.scopes.resident_syntax import (
+    ABSENT,
     CONSTRUCT_HEADERS,
     DERIVED_TYPE,
     DO_STATEMENT,
@@ -1202,6 +1203,8 @@ class _ArrayUses:
             target = stand_in.reference if stand_in is not None else ref
 
             use = _find_component_use(self.analysis, self.routine, target)
+            if use.unsafe:
+                self.calls.add(OPAQUE)
             if use.whole_field:
                 self.moved.add(id(find_leading_name(ref)))
             access = use.access
@@ -1211,6 +1214,11 @@ class _ArrayUses:
                 and getattr(access.root_binding, "rank", 0) == 0
             ):
                 self.arrays[access.binding.root] = access.binding
+                if "dynamic_owner" in access.binding.attributes:
+                    # An unsplit loop may choose a new element each time.
+                    if kind_of(node).endswith("_Construct"):
+                        self.calls.add(OPAQUE)
+                    self.moved.add(id(find_leading_name(ref)))
                 if id(ref) not in self.passed:
                     self.elsewhere.add(access.binding.root)
                 elif id(ref) in self.sectioned:
@@ -1777,6 +1785,8 @@ def list_fields_inside(
                 and access.binding.rank
                 and "element_field" not in access.binding.attributes
                 and "list" not in access.binding.attributes
+                # Preserve protection for an Entry binding a field directly.
+                and "dynamic_owner" not in access.binding.attributes
             ):
                 # So it does for an array that is a component of one object.
                 continue
@@ -1888,6 +1898,7 @@ class _ComponentUse(NamedTuple):
 
     access: ComponentAccess | None
     whole_field: bool
+    unsafe: bool = False
 
 
 def _find_component_use(
@@ -1895,12 +1906,89 @@ def _find_component_use(
 ) -> _ComponentUse:
     """Resolve a component in its own scope, including a BLOCK import."""
     scope = find_source_scope(analysis, reference, routine.scope)
+    use = find_host_component(analysis, scope, reference)
+    if use.access is not None or use.unsafe:
+        return use
+
+    field = _find_whole_field(analysis, scope, reference)
+    return _ComponentUse(field, whole_field=field is not None)
+
+
+def _is_repeatable_index(
+    analysis: SourceEffects, scope: Scope, index: Base
+) -> bool:
+    """Can Host access use this index again before the statement?"""
+    if kind_of(index) == "Int_Literal_Constant":
+        return True
+    if kind_of(index) != "Name":
+        return False
+
+    binding = analysis._find_binding(scope, index)
+    return (
+        binding is not None
+        and not binding.rank
+        and not binding.attributes & (ABSENT | {"volatile", "asynchronous"})
+        and str(index).lower() not in HOST_IMPORTS
+        and not str(index).lower().startswith(GENERATED)
+    )
+
+
+def find_host_component(
+    analysis: SourceEffects, scope: Scope, reference: Base
+) -> _ComponentUse:
+    """
+    Resolve a component for Host access and calls that may copy it.
+
+    Beyond what an Entry can name, a host statement can ask for an array
+    of one element, pointer or allocatable object. Keep g(i)%s and g(j)%s
+    distinct so the runtime checks each allocation.
+    """
     access = find_known_access(analysis, scope, reference)
     if access is not None:
         return _ComponentUse(access, whole_field=False)
 
-    field = _find_whole_field(analysis, scope, reference)
-    return _ComponentUse(field, whole_field=field is not None)
+    missing = _ComponentUse(None, whole_field=False)
+    parts = list_reference_parts(reference)
+    if len(parts) != 2 or kind_of(parts[0]) not in {"Part_Ref", "Name"}:
+        return missing
+
+    element, field = parts
+    base = find_leading_name(element)
+    owner = analysis._find_binding(scope, base)
+    if owner is None or not (owner.rank or owner.attributes & ABSENT):
+        return missing
+
+    indices = (
+        list_subscripts_of(element) if kind_of(element) == "Part_Ref" else ()
+    )
+    if len(indices) != owner.rank:
+        return missing
+
+    member = str(find_leading_name(field)).lower()
+    name = str(element).lower()
+    scalar = replace(
+        owner,
+        name=name,
+        root=owner.root + name[len(str(base)) :],
+        rank=0,
+        attributes=owner.attributes - ABSENT,
+    )
+    for binding in list_array_components(analysis, scope, scalar, scope):
+        if binding.name != f"{name}%{member}":
+            continue
+
+        if owner.attributes & {"volatile", "asynchronous"} or any(
+            not _is_repeatable_index(analysis, scope, i) for i in indices
+        ):
+            return _ComponentUse(None, whole_field=False, unsafe=True)
+
+        binding.attributes |= {"dynamic_owner"}
+        binding.component_object = replace(owner, name=str(base).lower())
+        return _ComponentUse(
+            ComponentAccess(binding, scalar, reference, (member,)),
+            whole_field=False,
+        )
+    return missing
 
 
 def _find_whole_field(
@@ -1980,6 +2068,7 @@ class _OptionalArrayKeys(TypedDict, total=False):
     object: str
     object_rank: int
     pointer: bool
+    owner_checks: list[str]
 
 
 def list_touched_arrays(
@@ -2040,6 +2129,17 @@ def list_touched_arrays(
                 _OptionalArrayKeys(object_rank=binding.component_object.rank)
                 if "element_field" in binding.attributes
                 and binding.component_object.rank > 1
+                else _OptionalArrayKeys()
+            ),
+            **(
+                _OptionalArrayKeys(
+                    owner_checks=[
+                        f"{inquiry}({binding.component_object.name})"
+                        for attr, inquiry in reversed(EXISTS.items())
+                        if attr in binding.component_object.attributes
+                    ]
+                )
+                if "dynamic_owner" in binding.attributes
                 else _OptionalArrayKeys()
             ),
             "exists": sorted(
