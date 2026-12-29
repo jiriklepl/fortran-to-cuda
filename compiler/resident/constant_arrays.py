@@ -43,14 +43,15 @@ a value, or where it is used other than element by element: as an argument, in
 input or output, in an inquiry, or by an internal routine. It also stays where a
 loop that would go leaves its variable to another statement or routine.
 A statement that names the array and would go keeps it if it has a label,
-shares its lines or calls a function. A subscript that reads the array and
-calls a function keeps it too. The record of such an array holds the reason.
+shares its lines or calls a function. A read that continues over lines or
+calls a function in a subscript keeps it too. The record holds the reason.
 """
 
 from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import NotRequired, TypedDict
 
@@ -381,9 +382,16 @@ class _Array:
             raise Unchanged("nothing assigns it a constant")
 
         _mark_emptied(self.gone, lines, scopes)
+        continued: Counter[tuple[int, int]] = Counter()
         for read in reads:
             if not _goes(read, self.gone):
                 self._check_read(read)
+                first, last = read_line_span(find_statement_of(read))
+                if first != last:
+                    continued[first, last] += 1
+
+        for (first, last), count in continued.items():
+            self._check_line_breaks(first, last, count)
 
         if any(not _goes(item, self.gone) for item in others):
             raise Unchanged("it is used by more than its elements")
@@ -444,6 +452,22 @@ class _Array:
             raise Unchanged("a statement that assigns it calls a function")
 
         _mark_gone(whole, self.gone, self.lines)
+
+    def _check_line_breaks(self, first: int, last: int, count: int) -> None:
+        """
+        Check that each read in a continued statement fits on one line.
+
+        Replacing a read must leave every line break for its comment. Count
+        the matches too, since a line break can split the name itself.
+        """
+        code = Code(self.lines[first - 1 : last])
+        pattern = compile_name_pattern(self.name)
+        reads = list(code.list_references(pattern))
+        if len(reads) != count or any(
+            closing is None or "\n" in code.masked[match.start() : closing]
+            for match, _, closing in reads
+        ):
+            raise Unchanged("a read continues over lines")
 
     def _check_read(self, reference: Base) -> None:
         """

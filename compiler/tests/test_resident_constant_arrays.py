@@ -683,6 +683,55 @@ INDEXED_READ = dedent("""\
 
 
 @pytest.mark.parametrize(
+    "value",
+    [
+        dedent("""\
+            [use( &
+              1)]"""),
+        dedent("""\
+            [use( & ! first element
+              ! Both indices are in bounds.
+
+              & 1) + use( &
+              2)]"""),
+        dedent("""\
+            [use &
+              (1)]"""),
+        dedent("""\
+            [use(1), u&
+              &se(2)]"""),
+    ],
+)
+def test_continued_read_keeps_array(value):
+    source = INDEXED_READ.format(imports="", value=value)
+    text, records = fold(source)
+    assert text == source
+    assert records == [
+        {
+            "routine": "masks::smooth",
+            "array": "use",
+            "reason": "a read continues over lines",
+        }
+    ]
+
+
+def test_single_line_reads_fold_in_continued_statement():
+    value = dedent("""\
+        [use(1), & ! second element follows
+          use(2)]""")
+    source = INDEXED_READ.format(imports="", value=value)
+    text, records = fold(source)
+    expected = dedent("""\
+        y = [1, & ! second element follows
+          1]
+        """)
+    assert expected in text
+    assert records == [
+        {"routine": "masks::smooth", "array": "use", "constant": "1"}
+    ]
+
+
+@pytest.mark.parametrize(
     "subscript", ["idx", "[1, 2]", "idx + 0", "idx([2, 1])"]
 )
 def test_vector_subscript_keeps_array(subscript):
