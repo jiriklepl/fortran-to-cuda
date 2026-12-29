@@ -41,10 +41,10 @@ routine declares for itself and that is no dummy argument. It stays where
 anything but assignments of one constant to it or to its elements could give it
 a value, or where it is used other than element by element: as an argument, in
 input or output, in an inquiry, or by an internal routine. It also stays where a
-loop that would go leaves its variable to a later statement, or where a
-statement that names it and would go has a label, shares its lines or calls a
-function, or where a subscript that reads it calls one. The record of such an
-array holds the reason.
+loop that would go leaves its variable to another statement or routine.
+A statement that names the array and would go keeps it if it has a label,
+shares its lines or calls a function. A subscript that reads the array and
+calls a function keeps it too. The record of such an array holds the reason.
 """
 
 from __future__ import annotations
@@ -84,6 +84,7 @@ from compiler.resident.routines import (
     Loop,
     Rewrite,
     RoutinePatterns,
+    collect_escaping_names,
     list_dummy_names,
     list_names_in,
     list_type_declarations,
@@ -103,6 +104,7 @@ from .names import (
     ELEMENTAL,
     Modules,
     Names,
+    Reach,
     Unchanged,
     list_subscripts,
 )
@@ -256,11 +258,14 @@ def _mark_emptied(
             _mark_gone(parent, gone, lines)
 
 
-def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
+def _check_loop_variables(
+    gone: Mapping[int, Base], execution: Base, scopes: Scopes
+) -> None:
     """
-    Check that no loop that goes leaves its variable to a statement that stays.
+    Raise ``Unchanged`` if a loop variable may be read after its loop goes.
 
-    Raises ``Unchanged`` where one does.
+    Only a local scalar that no internal routine names can be checked by
+    looking at the routine's own statements alone.
     """
     counted = {
         variable
@@ -270,6 +275,13 @@ def _check_loop_variables(gone: Mapping[int, Base], execution: Base) -> None:
         if kind_of(loop) == LOOP
         and (variable := Loop(loop).variable) is not None
     }
+    escaping = collect_escaping_names(scopes.routine.node)
+    for name in sorted(counted):
+        if name in escaping or not scopes.names.is_own_scalar(name):
+            raise Unchanged(f"loop variable {name} is not local to one call")
+        if scopes.names.find_reach(name) != Reach.NOTHING:
+            raise Unchanged(f"an internal routine names loop variable {name}")
+
     for item in walk_nodes(execution):
         if (
             kind_of(item) != "Name"
@@ -376,7 +388,7 @@ class _Array:
         if any(not _goes(item, self.gone) for item in others):
             raise Unchanged("it is used by more than its elements")
 
-        _check_loop_variables(self.gone, execution)
+        _check_loop_variables(self.gone, execution, scopes)
 
     def _note_allocation(self, statement: Base) -> None:
         """
@@ -550,7 +562,7 @@ def _fold(
     together = dict(gone)
     try:
         _mark_emptied(together, lines, scopes)
-        _check_loop_variables(together, execution)
+        _check_loop_variables(together, execution, scopes)
         gone = together
     except Unchanged:
         # Such a construct stays, empty.
