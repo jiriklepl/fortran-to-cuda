@@ -2410,22 +2410,28 @@ class Names(VisibleNames):
     def _named_inside(self) -> set[str]:
         """
         The names that the routine's internal routines name without declaring
-        them: those of the routine, or of its hosts, that they may change.
+        them (see ``list_names_inside``).
+        """
+        return set().union(
+            *map(self.list_names_inside, list_written_in(self.node))
+        )
 
-        A namelist group of the routine that they name brings the group's
+    def list_names_inside(self, inner: Base) -> set[str]:
+        """
+        List the names that an internal routine names without declaring them:
+        those of the routine, or of its hosts, that it may change.
+
+        A namelist group of the routine that it names brings the group's
         objects: ``read (buf, nml=grp)`` changes them.
         A name that an internal routine gives a meaning of its own, such as a
         group of its own, is none of these (see ``resolver.ScopeNames``).
         """
-        found: set[str] = set()
-        for inner in list_written_in(self.node):
-            own = {
-                *read_declarations(inner),
-                *collect_escaping_names(inner),
-                *self.resolver.find_scope_names(inner).named,
-            }
-            found |= set(list_names_in(inner)) - own
-
+        own = {
+            *read_declarations(inner),
+            *collect_escaping_names(inner),
+            *self.resolver.find_scope_names(inner).named,
+        }
+        found = set(list_names_in(inner)) - own
         groups = self.resolver.find_scope_names(self.node).namelists
         return found.union(*(groups[name] for name in found & groups.keys()))
 
