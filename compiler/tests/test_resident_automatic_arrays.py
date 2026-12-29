@@ -1128,6 +1128,16 @@ FORCED = dedent("""\
     """)
 
 
+def keep_arrays(text):
+    """
+    Keep the automatic arrays of the module `steps`.
+
+    Return the text and the `(routine, array)` pairs of the kept arrays.
+    """
+    text, records = keep_automatic_arrays(text, ["steps::*"])
+    return text, {(record["routine"], record["array"]) for record in records}
+
+
 def write_forced(declared, *, internal):
     """
     Write the source with `f` declared as `declared`: by `advance`, or by its
@@ -1184,8 +1194,7 @@ def test_pruned_copy_has_kept_array_of_its_own(tmp_path, declared, place):
     assert "subroutine advance_fort_1(s, n, m)" in texts["steps.f90"].lower()
 
     # The bounds change between calls of the routine and of the copy.
-    text, records = keep_automatic_arrays(source, ["steps::*"])
-    kept = {(record["routine"], record["array"]) for record in records}
+    text, kept = keep_arrays(source)
     text, _ = prepare_helpers(text, ["steps::*"], kept=kept)
     assert "advance_fort_1" in text
     before, after = run_before_and_after(tmp_path, source, STEPPING, text)
@@ -1282,8 +1291,8 @@ def test_kept_array_that_call_gives_is_present(tmp_path, call, sources):
     kept_texts = {}
     kept = set()
     for name, text in files.items():
-        kept_texts[name], records = keep_automatic_arrays(text, ["steps::*"])
-        kept |= {(record["routine"], record["array"]) for record in records}
+        kept_texts[name], arrays = keep_arrays(text)
+        kept |= arrays
     assert kept == {("steps::step", "w")}
     copied, _ = prepare_helpers_across(kept_texts, ["steps::step*"], kept)
     before, after = run_before_and_after(
@@ -1302,8 +1311,7 @@ def test_allocatable_that_hides_kept_array_may_be_absent():
           {CALL_ADD}
         end block""")
     source = HANDED.format(use="", call=call, add=ADD)
-    text, records = keep_automatic_arrays(source, ["steps::*"])
-    kept = {(record["routine"], record["array"]) for record in records}
+    text, kept = keep_arrays(source)
     assert kept == {("steps::step", "w")}
     _, copies = prepare_helpers(text, ["steps::step"], kept=kept)
     assert [record.get("undecided") for record in copies] == [["source"]]

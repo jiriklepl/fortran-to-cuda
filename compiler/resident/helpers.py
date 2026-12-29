@@ -24,7 +24,7 @@ source and only there:
   computes (see ``versions``). It leaves the BIND clause to the original.
   A dummy that the call gives may be absent all the same: ``b`` is in
   ``call s(b=w)`` where the caller's ``w`` is. The copy keeps it optional, with
-  its ``present`` (see ``_Giving.may_be_absent``).
+  its ``present`` (see ``_GivingCall.may_be_absent``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -1703,7 +1703,7 @@ class _Given(NamedTuple):
     is_optional: bool = False
 
 
-class _Giving(NamedTuple):
+class _GivingCall(NamedTuple):
     """A call that gives arguments, with what its names mean."""
 
     call: Base
@@ -1818,7 +1818,8 @@ class _Giving(NamedTuple):
 
     def _is_kept(self, found: Declared, lookup: VisibleNames) -> bool:
         """Tell whether a name is one of the kept automatic arrays."""
-        if found.node is None or kind_of(found.node) == "Block_Construct":
+        # ``read_scope_name`` names no BLOCK, whose own arrays are never kept.
+        if kind_of(found.node) == "Block_Construct":
             return False
         return (lookup.read_scope_name(found), found.name) in self.kept
 
@@ -1835,7 +1836,7 @@ def _read_optional_reference(
 
     For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` and ``c``
     OPTIONAL, ``b`` is absent, and ``c`` may be where the caller's ``z`` is
-    optional too (see ``_Giving.may_be_absent``).
+    optional too (see ``_GivingCall.may_be_absent``).
     The others are read only where one is absent: another call needs no copy.
     ``read_names`` reads the names of the caller, and ``kept`` are the kept
     automatic arrays (see ``_Versioning``).
@@ -1856,7 +1857,7 @@ def _read_optional_reference(
         return _Reference(call, callee, absent, frozenset())
 
     names = read_names()
-    giving = _Giving(call, Scopes(names.scope, names), kept)
+    giving = _GivingCall(call, Scopes(names.scope, names), kept)
     declared = names.modules.read_scope(callee.node)
     taking_unset = declared.allocatables | declared.pointers
     return _Reference(
@@ -3080,6 +3081,9 @@ def prepare_helpers_across[Source: Hashable](
     a USE statement of its own (see the module's description for the calls and
     names that are followed).
     """
+    if kept is None:
+        kept = set()
+
     selected = Selected.make(routines)
     texts = dict(texts)
     also: dict[Source, set[str]] = {source: set() for source in texts}
@@ -3187,7 +3191,7 @@ def prepare_helpers_across[Source: Hashable](
                         lambda scope=scope, resolver=resolver: Names(
                             scope, Modules(resolver)
                         ),
-                        kept or (),
+                        kept,
                     )
                     if reference is None or not reference.absent:
                         continue
