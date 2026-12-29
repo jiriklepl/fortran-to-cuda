@@ -444,6 +444,38 @@ def test_namelist_reads_final_loop_variable(output, prefix, second_array):
         )
 
 
+@pytest.mark.parametrize(
+    "output", ["", "write(*, state)", "!$ write(*, nml=state)"]
+)
+def test_namelist_keeps_only_member_array(output):
+    source = FILL.format(
+        header=dedent("""\
+            subroutine step(a)
+            integer :: last"""),
+        end=dedent(f"""\
+            {output}
+            end subroutine"""),
+    )
+    source = add_second_array(source).replace(
+        "allocate(other(3))",
+        dedent("""\
+            namelist /state/ use
+            allocate(other(3))"""),
+    )
+    text, records = fold(source, "m::step")
+    assert "integer, allocatable :: use(:)" in text
+    assert "namelist /state/ use" in text
+    assert "other" not in text
+    assert records == [
+        {
+            "routine": "m::step",
+            "array": "use",
+            "reason": "namelist state names it",
+        },
+        {"routine": "m::step", "array": "other", "constant": "2"},
+    ]
+
+
 def add_second_array(source):
     return source.replace(
         "allocate(use(3))",

@@ -497,11 +497,15 @@ def _check_removal(
     groups = scopes.names.resolver.find_scope_names(
         scopes.routine.node
     ).namelists
-    namelists = {
-        group: f"namelist {group} names loop variable {min(members)}"
-        for group, names in groups.items()
-        if (members := counted & names)
-    }
+    namelists: dict[str, str] = {}
+    for group, names in groups.items():
+        if array is not None and array in names:
+            raise Unchanged(f"namelist {group} names it")
+        if members := counted & names:
+            namelists[group] = (
+                f"namelist {group} names loop variable {min(members)}"
+            )
+
     reads = {
         name: f"a directive reads loop variable {name}" for name in counted
     }
