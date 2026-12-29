@@ -1,0 +1,282 @@
+"""Inlining keeps argument and local values at their first evaluation."""
+
+from textwrap import dedent
+
+import pytest
+
+from compiler.tests.inlining_support import check_inlining
+
+MAIN = dedent("""\
+    program main
+      use m
+      call step()
+      print *, h
+    end program
+    """)
+
+
+@pytest.mark.parametrize(
+    ("change", "inlined"),
+    [
+        ("call bump()", False),
+        ("scratch = bump_and_return()", False),
+        ("read (line, *) g", False),
+        ("g = 5", False),
+        ("q = q + 100", False),
+        ("call bump_other(g)", True),
+    ],
+)
+def test_expression_names_what_statements_may_change(tmp_path, change, inlined):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer, target :: g = 0
+          integer, pointer :: q
+          integer :: h = 0, scratch = 0
+          character(2) :: line = '77'
+        contains
+          subroutine bump()
+            g = g + 100
+          end subroutine
+          integer function bump_and_return()
+            call bump()
+            bump_and_return = g
+          end function
+          subroutine bump_other(value)
+            integer, intent(in) :: value
+            scratch = value + 100
+          end subroutine
+          subroutine add(n)
+            integer, intent(in) :: n
+            {change}
+            h = h + n
+          end subroutine
+          subroutine step()
+            q => g
+            call add(g + 1)
+          end subroutine
+        end module
+        """)
+    result = check_inlining(tmp_path, source, MAIN, "1")
+    (record,) = result.records
+    if inlined:
+        assert record.get("inlined")
+    else:
+        assert "g + 1" in record.get("reason", "")
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected", "inlined"),
+    [("next(g)", "2 1", False), ("max(g, 1)", "2 0", True)],
+)
+def test_function_in_argument_runs_once(tmp_path, argument, expected, inlined):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: g = 0, h = 0, counter = 0
+        contains
+          integer function next(n)
+            integer, intent(in) :: n
+            counter = counter + 1
+            next = n + counter
+          end function
+          subroutine add(n)
+            integer, intent(in) :: n
+            h = h + n
+            h = h + n
+          end subroutine
+          subroutine step()
+            call add({argument})
+          end subroutine
+        end module
+        """)
+    main = MAIN.replace("print *, h", "print *, h, counter")
+    result = check_inlining(tmp_path, source, main, expected)
+    (record,) = result.records
+    if inlined:
+        assert record.get("inlined")
+    else:
+        assert argument in record.get("reason", "")
+
+
+def test_section_subscript_keeps_value_on_entry(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: g = 1, u(1,2) = 0
+        contains
+          subroutine bump()
+            g = 2
+          end subroutine
+          subroutine add(x)
+            integer, intent(inout) :: x(:)
+            integer :: i
+            do i = 1, 2
+              x(1) = x(1) + 1
+              call bump()
+            end do
+          end subroutine
+          subroutine step()
+            call add(u(:,g))
+          end subroutine
+        end module
+        """)
+    result = check_inlining(
+        tmp_path, source, MAIN.replace("*, h", "*, u"), "2 0"
+    )
+    assert "u(:, g)" in result.records[0].get("reason", "")
+
+
+@pytest.mark.parametrize(
+    ("array", "argument", "expected", "inlined"),
+    [
+        ("a", "(a(1))", "9 9", False),
+        ("a", "(b(1))", "6 6", True),
+        ("c", "(c(1))", "9 9", False),
+    ],
+)
+def test_parenthesized_element_of_changed_array(
+    tmp_path, array, argument, expected, inlined
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: a(2) = 3, b(2) = 2
+        contains
+          subroutine add(x, k)
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: k
+            integer :: i
+            do i = 1, 2
+              x(i) = x(i) * k
+            end do
+          end subroutine
+          subroutine step()
+            block
+              integer :: c(2)
+              c = 3
+              call add({array}, {argument})
+              a = {array}
+            end block
+          end subroutine
+        end module
+        """)
+    result = check_inlining(
+        tmp_path, source, MAIN.replace("*, h", "*, a"), expected
+    )
+    (record,) = result.records
+    if inlined:
+        assert record.get("inlined")
+    else:
+        assert argument in record.get("reason", "")
+
+
+@pytest.mark.parametrize(
+    ("argument", "changed"),
+    [("k + 1", "g"), ("g + 1", "alias")],
+)
+def test_associate_names_in_caller_and_callee(tmp_path, argument, changed):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: g = 0, h = 0
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            associate (alias => g)
+              {changed} = {changed} + 100
+            end associate
+            h = h + n
+          end subroutine
+          subroutine step()
+            associate (k => g)
+              call add({argument})
+            end associate
+          end subroutine
+        end module
+        """)
+    result = check_inlining(tmp_path, source, MAIN, "1")
+    assert argument in result.records[0].get("reason", "")
+
+
+def test_opaque_call_may_change_module_variable(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: g = 0, h = 0
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            call opaque()
+            h = h + n
+          end subroutine
+          subroutine step()
+            call add(g + 1)
+          end subroutine
+        end module
+        """)
+    main = MAIN + dedent("""\
+        subroutine opaque()
+          use m
+          g = g + 100
+        end subroutine
+        """)
+    result = check_inlining(tmp_path, source, main, "1")
+    assert "g + 1" in result.records[0].get("reason", "")
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("call bump()", "0 100"),
+        ("read (line, *) g", "0 77"),
+        ("read (line, *) k", "77 0"),
+    ],
+)
+def test_local_keeps_assignment_before_change(tmp_path, change, expected):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: g = 0, h = 0
+          character(2) :: line = '77'
+        contains
+          subroutine bump()
+            g = g + 100
+          end subroutine
+          subroutine add()
+            integer :: k
+            k = g
+            {change}
+            h = h + k
+          end subroutine
+          subroutine step()
+            call add()
+          end subroutine
+        end module
+        """)
+    main = MAIN.replace("*, h", "*, h, g")
+    result = check_inlining(tmp_path, source, main, expected)
+    assert result.records[0].get("inlined")
+
+
+def test_local_reads_another_local_changed_by_input(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: h = 0
+          character(2) :: before = '12', after = '77'
+        contains
+          subroutine add()
+            integer :: k, t
+            read (before, *) t
+            k = t
+            read (after, *) t
+            h = h + k
+          end subroutine
+          subroutine step()
+            call add()
+          end subroutine
+        end module
+        """)
+    result = check_inlining(tmp_path, source, MAIN, "12")
+    assert result.records[0].get("inlined")

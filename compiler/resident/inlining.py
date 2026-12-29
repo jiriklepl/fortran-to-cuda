@@ -62,6 +62,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
+    find_parent_of_kind,
     find_part,
     find_statement_of,
     get_construct_name,
@@ -107,9 +108,18 @@ from compiler.resident.routines import (
 from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.segments import read_private_names
 
+from .associations import Change, Scopes, list_changed_names
 from .calls import find_reason_in_caller
+from .change_summaries import (
+    ChangeSummaries,
+    FollowedChanges,
+    find_variable_at,
+    list_explicit_calls,
+    list_referenced_variables,
+    summarize_changes,
+)
 from .configure import serialize_openmp
-from .names import Modules, Names, Unchanged, list_subscripts
+from .names import Modules, Names, Unchanged, Variable, list_subscripts
 from .specialize import Conditions, Folder
 
 # A name in the bounds of an array or in the selector of a type spec: a
@@ -159,8 +169,8 @@ class _Callee:
     # whole or count a loop with, and all that they pass to a call.
     assigned: set[str]
 
-    # The names in the arguments of the calls its statements make.
-    passed: set[str]
+    # Locals a statement can write besides a plain assignment.
+    kept: set[str]
 
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
@@ -175,7 +185,7 @@ class _Callee:
 
     execution: Base | None
 
-    def __init__(self, scope: Routine):
+    def __init__(self, scope: Routine, modules: Modules):
         self.scope, self.reason = scope, None
 
         # What a routine that cannot be taken in has: no dummies, declarations,
@@ -184,7 +194,7 @@ class _Callee:
             self.dummies,
             self.declared,
             self.assigned,
-            self.passed,
+            self.kept,
             self.locals,
         ) = (
             [],
@@ -281,7 +291,7 @@ class _Callee:
                 passed.update(list_names_in(item.items[1]))
 
         assigned |= passed
-        self.assigned, self.passed = assigned, passed
+        self.assigned = assigned
 
         scalar_dummies = {
             name
@@ -297,6 +307,10 @@ class _Callee:
             for name, found in self.declared.items()
             if name not in self.dummies
         }
+
+        if self.locals and not self.reason:
+            scopes = Scopes(scope, Names(scope, modules))
+            self.kept = _list_kept_locals(self.execution, scopes)
 
         # The bounds of an array dummy are read in the caller's names, and the
         # type spec of a local stands in the caller's declaration of it.
@@ -395,7 +409,6 @@ def _read_lower_bounds(
 def _place_dummy(
     dummy: str,
     actual: Base,
-    callee: _Callee,
     declared: Mapping[str, Declaration],
     declaration: Declaration,
 ) -> _Placed:
@@ -407,9 +420,8 @@ def _place_dummy(
     dummy's, with its bounds in the caller's names.
 
     Raises ``Unchanged`` where the call cannot say: where ``actual`` is
-    neither a whole array nor whole lines of one, such as ``u(:,j,k)``, and
-    where one of its subscripts names an array or something that the
-    callee's statements change.
+    neither a whole array nor whole lines of one, such as ``u(:,j,k)``, or
+    where one of its subscripts names an array.
     """
     value = collapse_blanks(actual)
     refusal = (
@@ -448,10 +460,6 @@ def _place_dummy(
                 for name in list_names_in(item)
             ):
                 raise Unchanged(f"a subscript of {value} names an array")
-            elif set(list_names_in(item)) & callee.assigned:
-                raise Unchanged(
-                    f"the statements change what the argument {value} names"
-                )
             else:
                 subscripts[axis] = collapse_blanks(item)
 
@@ -569,10 +577,31 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
             code.change(closing, closing, ", " + item, order)
 
 
-def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
+def _list_kept_locals(execution: Base, scopes: Scopes) -> set[str]:
+    """Keep assignments to locals written by READ, a call or another name."""
+    kept = set()
+    for change in list_changed_names(execution, scopes).named:
+        name = scopes.find_standing_for(change.name, change.at).name
+        if (
+            name != change.name
+            or find_parent_of_kind(change.at, "Assignment_Stmt") is None
+        ):
+            kept.add(name)
+
+    for call in list_explicit_calls(execution, scopes):
+        kept.update(
+            scopes.find_standing_for(name, call).name
+            for name in list_names_in(call)
+        )
+    return kept
+
+
+def _keeps_value(
+    value: str, names: Names, dtype: str, changes: FollowedChanges
+) -> bool:
     """
     Tell whether assigning ``value`` to an integer local of type ``dtype``
-    leaves it as it is.
+    leaves it as it is and the call cannot change it.
 
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
@@ -598,6 +627,12 @@ def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
                 declared is None
                 or declared.bounds is not None
                 or normalize(declared.dtype) != wanted
+                or names.find_variable(token) in changes.variables
+                or changes.reasons
+                or (
+                    changes.stores_aliased
+                    and any(names.read_aliasing([[token]]))
+                )
             ):
                 return False
         elif token not in "+-*/()":
@@ -606,7 +641,11 @@ def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
 
 
 def _substitute_locals(
-    lines: Sequence[str], callee: _Callee, indent: str, names: Names
+    lines: Sequence[str],
+    callee: _Callee,
+    indent: str,
+    names: Names,
+    changes: FollowedChanges,
 ) -> tuple[list[str], set[str]]:
     """
     Replace locals that are assigned once, at the top, from values the
@@ -621,8 +660,8 @@ def _substitute_locals(
 
     Returns the lines without those assignments, indented by ``indent`` in
     place of the indentation they share, and the names of the locals
-    replaced. ``names`` are the callee's, which say which values keep the
-    type of the local (see ``_converts_nothing``).
+    replaced. Resolve the names of the callee against what the call
+    changes, including changes by routines it calls.
     """
     code = [read_code(line) for line in lines]
     base = min(
@@ -653,8 +692,10 @@ def _substitute_locals(
             match
             and depth == 0
             and name in callee.locals
-            and name not in callee.passed
-            and _converts_nothing(match.group(2), names, callee.locals[name])
+            and name not in callee.kept
+            and _keeps_value(
+                match.group(2), names, callee.locals[name], changes
+            )
             and sum(
                 bool(compile_name_pattern(name, r"\s*=(?!=)").search(other))
                 for other in code
@@ -668,7 +709,7 @@ def _substitute_locals(
                 item.lower()
                 for item in re.findall(r"[A-Za-z]\w*", match.group(2))
             }
-            & callee.assigned
+            & (callee.assigned | callee.kept)
         ):
             value = match.group(2)
             replaced[name] = (
@@ -738,6 +779,54 @@ def _read_argument_declarations(
     return declared
 
 
+def _check_argument_values(
+    call: Base,
+    arguments: Sequence[Base],
+    caller: Routine,
+    summaries: ChangeSummaries,
+) -> FollowedChanges:
+    """Check arguments and return what the call may change."""
+    scopes = Scopes(caller, Names(caller, summaries.modules))
+    changes = summaries.list_statement_changes(call, scopes)
+    for actual in arguments:
+        if kind_of(actual) == "Name":
+            continue
+
+        if summaries.list_functions(actual, scopes) != frozenset():
+            raise Unchanged(
+                f"the argument {collapse_blanks(actual)} may call a function"
+            )
+
+        for read, reference in list_referenced_variables(actual, scopes):
+            # For an element or a section, it is the subscripts that need
+            # their values at the call. The array itself can change.
+            if reference is actual and kind_of(actual) == "Part_Ref":
+                continue
+            if not isinstance(read, Change):
+                continue
+
+            # A BLOCK local with no SAVE is omitted from summaries, even
+            # when the call writes it through a different argument.
+            variable = find_variable_at(read.name, read.at, scopes)
+            if (
+                not isinstance(variable, Variable)
+                or variable in changes.variables
+                or changes.reasons
+                or (
+                    changes.stores_aliased
+                    and (
+                        scopes.may_designate_pointer(reference, actual)
+                        or scopes.may_designate_target(reference, actual)
+                    )
+                )
+            ):
+                raise Unchanged(
+                    f"the statements change what the argument {collapse_blanks(actual)} names"
+                )
+
+    return changes
+
+
 def _bind_arguments(
     arguments: Sequence[Base],
     callee: _Callee,
@@ -776,7 +865,7 @@ def _bind_arguments(
                 given.mapping[dummy] = value
                 continue
 
-            placed = _place_dummy(dummy, actual, callee, declared, declaration)
+            placed = _place_dummy(dummy, actual, declared, declaration)
             if kind_of(actual) == "Name" and all(
                 normalize(lower) == normalize(there)
                 for lower, there in placed.lowers
@@ -786,7 +875,7 @@ def _bind_arguments(
                 given.mapping[dummy] = value
             else:
                 given.sections[dummy] = placed
-        elif set(list_names_in(actual)) & callee.assigned:
+        elif kind_of(actual) == "Name" and value.lower() in callee.assigned:
             raise Unchanged(
                 f"the statements change what the argument {value} names"
             )
@@ -815,6 +904,7 @@ def _write_statements(
     lines: Sequence[str],
     constants: IntegerConstants,
     modules: Modules,
+    changes: FollowedChanges,
 ) -> _Taken:
     """
     Write the statements of a callee for one call, the ``number``-th inlined.
@@ -842,7 +932,7 @@ def _write_statements(
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
-        body_lines, callee, indent, Names(callee.scope, modules)
+        body_lines, callee, indent, Names(callee.scope, modules), changes
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
@@ -1020,6 +1110,8 @@ def inline_calls(
     callees: Iterable[str],
     constants: IntegerConstants = NO_CONSTANTS,
     others: Sequence[str] = (),
+    *,
+    summaries: ChangeSummaries | None = None,
 ) -> tuple[str, list[InlineRecord]]:
     """
     Replace calls to ``callees`` in the routines matching ``callers`` by the
@@ -1032,6 +1124,7 @@ def inline_calls(
     branches a constant argument decides and for telling the arrays of run-time
     size. ``others`` are the texts of the project's other sources, which hold
     the modules that USE statements may bring names from.
+    Pass ``summaries`` to share change summaries across the project.
 
     Returns the new text and one record per call: ``caller``, ``callee``,
     ``line`` and either ``inlined`` or the ``reason`` the call stays.
@@ -1042,6 +1135,8 @@ def inline_calls(
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
+    if summaries is None:
+        summaries = summarize_changes([text, *others])
     modules = Modules.read(text, others)
     routines = {scope.qualified: scope for scope in list_routines(rewrite.tree)}
     looked_at: dict[str, _Callee] = {}
@@ -1077,7 +1172,7 @@ def inline_calls(
 
             callee = looked_at.get(target.qualified)
             if callee is None:
-                callee = looked_at[target.qualified] = _Callee(target)
+                callee = looked_at[target.qualified] = _Callee(target, modules)
 
             # A call in an IF statement stands on the lines of the IF statement.
             first, last = read_line_span(find_statement_of(call))
@@ -1113,6 +1208,9 @@ def inline_calls(
                     arguments, scope.list_scopes_at(call), modules
                 )
                 given = _bind_arguments(arguments, callee, declared)
+                changes = _check_argument_values(
+                    call, arguments, scope, summaries
+                )
 
                 _check_names_keep_meaning(callee, call, scope, modules.resolver)
 
@@ -1124,6 +1222,7 @@ def inline_calls(
                     lines,
                     constants,
                     modules,
+                    changes,
                 )
             except (Unchanged, ValueError) as reason:
                 records.append({**record, "reason": str(reason)})

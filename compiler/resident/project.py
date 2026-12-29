@@ -1603,6 +1603,9 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     # Calls are replaced first, so that assumed conditions also fold what the
     # calls brought in.
+    summaries = summarize_changes(
+        sources.texts.values(), selection.outside_code
+    )
     inlined = sources.rewrite_each(
         lambda original, text: inline_calls(
             text,
@@ -1610,14 +1613,16 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             selection.inline,
             constants,
             sources.list_others(original),
+            summaries=summaries,
         )
     )
 
     # Specialization changes nothing that a summary counts.
     # Summaries hold for each assumption and calls in private array loops.
-    summaries = summarize_changes(
-        sources.texts.values(), selection.outside_code
-    )
+    if any(record.get("inlined") for record in inlined):
+        summaries = summarize_changes(
+            sources.texts.values(), selection.outside_code
+        )
     for assumption in selection.assumptions:
         _specialize_routines(sources, assumption, constants, summaries)
 
