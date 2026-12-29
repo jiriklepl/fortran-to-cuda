@@ -509,6 +509,27 @@ def _place_dummy(
     )
 
 
+def _find_keywords(plain: str) -> set[int]:
+    """
+    Find argument keywords such as the first i in ibits(i=i, pos=0, len=2).
+
+    An I/O implied DO also has a comma before its counter in (i, i=1,n).
+    Only an argument list has a name before its opening parenthesis.
+    """
+    keywords: set[int] = set()
+    arguments: list[bool] = []
+    for match in re.finditer(
+        r"(?:(\w+)\s*)?\(|\)|(?<=[(,])\s*(\w+)\s*=(?![=>])", plain
+    ):
+        if match.group().endswith("("):
+            arguments.append(match.group(1) is not None)
+        elif match.group() == ")":
+            arguments.pop()
+        elif arguments and arguments[-1]:
+            keywords.add(match.start(2))
+    return keywords
+
+
 def _substitute_names(
     lines: Sequence[str],
     mapping: Mapping[str, str],
@@ -521,11 +542,7 @@ def _substitute_names(
     code = Code(lines)
     plain = code.read_plain()
 
-    # In put(x=x, a=a) only the values belong to the callee's scope.
-    keywords = {
-        match.start(1)
-        for match in re.finditer(r"[(,]\s*(\w+)\s*=(?![=>])", plain)
-    }
+    keywords = _find_keywords(plain)
     for match in NAME_NUMBER_OR_OPERATOR.finditer(plain):
         name = match.group().lower()
         if match.start() in keywords or code.follows_percent(match.start()):

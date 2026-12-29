@@ -296,3 +296,28 @@ def test_each_inlined_call_gets_distinct_loop_name(tmp_path):
         """)
     prepared = check_inlining(tmp_path, source, SCALAR_MAIN, "30")
     assert [row.get("inlined") for row in prepared.records] == [True, True]
+
+
+def test_io_implied_do_renames_local_counter_and_keeps_keyword(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            integer :: i
+            print *, (ibits(i=i, pos=0, len=2), i=1,n)
+          end subroutine
+          subroutine step()
+            call add(2)
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          call step()
+        end program
+        """)
+    prepared = check_inlining(tmp_path, source, main, "1 2")
+    assert [row.get("inlined") for row in prepared.records] == [True]
