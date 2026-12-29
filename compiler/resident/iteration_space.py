@@ -1,6 +1,7 @@
 """Model integer bounds and subscript tuples before extracting Entries."""
 
 from collections.abc import Sequence
+from typing import NamedTuple
 
 import islpy as isl
 from fparser.two.utils import Base
@@ -8,8 +9,9 @@ from fparser.two.utils import Base
 from compiler.analysis.affine import Affine, Remainder
 from compiler.analysis.iteration_space import (
     Bounds,
-    iteration_set,
-    maximum_trips,
+    compute_maximum_trips,
+    has_initial_reads,
+    make_iteration_set,
 )
 from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.syntax import (
@@ -65,7 +67,7 @@ def read_value(node: Base, scopes: Scopes) -> Affine:
         if (
             args
             and len(args) == 2
-            and kind_of(args["p"]) == "Int_Literal_Constant"
+            and kind_of(unwrap_parentheses(args["p"])) == "Int_Literal_Constant"
         ):
             divisor = read_value(args["p"], scopes).constant
             if divisor > 1:
@@ -96,6 +98,8 @@ def read_bounds(chain: Sequence[Loop], scopes: Scopes) -> list[Bounds]:
                 step.constant,
             )
         )
+    if has_initial_reads(loops):
+        raise Unchanged("initial value of an iterator")
     return loops
 
 
@@ -144,9 +148,15 @@ def _write_integer(expr: isl.AstExpr) -> str:
     return f"({left} {_OPERATORS[op]} {right})"
 
 
-def write_maximum_trips(chain: Sequence[Loop], scopes: Scopes) -> str:
+class Row(NamedTuple):
+    extent: str
+    step: int
+
+
+def describe_row(chain: Sequence[Loop], scopes: Scopes) -> Row:
     """Count the longest row for the slots of a scalar reduction."""
-    return _write_integer(maximum_trips(read_bounds(chain, scopes)))
+    loops = read_bounds(chain, scopes)
+    return Row(_write_integer(compute_maximum_trips(loops)), loops[-1].step)
 
 
 def are_disjoint(
@@ -156,13 +166,17 @@ def are_disjoint(
     try:
         loops = read_bounds(chain, scopes)
 
-        def elements(node: Base) -> isl.Set:
-            return iteration_set(
+        rank = len(list_subscripts(written))
+
+        def find_elements(node: Base) -> isl.Set:
+            if len(list_subscripts(node)) != rank:
+                raise Unchanged("different ranks")
+            return make_iteration_set(
                 loops,
                 [read_value(value, scopes) for value in list_subscripts(node)],
             )
 
-        changed = elements(written)
-        return all(changed.is_disjoint(elements(node)) for node in reads)
+        changed = find_elements(written)
+        return all(changed.is_disjoint(find_elements(node)) for node in reads)
     except (Unchanged, isl.Error):
         return False

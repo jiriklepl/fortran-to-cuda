@@ -2103,6 +2103,14 @@ def _interchange(
         *(index for index in range(len(loops)) if index not in outer),
     )
 
+    # The host snapshots skipped loops before evaluating the next mapped
+    # header. It has no row coordinate for a skipped loop with varying bounds.
+    if any(
+        index not in outer and effects.depends_on_outer(loops, index)
+        for index in range(max(outer, default=0))
+    ):
+        return None
+
     pending = {loop.iterator for loop in loops}
     for index in order:
         pending.remove(loops[index].iterator)

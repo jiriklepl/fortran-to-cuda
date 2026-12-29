@@ -4,13 +4,15 @@ Scalar liveness and structural effects, independent of dependence mathematics.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
-from compiler.analysis.affine import Affine, convert_to_model, name_value
+from compiler.analysis.affine import convert_to_free_affine, name_value
+from compiler.analysis.iteration_space import model_bounds
 from compiler.ir import (
     ArrayAccess,
     Assignment,
     Block,
+    Expr,
     If,
     Loop,
     Reference,
@@ -89,7 +91,7 @@ def walk_assignments(block: Block) -> Iterator[Assignment]:
     )
 
 
-def depends_on_outer(loops: tuple[Loop, ...], axis: int) -> bool:
+def depends_on_outer(loops: Sequence[Loop], axis: int) -> bool:
     """Does the trip count or first point depend on an outer iterator?"""
     return bool(
         collect_header_values(loops[axis])
@@ -97,21 +99,35 @@ def depends_on_outer(loops: tuple[Loop, ...], axis: int) -> bool:
     )
 
 
-def can_count_rows(loops: tuple[Loop, ...]) -> bool:
-    """Check that ISL can maximize the trip count over the enclosing loops."""
-    for loop in loops:
-        if not evaluate_integer(loop.make_step_expression()):
-            return False
-        environment = {
-            symbol: Affine.make_variable(name_value(symbol))
-            for symbol in collect_header_reads(loop)
-        }
-        if any(
-            convert_to_model(bound, environment, {}) is None
-            for bound in (loop.lower, loop.upper)
-        ):
-            return False
-    return True
+def _writes_contiguous_rows(loop: Loop) -> bool:
+    """
+    Keep a nested contiguous traversal together inside a varying row.
+
+    For a triangular (j,i) domain writing a(k,i,j) over k, padding i
+    multiplies the idle work by the length of the contiguous traversal.
+    """
+
+    def advances(index: Expr, iterator: Symbol) -> bool:
+        value = convert_to_free_affine(index)
+        return value is not None and dict(value.terms).get(
+            name_value(iterator)
+        ) in (-1, 1)
+
+    for inner in walk_loops(loop.body):
+        if evaluate_integer(inner.make_step_expression()) not in (-1, 1):
+            continue
+        for assignment in walk_assignments(inner.body):
+            target = assignment.target
+            if (
+                isinstance(target, ArrayAccess)
+                and advances(target.indices[0], inner.iterator)
+                and any(
+                    advances(index, loop.iterator)
+                    for index in target.indices[1:]
+                )
+            ):
+                return True
+    return False
 
 
 def split_mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
@@ -131,7 +147,10 @@ def split_mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
         reads = collect_header_values(inner)
         if reads & (written - outer):
             break
-        if reads & outer and not can_count_rows((*loops, inner)):
+        if reads & outer and (
+            model_bounds((*loops, inner)) is None
+            or _writes_contiguous_rows(inner)
+        ):
             break
 
         loops.append(inner)

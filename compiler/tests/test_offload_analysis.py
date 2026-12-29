@@ -442,3 +442,54 @@ def test_reads_of_one_section_through_different_loops_are_one_box(tmp_path):
     assert enumerate_points(
         source.reads[0], {"n": 4}, {"a": (4, 4), "b": (4, 4)}
     ) == set(product(range(1, 5), repeat=2))
+
+
+def test_empty_mapped_rows_leave_holes_in_outer_writes(tmp_path):
+    analysis = analyze(
+        tmp_path,
+        RANK1,
+        dedent("""\
+            do j=1,n
+              do i=1,mod(j,2)
+                a(j)=b(j)
+              end do
+            end do"""),
+    )
+    assert not find_footprint(analysis, "a").exact
+
+
+def test_interchange_keeps_sequential_rows_inside_their_outer_loop(tmp_path):
+    analysis = analyze(
+        tmp_path,
+        RANK2,
+        dedent("""\
+            do j=1,n
+              do i=1,j-1
+                do k=1,n
+                  a(k,j)=a(k,j)+i
+                end do
+              end do
+            end do"""),
+    )
+    assert [loop.iterator.name for loop in analysis.units[0].region.loops] == [
+        "j"
+    ]
+
+
+@pytest.mark.parametrize("start", ["j", "j+1", "i"])
+def test_initial_value_cannot_supply_row_coordinate(tmp_path, start):
+    analysis = analyze(
+        tmp_path,
+        RANK2,
+        dedent(f"""\
+            i=1
+            j=1
+            do j={start},n
+              do i=j,n
+                a(i,j)=b(i,j)
+              end do
+            end do"""),
+    )
+    assert [loop.iterator.name for loop in analysis.units[0].region.loops] == [
+        "j"
+    ]

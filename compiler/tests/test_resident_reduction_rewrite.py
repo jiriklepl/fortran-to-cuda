@@ -3154,3 +3154,71 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
         "if (fort_host1) call resident%observe([ &\n          resident%held(mass)])"
     )
     assert asked < odd.index("amount = amount + erf(mass(q))")
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "step"),
+    [
+        ("2147483640+3*j", "2147483646", 1),
+        ("-2147483640-3*j", "-2147483646", -1),
+    ],
+)
+def test_padded_points_cannot_wrap_into_short_rows(
+    tmp_path, lower, upper, step
+):
+    source = dedent(f"""\
+        module m
+        implicit none
+        contains
+        subroutine count_points()
+          integer s,j,i
+          s=0
+          do j=1,2
+            do i={lower},{upper},{step}
+              s=s+1
+            end do
+          end do
+          print *,s
+        end subroutine
+        end module
+        program main
+          use m
+          call count_points()
+        end program
+        """)
+    text, (record,) = lower_reductions(source, ["m::count_points"])
+    assert "tag" in record
+    active = text.replace(
+        "!$fort active(fort_red1_now)", "fort_red1_now = .true."
+    )
+    for name, program in [("original", source), ("slots", active)]:
+        result = run_fortran_program(
+            tmp_path / name, [program], ["-O0", "-ffree-line-length-none"]
+        )
+        assert int(result) == 5
+
+
+def test_unused_openmp_library_does_not_hide_reduction_intrinsics():
+    text = INNER.replace("  implicit none", "  !$ use omp_lib\n  implicit none")
+    assert _is_split(text)
+    assert not _is_split(
+        text.replace("use omp_lib", "use omp_lib, only: abs => omp_get_wtime")
+    )
+    assert not _is_split(text, ["module omp_lib\nend module\n"])
+
+
+@pytest.mark.parametrize("name", ["nx", "omp_threads", "openmp_version"])
+def test_split_checks_names_from_conditional_openmp_import(name):
+    settings = dedent("""\
+        module settings
+          !$ use OMP_LIB
+          integer :: nx
+        end module
+        """)
+    text = INNER.replace(
+        "  implicit none", f"  use settings, only: {name}\n  implicit none"
+    )
+    text = text.replace("integer :: nx, ny", "integer :: ny").replace(
+        "1, nx", f"1, {name}"
+    )
+    assert _is_split(text, [settings]) == (name == "nx")

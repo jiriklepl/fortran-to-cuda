@@ -906,7 +906,7 @@ def test_signed_remainder_selects_exact_points_and_disjoint_neighbours(
         isl.DEFAULT_CONTEXT, region.report.writes
     )
     points = writes.range().as_set()
-    for j, k, first in [(1, 2, 0), (1, 3, 1), (2, 1, 2)]:
+    for (j, k), first in {(1, 2): 0, (1, 3): 1, (2, 1): 2}.items():
         row = points.fix_val(isl.dim_type.set, 1, j + 1).fix_val(
             isl.dim_type.set, 2, k + 1
         )
@@ -954,3 +954,26 @@ def test_unknown_row_shape_stays_sequential(tmp_path, header):
     )
     (region,) = plan.regions
     assert [loop.iterator.name for loop in region.loops] == ["j"]
+
+
+@pytest.mark.parametrize("leading", ["k", "k-n+1", "i"])
+def test_keep_contiguous_writes_inside_each_triangular_row(tmp_path, leading):
+    target = "a(i,k,j)" if leading == "i" else f"a({leading},i,j)"
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:,:)
+            integer,intent(in)::n
+            integer::i,j,k"""),
+        dedent(f"""\
+            do j=1,n
+              do i=j,n
+                do k=1,n
+                  {target}=i+j
+                enddo
+              enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    expected = ["j", "i", "k"] if leading == "i" else ["j"]
+    assert [loop.iterator.name for loop in region.loops] == expected

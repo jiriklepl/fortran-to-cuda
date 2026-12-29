@@ -100,7 +100,7 @@ class Affine:
     remainders: tuple[tuple[Remainder, int], ...] = ()
 
     @classmethod
-    def from_terms(
+    def make_from_terms(
         cls, constant: int, terms: Mapping[str | Remainder, int]
     ) -> Affine:
         return cls(
@@ -134,7 +134,7 @@ class Affine:
         )
         for name, coefficient in (*other.terms, *other.remainders):
             terms[name] = terms.get(name, 0) + coefficient
-        return Affine.from_terms(self.constant + other.constant, terms)
+        return Affine.make_from_terms(self.constant + other.constant, terms)
 
     def scale(self, factor: int) -> Affine:
         return Affine(
@@ -213,7 +213,7 @@ def convert_to_model(
     return (
         None
         if value is None
-        else Affine.from_terms(value.constant, value.terms)
+        else Affine.make_from_terms(value.constant, value.terms)
     )
 
 

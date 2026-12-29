@@ -107,7 +107,8 @@ def _compute_axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
     The result has, for each loop, one score for each dimension. The score adds
     up the weights of the accesses in which the loop's iterator moves the
     subscript of that dimension alone, by one element an iteration. A loop
-    whose stride is neither 1 nor -1 scores nothing.
+    of stride other than 1 or -1 scores only for a varying row, so the
+    contiguous subscript of a parity sweep still runs fastest.
     """
     accesses = tuple(_walk_weighted_accesses(region.body))
     rank = max((access.symbol.rank for access, _ in accesses), default=0)

@@ -6,13 +6,14 @@ import re
 from typing import TYPE_CHECKING
 
 from compiler.analysis.affine import (
-    Affine,
-    convert_to_model,
     name_size,
     name_value,
 )
 from compiler.analysis.effects import depends_on_outer
-from compiler.analysis.iteration_space import Bounds, maximum_trips
+from compiler.analysis.iteration_space import (
+    compute_maximum_trips,
+    model_bounds,
+)
 from compiler.emission.common.c_family import (
     indent,
     name_wide_iterator,
@@ -27,7 +28,6 @@ from compiler.emission.common.names import (
     name_upper,
 )
 from compiler.ir import Assignment, Block, If, Loop, Reference, Size, walk_expr
-from compiler.ir.integers import evaluate_integer
 
 if TYPE_CHECKING:
     from compiler.ir import ParallelRegion, RegionAddressing
@@ -245,14 +245,13 @@ def write_sequential_block(
 def render_row_extent(loops: tuple[Loop, ...]) -> str:
     """Compute the exact launch extent, including zero for an empty Nest."""
     values: dict[str, str] = {}
-    bounds = []
+    bounds = model_bounds(loops)
+    assert bounds is not None
     for loop in loops:
-        environment = {}
         for expression in (loop.lower, loop.upper):
             for node in walk_expr(expression):
                 if isinstance(node, Reference):
                     name = name_value(node.symbol)
-                    environment[node.symbol] = Affine.make_variable(name)
                 elif isinstance(node, Size):
                     name = name_size(node.symbol, node.dimension)
                 else:
@@ -260,16 +259,9 @@ def render_row_extent(loops: tuple[Loop, ...]) -> str:
                 values[name] = (
                     f"static_cast<long long>({render_expression(node)})"
                 )
-        low = convert_to_model(loop.lower, environment, {})
-        high = convert_to_model(loop.upper, environment, {})
-        stride = evaluate_integer(loop.make_step_expression())
-        assert low is not None
-        assert high is not None
-        assert stride
-        bounds.append(Bounds(name_value(loop.iterator), low, high, stride))
 
     # ISL prints floor division separately from truncating C++ division.
-    text = maximum_trips(bounds).to_C_str()
+    text = compute_maximum_trips(bounds).to_C_str()
     return re.sub(
         r"\b\w+\b",
         lambda m: values.get(m[0], m[0] + "LL" if m[0].isdigit() else m[0]),
