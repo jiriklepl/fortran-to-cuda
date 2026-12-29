@@ -8,7 +8,8 @@ Prefer small commits with a short subject, e.g. `Refactor type spec lowering tes
 ## Guides
 
 - For documentation, see [Markdown guidance](CODING_STANDARDS.md#markdown).
-- For checks and prerequisites, see [verification](docs/verification.md).
+- For checks and prerequisites, follow [local verification](docs/verification.md#local-verification).
+  Its test selection overrides a skill's default full-suite step.
 - For reviews and their findings, see [review rounds](docs/agents/review-rounds.md).
 
 ## Agent skills
