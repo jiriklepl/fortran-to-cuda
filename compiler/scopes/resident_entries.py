@@ -360,6 +360,7 @@ def export_resident_entries(
     """
     Export resident numerical entries for explicit routines or glob patterns.
 
+    ``asking`` lists the Routines that handle their own Host access.
     The result names followed routines under ``followed`` and those that
     reach a selected routine in turn under ``reaching``.
     Their host statements, including their nests, are listed with those
@@ -410,15 +411,12 @@ def export_resident_entries(
     facts.finalizations = collect_finalizations(facts)
     facts.rank_dependent = find_rank_dependent_routines(facts)
 
-    # PURE Routines cannot publish assumed-rank data themselves.
-    # Report their Nests but handle their effects at the caller.
+    # PURE Routines cannot call the resident runtime. Report their Nests
+    # but handle their effects at the caller.
     selected_routines = [
         name
         for name in requested
-        if not (
-            name in facts.rank_dependent
-            and is_declared_pure(analysis.routines[name].scope.node)
-        )
+        if not is_declared_pure(analysis.routines[name].scope.node)
     ]
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
@@ -536,6 +534,7 @@ def export_resident_entries(
         "list_temporaries": list_temporaries,
         "retry": retry,
         "extractions": setting.extractions,
+        "asking": sorted(asking),
         "followed": followed,
         "reaching": reaching,
         "callees": _list_callees_of(facts, asking),

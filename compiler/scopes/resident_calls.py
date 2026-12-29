@@ -45,7 +45,6 @@ from compiler.frontend.syntax import (
     list_attributes,
     list_children,
     list_declared_names,
-    list_prefix_specs,
     list_reference_parts,
     require_header,
     walk_nodes,
@@ -822,7 +821,7 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     looked at where they stand.
 
     They can in a routine of a module or inside one, with statements, that may
-    call the residency domain: one that is neither PURE nor ELEMENTAL.
+    call the residency domain, including IMPURE ELEMENTAL Routines.
     """
     routine = analysis.routines.get(name)
     if (
@@ -833,5 +832,4 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     ):
         return False
 
-    header = require_header(routine.scope.node)
-    return not list_prefix_specs(header) & {"pure", "elemental"}
+    return not is_declared_pure(routine.scope.node)

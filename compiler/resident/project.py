@@ -360,7 +360,8 @@ class HostAudit:
     """
     The judgment on the host code of the routines that see to their own arrays.
 
-    Those are the ``selected`` routines and the ones the export followed.
+    These include followed Routines and exclude PURE Routines, even where
+    the selection names them.
     The code is a host statement, or a nest that stays on the host, as the
     export describes them.
 
@@ -377,10 +378,9 @@ class HostAudit:
         self,
         extracted: Mapping[str, Any],
         packages: Sequence[Mapping[str, Any]],
-        selected: Selected,
         gathered: Iterable[Mapping[str, Any]] = (),
     ) -> None:
-        self.selected = selected
+        self.asking = set(extracted["asking"])
         self.bound = collect_bound_resources(packages)
         gathered = [record for record in gathered if record.get("compiled")]
         self.gatherers = {
@@ -461,13 +461,13 @@ class HostAudit:
         entries: bool = False,
     ) -> bool:
         """
-        Check whether ``call`` names a selected routine, or a wrapper around
-        such routines.
+        Check whether the callee handles its own Host access or just
+        forwards arrays to Routines that do.
 
         With ``entries``, a followed routine does not count. ``visiting`` are
         the wrappers on the way to this one.
         """
-        if call in self.selected:
+        if call in self.asking:
             return not (entries and call in self.followed)
 
         wrapper = self.forwarders.get(call)
@@ -730,8 +730,7 @@ class HostAudit:
                 if (
                     need.access == LEAVE
                     and all(
-                        name in self.selected and name in local
-                        for name in calls
+                        name in self.asking and name in local for name in calls
                     )
                     and self.find_need(known) is None
                 ):
@@ -1973,7 +1972,6 @@ def prepare(
         host = _find_host_access(
             extracted,
             [package],
-            selected.extend_with(followed),
             passes["array_statements"].records,
             lowered,
             host_nests,
@@ -2417,7 +2415,6 @@ def _list_lent_storage(
 def _find_host_access(
     extracted: Mapping[str, Any],
     packages: Sequence[dict[str, Any]],
-    watched: Selected,
     array_statements: Iterable[dict[str, Any]],
     reductions: Iterable[dict[str, Any]],
     host_nests: Mapping[int, list[dict[str, Any]]],
@@ -2444,7 +2441,7 @@ def _find_host_access(
         for package in packages
         for item in package.get("host_statements", ())
     ]
-    judge = HostAudit(extracted, packages, watched, gathered=gathered)
+    judge = HostAudit(extracted, packages, gathered=gathered)
     audited = judge.list_findings(reached)
 
     # A nest that stays on the host is host code like any statement, and is

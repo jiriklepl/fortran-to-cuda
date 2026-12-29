@@ -996,7 +996,9 @@ class _SelectedRoutine(_RoutineScan):
         if self.caller_handles_access:
             self._record_rejection(
                 group,
-                "PURE Routine with assumed-rank data requires host execution",
+                "PURE Routine with assumed-rank data requires host execution"
+                if self.routine.qualified in self.facts.rank_dependent
+                else "PURE Routine cannot call the resident runtime",
             )
             return
 
