@@ -153,6 +153,14 @@ _OPENED_CONSTRUCTS = frozenset(
 Outer = tuple[tuple[int, int], ...]
 
 
+def _access_label(node: Base) -> int | None:
+    """Read the label of a statement or the opening of a construct."""
+    for item in walk_nodes(node):
+        if get_first_line(item) is not None:
+            return get_label(item)
+    return None
+
+
 def group_entry_nests(
     sequence: Sequence[Base], acknowledged: set[int]
 ) -> Iterator[Group]:
@@ -611,17 +619,8 @@ class _RoutineScan:
             ),
         }
 
-        # A jump to the first statement must enter before Host access.
-        # A DO construct carries its label on the opening statement.
-        if needs_rank_publication or not self.facts.rank_dependent.isdisjoint(
-            uses.calls
-        ):
-            first = self.spans(nodes[0])[0]
-            for item in walk_nodes(nodes[0]):
-                if get_first_line(item) == first:
-                    if (label := get_label(item)) is not None:
-                        found["access_label"] = label
-                    break
+        if nodes and (label := _access_label(nodes[0])) is not None:
+            found["access_label"] = label
 
         if not needs_rank_publication and (
             runs := self._write_runs_condition(nodes)

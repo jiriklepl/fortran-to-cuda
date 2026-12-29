@@ -1136,8 +1136,7 @@ def test_only_allocatable_dummy_of_external_definition_gets_target():
 def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     tmp_path, line
 ):
-    # Inside the condition the access writes the IF anew, which would lose its
-    # label.
+    # A branch to a labelled IF reaches the access before the condition.
     # A statement that shared its line stands on a line of its own once the
     # source is prepared, and is no part of the IF.
 
@@ -1164,7 +1163,11 @@ def test_access_of_one_line_if_goes_inside_its_condition_unless_it_is_labelled(
     assert "host_modify" not in text
     statement = text[text.rindex("end do\n") :]
     if line.startswith("10"):
-        assert statement.index("host_takes") < statement.index(line)
+        assert (
+            statement.index("10 continue")
+            < statement.index("host_takes")
+            < statement.index(line.removeprefix("10 "))
+        )
     else:
         assert (
             statement.index("if (n > 0) then")
