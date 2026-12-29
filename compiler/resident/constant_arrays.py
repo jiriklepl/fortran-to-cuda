@@ -371,15 +371,21 @@ def _check_loop_variables(
         if scopes.names.find_reach(name) != Reach.NOTHING:
             raise Unchanged(f"an internal routine names loop variable {name}")
 
+    groups = scopes.names.resolver.find_scope_names(
+        scopes.routine.node
+    ).namelists
     for item in walk_nodes(execution):
-        if (
-            kind_of(item) != "Name"
-            or str(item).lower() not in counted
-            or _goes(item, gone)
-        ):
+        if kind_of(item) != "Name":
             continue
 
         name = str(item).lower()
+        if name in groups and (members := counted & groups[name]):
+            raise Unchanged(
+                f"namelist {name} names loop variable {min(members)}"
+            )
+        if name not in counted or _goes(item, gone):
+            continue
+
         statement = find_statement_of(item)
 
         # A statement that stays may count with the variable, stand in a loop

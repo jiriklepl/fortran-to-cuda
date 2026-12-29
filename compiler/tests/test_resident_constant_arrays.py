@@ -195,7 +195,22 @@ FILL = dedent("""\
     """)
 
 
-def test_module_loop_variable_keeps_final_value(tmp_path):
+@pytest.mark.parametrize("output", ["write(*, nml=state)", "write(*, state)"])
+def test_namelist_reads_final_loop_variable(output):
+    source = FILL.format(
+        header=dedent("""\
+            subroutine step(a)
+            integer :: last
+            namelist /state/ last"""),
+        end=f"{output}\nend subroutine",
+    )
+    text, records = fold(source, "m::step")
+    assert text == source
+    assert records[0].get("reason") == "namelist state names loop variable last"
+
+
+@pytest.mark.parametrize("second_array", [False, True])
+def test_module_loop_variable_keeps_final_value(tmp_path, second_array):
     main = dedent("""\
         program main
         use m
@@ -205,7 +220,21 @@ def test_module_loop_variable_keeps_final_value(tmp_path):
         end program
         """)
     source = FILL.format(header="subroutine step(a)", end="end subroutine")
-    text, _ = fold(source, "m::step")
+    if second_array:
+        source = source.replace(
+            "allocate(use(3))",
+            dedent("""\
+                integer, allocatable :: other(:)
+                allocate(other(3))
+                allocate(use(3))"""),
+        ).replace("  use(last) = 1", "  use(last) = 1\n  other(last) = 2")
+    text, records = fold(source, "m::step")
+    assert "do last = 1, 3" in text
+    if second_array:
+        assert {row["array"]: row.get("constant") for row in records} == {
+            "use": "1",
+            "other": "2",
+        }
     assert (
         run_before_and_after(tmp_path, source, main, text) == [["1", "4"]] * 2
     )
