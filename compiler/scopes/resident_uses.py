@@ -2277,8 +2277,32 @@ def find_host_component(
     base = find_leading_name(parts[0])
     owner = analysis._find_binding(scope, base)
     if owner is None:
+        # The runtime's own handles and context are not application
+        # arrays.
+        # Publishing during device access invalidates these handles.
+        origins = analysis.resolver.find_origins(
+            list_scope_nodes(scope), str(base).lower()
+        )
+        if (
+            origins
+            and not origins.declared
+            and any(
+                item.module == "fort_resident_application"
+                and item.original_name == "resident"
+                for item in origins.outside_names
+            )
+        ):
+            return missing
         return unsafe
     if not (owner.rank or owner.attributes & ABSENT or len(parts) > 2):
+        member = find_member(
+            analysis,
+            owner.declaring_scope or scope,
+            owner.dtype,
+            str(find_leading_name(parts[-1])).lower(),
+        )
+        if member and member.rank and _NUMERIC_COMPONENT.match(member.dtype):
+            return unsafe
         return missing
 
     # Resolve each owner before selecting its component.

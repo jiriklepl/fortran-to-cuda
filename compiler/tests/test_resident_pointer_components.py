@@ -65,17 +65,29 @@ def test_handed_object_reaches_arrays_behind_pointer(tmp_path, outside):
     assert "resident%publish" in before or "resident%end_epoch" in before
 
 
-def test_interoperable_pointer_has_no_fortran_pointer_components(tmp_path):
+@pytest.mark.parametrize(
+    ("declarations", "actual"),
+    [
+        (
+            "use iso_c_binding, only: device_ptr => c_ptr\n      type(device_ptr) :: stream",
+            "stream",
+        ),
+        (
+            "use fort_resident_application, only: state => resident",
+            "state%context",
+        ),
+    ],
+)
+def test_runtime_arguments_keep_device_handles_live(
+    tmp_path, declarations, actual
+):
+    action = f"call ext({actual})"
     source = SOURCE.read_text().replace(
         "call ext(link)",
-        """block
-      use iso_c_binding, only: device_ptr => c_ptr
-      type(device_ptr) :: stream
-      call ext(stream)
-    end block""",
+        f"block\n      {declarations}\n      {action}\n    end block",
     )
     run = prepare_run(tmp_path, source=source)
-    before = run.rsplit("call fill_s(d,64)", 1)[1].split("call ext(stream)")[0]
+    before = run.rsplit("call fill_s(d,64)", 1)[1].split(action)[0]
     assert "resident%publish" not in before
     assert "resident%end_epoch" not in before
 

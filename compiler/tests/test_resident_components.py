@@ -1610,6 +1610,18 @@ def test_defined_assignment_can_hand_component_to_writer(
     ).select_source("solver.f90")
     assert prepared["selection"]["entries"] == 1
     caller = read_routine_text(text, "init")
+    if statement.startswith("if "):
+        # The condition reads an untracked component.
+        # Only the assignment can hand that array to an Entry.
+        run = "".join(caller.lower().split())
+        assert (
+            run.index("resident%publish()")
+            < run.index("if(d%bcs(1)>0)then")
+            < run.index("resident%end_epoch()")
+            < run.index("d%bcs(:)=increment(1)")
+            < run.index("endif")
+        )
+        return
     before = caller[: caller.index(statement)]
     assert ("resident%end_epoch()" in before) is exit_needed
 
