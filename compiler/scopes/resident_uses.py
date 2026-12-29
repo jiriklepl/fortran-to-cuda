@@ -21,6 +21,7 @@ from fparser.two.Fortran2003 import (
     Type_Declaration_Stmt,
     Write_Stmt,
 )
+from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import pair_actuals
@@ -64,7 +65,6 @@ from compiler.frontend.syntax import (
     get_namelist_group,
     get_result_name,
     get_specifier,
-    is_variable_name,
     kind_of,
     list_actual_arguments,
     list_associations,
@@ -132,6 +132,10 @@ from compiler.scopes.resident_syntax import (
     read_resource_owner,
     write_text_of,
 )
+
+# With a plain USE, fparser can read an imported array element such as
+# all(1) as an intrinsic function reference. Resolve either name in scope.
+_REFERENCE_NAMES = (Name, Intrinsic_Name)
 
 # The types of a field of elements that statements reach through the lists of a
 # table.
@@ -222,7 +226,7 @@ def build_statement_form(
         # USE and ASSOCIATE can give one array several names.
         # Include the selector and action spellings of a condition's alias.
         names: set[str] = set()
-        for name in walk_nodes(condition, Name):
+        for name in walk_nodes(condition, _REFERENCE_NAMES):
             names.add(str(name).lower())
             stand_in = find_stand_in(facts.analysis, routine, name)
             if stand_in is not None:
@@ -236,7 +240,7 @@ def build_statement_form(
             is not None
         }
         if roots:
-            for name in walk_nodes(action, Name):
+            for name in walk_nodes(action, _REFERENCE_NAMES):
                 binding = facts.analysis._find_binding(scope, name)
                 if binding is not None and binding.root in roots:
                     names.add(str(name).lower())
@@ -629,7 +633,7 @@ class _ArrayUses:
         """
         found = (
             self.find_binding(name)
-            for name in walk_nodes(node, Name)
+            for name in walk_nodes(node, _REFERENCE_NAMES)
             if id(name) not in self.others
         )
         return {
@@ -1128,7 +1132,7 @@ class _ArrayUses:
 
     def _note_pointers_in(self, node: Base) -> None:
         """Note the pointers that ``node`` names (see ``_note_pointer``)."""
-        for name in walk_nodes(node, Name):
+        for name in walk_nodes(node, _REFERENCE_NAMES):
             binding = (
                 self.find_binding(name) if id(name) not in self.others else None
             )
@@ -1436,8 +1440,8 @@ class _ArrayUses:
         calls_rank_dependent = not self.facts.rank_dependent.isdisjoint(
             self.calls
         )
-        for name in walk_nodes(node):
-            if not is_variable_name(name, self.others):
+        for name in walk_nodes(node, _REFERENCE_NAMES):
+            if id(name) in self.others:
                 continue
 
             # A caller can usually take the actual by name.
@@ -1517,7 +1521,7 @@ class _ArrayUses:
             self._note_pointers_in(statement)
         self.note_namelists_in(node)
         inquired = (
-            collect_inquired_arguments(node)
+            collect_inquired_arguments(node, find_binding=self.find_binding)
             | collect_allocation_shapes(node)
             | collect_pointer_objects(node)
         )

@@ -32,6 +32,7 @@ from compiler.frontend.syntax import (
     get_argument_list,
     get_assignment_target,
     get_construct_name,
+    get_designator,
     get_left_construct_name,
     get_reference_name,
     kind_of,
@@ -487,18 +488,25 @@ def find_allocation_test(condition: Base) -> Base | None:
 
 
 def collect_inquired_arguments(
-    node: Base, inquiries: Collection[str] = INQUIRIES
+    node: Base,
+    inquiries: Collection[str] = INQUIRIES,
+    *,
+    find_binding: Callable[[Base], Binding | None] | None = None,
 ) -> set[int]:
     """
     Collect the ids of the first arguments of the inquiry functions in
     ``node``, of those named in ``inquiries``.
 
-    They are asked about, not read: ``a`` in ``size(a, 1)``.
+    They are asked about, not read: ``a`` in ``size(a, 1)``. Where ``size``
+    names an array, its subscripts are reads.
     """
     return {
         id(value)
         for reference in walk_nodes(node, Intrinsic_Function_Reference)
         if (name := get_reference_name(reference)) in inquiries
+        if find_binding is None
+        or (binding := find_binding(get_designator(reference))) is None
+        or not binding.rank
         for value, dummy in pair_actuals(
             (_INQUIRY_ARGUMENT[name],), list_actual_arguments(reference)
         )
