@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
 
 from compiler.analysis.dependence import Affine, convert_to_affine, name_value
+from compiler.analysis.effects import depends_on_outer
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -111,10 +112,10 @@ def _compute_axis_scores(region: ParallelRegion) -> tuple[tuple[int, ...], ...]:
     accesses = tuple(_walk_weighted_accesses(region.body))
     rank = max((access.symbol.rank for access, _ in accesses), default=0)
     scores: list[tuple[int, ...]] = []
-    for loop in region.loops:
+    for axis, loop in enumerate(region.loops):
         score = [0] * rank
         stride = evaluate_integer(loop.make_step_expression())
-        if stride in {-1, 1}:
+        if stride in {-1, 1} or depends_on_outer(region.loops, axis):
             for access, weight in accesses:
                 coefficients = tuple(
                     _find_coefficient(index, loop.iterator)

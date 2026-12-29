@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+from compiler.analysis.affine import Affine, convert_to_model, name_value
 from compiler.ir import (
     ArrayAccess,
     Assignment,
@@ -88,33 +89,49 @@ def walk_assignments(block: Block) -> Iterator[Assignment]:
     )
 
 
+def depends_on_outer(loops: tuple[Loop, ...], axis: int) -> bool:
+    """Does the trip count or first point depend on an outer iterator?"""
+    return bool(
+        collect_header_values(loops[axis])
+        & {loop.iterator for loop in loops[:axis]}
+    )
+
+
+def can_count_rows(loops: tuple[Loop, ...]) -> bool:
+    """Check that ISL can maximize the trip count over the enclosing loops."""
+    for loop in loops:
+        if not evaluate_integer(loop.make_step_expression()):
+            return False
+        environment = {
+            symbol: Affine.make_variable(name_value(symbol))
+            for symbol in collect_header_reads(loop)
+        }
+        if any(
+            convert_to_model(bound, environment, {}) is None
+            for bound in (loop.lower, loop.upper)
+        ):
+            return False
+    return True
+
+
 def split_mapped_prefix(loop: Loop) -> tuple[tuple[Loop, ...], Block]:
     """
     Split a nest into the loops to map and the body that they run.
 
-    The loops to map are the longest perfect, rectangular prefix of the nest:
-    each holds nothing but the next one, and no header reads the iterator of a
-    loop around it or a variable that the nest writes. The body retains the
-    remaining statements in their order, loops included.
-
-    In this nest the loops over `j` and `i` are mapped, and the loop over `k`
-    stays in the body, since its header reads `i`:
-
-        do j = 1, n
-          do i = 1, m
-            do k = 1, i
-              a(i, j) = a(i, j) + b(k)
-            end do
-          end do
-        end do
+    Offer perfectly nested loops whose headers read no value the body
+    writes. An inner loop may count from an outer iterator, as in
+    `do i = j, n` or `do i = 1+mod(j+k,2), n, 2`, when the bounds have
+    an exact integer model and the steps are nonzero constants.
     """
     loops, body = [loop], loop.body
     written = block_writes(body)
     while len(body.statements) == 1 and isinstance(body.statements[0], Loop):
         inner = body.statements[0]
-        if collect_header_values(inner) & (
-            written | {item.iterator for item in loops}
-        ):
+        outer = {item.iterator for item in loops}
+        reads = collect_header_values(inner)
+        if reads & (written - outer):
+            break
+        if reads & outer and not can_count_rows((*loops, inner)):
             break
 
         loops.append(inner)

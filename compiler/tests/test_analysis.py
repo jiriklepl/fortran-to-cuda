@@ -428,8 +428,7 @@ def test_inner_bounds_cannot_change_even_with_prior_host_definition(
     function = make_function((host, outer), (arr, i, j, limit), (arr,))
     if bound_source == "outer_iterator":
         region = build_execution_plan(function).regions[0]
-        assert len(region.loops) == 1
-        assert region.body.statements == (inner,)
+        assert region.loops == (outer, inner)
     else:
         with pytest.raises(CompilationError, match="per-iteration definition"):
             build_execution_plan(function)
@@ -936,3 +935,22 @@ def test_nested_remainders_in_assigned_integer_and_subscript(tmp_path):
             "{ A0[i,j] : (i=1 or i=4) and j=2 or (i=2 or i=3 or i=5) and j=3 }"
         )
     )
+
+
+@pytest.mark.parametrize("header", ["1+mod(j,n),n,2", "j,n,n", "1+j*j,n,2"])
+def test_unknown_row_shape_stays_sequential(tmp_path, header):
+    plan = plan_entry(
+        tmp_path,
+        dedent("""\
+            real(knd),intent(inout)::a(:,:)
+            integer,intent(in)::n
+            integer::i,j"""),
+        dedent(f"""\
+            do j=1,n
+              do i={header}
+                a(i,j)=1
+              enddo
+            enddo"""),
+    )
+    (region,) = plan.regions
+    assert [loop.iterator.name for loop in region.loops] == ["j"]

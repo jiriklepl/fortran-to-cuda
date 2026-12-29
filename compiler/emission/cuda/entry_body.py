@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence, Set
 from typing import NamedTuple, TypedDict
 
+from compiler.analysis.effects import depends_on_outer
 from compiler.emission.common.abi import list_abi_arguments, name_dimension
 from compiler.emission.common.c_family import (
     indent,
@@ -16,7 +17,7 @@ from compiler.emission.common.c_family import (
     render_expression,
     render_query_expression,
 )
-from compiler.emission.common.loops import write_loop_snapshot
+from compiler.emission.common.loops import write_loop_snapshot, write_row_extent
 from compiler.emission.common.names import (
     name_device_pointer,
     name_extent,
@@ -308,20 +309,24 @@ class EntryBody:
         const int fort_internal_upper0 =
             (fort_internal_extent_outer0 > 0) ? ((4 / fort_v1_n)) : 0;
         """
-        suffixes = {
-            loop.iterator: str(axis) for axis, loop in enumerate(region.loops)
-        }
+        axes = {loop.iterator: axis for axis, loop in enumerate(region.loops)}
         result: list[str] = []
         evaluated: list[str] = []
         for position, loop in enumerate(region.list_loops_in_source_order()):
-            suffix = suffixes.get(loop.iterator, f"_outer{position}")
+            axis = axes.get(loop.iterator)
+            suffix = str(axis) if axis is not None else f"_outer{position}"
             active = " && ".join(f"{name_extent(s)} > 0" for s in evaluated)
             reads = self.write_prefetch(
                 _collect_expression_reads(loop.list_header_expressions())
             )
             if reads:
                 result += [f"if ({active or 'true'}) {{", *indent(reads), "}"]
-            result += write_loop_snapshot(loop, suffix, active or None)
+            if axis is not None and depends_on_outer(region.loops, axis):
+                result += write_row_extent(
+                    region.loops[: axis + 1], suffix, active
+                )
+            else:
+                result += write_loop_snapshot(loop, suffix, active or None)
             evaluated.append(suffix)
         factors = tuple(
             name_extent(a) for a in read_region_schedule(region).axis_order

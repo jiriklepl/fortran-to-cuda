@@ -403,6 +403,7 @@ def _list_captures(
     for loop in region.loops:
         for expression in loop.list_header_expressions():
             used.update(list_referenced_symbols(expression))
+    used.difference_update(loop.iterator for loop in region.loops)
     return tuple(symbol for symbol in host_locals if symbol in used)
 
 

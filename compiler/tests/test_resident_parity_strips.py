@@ -53,8 +53,8 @@ def test_prepare_one_entry_for_each_sweep(tmp_path, value, combined):
     host = texts["m.f90"].split("call resident_require(fort_device_run(")[0]
     assert "if (tn >= 1) then" in host
     assert not re.findall(r"do (\w+) =", host)
-    assert "fastest-first [j,k]" in plan
-    assert "sequential loops: 1" in plan
+    assert "fastest-first [i,j,k]" in plan
+    assert "sequential loops: 0" in plan
 
 
 @pytest.mark.parametrize("step", ["1+1", "two"])
@@ -442,3 +442,24 @@ def test_implicitly_typed_statement_function_hides_mod(tmp_path):
             !$omp parallel"""),
     )
     assert_sweep_stays_tiled(tmp_path, source)
+
+
+@pytest.mark.cuda
+def test_short_and_empty_rows_match_native(tmp_path, resident_builder):
+    from compiler.tests.resident_application_support import (
+        build_programs,
+        check_queue_modes,
+    )
+
+    folder = RESIDENT / "rows"
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (folder / "rows.f90",),
+        {"main": folder / "main.f90"},
+        ("rows::fill",),
+    )
+    plans = "".join(read_execution_plans(prepared))
+    assert plans.count("fastest-first [i,j]") == 3
+    assert "fastest-first [i,j,k]" in plans
+    check_queue_modes(binaries, "main", tmp_path, launches=19)
