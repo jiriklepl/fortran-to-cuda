@@ -62,10 +62,8 @@ from compiler.frontend.changed_references import list_reassociated_objects
 from compiler.frontend.openmp import (
     LOOP_CONSTRUCTS,
     Directive,
-    is_ordinary_comment,
     join_directive,
     read_openmp_line,
-    skip_comments,
 )
 from compiler.frontend.syntax import (
     find_parent_begun_by,
@@ -109,6 +107,7 @@ from compiler.scopes.resident_syntax import (
     collect_assigned_names,
     find_target_base,
 )
+from compiler.scopes.segments import REDUCTION_LINE, is_loop_marker
 
 from .associations import Scopes, calls_function
 from .callees import OperandRanks, may_run_redefined_operator
@@ -218,6 +217,19 @@ def _list_content(node: Base) -> list[Base]:
     return [item for item in node.content if kind_of(item) not in own]
 
 
+# Blanks between OpenMP directive words are optional in Fortran.
+_LOOP_NAMES = frozenset(
+    name.replace(" ", "")
+    for name in (
+        *LOOP_CONSTRUCTS,
+        "target parallel do",
+        "target parallel do simd",
+        "target teams distribute parallel do",
+        "target teams distribute parallel do simd",
+    )
+)
+
+
 def _read_openmp(lines: Sequence[str], index: int) -> Directive | None:
     """Read an OpenMP directive starting at the given line index."""
     if (
@@ -226,47 +238,61 @@ def _read_openmp(lines: Sequence[str], index: int) -> Directive | None:
     ):
         return None
     following = ((i, lines[i]) for i in range(index + 1, len(lines)))
-    return join_directive(index, opening, following)
+    directive = join_directive(index, opening, following)
+    if directive is None:
+        raise Unchanged("unclear OpenMP loop directives")
+    return directive
+
+
+def _is_comment(line: str) -> bool:
+    """OpenMP ignores all other comments, including !$fort directives."""
+    return not line.strip() or line.lstrip().startswith("!")
 
 
 def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
-    """List the lines of directives that go with a loop."""
+    """List directives to remove, raising Unchanged for unclear ownership."""
     first, last = read_line_span(loop)
     start = first - 1
-    while start and (
-        not lines[start - 1].strip()
-        or lines[start - 1].lstrip().startswith("!")
-    ):
+    while start and _is_comment(lines[start - 1]):
         start -= 1
 
     attached: set[int] = set()
     name = ""
     while start < first - 1:
         line = lines[start]
-        if is_ordinary_comment(line):
-            start += 1
-            continue
-        if re.match(r"(?i)\s*!\$fort\s+(?:independent|private|alone)\b", line):
-            attached.add(start + 1)
+        opening = _read_openmp(lines, start)
+        if opening is None:
+            if is_loop_marker(line) or REDUCTION_LINE.match(line):
+                attached.add(start + 1)
             start += 1
             continue
 
-        opening = _read_openmp(lines, start)
+        start = opening.lines[-1] + 1
+        words = opening.words
+        if words.startswith("end "):
+            continue
+
         # Drop trailing clauses without arguments, as in "do ordered".
-        name = opening.words if opening else ""
-        while name and name not in LOOP_CONSTRUCTS:
-            name = name.rpartition(" ")[0]
-        if opening and name:
-            attached.update(i + 1 for i in opening.lines)
-        else:
-            attached.clear()
-        start = opening.lines[-1] + 1 if opening else start + 1
+        while words and words.replace(" ", "") not in _LOOP_NAMES:
+            words = words.rpartition(" ")[0]
+        if not words or name:
+            raise Unchanged("unclear OpenMP loop directives")
+        name = words.replace(" ", "")
+        attached.update(i + 1 for i in opening.lines)
 
     if name:
-        after = skip_comments(lines, last, len(lines))
-        closing = _read_openmp(lines, after)
-        if closing and closing.words.removesuffix(" nowait") == f"end {name}":
-            attached.update(i + 1 for i in closing.lines)
+        for index in range(last, len(lines)):
+            if not _is_comment(lines[index]):
+                break
+            closing = _read_openmp(lines, index)
+            if closing is None:
+                continue
+            words = closing.words.removesuffix(" nowait").replace(" ", "")
+            if not words or (words.startswith("end") and words != "end" + name):
+                raise Unchanged("unclear OpenMP loop directives")
+            if words == "end" + name:
+                attached.update(i + 1 for i in closing.lines)
+            break
     return attached
 
 
@@ -301,16 +327,22 @@ def _mark_gone(node: Base, gone: dict[int, Base], lines: Sequence[str]) -> None:
     Note in ``gone`` a statement or a construct that goes.
 
     Raises ``Unchanged`` for a statement that does not stand on lines of its
-    own or has a label.
+    own, has a label or may leave a directive behind.
     """
     first, last = read_line_span(node)
-    if (
-        kind_of(node) not in {LOOP, "If_Construct"}
-        and shares_lines(lines[first - 1 : last])
-    ) or get_label(node) is not None:
+    simple = kind_of(node) not in {LOOP, "If_Construct"}
+    if get_label(node) is not None or (
+        simple and shares_lines(lines[first - 1 : last])
+    ):
         raise Unchanged(
             "a statement that names it shares its lines, or has a label"
         )
+
+    if simple and _holds_directive(node, lines):
+        raise Unchanged("a directive interrupts a statement")
+
+    if kind_of(node) == LOOP:
+        _list_loop_directives(node, lines)
 
     gone[id(node)] = node
 

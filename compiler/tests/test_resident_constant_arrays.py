@@ -55,7 +55,15 @@ def test_reads_become_constant_and_what_made_array_goes():
     ("above", "below"),
     [
         ("!$omp parallel do", "!$omp end parallel do"),
+        ("!$omp paralleldo", "!$omp endparalleldo"),
+        ("!$omp parallel do", "!$omp endparalleldo"),
+        ("!$omp target parallel do", ""),
+        (
+            "!$omp target teams distribute parallel do",
+            "!$omp end target teams distribute parallel do",
+        ),
         ("!$fort independent", ""),
+        ("!$fort reduction(+: total) private(i)", ""),
         ("!$fort private(i)", ""),
         ("!$fort private(i)\n!$fort independent(1)", ""),
         ("!$OMP DO private(i)", "!$omp enddo nowait"),
@@ -75,6 +83,40 @@ def test_loop_directives_go_with_emptied_loop(above, below):
     assert "do i = 1, 1" not in text
     assert "do i = 1, n" in text
     assert "!$" not in text
+
+
+@pytest.mark.parametrize(
+    ("above", "below"),
+    [
+        ("!$omp unknown", ""),
+        ("!$omp parallel do", "!$omp end unknown"),
+        ("!$omp parallel &\n!$unknown\n!$omp& do", ""),
+        ("!$omp parallel do", "!$omp end &\n!$unknown\n!$omp& parallel do"),
+    ],
+)
+def test_uncertain_directive_binding_keeps_loop(above, below):
+    source = FILLED_MASK.format(
+        jump="", above=above, opening="do i = 1, 1", closing=f"end do\n{below}"
+    )
+    text, records = fold(source, "m::step")
+    assert text == source
+    assert records[0].get("reason") == "unclear OpenMP loop directives"
+
+
+@pytest.mark.parametrize("marker", ["!$fort publish", "!$unknown"])
+@pytest.mark.parametrize("before", [False, True])
+def test_loop_directives_pair_across_standalone_comments(marker, before):
+    source = FILLED_MASK.format(
+        jump="!$omp parallel do",
+        above=marker if before else "",
+        opening="do i = 1, 1",
+        closing=f"end do\n{'' if before else marker}\n!$omp end parallel do",
+    )
+    text, records = fold(source, "m::step")
+    assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
+    assert marker in text
+    assert "do i = 1, 1" not in text
+    assert "!$omp" not in text
 
 
 @pytest.mark.parametrize(
@@ -118,6 +160,20 @@ def test_directives_of_inner_loop_do_not_keep_outer_construct(opening, closing):
     text, _ = fold(source, "m::step")
     assert opening not in text
     assert "!$" not in text
+
+
+@pytest.mark.parametrize("inside", ["!$fort publish", "!$unknown", "! note"])
+def test_directive_inside_continued_assignment_stays(inside):
+    source = FILLED_MASK.format(
+        jump="", above="", opening="if (n > 0) then", closing="end if"
+    ).replace("  use = 1", f"  use(1) = &\n  {inside}\n  1")
+    text, records = fold(source, "m::step")
+    if inside == "! note":
+        assert "if (n > 0) then" not in text
+        assert records[0].get("constant") == "1"
+    else:
+        assert text == source
+        assert records[0].get("reason") == "a directive interrupts a statement"
 
 
 def test_directives_go_with_only_executable_construct():
