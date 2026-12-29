@@ -39,6 +39,7 @@ from compiler.resident.editing import (
     read_code,
     read_comment,
     read_indent,
+    rename_in_lines,
     separate_statements,
     shares_lines,
 )
@@ -179,10 +180,9 @@ def test_line_is_code_and_comment_and_names_are_whole():
     assert compile_name_pattern(["ab", "a"], r"\s*\(").findall(
         "A (1) + ab(2) + abc(3) + b%a(4)"
     ) == ["A (", "ab("]
-    assert (
-        change_outside_literals(line, str.upper)
-        == "    X = 'a ! b' // Y%X  ! x here\n"
-    )
+    assert change_outside_literals([line], str.upper) == [
+        "    X = 'a ! b' // Y%X  ! x here\n"
+    ]
 
 
 def test_parentheses_and_parts_between_separators():
@@ -197,6 +197,33 @@ def test_parentheses_and_parts_between_separators():
     ]
     assert find_called_before("size( x", 6) == "size"
     assert find_called_before("a + x", 4) is None
+
+
+def test_character_constant_may_go_on_over_lines():
+    lines = [
+        "x = 'it''s x & \n",
+        "  ! x isn't here\n",
+        "\n",
+        "  &x' // x ! x's\n",
+        "x = x\n",
+    ]
+    assert rename_in_lines(lines, {"x": "y"}) == [
+        "y = 'it''s x & \n",
+        *lines[1:3],
+        "  &x' // y ! x's\n",
+        "y = y\n",
+    ]
+
+    code = Code(lines)
+    masked = code.masked.split("\n")
+    assert [line.strip() for line in masked] == ["x =", "", "", "// x", "x = x"]
+    assert code.write_lines() == lines
+
+    # No lines stay none.
+    assert rename_in_lines([], {"x": "y"}) == []
+
+    # A constant that nothing closes ends with its line.
+    assert Code(["x = 'x &\n", "x = x\n"]).masked.split() == list("x=x=x")
 
 
 def test_code_changes_at_one_place_come_in_their_order():

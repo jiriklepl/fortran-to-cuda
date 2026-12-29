@@ -826,6 +826,8 @@ def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them()
         do i = 1, size(points)
           p => points(i)
           p%v = 2 * p%v
+          if (p%v < 0) print *, 'p%v &
+            &p%v', p%v
         end do
         end subroutine
         end module
@@ -833,6 +835,7 @@ def test_do_while_loop_beside_pointer_at_elements_of_list_is_no_loop_over_them()
     rewritten, records = prepare_helpers(text, ["m::top"])
     assert records == [{"routine": "m::top", "pointer": 16}]
     assert "  points(i)%v = 2 * points(i)%v\n" in rewritten
+    assert "'p%v &\n    &p%v', points(i)%v\n" in rewritten
     assert "=>" not in rewritten
 
 
@@ -2007,6 +2010,12 @@ def test_routine_whose_internal_routine_keeps_values_gets_no_pruned_copy(
         },
         {"last": "!$ if (present(factor)) a(1) = a(1) * factor"},
         {"last": "if (a(1) < 0) print *, 'present(src)'"},
+        # What follows a character constant that goes on over lines.
+        {"last": "if (a(1) < 0) print *, 'it''s &\n  &here', present(factor)"},
+        {
+            "last": "if (len('one &\n! it's\n\n&two') > 3 .and. "
+            "present(factor)) a(1) = a(1) * factor"
+        },
         # A component of the name.
         {
             "declared": "type :: marks; logical :: present(9); end type\n"
@@ -2043,6 +2052,13 @@ def test_pruned_copy_knows_present_arguments_everywhere(tmp_path, changes):
     ("last", "lost"),
     [
         ("if (n > 8) goto 999\n999 if (present(factor)) a(1) = 7", "999"),
+        (
+            """\
+if (len('one &
+  &two') > 8) goto 999
+999 if (present(factor)) a(1) = 7""",
+            "999",
+        ),
         (
             """\
 if (n > 8) goto 999
@@ -2595,7 +2611,7 @@ def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("statement", "copies"),
+    ("statement", "references"),
     [
         # The CALL and the function in its argument each leave out `src`.
         ("call advance(a, n, factor=scaled(2.0d0, factor=3.0d0))", 2),
@@ -2607,12 +2623,33 @@ def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):
         ),
         # A character constant is no reference.
         ("if (scaled(a(1), src=2.0d0) > 1) print *, 'scaled (1)'", 1),
+        (
+            dedent("""\
+                if (len('scaled (1) &
+                  &scaled (1)') > 2) a(1) = scaled(a(1), factor=2.0d0)"""),
+            1,
+        ),
+        # Nor is a component.
+        (
+            dedent("""\
+                block
+                  type :: scales
+                    real(8) :: scaled(1) = 2
+                  end type
+                  type(scales) :: held
+                  a(1) = scaled(a(1), factor=2.0d0) + held % scaled(1) + held % &
+                    scaled(1)
+                end block"""),
+            1,
+        ),
     ],
 )
-def test_every_reference_of_statement_calls_copy(tmp_path, statement, copies):
+def test_every_reference_of_statement_calls_copy(
+    tmp_path, statement, references
+):
     text = _write_handing(statement)
     prepared, records = prepare_helpers(text, ["example::step"])
-    assert ["version" in record for record in records] == [True] * copies
+    assert ["version" in record for record in records] == [True] * references
     before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
     assert before == after
 
@@ -2811,6 +2848,8 @@ NAMED_IN_CONSTANT = dedent("""\
       mode = 'scaled'
       scaled = x
       if (mode == 'scaled') scaled = 2 * x
+      if (mode == 'sca&
+        &led') scaled = 2 * x
       if (present(factor)) scaled = scaled * factor
     end function
     """)
@@ -2827,8 +2866,18 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
     assert prepared == text
 
 
-@pytest.mark.parametrize("uses_factor", [False, True])
-def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
+@pytest.mark.parametrize(
+    ("multiplier", "uses_factor"),
+    [
+        ("2", False),
+        ("factor", True),
+        ("merge(2.0d0, factor, 'one &\n  &two' > ' ')", True),
+        ("merge(2, 3, 'one &\n  &factor' > ' ')", False),
+    ],
+)
+def test_pruned_copy_checks_absent_dummy_in_internal_routine(
+    multiplier, uses_factor
+):
     scaled = dedent(f"""\
         real(8) & ! function scaled(fake)
           function scaled(x, factor)
@@ -2837,7 +2886,7 @@ def test_pruned_copy_checks_absent_dummy_in_internal_routine(uses_factor):
           scaled = multiply()
         contains
           real(8) function multiply()
-            multiply = x * {"factor" if uses_factor else "2"}
+            multiply = x * {multiplier}
           end function
         end function scaled
         """)
@@ -2858,6 +2907,7 @@ def test_pruned_copy_keeps_name_in_character_constant(tmp_path):
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("version") for record in records] == ["scaled_fort_1"]
     assert "if (mode == 'scaled') scaled_fort_1 = 2 * x" in prepared
+    assert "&led') scaled_fort_1 = 2 * x" in prepared
 
     for directory, built in (("before", text), ("after", prepared)):
         assert _run_with_main(tmp_path / directory, [built], SCALED_MAIN) == [

@@ -101,7 +101,6 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from functools import partial
 from itertools import count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
@@ -115,6 +114,8 @@ from compiler.frontend.resolver import (
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
+    find_parent_begun_by,
+    find_parent_of_kind,
     find_part,
     find_statement_of,
     get_condition,
@@ -1897,7 +1898,8 @@ def _make_optional_versions(
     ``kept`` are the kept automatic arrays, and gets those of the new versions
     (see ``_Versioning``).
     ``others`` are the other sources of the project.
-    Returns the new text and one record per call.
+    Returns the new text and one record per call, but none for the functions in
+    the arguments of a CALL that calls a new version: the next round has theirs.
     """
     lines = text.splitlines(keepends=True)
     resolver = Resolver.read((text, *others))
@@ -1927,9 +1929,13 @@ def _make_optional_versions(
                 continue
 
             is_function = kind_of(call) != "Call_Stmt"
-            if (
-                is_function
-                and kind_of(read_header(callee.node)) != "Function_Stmt"
+            if is_function and (
+                kind_of(read_header(callee.node)) != "Function_Stmt"
+                # A component, as f(x) of o%f(x).
+                or (
+                    find_parent_of_kind(call, "Data_Ref") is not None
+                    and find_parent_begun_by(call, "Data_Ref") is None
+                )
             ):
                 continue
 
@@ -2009,16 +2015,14 @@ def _make_optional_versions(
                     continue
 
                 version = record["version"]
-                reference = compile_name_pattern(name, r"(?=\s*\()")
-                substitutions[version] += len(
-                    reference.findall(Code(changed).masked)
-                )
-                changed = [
-                    change_outside_literals(
-                        line, partial(reference.sub, version)
-                    )
-                    for line in changed
-                ]
+                code = Code(changed)
+                pattern = compile_name_pattern(name, r"(?=\s*\()")
+                for match, _opening, _closing in code.list_references(
+                    pattern, skip_components=True
+                ):
+                    code.change(match.start(), match.end(), version)
+                    substitutions[version] += 1
+                changed = code.write_lines()
 
             # A continuation between the name and "(" leaves that reference
             # untouched, even if another call on the same statement changed.
@@ -2241,13 +2245,12 @@ def _replace_element_pointer(
         return Edit.replace_with_origins(
             first,
             stop,
-            [
-                (
-                    number,
-                    change_outside_literals(lines[number - 1], replace_pointer),
+            list(
+                enumerate(
+                    change_outside_literals(lines[last:stop], replace_pointer),
+                    last + 1,
                 )
-                for number in range(last + 1, stop + 1)
-            ],
+            ),
         )
     return None
 

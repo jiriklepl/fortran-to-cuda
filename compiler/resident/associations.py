@@ -67,6 +67,7 @@ from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import groupby
 from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -1753,12 +1754,6 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
             else replacements[name]
         )
 
-    def write_line(number: int) -> str:
-        replace = partial(replace_name, hiding=inner_names.get(number, set()))
-        return change_outside_literals(
-            lines[number - 1], lambda code: pattern.sub(replace, code)
-        )
-
     written: dict[int, str] = {}
 
     def keep_label(statement: Base) -> None:
@@ -1767,8 +1762,19 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
             written[read_line_span(statement)[0]] = f"{label} continue\n"
 
     keep_label(get_association_header(construct))
-    for number in range(body_first, body_last + 1):
-        written[number] = write_line(number)
+
+    # A character constant may go on over the lines of a statement, which all
+    # see the same names.
+    for hiding, group in groupby(
+        range(body_first, body_last + 1),
+        lambda number: inner_names.get(number, set()),
+    ):
+        numbers = list(group)
+        replace = partial(replace_name, hiding=hiding)
+        changed = change_outside_literals(
+            lines[numbers[0] - 1 : numbers[-1]], partial(pattern.sub, replace)
+        )
+        written.update(zip(numbers, changed, strict=True))
     keep_label(construct.content[-1])
     return written
 
