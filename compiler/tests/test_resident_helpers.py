@@ -2039,6 +2039,88 @@ def test_pruned_copy_knows_present_arguments_everywhere(tmp_path, changes):
     assert copied == original
 
 
+@pytest.mark.parametrize(
+    ("last", "lost"),
+    [
+        ("if (n > 8) goto 999\n999 if (present(factor)) a(1) = 7", "999"),
+        (
+            """\
+if (n > 8) goto 999
+999 if (present(factor)) then
+  a(1) = 7
+end if""",
+            "999",
+        ),
+        (
+            """\
+if (present(factor)) then
+  if (n > 8) goto 999
+  a(1) = 7
+999 end if""",
+            "999",
+        ),
+        (
+            """\
+if (present(src)) then
+  999 format (f6.1)
+end if
+write (*, 999) a(1)""",
+            "999",
+        ),
+        (
+            """\
+check: if (present(factor)) then
+  if (n > 8) exit check
+  a(1) = 7
+end if check""",
+            "check",
+        ),
+    ],
+)
+def test_label_in_use_on_folded_branch_prevents_pruned_copy(last, lost):
+    text = _write_advanced(last=last)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == [
+        f"a statement names {lost}, which goes with a folded branch"
+    ]
+    assert prepared == text
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        # The label goes with all that names it, or stays with it.
+        """\
+if (present(src)) then
+  if (n > 8) goto 999
+  a(1) = 7
+  999 continue
+end if""",
+        """\
+if (present(factor)) then
+  if (n < 8) goto 999
+  a(1) = 7
+  999 continue
+end if""",
+        # Nothing names the label.
+        "999 if (present(factor)) a(1) = 7",
+        """\
+check: if (present(factor)) then
+  a(1) = 7
+end if check""",
+    ],
+)
+def test_pruned_copy_is_made_beside_labels(tmp_path, last):
+    text = _write_advanced(last=last)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert _list_reasons(records) == [None]
+    original, copied = (
+        run_fortran_program(tmp_path / name, [source], main=SCALED_MAIN)
+        for name, source in (("original", text), ("copied", prepared))
+    )
+    assert copied == original
+
+
 def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
     text = _write_advanced(last="!$ if (present(src)) a(1) = src(1)")
     prepared, records = prepare_helpers(text, ["example::step"])

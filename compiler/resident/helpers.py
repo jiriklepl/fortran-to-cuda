@@ -101,7 +101,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import count, groupby
+from itertools import chain, count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -208,6 +208,10 @@ _PRESENT = re.compile(
     r"(?i)(?<![\w%])present[\s&]*\([\s&]*(?:a[\s&]*=[\s&]*)?([a-z]\w*)[\s&]*\)"
 )
 _INTEGER = re.compile(r"-?\d+")
+
+# The label and the construct name at the start of a line: ``10`` and ``outer``
+# of ``10 outer: do i = 1, n``.
+_LABELS = re.compile(r"(?m)^[ \t]*(\d+\b)?[ \t]*(?:([a-z]\w*)[ \t]*:(?!:))?")
 
 # Each rewrite takes one step per round; a routine has few of them.
 _ROUNDS = 64
@@ -373,6 +377,31 @@ def _decide_present(
     return [*lines[: first - 1], *changed, *lines[last:]]
 
 
+def _find_lost_label(before: Sequence[str], after: Sequence[str]) -> str | None:
+    """
+    Find a label or construct name that statements have ``before`` but not
+    ``after`` they are folded, and that one of those left still uses.
+
+    It is ``999`` where ``999 if (.true.) status = 1`` became ``status = 1``
+    beside ``goto 999``.
+    """
+    given, left = (
+        Code([uncomment_openmp_line(line) for line in lines]).masked.lower()
+        for lines in (before, after)
+    )
+    gone = set(chain(*_LABELS.findall(given))).difference(
+        *_LABELS.findall(left)
+    )
+    return next(
+        (
+            label
+            for label in sorted(gone)
+            if label and compile_name_pattern(label).search(left)
+        ),
+        None,
+    )
+
+
 def _copy(
     scope: Routine,
     lines: list[str],
@@ -435,6 +464,11 @@ def _copy(
         folded = Folder(["\n", *body], _Literals(), one_line=True).fold(
             list(folded_execution.content)
         )
+        lost = _find_lost_label(body, folded)
+        if lost is not None:
+            raise Unchanged(
+                f"a statement names {lost}, which goes with a folded branch"
+            )
         return folded
 
     return write_version(
