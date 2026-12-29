@@ -53,8 +53,8 @@ in rounding from a serial host sum. A nest in the body of another loop is
 rewritten only with the directive, whatever it accumulates: without it the
 outer loop may be a nest whose every iteration accumulates for itself.
 ``private`` names scalars the nest assigns that carry no value out of it;
-without it, such a scalar must be declared in the routine and not be named again
-after the nest.
+without it, such a scalar must be declared in the routine, and nothing may read
+the value that the nest leaves in it (see ``LaterReads``).
 
 A nest with the directive may accumulate scalars beside other assignments. It is
 split in two, each with the IFs around its statements
@@ -167,6 +167,7 @@ from compiler.resident.elements import (
     rewrite_element,
 )
 from compiler.resident.iteration_space import Row, are_disjoint, describe_row
+from compiler.resident.later_reads import LaterReads
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
@@ -203,7 +204,6 @@ from compiler.resident.routines import (
     read_header,
     read_line_span,
 )
-from compiler.resident.scalar_reads import ScalarReads
 from compiler.resident.switches import write_switch, write_switch_test
 from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.numerical import ARRAY_INQUIRIES
@@ -765,17 +765,17 @@ def _collect_private_scalars(
 
     They are the scalars the nest ``assigned`` and the variables of the
     loops in the innermost prefix loop, which ``innermost`` gives with its own
-    variable, except the ``accumulated`` ones. Each is the routine's own and not
-    read after the nest, or a ``private`` clause names it, and no iteration
-    reads what one before it left.
+    variable, except the ``accumulated`` ones. Each is the routine's own and
+    nothing reads what the nest leaves in it (see ``LaterReads``), or a
+    ``private`` clause names it, and no iteration reads what one before it left.
     """
-    names, reads = routine.names, routine.scalar_reads
+    names, reads = routine.names, routine.later_reads
     loop, variable = innermost
     inner_variables = _scan(loop).loop_variables - {variable}
-    escaping = collect_escaping_names(names.node)
     temporaries: dict[str, str] = {}
     scalars = (set(assigned) | inner_variables) - set(accumulated)
     later = reads.find_later(nest, scalars.difference(private))
+    renamed = reads.list_renamed(nest)
 
     for name in sorted(scalars):
         declaration = names.find_host_declaration(name, nest)
@@ -789,12 +789,10 @@ def _collect_private_scalars(
         if name not in private:
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
-            if (
-                not names.declares(name)
-                or "save" in declaration.attributes
-                or name in escaping
-            ):
+            if not names.declares(name) or reads.outlives_call(name):
                 return f"{name} is not local to the routine and no private clause names it"
+            if name in renamed or reads.has_other_name(name):
+                return f"{name} may have another name and no private clause names it"
             if name in later:
                 return f"{name} is read after the nest and no private clause names it"
 
@@ -1491,8 +1489,8 @@ class _Routine:
         return Names(self.scope, self.modules)
 
     @cached_property
-    def scalar_reads(self) -> ScalarReads:
-        return ScalarReads(self.names)
+    def later_reads(self) -> LaterReads:
+        return LaterReads(self.names)
 
     def read_candidate(self, nest: Base, in_loop: bool) -> _Candidate:
         """Read the nest's original lines, operators and private names."""
