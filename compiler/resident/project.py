@@ -397,6 +397,10 @@ class HostAudit:
         # names (``inside``).
         self.fields = collect_bound_fields(packages)
 
+        # Those that Entries gather from the elements of an array.
+        # The address of an element does not find the gathered copy.
+        self.element_fields = collect_bound_fields(packages, elements=True)
+
         # A component whose owner the caller cannot name may still be
         # kept through a Dummy argument or a pointer.
         # Direct field bindings are already checked against "inside".
@@ -526,6 +530,7 @@ class HostAudit:
                 opaque
                 or record["opaque"]
                 or not self.fields.isdisjoint(record.get("inside", ()))
+                or not self.fields.isdisjoint(record.get("addressed", ()))
             )
             handed_on = all(self.is_covered(call) for call in record["calls"])
             for root, item in record["outside"].items():
@@ -583,6 +588,7 @@ class HostAudit:
                 and code.get("indirect_allocation", False)
             )
             or not self.fields.isdisjoint(code.get("inside", ()))
+            or not self.element_fields.isdisjoint(code.get("addressed", ()))
         )
         forgets = False
 

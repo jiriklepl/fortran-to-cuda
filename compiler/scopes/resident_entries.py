@@ -20,6 +20,7 @@ from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import is_declared_pure, kind_of, walk_ancestors
 from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure
+from compiler.scopes.resident_addresses import get_address_proof
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
     find_rank_dependent_routines,
@@ -50,6 +51,7 @@ from compiler.scopes.resident_followed import (
     find_followed_routines,
     find_held_routines,
     find_reached_selection,
+    find_run_on_threads,
     find_stay_spans,
 )
 from compiler.scopes.resident_records import (
@@ -423,7 +425,7 @@ def export_resident_entries(
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
     followed, reaching, launching = find_followed_routines(
-        facts, selected_routines
+        facts, selected_routines, excluded=find_run_on_threads(facts)
     )
     held, held_reaching = find_held_routines(
         facts, stays, launching, {*selected_routines, *followed}
@@ -435,6 +437,7 @@ def export_resident_entries(
     launching = {*launching, *held_reaching}
 
     asking = {*selected_routines, *followed}
+    facts.address_proof = get_address_proof(facts).leave_out(asking)
 
     # A callback can enter through an external function whose body has no
     # array analysis.

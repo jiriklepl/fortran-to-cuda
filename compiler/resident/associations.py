@@ -144,6 +144,7 @@ from compiler.resident.routines import (
     Selected,
     collapse_blanks,
     list_names_in,
+    normalize,
     read_line_span,
 )
 
@@ -1207,6 +1208,61 @@ class Scopes:
             lookup = lookup.enter_declaration(origin)
         return Receiver(found.type_spec, lookup, components)
 
+    def locate_object(self, reference: Base, at: Base) -> Receiver | None:
+        """
+        Find the type of the one object that a name or a path of components
+        stands for: ``type(frame)`` of ``f`` where ``select type (f => d)``
+        has ``type is (frame)``.
+
+        Returns None for an array or an element, where an associate name on the
+        way stands for one, and where the sources do not show it.
+        """
+        guarded: Receiver | None = None
+        components: list[str] = []
+        while True:
+            path = read_path(reference)
+            if path is None or any(
+                kind_of(part) != "Name" for part in list_path_parts(reference)
+            ):
+                return None
+            name, *selected = path
+            components = selected + components
+            found = self.find(name, at)
+            if not isinstance(found, _Associated):
+                break
+            if kind_of(found.construct) == "Select_Rank_Construct":
+                return None
+
+            guard = found.find_exact_guard_type(at)
+            if guard is not None and guarded is None:
+                guarded = Receiver(
+                    f"type({guard})",
+                    self.names.look_at(found.construct),
+                    components,
+                )
+                components = []
+            reference, at = found.selector, found.construct
+
+        origin = self.find_declaration(name, at)
+        if origin is None:
+            return None
+        declaring = self.names.modules.read_declaring(origin)
+        type_spec = declaring.type_specs.get(origin.name)
+        if (
+            type_spec is None
+            or declaring.include is not None
+            or origin.name in declaring.arrays
+        ):
+            return None
+        if guarded is not None:
+            # The guard gives the type of the variable itself.
+            return None if components else guarded
+        return Receiver(
+            type_spec,
+            self.names.look_at(at).enter_declaration(origin),
+            components,
+        )
+
     def _follow_selector(
         self, selector: Base, at: Base, components: Sequence[str]
     ) -> list[str] | None:
@@ -1518,6 +1574,13 @@ class _Associated(NamedTuple):
         guard = self.find_guard(at, "Type_Guard_Stmt")
         name = find_part(guard, "Type_Name") if guard is not None else None
         return None if name is None else str(name).lower()
+
+    def find_exact_guard_type(self, at: Base) -> str | None:
+        """Find the type given by TYPE IS, unlike CLASS IS an exact one."""
+        guard = self.find_guard(at, "Type_Guard_Stmt")
+        if guard is None or not normalize(guard).startswith("typeis("):
+            return None
+        return self.find_guard_type(at)
 
     def find_guard(self, at: Base, kind: str) -> Base | None:
         """Find the guard of the branch containing the reference."""

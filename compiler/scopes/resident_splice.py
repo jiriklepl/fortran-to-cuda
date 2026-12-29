@@ -1488,16 +1488,22 @@ def collect_bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
     return found
 
 
-def collect_bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
+def collect_bound_fields(
+    packages: Iterable[Mapping[str, Any]], *, elements: bool = False
+) -> set[str]:
     """
     Collect the fields of elements of arrays of derived type that entries bind,
     including the defining type after a USE rename.
+
+    Arrays that one object holds count too, unless ``elements`` leaves them
+    out.
     """
     return {
         field_name
         for package in packages
         for item in package["entries"]
         for resource in item["entry_nests"]["resources"]
+        if not elements or "element_field" in resource["attributes"]
         for field_name in list_field_names(resource)
     }
 
@@ -1533,7 +1539,8 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
     under its own name, and whether the domain holds what it points at is
     asked when the statement runs. A variable index or a change of owner
     can name the same allocation through different resources. Ask for the
-    allocation of that component whenever Entries can keep arrays.
+    allocation of that component whenever Entries can keep arrays. The same
+    holds for the arrays of an object that a call hands over by its address.
     """
     return (
         may_be_kept(item["resource"], bound)
@@ -1542,6 +1549,7 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
         # we cannot ask for its address.
         or (item.get("type") == "class(*)" and bool(bound))
         or ("owner_checks" in item and bool(bound))
+        or (item.get("addressed", False) and bool(bound))
     )
 
 

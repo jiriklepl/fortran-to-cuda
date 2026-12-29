@@ -118,6 +118,7 @@ from compiler.scopes.resident_uses import (
     list_entry_expressions,
     list_fields_inside,
     list_fields_reached,
+    list_object_fields,
     list_same_fields,
     list_touched_arrays,
     rename_binding_as_written,
@@ -697,6 +698,12 @@ class _RoutineScan:
             found["through"] = through.fields
         if inside:
             found["inside"] = inside
+        if uses.addressed:
+            found["addressed"] = list_object_fields(
+                self.analysis,
+                self.routine.scope,
+                (uses.arrays[root] for root in uses.addressed),
+            )
         if uses.indirect_allocation or any(
             record.get("indirect_allocation") for record in records
         ):
