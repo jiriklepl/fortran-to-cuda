@@ -310,9 +310,8 @@ for variant in dp sp; do
 done
 ```
 
-The loop goes on to `sp` whatever `dp` returns. Exits `1` and `2` are results, not failures to compare.
-Between runs, keep the checkouts in place and `XDG_CACHE_HOME` unchanged to [reuse preparations](#shared-runs-and-cache).
-The command does its own locking.
+Between runs, keep the input checkouts in place and `XDG_CACHE_HOME` unchanged
+to [reuse preparations](#shared-runs-and-cache).
 
 ### Check source Nests
 
@@ -320,18 +319,8 @@ For ELMM `ddb426f`, the [diffusion expectations](elmm-diffusion.toml) cover both
 Six momentum Nests compute `work` without a reduction. Six momentum updates and four scalar updates
 each split into a reduction and an update. All parts must map `i`, `j` and `k`.
 
-Run from the repository root with the same four inputs used above.
-
-```bash
-for variant in dp sp; do
-    status=0
-    python scripts/check_elmm.py --base 0967eee3 --head e35b8888 \
-        --variant "$variant" --expectations docs/elmm-diffusion.toml \
-        --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
-        --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver || status=$?
-    echo "$variant exited $status"
-done
-```
+From the repository root, run the [loop for both precisions](#compare-both-precisions) with `base=0967eee3`
+and `head=e35b8888`. Add `--expectations docs/elmm-diffusion.toml` to its command.
 
 All 16 checks should pass on this head while the comparison still exits `1`.
 Momentum goes from six sequential source loops to 18 internal loops in the generated reductions.
