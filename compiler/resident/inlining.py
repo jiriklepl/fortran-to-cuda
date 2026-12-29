@@ -509,9 +509,12 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
     a subscript for each dimension of the dummy.
     """
     dummy = match.group().lower()
-    following = code.skip_blanks(match.end())
-    if code.masked[following : following + 1] != "(":
-        if find_called_before(code.masked, match.start()) in {
+    plain = match.string
+    following = match.end()
+    while following < len(plain) and plain[following].isspace():
+        following += 1
+    if plain[following : following + 1] != "(":
+        if find_called_before(plain, match.start()) in {
             "lbound",
             "ubound",
         }:
@@ -525,7 +528,7 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
     given = [
         (first + following + 1, last + following + 1)
         for first, last in find_top_level_parts(
-            code.masked[following + 1 : closing], ","
+            plain[following + 1 : closing], ","
         )
     ]
     if len(given) != len(placed.lowers):
@@ -538,14 +541,12 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
 
         # Each bound of a section, and the subscript of an element,
         # moves with the lower bound.
-        for start, stop in find_top_level_parts(code.masked[first:last], ":")[
-            :2
-        ]:
-            if code.masked[first + start : first + stop].strip():
+        for start, stop in find_top_level_parts(plain[first:last], ":")[:2]:
+            if plain[first + start : first + stop].strip():
                 end = (
                     first
                     + start
-                    + len(code.masked[first + start : first + stop].rstrip())
+                    + len(plain[first + start : first + stop].rstrip())
                 )
                 code.change(end, end, f" - ({lower}) + ({there})")
 

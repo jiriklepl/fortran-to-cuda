@@ -122,7 +122,8 @@ def test_section_dummy_leaves_components_intact(tmp_path, component):
           subroutine add(a, n)
             integer, intent(in) :: n
             integer, intent(inout) :: a(:)
-            a(1) = a(1) + {component}
+            a(1) = a &
+                & (1) + {component}
           end subroutine
           subroutine step(a, u, n)
             integer, intent(in) :: n
