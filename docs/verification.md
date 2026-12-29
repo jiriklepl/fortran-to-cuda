@@ -28,6 +28,29 @@ For changes affecting GPU execution, run the affected CUDA tests on a device and
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
 
+### When you need the full suite
+
+Use these steps if the [selection table](#push-checks) calls for the full suite on your whole change or you can't tell.
+Other changes need only their selected tests.
+
+1. **Edit** — Run affected tests and [type checks](#types) until the change is ready.
+2. **Push** — Commit, push and wait for the hook instead of starting your own full run. It ignores uncommitted edits.
+3. **Read the log** — The `testing` line in the [push log](#push-checks) names any subset. Test counts don't show it.
+   Note the commit, which should match `git rev-parse HEAD`. The next push clears the log.
+4. **Fill any gap** — If the table asks for your own run, commit everything and run the [full suite](#local-verification).
+   It tests your working files, so don't edit meanwhile. Set a [worker limit](#push-checks) if memory is short.
+5. **Compare ELMM** — To see the effect on ELMM, [compare both precisions](#compare-both-precisions).
+
+| Situation | Next step |
+| --- | --- |
+| Full run passed (`testing <commit>.`) | One is enough. Check [CUDA coverage and skips](#passed-or-skipped) separately. |
+| Full run failed or was interrupted | Fix any failure, then push or run it again. |
+| Push ran a subset (`testing <commit> with … only.`) or nothing (`skipping its tests`) | Do your own run unless an earlier one still counts. |
+| No push planned | Do your own run unless an earlier one still counts. |
+| Edited, rebased or merged after a full run | If it no longer counts, use a full push check or your own run. |
+
+A passing full run still counts if `git diff --name-status <tested-commit> HEAD` lists no [tested path](#push-checks).
+
 ## Pairwise tests
 
 Use [PairwiseCases](../compiler/tests/pairwise_support.py) when many forms of
@@ -79,6 +102,8 @@ Tests run on each pushed tip in a temporary directory. You can keep editing.
 | Other changes under `compiler/`, `benchmarks/` or `containers/`, or to `run_on_node.sh` or `pyproject.toml` | Full suite |
 
 Deleting an unimported test alone selects nothing. Missing bases or ambiguous imports can force a full run.
+The hook compares a new branch with the commit where it left `main`, and an existing one with its commit on the remote.
+A later push can therefore select fewer tests than the whole branch needs.
 
 Watch progress, worker limits and the 20 slowest test phases (`--durations=20`).
 The hook prints each failing test's ID as it fails, including the phase for setup and teardown errors.
@@ -87,6 +112,9 @@ Add `-p scripts.ftc_pre_push_report` to a direct pytest run for the same live ou
 ```bash
 tail -f "$(git rev-parse --git-path pre-push.log)"
 ```
+
+Run this in the worktree you push from. Each has its own log.
+Every push clears it first, even when everything is up to date.
 
 - **Workers** scale with CPU load and available memory (1,500 MB per worker, minimum one).
   Set `PYTEST_XDIST_AUTO_NUM_WORKERS=4` to override both limits.
@@ -266,24 +294,33 @@ If source text is missing for a Routine, they use its line ranges.
 An unresolved removal keeps the Routine’s full sequential loop count in the comparison.
 Otherwise, loops in added Entries appear as costs beside those Entries.
 
+### Compare both precisions
+
+Look up both commits once so that `dp` and `sp` compare the same code even if a branch moves.
+
+```bash
+base=$(git merge-base origin/main HEAD)
+head=$(git rev-parse HEAD)
+for variant in dp sp; do
+    status=0
+    python scripts/check_elmm.py --base "$base" --head "$head" --variant "$variant" \
+        --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
+        --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver || status=$?
+    echo "$variant exited $status"
+done
+```
+
+Between runs, keep the input checkouts in place and `XDG_CACHE_HOME` unchanged
+to [reuse preparations](#shared-runs-and-cache).
+
 ### Check source Nests
 
 For ELMM `ddb426f`, the [diffusion expectations](elmm-diffusion.toml) cover both colours in each precision.
 Six momentum Nests compute `work` without a reduction. Six momentum updates and four scalar updates
 each split into a reduction and an update. All parts must map `i`, `j` and `k`.
 
-Run from the repository root with the same four inputs used above.
-
-```bash
-for variant in dp sp; do
-    status=0
-    python scripts/check_elmm.py --base 0967eee3 --head e35b8888 \
-        --variant "$variant" --expectations docs/elmm-diffusion.toml \
-        --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
-        --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver || status=$?
-    echo "$variant exited $status"
-done
-```
+From the repository root, run the [loop for both precisions](#compare-both-precisions) with `base=0967eee3`
+and `head=e35b8888`. Add `--expectations docs/elmm-diffusion.toml` to its command.
 
 All 16 checks should pass on this head while the comparison still exits `1`.
 Momentum goes from six sequential source loops to 18 internal loops in the generated reductions.
@@ -365,9 +402,10 @@ If only the comparison process is killed, its compiler holds the lock until it e
 - **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
   Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
   Changing output paths can change Entry hashes through `__FILE__`.
-- **Reuse** — `Reusing` requires matching compiler, description, variant, preprocessor and input contents,
-  including local edits. Inputs are rechecked on cache hits. Extra search paths from `CPATH`,
-  `GCC_EXEC_PREFIX` or `COMPILER_PATH` can force `Preparing`.
+- **Reuse** — `Reusing` requires the same compiler commit, description, variant, preprocessor and inputs,
+  including input paths, commits and local edits. Moving an input checkout or amending a commit message
+  forces `Preparing`. So does setting `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH`.
+  Inputs are rechecked on cache hits.
 
 ### GPU builds
 
@@ -388,7 +426,9 @@ pre-push: skips: 1 (0 CUDA) ELMM_CONFIGURED names no sources
 | Report | Meaning |
 | --- | --- |
 | `selected` | Each test once. Setup and teardown errors take precedence. |
-| `cuda` | Selected GPU tests, including module marks. `no CUDA tests selected` means the selection included none. |
+| `cuda` | Selected GPU tests, including module marks |
+| `no CUDA tests selected` | The selection included no GPU tests |
+| `all 20 CUDA tests skipped` | The selection included 20 GPU tests, but none ran |
 | `subtests` | Counted separately, including skips |
 | `skips` | Grouped by reason, with the CUDA share in parentheses |
 | `test counts unavailable` | Interrupted run, worker failure or missing report. Pytest still determines the push result. |
