@@ -65,6 +65,21 @@ def test_handed_object_reaches_arrays_behind_pointer(tmp_path, outside):
     assert "resident%publish" in before or "resident%end_epoch" in before
 
 
+def test_interoperable_pointer_has_no_fortran_pointer_components(tmp_path):
+    source = SOURCE.read_text().replace(
+        "call ext(link)",
+        """block
+      use iso_c_binding, only: device_ptr => c_ptr
+      type(device_ptr) :: stream
+      call ext(stream)
+    end block""",
+    )
+    run = prepare_run(tmp_path, source=source)
+    before = run.rsplit("call fill_s(d,64)", 1)[1].split("call ext(stream)")[0]
+    assert "resident%publish" not in before
+    assert "resident%end_epoch" not in before
+
+
 def test_handed_object_checks_pointer_target(tmp_path):
     run = prepare_run(
         tmp_path,

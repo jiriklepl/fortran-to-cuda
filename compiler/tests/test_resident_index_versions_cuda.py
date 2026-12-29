@@ -201,12 +201,16 @@ def test_write_through_device_access_between_calls_is_noticed(
         name="calling",
         native=False,
     )
-    device = run_program(built["accessing"], FORT_RUNTIME_TRACE="1")
-
     # As if host code had named the first element four times: the second call
     # checks again and runs on the host.
-    assert device.output == NATIVE, "\n".join(device.trace[-40:])
-    assert count_launches(device.trace) == 1, "\n".join(device.trace)
+    for queue in ("0", "1"):
+        device = run_program(
+            built["accessing"],
+            FORT_RUNTIME_TRACE="1",
+            FORT_SCOPE_GRAPH_QUEUE=queue,
+        )
+        assert device.output == NATIVE, "\n".join(device.trace[-40:])
+        assert count_launches(device.trace) == 1, "\n".join(device.trace)
 
 
 @pytest.fixture(scope="module", name="reading")

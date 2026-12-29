@@ -88,7 +88,11 @@ from compiler.resident.callees import (
     OperandRanks,
     means_intrinsic,
 )
-from compiler.resident.names import Variable, list_entry_specifications
+from compiler.resident.names import (
+    Variable,
+    is_interoperable_pointer,
+    list_entry_specifications,
+)
 from compiler.scopes.associate_names import (
     StandIn,
     find_leading_name,
@@ -101,6 +105,7 @@ from compiler.scopes.resident_calls import (
     find_expression_call,
     find_routine,
     list_call_sites,
+    list_scope_nodes,
     may_change_actual,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -632,9 +637,20 @@ class _ArrayUses:
         if (
             binding is None
             or (binding.rank and not outside)
-            or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None
+            or (dtype := DERIVED_TYPE.fullmatch(binding.dtype.lower())) is None
         ):
             return []
+        if outside:
+            # The call model includes the runtime modules. Passing a C
+            # pointer to Outside code cannot expose Fortran components.
+            resolver = self.facts.get_call_model().modules.resolver
+            origins = resolver.find_origins(
+                list_scope_nodes(binding.declaring_scope or scope),
+                dtype[1],
+                type_name=True,
+            )
+            if is_interoperable_pointer(origins):
+                return []
         if (
             kind_of(name) == "Name"
             and find_stand_in(self.analysis, self.routine, name) is None
