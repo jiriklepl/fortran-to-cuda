@@ -412,6 +412,13 @@ def _check_loop_variables(
             )
 
 
+def _mask_split_names(code: Code) -> str:
+    """Keep either half of ``u&\n&se`` from matching as a separate name."""
+    return re.sub(
+        r"\b\w+(?:&\s*&\w+)+", lambda match: " " * len(match[0]), code.masked
+    )
+
+
 class _Array:
     """
     One array of a routine that may hold one constant: what goes, and what its
@@ -551,7 +558,9 @@ class _Array:
         """
         code = Code(self.lines[first - 1 : last])
         pattern = compile_name_pattern(self.name)
-        reads = list(code.list_references(pattern))
+        reads = list(
+            code.list_references(pattern, text=_mask_split_names(code))
+        )
         if len(reads) != count or any(
             closing is None or "\n" in code.masked[match.start() : closing]
             for match, _, closing in reads
@@ -705,6 +714,7 @@ def _fold(
         if (label := get_label(item)) is not None
     }
 
+    masked = _mask_split_names(code)
     for array in arrays:
         assert array.constant is not None
 
@@ -715,7 +725,9 @@ def _fold(
             else "(" + array.constant + ")"
         )
         pattern = compile_name_pattern(array.name)
-        for match, opening, closing in code.list_references(pattern):
+        for match, opening, closing in code.list_references(
+            pattern, text=masked
+        ):
             if first + bisect_right(starts, match.start()) - 1 in removed:
                 continue
 

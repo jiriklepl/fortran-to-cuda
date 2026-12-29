@@ -921,6 +921,35 @@ def test_continued_read_keeps_array(value):
     ]
 
 
+@pytest.mark.parametrize("name", ["u", "se"])
+@pytest.mark.parametrize("same_statement", [True, False])
+def test_split_name_does_not_match_other_array(name, same_statement):
+    addition = " + " if same_statement else "\n        a = a + "
+    source = dedent(f"""\
+        module masks
+        implicit none
+        contains
+        subroutine smooth(a)
+        integer, intent(out) :: a
+        integer, allocatable :: use(:), {name}(:)
+        allocate(use(2))
+        allocate({name}(2))
+        use = 1
+        {name} = 2
+        a = u&
+        &se(1){addition}{name}(1)
+        end subroutine
+        end module
+        """)
+    text, records = fold(source)
+    assert "a = u&\n&se(1)" in text
+    assert "+ 2" in text
+    assert {row["array"]: row.get("constant") for row in records} == {
+        "use": None,
+        name: "2",
+    }
+
+
 def test_single_line_reads_fold_in_continued_statement():
     value = dedent("""\
         [use(1), & ! second element follows
