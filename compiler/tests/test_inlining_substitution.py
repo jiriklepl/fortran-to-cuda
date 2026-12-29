@@ -428,3 +428,37 @@ def test_named_block_keeps_type_and_component_names(
         )
     else:
         assert record.get("inlined")
+
+
+@pytest.mark.parametrize(
+    ("bound", "expected"),
+    [("idx(1)", "1 1 10 5 10 10"), ("n", "1 1 5 10 10 10")],
+)
+def test_lower_bound_distinguishes_caller_and_callee_arrays(
+    tmp_path, bound, expected
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+        contains
+          subroutine add(x, idx, n)
+            integer, intent(in) :: idx(:), n
+            integer, intent(inout) :: x({bound}:)
+            x(2) = 5
+          end subroutine
+          subroutine step(a, u, n)
+            integer, intent(in) :: a(:), n
+            integer, intent(inout) :: u(:,:)
+            integer :: idx(1)
+            idx = n
+            call add(u(:,1), a, idx(1))
+          end subroutine
+        end module
+        """)
+    _, (record,) = check_inlining(tmp_path, source, ARRAY_MAIN, expected)
+    if bound == "n":
+        assert record.get("inlined")
+    else:
+        assert record.get("reason") == (
+            "a lower bound of x names the array dummy idx"
+        )

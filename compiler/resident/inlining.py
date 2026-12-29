@@ -1241,13 +1241,24 @@ def _check_section_bounds(
     changes: FollowedChanges,
 ) -> None:
     """Check names in the offsets that adjust each subscript."""
-    offsets = {
-        bound
-        for section in given.sections.values()
-        for lower, there in section.lowers
-        if normalize(lower) != normalize(there)
-        for bound in (lower, there)
-    }
+    offsets: set[str] = set()
+    for dummy, section in given.sections.items():
+        axes = callee.declared[dummy].axes
+        assert axes is not None
+        for axis, (lower, there) in zip(axes, section.lowers, strict=True):
+            if normalize(lower) == normalize(there):
+                continue
+
+            # Only scalar dummies were substituted in the callee's bounds.
+            # Check the original bound so the caller's names stay its own.
+            for word in _BOUND_NAME.findall(axis.lower):
+                name = word.lower()
+                if name in callee.dummies and callee.declared[name].bounds:
+                    raise Unchanged(
+                        f"a lower bound of {dummy} names the array dummy {name}"
+                    )
+            offsets.update((lower, there))
+
     bounds = {
         name.lower() for bound in offsets for name in _BOUND_NAME.findall(bound)
     }
