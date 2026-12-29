@@ -3243,12 +3243,7 @@ def test_listed_reduction_folds_whole_triangular_domain(tmp_path):
     active = text.replace(
         "!$fort active(fort_red1_now)", "fort_red1_now = .true."
     )
-    main = dedent("""\
-        program main
-          use walls
-          print *, through()
-        end program
-        """)
+    main = RESIDENT / "reduction_rewrite/listed_main.f90"
     for name, program in [("original", source), ("slots", active)]:
         result = run_fortran_program(
             tmp_path / name, [program], ["-ffree-line-length-none"], main=main
