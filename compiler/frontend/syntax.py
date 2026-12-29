@@ -2719,7 +2719,7 @@ def collect_other_names(node: NodeOrSequence) -> set[int]:
         elif kind in {"Procedure_Designator", "Data_Pointer_Object"}:
             _, _, component = item.items
             found.add(id(component))
-        elif (name := find_trailing_construct_name(item)) is not None:
+        elif (name := find_trailing_name(item)) is not None:
             found.add(id(name))
         elif kind in ASSOCIATION_HEADERS.values():
             # With no explicit alias, the selector itself is still read.
@@ -2751,7 +2751,7 @@ def get_construct_name(statement: Base) -> str | None:
     return getattr(getattr(statement, "item", None), "name", None)
 
 
-def find_trailing_construct_name(statement: Base) -> Base | None:
+def find_trailing_name(statement: Base) -> Base | None:
     """Find the optional name after END DO, ELSE, CASE and similar clauses."""
     if isinstance(statement, EndStmtBase) or kind_of(statement) in {
         "Case_Stmt",

@@ -6,6 +6,14 @@ import pytest
 
 from compiler.tests.inlining_support import check_inlining
 
+ARRAY_MAIN = dedent("""\
+    program main
+      use m
+      call step()
+      print *, a
+    end program
+    """)
+
 
 @pytest.mark.parametrize(
     ("opening", "closing", "value", "expected", "reason"),
@@ -127,14 +135,7 @@ def test_do_concurrent_around_call_hides_module_variable(tmp_path):
           end subroutine
         end module
         """)
-    main = dedent("""\
-        program main
-          use m
-          call step()
-          print *, a
-        end program
-        """)
-    _, (record,) = check_inlining(tmp_path, source, main, "51 52")
+    _, (record,) = check_inlining(tmp_path, source, ARRAY_MAIN, "51 52")
     assert (
         record.get("reason")
         == "a DO CONCURRENT construct around the call names g"
@@ -252,14 +253,7 @@ def test_construct_inside_callee_can_hide_actual_argument(
           end subroutine
         end module
         """)
-    main = dedent("""\
-        program main
-          use m
-          call step()
-          print *, a
-        end program
-        """)
-    _, (record,) = check_inlining(tmp_path, source, main, expected)
+    _, (record,) = check_inlining(tmp_path, source, ARRAY_MAIN, expected)
     if reason:
         assert "reason" in record
         assert f"{reason} construct in the callee names g" in record["reason"]

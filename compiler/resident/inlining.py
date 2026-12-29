@@ -67,7 +67,7 @@ from compiler.frontend.syntax import (
     find_parent_of_kind,
     find_part,
     find_statement_of,
-    find_trailing_construct_name,
+    find_trailing_name,
     get_actual_value,
     get_assignment_target,
     get_assignment_value,
@@ -82,7 +82,6 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
-from compiler.resident.associations import list_associate_names
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     NAME_NUMBER_OR_OPERATOR,
@@ -121,7 +120,12 @@ from compiler.resident.routines import (
 from compiler.scopes.resident_syntax import is_whole_axis
 from compiler.scopes.segments import read_private_names
 
-from .associations import Change, Scopes, list_changed_names
+from .associations import (
+    Change,
+    Scopes,
+    list_associate_names,
+    list_changed_names,
+)
 from .calls import find_reason_in_caller
 from .change_summaries import (
     ChangeSummaries,
@@ -292,7 +296,7 @@ class _Callee:
                 constructs[id(get_parent(item))] = opening.lower()
 
             # END TYPE in a BLOCK can also have a trailing name.
-            trailing = find_trailing_construct_name(item)
+            trailing = find_trailing_name(item)
             if opening or (
                 trailing is not None and id(get_parent(item)) in constructs
             ):
