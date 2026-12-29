@@ -101,24 +101,30 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import chain, count, groupby
+from itertools import count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
-from compiler.frontend.resolver import Resolver
+from compiler.frontend.resolver import (
+    Declared,
+    Resolver,
+    list_specification_statements,
+)
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_condition,
+    get_conditional_statement,
     get_item_span,
     get_parent,
+    get_reference_name,
     kind_of,
     list_actual_arguments,
     list_children,
     list_dummy_argument_names,
-    list_entity_names,
     list_written_in,
     parse_alone,
     parse_fortran,
@@ -167,11 +173,12 @@ from compiler.resident.routines import (
     read_entity_name,
     read_header,
     read_line_span,
+    read_separate_attributes,
 )
 from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.reach import compute_closure
 
-from .associations import write_out_association
+from .associations import Scopes, write_out_association
 from .calls import (
     ModuleDefinition,
     ModuleRoutines,
@@ -209,10 +216,6 @@ _PRESENT = re.compile(
 )
 _INTEGER = re.compile(r"-?\d+")
 
-# The label and the construct name at the start of a line: ``10`` and ``outer``
-# of ``10 outer: do i = 1, n``.
-_LABELS = re.compile(r"(?m)^[ \t]*(\d+\b)?[ \t]*(?:([a-z]\w*)[ \t]*:(?!:))?")
-
 # Each rewrite takes one step per round; a routine has few of them.
 _ROUNDS = 64
 
@@ -226,7 +229,8 @@ class VersionRecord(TypedDict):
     A call that leaves out optional arguments: the ``version`` it calls now, or
     the ``reason`` it stays.
 
-    ``undecided`` are those that it gives and that may be absent all the same.
+    ``undecided`` are those that this call, or another in its statement, gives
+    and that may be absent all the same.
     """
 
     caller: str
@@ -296,25 +300,18 @@ def _list_conditions_at(place: Base) -> Iterator[tuple[Base, bool]]:
     """
     inner = place
     for node in walk_ancestors(place):
-        if kind_of(node) == "If_Stmt" and inner is node.items[1]:
-            yield node.items[0], True
+        if kind_of(node) == "If_Stmt":
+            if inner is get_conditional_statement(node):
+                yield get_condition(node), True
         elif kind_of(node) == "If_Construct":
-            condition: Base | None = None
-            for part in node.content:
-                branch = kind_of(part) in {
-                    "If_Then_Stmt",
-                    "Else_If_Stmt",
-                    "Else_Stmt",
-                }
-                if branch and condition is not None:
-                    yield condition, False
-                    condition = None
-                if part is inner:
+            for opening, body in _read_branches(node)[0]:
+                if opening is inner:
                     break
-                if branch and kind_of(part) != "Else_Stmt":
-                    condition = part.items[0]
-            if condition is not None:
-                yield condition, True
+                runs = any(item is inner for item in body)
+                if kind_of(opening) != "Else_Stmt":
+                    yield get_condition(opening), runs
+                if runs:
+                    break
         inner = node
 
 
@@ -377,31 +374,6 @@ def _decide_present(
     return [*lines[: first - 1], *changed, *lines[last:]]
 
 
-def _find_lost_label(before: Sequence[str], after: Sequence[str]) -> str | None:
-    """
-    Find a label or construct name that statements have ``before`` but not
-    ``after`` they are folded, and that one of those left still uses.
-
-    It is ``999`` where ``999 if (.true.) status = 1`` became ``status = 1``
-    beside ``goto 999``.
-    """
-    given, left = (
-        Code([uncomment_openmp_line(line) for line in lines]).masked.lower()
-        for lines in (before, after)
-    )
-    gone = set(chain(*_LABELS.findall(given))).difference(
-        *_LABELS.findall(left)
-    )
-    return next(
-        (
-            label
-            for label in sorted(gone)
-            if label and compile_name_pattern(label).search(left)
-        ),
-        None,
-    )
-
-
 def _copy(
     scope: Routine,
     lines: list[str],
@@ -412,10 +384,10 @@ def _copy(
     """
     Write a Pruned copy, folding branches decided by PRESENT.
 
-    It is that for calls that leave out ``absent`` and may leave out
-    ``undecided``: those dummies stay optional.
+    It is that for calls that leave out ``absent`` and give ``undecided``, which
+    may be absent all the same: those dummies stay optional.
     """
-    decided = _list_optional_dummies(scope.node) - undecided
+    decided = _list_names_with("OPTIONAL", scope.node) - undecided
 
     def prune(dummies: str) -> str:
         return ", ".join(
@@ -431,14 +403,14 @@ def _copy(
             return None
 
         # The bounds of one entity may name an earlier one: the order stays.
-        present = [
+        without_optional = [
             item for item in declared.attributes if item.upper() != "OPTIONAL"
         ]
         return [
             declared.write_line(
                 read_indent(original[0]),
                 entities,
-                present if known else declared.attributes,
+                without_optional if known else declared.attributes,
             )
             for known, entities in groupby(
                 declared.split(absent).others,
@@ -461,15 +433,9 @@ def _copy(
         if folded_execution is None:
             return []
 
-        folded = Folder(["\n", *body], _Literals(), one_line=True).fold(
+        return Folder(["\n", *body], _Literals(), one_line=True).fold(
             list(folded_execution.content)
         )
-        lost = _find_lost_label(body, folded)
-        if lost is not None:
-            raise Unchanged(
-                f"a statement names {lost}, which goes with a folded branch"
-            )
-        return folded
 
     return write_version(
         scope,
@@ -1565,8 +1531,9 @@ class _Versioning:
         ``undecided`` are the other dummy arguments that may be absent.
 
         Raises ``Unchanged`` where a copy of ``callee`` would not compute what
-        it computes (see ``versions``) or the statements name an absent dummy,
-        and ValueError where what the absent dummies decide cannot be folded
+        it computes (see ``versions``), where the statements name an absent
+        dummy or the label of a folded branch, or where it would not parse, and
+        ValueError where what the absent dummies decide cannot be folded
         away (see ``specialize.Folder``).
         """
         key = (callee.qualified, absent | {f"{name}?" for name in undecided})
@@ -1646,8 +1613,8 @@ class _Versioning:
 class _Reference(NamedTuple):
     """
     A call of a routine with optional dummies: the ``absent`` ones that it
-    leaves out, and the ``undecided`` ones that it gives and that may be absent
-    all the same.
+    leaves out, and the ``undecided`` ones, which it or another call in its
+    statement gives and which may be absent all the same.
     """
 
     call: Base
@@ -1705,32 +1672,92 @@ class _Reference(NamedTuple):
         return {**record, "version": version}
 
 
-def _list_optional_dummies(node: Base) -> set[str]:
-    """List the names that a scope declares OPTIONAL."""
+def _list_names_with(attribute: str, node: Base) -> set[str]:
+    """
+    List the names that a scope gives an attribute, such as ``OPTIONAL``, in
+    their type declaration or in a statement for the attribute alone.
+    """
     return {
         read_entity_name(entity)
         for declaration in list_type_declarations(node)
-        if "OPTIONAL" in map(str.upper, declaration.attributes)
+        if attribute in map(str.upper, declaration.attributes)
         for entity in declaration.entities
-    } | {
-        name
-        for statement in list_children(find_part(node, "Specification_Part"))
-        if kind_of(statement) == "Optional_Stmt"
-        for name in list_entity_names(statement)
-    }
+    }.union(
+        read_separate_attributes(
+            list_specification_statements(node),
+            {f"{attribute.capitalize()}_Stmt"},
+        )
+    )
+
+
+class _Given(NamedTuple):
+    """What the sources show of a variable that a call gives."""
+
+    # Whether it is an allocatable or a pointer.
+    may_be_unset: bool
+
+    # Whether it is an optional dummy argument, of the caller or its host.
+    is_optional: bool
+
+
+def _read_given(
+    path: Sequence[str], call: Base, scopes: Scopes
+) -> _Given | None:
+    """
+    Read what a path of names selects at a call (see ``names.read_path``).
+
+    Returns None where no type declaration shows it.
+    """
+    if len(path) > 1:
+        declared = scopes.find_selected_declaration(path, call)
+        return (
+            None
+            if declared is None
+            else _Given(
+                may_be_unset=any(
+                    attribute in declared.attributes
+                    for attribute in ("allocatable", "pointer")
+                ),
+                is_optional=False,
+            )
+        )
+
+    # ASSOCIATE and SELECT TYPE give a name to what is there.
+    # What SELECT RANK names is an allocatable or a pointer where its selector
+    # is one.
+    if scopes.is_associate_name(path[0], call):
+        return _Given(
+            may_be_unset=scopes.find_rank_guard(path[0], call) is not None,
+            is_optional=False,
+        )
+
+    names = scopes.names
+    found = names.look_at(call).find_meaning(path[0])
+    if not isinstance(found, Declared):
+        return None
+
+    scope = names.modules.read_declaring(found)
+    if found.name not in scope.type_specs or scope.include is not None:
+        return None
+
+    return _Given(
+        may_be_unset=found.name in scope.allocatables | scope.pointers,
+        is_optional=found.node is not None
+        and found.name in _list_names_with("OPTIONAL", found.node),
+    )
 
 
 def _may_be_absent(
-    actual: Base, call: Base, names: Names, takes_unset: bool
+    actual: Base, call: Base, scopes: Scopes, takes_unset: bool
 ) -> bool:
     """
     Tell whether the dummy argument that gets ``actual`` may be absent.
 
-    It may where ``actual`` is an optional dummy argument of the caller itself,
-    unless the IFs around the call ask for that one.
-    A dummy argument without ALLOCATABLE or POINTER is absent also where
-    ``actual`` is not allocated or points at nothing. ``takes_unset`` tells
-    that it has one of them.
+    It may where ``actual`` is an optional dummy argument itself, of the caller
+    or its host, unless the IFs around the call ask for that one.
+    It may also where ``actual`` is not allocated or points at nothing, unless
+    the dummy argument is an allocatable or a pointer too, as ``takes_unset``
+    tells.
     Where the sources do not show what ``actual`` is, it may.
     """
     # With the keyword of a function, as in f(a=d%x), fparser reads d%x so.
@@ -1738,45 +1765,32 @@ def _may_be_absent(
         actual = parse_alone(Fortran2003.Data_Ref, str(actual))
 
     if kind_of(actual) not in {"Name", "Part_Ref", "Data_Ref"}:
-        # NULL() and a function's result may be such pointers.
-        return kind_of(actual) in CALL_REFERENCES or (
-            kind_of(actual) == "Intrinsic_Function_Reference"
-            and str(actual.items[0]).upper() == "NULL"
+        # NULL() and the result of a function may point at nothing.
+        return not takes_unset and (
+            kind_of(actual) in CALL_REFERENCES
+            or (
+                kind_of(actual) == "Intrinsic_Function_Reference"
+                and get_reference_name(actual) == "null"
+            )
         )
 
     path = read_path(actual)
-    located = None if path is None else names.locate_component(path)
-    if (
-        path is None
-        or located is None
-        or any(
-            names.find_named_in(block, path[0]) is not None
-            for block in names.scope.list_blocks_at(call)
-        )
-    ):
+    given = None if path is None else _read_given(path, call, scopes)
+    if path is None or given is None:
         return True
 
-    declared = located.declaration
+    # An element, a section or a substring is there.
+    # So is the result of a function with a type declaration here: it is no
+    # pointer.
     if kind_of(list_path_parts(actual)[-1]) == "Part_Ref":
-        # An element or a section is there. A scalar may be a function.
-        return declared.bounds is None
+        return False
 
-    if (
-        len(path) == 1
-        and any(
-            path[0] in _list_optional_dummies(node)
-            for node in names.scope.chain
-        )
-        and not any(
-            _Without(path[0]).decide(condition) is (not value)
-            for condition, value in _list_conditions_at(call)
-        )
+    if given.is_optional and not any(
+        _Without(path[0]).decide(condition) is (not value)
+        for condition, value in _list_conditions_at(call)
     ):
         return True
-    return not takes_unset and any(
-        attribute in declared.attributes
-        for attribute in ("allocatable", "pointer")
-    )
+    return given.may_be_unset and not takes_unset
 
 
 def _read_optional_reference(
@@ -1789,12 +1803,13 @@ def _read_optional_reference(
     For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` and ``c``
     OPTIONAL, ``b`` is absent, and ``c`` may be where the caller's ``z`` is
     optional too (see ``_may_be_absent``).
+    The others are read only where one is absent: another call needs no copy.
     ``read_names`` reads the names of the caller.
     Return None if the arguments do not fit or the routine has no optional
     dummy.
     """
     dummies = list_dummy_argument_names(read_header(callee.node))
-    optional = _list_optional_dummies(callee.node) & set(dummies)
+    optional = _list_names_with("OPTIONAL", callee.node) & set(dummies)
     if not optional:
         return None
 
@@ -1803,13 +1818,14 @@ def _read_optional_reference(
         return None
 
     absent = frozenset(optional - given.keys())
-    unset = {
-        read_entity_name(entity)
-        for declaration in list_type_declarations(callee.node)
-        if {"ALLOCATABLE", "POINTER"}
-        & set(map(str.upper, declaration.attributes))
-        for entity in declaration.entities
-    }
+    if not absent:
+        return _Reference(call, callee, absent, frozenset())
+
+    names = read_names()
+    scopes = Scopes(names.scope, names)
+    taking_unset = _list_names_with(
+        "ALLOCATABLE", callee.node
+    ) | _list_names_with("POINTER", callee.node)
     return _Reference(
         call,
         callee,
@@ -1817,8 +1833,7 @@ def _read_optional_reference(
         frozenset(
             name
             for name in optional - absent
-            if absent
-            and _may_be_absent(given[name], call, read_names(), name in unset)
+            if _may_be_absent(given[name], call, scopes, name in taking_unset)
         ),
     )
 
@@ -1975,7 +1990,7 @@ def _make_optional_versions(
 def _cache_names(
     read_modules: Callable[[Routine], Modules],
 ) -> Callable[[Routine], Names]:
-    """Read Names once per routine node in this round of element versions."""
+    """Read Names once per routine node in one round of versions."""
     known: dict[int, Names] = {}
 
     def read_names(scope: Routine) -> Names:

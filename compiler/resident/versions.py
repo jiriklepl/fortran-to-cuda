@@ -34,7 +34,9 @@ from fparser.two.utils import Base, FortranSyntaxError, walk
 from compiler.frontend.resolver import read_imports
 from compiler.frontend.syntax import (
     find_part,
+    get_construct_name,
     get_header_binding,
+    get_label,
     get_result_name,
     get_routine_name,
     has_result_clause,
@@ -157,6 +159,39 @@ def _write_header(
     )
 
 
+def _collect_labels(statements: Base) -> set[str]:
+    """
+    Collect the labels of statements and the names they give constructs:
+    ``10`` and ``outer`` of ``10 outer: do i = 1, n``.
+    """
+    return {
+        str(label).lower()
+        for item in walk(statements)
+        for label in (get_label(item), get_construct_name(item))
+        if label is not None
+    }
+
+
+def _find_lost_label(
+    original: Base, copy: Base, lines: Sequence[str]
+) -> str | None:
+    """
+    Find a label or construct name that the copy of some statements lost with a
+    folded branch, although the ``lines`` of the copy hold it.
+
+    It is ``999`` where ``999 if (.true.) status = 1`` became ``status = 1``
+    beside ``goto 999``.
+    The lines are read as text: any number ``999`` in them counts as the label.
+    """
+    lost = _collect_labels(original) - _collect_labels(copy)
+    if not lost:
+        return None
+
+    text = Code([uncomment_openmp_line(line) for line in lines]).masked
+    found = compile_name_pattern(sorted(lost)).search(text)
+    return None if found is None else found.group().lower()
+
+
 def write_version(
     routine: Routine,
     lines: Sequence[str],
@@ -251,12 +286,24 @@ def write_version(
             raise Unchanged("the statements name an absent dummy")
 
     try:
-        parse_fortran_once("".join(version))
+        parsed = parse_fortran_once("".join(version))
     except FortranSyntaxError:
         what = "copy" if kind == "pruned" else "version"
         raise Unchanged(
             f"a {what} of {routine.qualified} would not parse"
         ) from None
+
+    copied = find_part(
+        next(item for item in walk(parsed) if kind_of(item) == kind_of(node)),
+        "Execution_Part",
+    )
+    if execution is not None and copied is not None:
+        start, stop = read_line_span(copied)
+        lost = _find_lost_label(execution, copied, version[start - 1 : stop])
+        if lost is not None:
+            raise Unchanged(
+                f"a statement names {lost}, which goes with a folded branch"
+            )
     return version
 
 

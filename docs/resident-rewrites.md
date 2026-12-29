@@ -258,8 +258,9 @@ Look in `helpers` and `associations` for rewrites or refusals.
 
 A selected Pruned copy is selected with its original. Mixed presence in one statement can prevent rewriting.
 An argument that a call gives can still be absent when the program runs: an optional dummy argument of the caller,
-or an unallocated array or disassociated pointer. The copy keeps it `OPTIONAL` and its `PRESENT` undecided unless
-an `IF` around the call asks for `PRESENT` of the caller's argument.
+an unallocated variable, a disassociated pointer or the result of a function. The copy keeps it `OPTIONAL` and its
+`PRESENT` undecided unless an `IF` around the call asks for `PRESENT` of the caller's argument.
+A guard such as `if (.not. present(w)) return` before the call does not count.
 Cross-source Versions need `PUBLIC` visibility and `USE` association. A Selected routine cannot get a new
 Pruned copy for a caller in another source when description edits depend on the original location.
 
