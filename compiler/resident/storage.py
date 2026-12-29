@@ -537,7 +537,9 @@ def keep_automatic_arrays(
     ``_is_left_private``). Other arrays of constant size count as automatic.
     ``threaded`` are the routines that several threads may run at once. Without
     it, they are those that the OpenMP constructs of ``text`` may call (see
-    ``resident_threads.find_threaded_routines``).
+    ``resident_threads.find_threaded_routines``), but not what an
+    **Opaque call** there may run: ``thread_checks`` covers that in a whole
+    preparation.
     Returns the new text and a record per array.
 
     These arrays stay as they are:

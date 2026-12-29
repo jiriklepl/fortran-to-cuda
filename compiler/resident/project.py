@@ -26,6 +26,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from compiler.frontend.resolver import map_held_modules
@@ -81,6 +82,7 @@ from compiler.resident.switches import (
     write_switch,
 )
 from compiler.resident.targets import TargetSource, find_required_targets
+from compiler.resident.thread_checks import write_thread_checks
 from compiler.scopes.line_maps import (
     LineMap,
     Locate,
@@ -1674,6 +1676,9 @@ class _Rewrites(NamedTuple):
     passes: dict[str, _Outcome]
     selection: Selection
 
+    # The routines with arrays that live from call to call.
+    keeping: set[str]
+
 
 def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     """
@@ -1867,7 +1872,12 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             ("tag",),
         ),
     )
-    return _Rewrites(inlined, passes, selection)
+    return _Rewrites(
+        inlined,
+        passes,
+        selection,
+        {routine for routine, _ in automatic_arrays},
+    )
 
 
 def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
@@ -1969,7 +1979,7 @@ def prepare(
         project = _select_reached(
             project, directory, fortran=fortran, jobs=jobs
         )
-    project, sources, edited = _configure_beside_threads(
+    project, sources, edited, opaque = _configure_beside_threads(
         project, directory, fortran=fortran, jobs=jobs
     )
 
@@ -1977,7 +1987,9 @@ def prepare(
     # or the edit opens it.
     stays = find_stay_holders({**sources.texts, **edited}.values())
 
-    inlined, passes, selection = rewrite_sources(sources, project.selection)
+    inlined, passes, selection, keeping = rewrite_sources(
+        sources, project.selection
+    )
     selected = selection.selected
     lowered = [
         record for record in passes["reductions"].records if "tag" in record
@@ -2055,6 +2067,11 @@ def prepare(
             host.temporaries,
             [*lowered, *gathered],
             gathered=gathered,
+            checked=_name_checked_routines(
+                keeping, host.packages, passes["helpers"].records
+            )
+            if opaque
+            else {},
         )
 
         # What stands in for the copies that calls would hand routines that see
@@ -2196,6 +2213,9 @@ class _Configured(NamedTuple):
     # The texts that the project's edit changes, as it changes them.
     edited: Mapping[Path, str]
 
+    # Whether threads make an **Opaque call**, which may run any routine.
+    opaque: bool
+
 
 def _configure_beside_threads(
     project: ResidentProject, directory: Path, *, fortran: str, jobs: int
@@ -2244,7 +2264,7 @@ def _configure_beside_threads(
             _loses_directives(name, chosen)
             for name in threads.holders.keys() - known.keys()
         ):
-            return _Configured(project, sources, edited)
+            return _Configured(project, sources, edited, threads.opaque)
 
         # The next attempt writes to the same place.
         attempts += 1
@@ -2380,13 +2400,16 @@ def _build_final_texts(
     switched: Iterable[Mapping[str, Any]],
     *,
     gathered: Iterable[Mapping[str, Any]] = (),
+    checked: Mapping[str, str] = MappingProxyType({}),
 ) -> _FinalTexts:
     """
     Build the text of each source with the entry calls in place.
 
     The texts take the spliced sources, lend the storage of the temporaries,
     turn off the switch of each rewrite that did not compile (see
-    ``compiler.resident.switches``), and get the project's edit.
+    ``compiler.resident.switches``), stop where several threads call one of
+    the ``checked`` routines (see ``write_thread_checks``), and get the
+    project's edit.
     """
     replaced = {
         item["original"]["path"]: Path(item["replacement"]["path"])
@@ -2443,6 +2466,12 @@ def _build_final_texts(
             texts[source_path] = updated
             touched.add(source_path)
 
+    for original, text in list(texts.items()) if checked else ():
+        updated = write_thread_checks(text, checked)
+        if updated != text:
+            texts[original] = updated
+            touched.add(original)
+
     if project.edit is not None:
         changed = _apply_edit(project.edit, texts)
         touched.update(
@@ -2450,6 +2479,46 @@ def _build_final_texts(
         )
         texts.update(changed)
     return _FinalTexts(texts, touched)
+
+
+def _name_checked_routines(
+    keeping: Collection[str],
+    packages: Iterable[Mapping[str, Any]],
+    helpers: Iterable[Mapping[str, Any]],
+) -> dict[str, str]:
+    """
+    Name the routines that only one thread may call: those with an **Entry**
+    and those ``keeping`` arrays from call to call.
+
+    Each comes with the name that its user knows. For a **Version**, which the
+    ``helpers`` records name, that is the name of its original.
+    """
+    originals = {
+        record["callee"].rpartition("::")[0] + "::" + record["version"]: record[
+            "callee"
+        ]
+        for record in helpers
+        if "version" in record
+    }
+
+    def find_original(routine: str) -> str:
+        """An internal routine of a version belongs to its original."""
+        for version, callee in originals.items():
+            if (routine + "::").startswith(version + "::"):
+                return find_original(callee + routine.removeprefix(version))
+        return routine
+
+    return {
+        routine: find_original(routine)
+        for routine in {
+            *keeping,
+            *(
+                entry["entry_nests"]["routine"]
+                for package in packages
+                for entry in package["entries"]
+            ),
+        }
+    }
 
 
 def _apply_edit(edit: _Edit, texts: Mapping[Path, str]) -> Mapping[Path, str]:

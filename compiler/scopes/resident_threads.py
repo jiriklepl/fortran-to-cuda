@@ -375,8 +375,11 @@ class _ThreadedCalls:
             if target.routine in self.sources
         )
         calls.dummies.update(callees.dummies)
-        if callees.reason is not None and not callees.dummies:
-            calls.opaque = True
+
+        # Of a **Dummy argument**, ``unresolved`` says only that it is one.
+        calls.opaque |= bool(
+            callees.missing or (callees.unresolved and not callees.dummies)
+        )
 
     def _add_handed_routines(
         self, site: CallSite, scopes: Scopes, calls: _Calls

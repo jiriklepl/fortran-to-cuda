@@ -24,7 +24,9 @@ from compiler.tests.test_resident_threads import (
     SHARED,
     TEAMS,
     WORK,
+    write_opaque_sweep,
     write_sweep,
+    write_threading_main,
 )
 
 pytestmark = pytest.mark.cuda
@@ -56,6 +58,13 @@ CASES = {
         for name, construct in CONSTRUCTS.items()
         if name != "serial"
     },
+    # The threads of the main program itself call `column`.
+    **{
+        f"main_{name.replace(' ', '_')}": ThreadCase(
+            COLUMNS, main=write_threading_main(name)
+        )
+        for name in ("parallel do", "task", "sections")
+    },
     "plain": ThreadCase(PLAIN + write_sweep(CONSTRUCTS["parallel do"])),
     "shared": ThreadCase(SHARED + write_sweep(TEAMS)),
     "serial": ThreadCase(
@@ -77,6 +86,18 @@ CASES = {
         ("work::driver", "columns::column"),
         400,
         (RESIDENT / "threads/working.f90").read_text(),
+    ),
+}
+
+# Threads call `column` through a pointer. That ends an epoch, so nothing
+# launches there; `serial` has such threads in a routine that it never calls.
+OPAQUE_CASES = {
+    "threads": ThreadCase(COLUMNS + write_opaque_sweep("pointer")),
+    "serial": ThreadCase(
+        COLUMNS
+        + write_sweep(CONSTRUCTS["serial"])
+        + write_opaque_sweep("pointer").replace("sweep", "other"),
+        launches=SWEEPS,
     ),
 }
 
@@ -121,6 +142,11 @@ def threaded(resident_builder):
     return write_group(CASES).build(resident_builder, "threads").binaries
 
 
+@pytest.fixture(scope="module")
+def checked(resident_builder):
+    return write_group(OPAQUE_CASES).build(resident_builder, "checks").binaries
+
+
 def run_threads(binary: Path, threads: int = THREADS, **variables) -> Run:
     """Run a program whose waiting threads leave the CPU to others."""
     return run_program(
@@ -146,3 +172,18 @@ def test_threads_compute_values_of_native_program(threaded, name):
     runs = 1 if launches else 3
     check_runs(threaded, f"epoch_{name}", launches, runs)
     check_runs(threaded, f"outside_{name}", 0, runs)
+
+
+@pytest.mark.parametrize("place", ["epoch", "outside"])
+def test_check_stops_call_of_several_threads_alone(checked, place):
+    launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0
+    check_runs(checked, f"{place}_serial", launches)
+
+    # A team of one thread makes one call at a time.
+    program = checked[f"{place}_threads"]
+    assert run_threads(program, threads=1).output == "0\n"
+
+    with pytest.raises(AssertionError) as stopped:
+        run_threads(program)
+    message = "columns_threads::column is selected for the device, but"
+    assert str(stopped.value).count(message) == 1
