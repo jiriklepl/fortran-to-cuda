@@ -20,6 +20,7 @@ Call these in order.
 | Which names alias? | `resident.names.Names.find_entity` | A Routine and its hosts. Local and host variables share `module=None`. |
 | Where was a variable declared? | `Names.find_variable` | Preserves the declaring scope |
 | Which references does a statement change? | `frontend.changed_references.list_changed_references` | Syntax only. Each comes with its kind: store, allocate, deallocate or associate. Nothing for what a called Routine changes or the objects of a namelist group. |
+| Which values can later statements read before they set them? | `frontend.control_flow.ControlFlow` | One Routine's statements, along loops, branches and jumps. The caller describes each statement's reads and sets. Tells a certain read from an unknown one. |
 | Which names can change? | `resident.associations.list_changed_names` | Names as written, each with its reference. Adds namelist `READ` objects and every name in a `CALL`. |
 | Through which Dummy arguments can a call change its Actual arguments? | `resident.callees.list_changed_dummies` | A Routine or interface body. A Dummy argument with attributes in a separate statement counts. |
 
