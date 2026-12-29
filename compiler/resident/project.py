@@ -626,9 +626,28 @@ class HostAudit:
             if not items[resource].get("unnameable")
         ]
         arrays = _list_host_names(kept)
-        # Publication alone cannot protect an unknown access after a
-        # launch in the same call, or a call that can free kept storage.
-        if forgets or (opaque and any(map(self.reaches, code["calls"]))):
+        if forgets:
+            # Host code in there may deallocate an array: nothing of it may stay
+            # registered.
+            return Need(arrays, LEAVE, kept)
+
+        # A required leave takes precedence over publication. Even
+        # after publishing, a call can launch and then change the array.
+        launches = any(self.reaches(call) for call in code["calls"])
+        rest = [
+            item for item in kept if not self._is_theirs(item, code["calls"])
+        ]
+        if (
+            launches
+            and arrays
+            and (
+                code.get("through")
+                or any(
+                    item["access"] != "read" or item["resource"] in behind
+                    for item in rest
+                )
+            )
+        ):
             return Need(arrays, LEAVE, kept)
 
         if opaque:
@@ -641,11 +660,7 @@ class HostAudit:
             # where the statements stand.
             return Need([], ARRAYS, []) if code.get("through") else None
 
-        if (
-            all(self._is_theirs(item, code["calls"]) for item in kept)
-            and code["calls"]
-            and not code.get("through")
-        ):
+        if not rest and code["calls"] and not code.get("through"):
             return None
 
         # A loop statement that reads an array while entries run in its loop
@@ -653,27 +668,9 @@ class HostAudit:
         if code["kind"] == "Nonlabel_Do_Stmt":
             return Need(arrays, LEAVE, kept)
 
-        if any(self.reaches(call) for call in code["calls"]):
-            # The statement reads its own arrays before its calls run, and a
-            # function it references may not change what the rest of the
-            # statement reads: an array it only reads can come back first, and
-            # the entries in the calls find it on the device still.
-            # One it hands whole to routines that see to their own arrays is
-            # theirs.
-            # Anything else, a call into host code that itself reaches selected
-            # routines cannot simply be given: the entries in there need it on
-            # the device.
-            rest = [
-                item
-                for item in kept
-                if not self._is_theirs(item, code["calls"])
-            ]
-            if code.get("through") or any(
-                item["access"] != "read" or item["resource"] in behind
-                for item in rest
-            ):
-                return Need(arrays, LEAVE, kept)
-
+        if launches:
+            # The host can read its own arrays before the calls. Arrays
+            # handed whole to Entries remain theirs.
             return _need_arrays(rest)
 
         # No entry runs in the calls.

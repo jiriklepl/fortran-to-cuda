@@ -81,6 +81,10 @@ def test_host_access_follows_namelist_but_skips_unrelated_local(tmp_path):
         and item["access"] == "publish"
         for item in prepared["audit"]
     )
+    assert any(
+        item["text"] == "CALL fill(shared, 64)" and item["access"] == "publish"
+        for item in prepared["audit"]
+    )
     local = routine.split("real(8) :: same(1)", 1)[1].split("end block", 1)[0]
     assert "resident%" not in local
     before_write = routine.rsplit("call fill(shared, 64)", 1)[1].split(
