@@ -1689,11 +1689,11 @@ def _has_storage_attribute(
     return read_resource_owner(owner.root) in names
 
 
-def _list_entry_expressions(owner: Routine) -> list[Base]:
-    """Bounds and lengths, including a result length in a Header."""
+def list_entry_expressions(scope: Base) -> list[Base]:
+    """Bounds and lengths evaluated on entry to a Routine or BLOCK."""
     return [
         item
-        for part in list_entry_specifications(owner.scope.node)
+        for part in list_entry_specifications(scope)
         for item in walk_nodes(part)
         if kind_of(item) in SPECIFICATION_EXPRESSIONS
     ]
@@ -1705,7 +1705,7 @@ def _list_expression_reads(
     """Include every function body a bound or replacement may evaluate."""
 
     def scan_body(owner: Routine) -> ArrayUses:
-        nodes = _list_entry_expressions(owner)
+        nodes = list_entry_expressions(owner.scope.node)
         if owner.execution is not None:
             nodes.append(owner.execution)
         return collect_array_uses(facts, owner, nodes, checking_reads=True)
@@ -1734,7 +1734,7 @@ def _collect_declaration_reads(
 ) -> dict[str, Binding] | None:
     """Find the arrays a call must supply, or None to publish."""
     arrays: dict[str, Binding] = {}
-    nodes = _list_entry_expressions(owner)
+    nodes = list_entry_expressions(owner.scope.node)
     for index, reads in enumerate(_list_expression_reads(facts, owner, nodes)):
         if (
             OPAQUE in reads.calls

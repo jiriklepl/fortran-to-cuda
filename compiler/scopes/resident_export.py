@@ -25,12 +25,16 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from fparser.two.Fortran2003 import Data_Ref, Name
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.component_bindings import ComponentAccess
+from compiler.frontend.component_bindings import (
+    ComponentAccess,
+    find_source_scope,
+)
 from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
     get_condition,
     get_first_line,
     get_label,
+    get_parent,
     kind_of,
     list_children,
     list_source_lines,
@@ -108,6 +112,7 @@ from compiler.scopes.resident_uses import (
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
+    list_entry_expressions,
     list_fields_inside,
     list_fields_reached,
     list_same_fields,
@@ -588,6 +593,12 @@ class _RoutineScan:
                 ),
             }
 
+        block = bool(nodes) and kind_of(nodes[0]) == "Block_Stmt"
+        if block:
+            # A declaration names the object it introduces. Only bounds
+            # and lengths can read arrays on entry to the BLOCK.
+            nodes = (nodes[0], *list_entry_expressions(get_parent(nodes[0])))
+
         uses = self._collect_array_uses(nodes)
         records = [
             record
@@ -650,6 +661,28 @@ class _RoutineScan:
             else:
                 item["access"] = "read"
                 found["arrays"].append(item)
+
+        # A local declaration or USE can hide a different array
+        # outside a BLOCK, also when a loop gets one Host access.
+        if block or any(
+            kind_of(item) == "Block_Construct"
+            for node in nodes
+            if kind_of(node).endswith("_Construct")
+            for item in walk_nodes(node)
+        ):
+            scope = find_source_scope(
+                self.analysis, nodes[0], self.routine.scope
+            )
+            for item in (*found["arrays"], *reached):
+                if item.get("use"):
+                    continue
+                owner = item["name"].split("%", 1)[0]
+                visible = self.analysis._find_binding(scope, owner)
+                if (
+                    visible is None
+                    or visible.root != item["resource"].split("%", 1)[0]
+                ):
+                    item["unnameable"] = True
 
         if nodes and (label := _access_label(nodes[0])) is not None:
             found["access_label"] = label

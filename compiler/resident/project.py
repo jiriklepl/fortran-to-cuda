@@ -535,6 +535,10 @@ class HostAudit:
                 and item["resource"] in self.gathered_tables
             )
         }
+        # A BLOCK bound may read an array that first becomes visible
+        # inside the BLOCK. Its Host access must precede the BLOCK.
+        if any(item.get("unnameable") for item in items.values()):
+            return Need([], LEAVE, [])
         if code.get("reentrant"):
             # Publishing leaves Entries active.
             # Host code could launch one, then read or free its data.
