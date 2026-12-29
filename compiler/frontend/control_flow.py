@@ -138,6 +138,10 @@ _INERT = frozenset(
 _LAST = frozenset({"Error_Stop_Stmt", "Return_Stmt", "Stop_Stmt"})
 
 # The constructs whose statements the flow follows one by one.
+#
+# A Specification_Part here is not the first of its BLOCK.
+# fparser puts comments, FORMAT and INCLUDE lines between the statements into
+# one, most of them within an Implicit_Part.
 _CONSTRUCTS = frozenset(
     {
         "Action_Term_Do_Construct",
@@ -146,9 +150,12 @@ _CONSTRUCTS = frozenset(
         "Block_Label_Do_Construct",
         "Block_Nonlabel_Do_Construct",
         "Case_Construct",
+        "Critical_Construct",
         "If_Construct",
+        "Implicit_Part",
         "Select_Rank_Construct",
         "Select_Type_Construct",
+        "Specification_Part",
     }
 )
 
@@ -252,6 +259,7 @@ class ControlFlow:
         self._openers = {
             "Associate_Stmt": self._add_block,
             "Block_Stmt": self._add_block,
+            "Critical_Stmt": self._add_block,
             "If_Then_Stmt": self._add_if,
             "Label_Do_Stmt": self._add_loop,
             "Nonlabel_Do_Stmt": self._add_loop,
@@ -503,10 +511,7 @@ class ControlFlow:
             return place
 
         if kind not in _LAST:
-            # Nothing is known of it, nor of a Nest inside.
             self._places[place].unknown = True
-            for inner in walk(node):
-                self._inside[id(inner)] = range(place, place + 1)
         return self._add_place()
 
     def _add_jumps(
@@ -595,7 +600,7 @@ class ControlFlow:
         return end
 
     def _add_block(self, header: Base, rest: Sequence[Base], place: int) -> int:
-        """Add the statements of an ASSOCIATE or a BLOCK construct."""
+        """Add the statements of an ASSOCIATE, BLOCK or CRITICAL construct."""
         end = self._add_place()
         self._enclosing.append(_Enclosing(_read_name(header), end))
 

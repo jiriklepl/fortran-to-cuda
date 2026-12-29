@@ -992,6 +992,7 @@ _NAMED = [
     _Construct("blk: if (k > 0) then", "end if blk"),
     _Construct("blk: block", "end block blk"),
     _Construct("blk: associate (z => k)", "end associate blk"),
+    _Construct("blk: critical", "end critical blk"),
     _Construct("blk: select case (k); case default", "end select blk"),
     _Construct("blk: select type (y); class default", "end select blk"),
     _Construct("blk: select rank (x); rank default", "end select blk"),
@@ -1065,6 +1066,22 @@ def test_named_exit_leaves_construct(construct):
             """,
             "block",
             id="block-declaration",
+        ),
+        pytest.param(
+            """\
+            do i = 1, 5; p = x(i); end do
+            block
+              integer :: j
+              j = 1
+
+              ! fparser reads these lines as declarations.
+              10 format (i5)
+              p = j
+            end block
+            y = p
+            """,
+            "not read",
+            id="lines-between-statements-of-block",
         ),
         pytest.param(
             """\
@@ -1252,29 +1269,19 @@ def test_labelled_do_ends_at_label(statements, answer):
         pytest.param(
             """\
             do i = 1, 5; p = x(i); end do
-            critical
-            end critical
+            include 'more.inc'
             """,
-            "unknown: critical",
-            id="construct",
-        ),
-        pytest.param(
-            """\
-            do i = 1, 5; p = x(i); end do
-            critical
-            end critical
-            y = p
-            """,
-            "unknown: critical",
-            id="read-after-construct",
+            "unknown: include 'more.inc'",
+            id="include",
         ),
         pytest.param(
             """\
             do i = 1, 5; p = x(i); end do
             include 'more.inc'
+            y = p
             """,
             "unknown: include 'more.inc'",
-            id="include",
+            id="read-after-include",
         ),
         pytest.param(
             """\
@@ -1301,6 +1308,18 @@ def test_labelled_do_ends_at_label(statements, answer):
         pytest.param(
             """\
             do i = 1, 5; p = x(i); end do
+            block
+              y = 1
+
+              include 'more.inc'
+            end block
+            """,
+            "unknown: include 'more.inc'",
+            id="include-later-in-block",
+        ),
+        pytest.param(
+            """\
+            do i = 1, 5; p = x(i); end do
             #ifdef SKIP
             p = 3
             #endif
@@ -1312,58 +1331,42 @@ def test_labelled_do_ends_at_label(statements, answer):
             """\
             do i = 1, 5; p = x(i); end do
             goto 10
-            critical
-              10 continue
-            end critical
             """,
             "unknown: go to 10",
             id="jump-to-unseen-label",
         ),
         pytest.param(
             """\
-            critical
-              do i = 1, 5; p = x(i); end do
-            end critical
-            """,
-            "unknown: critical",
-            id="construct-around-nest",
-        ),
-        pytest.param(
-            """\
             do i = 1, 5
               p = x(i)
-              critical
-              end critical
+              include 'more.inc'
             end do
             """,
-            "unknown: critical",
-            id="construct-in-nest",
+            "unknown: include 'more.inc'",
+            id="include-in-nest",
         ),
         pytest.param(
             """\
             do i = 1, 5; p = x(i); end do
             p = 3
-            critical
-            end critical
+            include 'more.inc'
             """,
             "not read",
-            id="construct-after-assignment",
+            id="include-after-assignment",
         ),
         pytest.param(
             """\
-            critical
-            end critical
+            include 'more.inc'
             do i = 1, 5; p = x(i); end do
             """,
             "not read",
-            id="construct-before-nest",
+            id="include-before-nest",
         ),
         pytest.param(
             """\
             do i = 1, 5; p = x(i); end do
             if (k == 1) then
-              critical
-              end critical
+              include 'more.inc'
             else
               y = p
             end if
