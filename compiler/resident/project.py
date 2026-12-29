@@ -1673,7 +1673,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
 
     # The automatic arrays that live from call to call, those of the versions
     # among them once these are made.
-    kept_arrays = {
+    automatic_arrays = {
         (record["routine"], record["array"])
         for record in passes["automatic"].records
     }
@@ -1682,7 +1682,9 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         _Pass(
             "helpers",
             lambda chosen: sources.rewrite_across(
-                lambda texts: prepare_helpers_across(texts, chosen, kept_arrays)
+                lambda texts: prepare_helpers_across(
+                    texts, chosen, automatic_arrays
+                )
             ),
         ),
     )
@@ -1722,7 +1724,9 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         _Pass(
             "array_statements",
             # Kept automatic arrays have the shape of their declaration.
-            apply_to_each(partial(lower_array_statements, shaped=kept_arrays)),
+            apply_to_each(
+                partial(lower_array_statements, shaped=automatic_arrays)
+            ),
             ("tag", "arrays", "text"),
         ),
         _Pass(

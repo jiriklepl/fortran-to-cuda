@@ -33,6 +33,7 @@ from compiler.frontend.resolver import (
     Resolver,
     list_entries,
     list_scope_statements,
+    list_specification_statements,
 )
 from compiler.frontend.syntax import (
     Separate_Module_Subprogram,
@@ -372,7 +373,7 @@ def _collect_needed_names(
         if resolver.find_meaning(scope.chain, name) is None
     }
     needing: list[Base] = []
-    for statement in list_children(find_part(scope.node, "Specification_Part")):
+    for statement in list_specification_statements(scope.node):
         if kind_of(statement) in _WITHOUT_OWN_NAMES:
             continue
 
@@ -607,9 +608,7 @@ def keep_automatic_arrays(
         saves_all = any(
             kind_of(statement) == "Save_Stmt"
             and str(statement).upper() == "SAVE"
-            for statement in list_children(
-                find_part(scope.node, "Specification_Part")
-            )
+            for statement in list_specification_statements(scope.node)
         )
         saved = ["allocatable"] if saves_all else ["allocatable", "save"]
 

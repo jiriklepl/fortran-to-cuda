@@ -531,30 +531,31 @@ def test_names_of_other_scopes_need_no_array():
         # Another routine may call back what it gets.
         "call apply(scale)",
         "block; integer :: k; call scale(a, k, n8); end block",
-        # The parser puts what follows the declarations after a statement
-        # function in another execution part.
-        dedent("""\
-            end do
-            contains
-            subroutine again
-            real(8) :: half, x
-            half(x) = x / 2
-            integer :: k
-            k = 1
-            call scale(a, k, n8)
-            end subroutine
-            end subroutine
-            subroutine rest(a, w, n)
-            integer, intent(in) :: n
-            real(8), intent(inout) :: a(:,:), w(n, 1)
-            integer :: i
-            do i = 1, n
-            """),
     ],
 )
 def test_arrays_of_routine_that_calls_itself_stay(call):
     # Fortran 2018 lets a routine do so without RECURSIVE.
     source = write_scaling("real(8) :: w(n, 1)", also=call)
+    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
+
+
+def test_arrays_of_routine_that_its_internal_routine_calls_stay():
+    # The parser puts what follows the declarations after a statement function
+    # in another execution part.
+    internal = dedent("""\
+        contains
+        subroutine again
+        real(8) :: half, x
+        half(x) = x / 2
+        integer :: k
+        k = 1
+        call scale(a, k, n8)
+        end subroutine
+        end subroutine
+        """)
+    source = write_scaling("real(8) :: w(n, 1)").replace(
+        "end subroutine\n", internal
+    )
     assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
 
 
@@ -1087,6 +1088,7 @@ def test_loops_through_array_of_three_dimensions_become_one_entry(tmp_path):
 
 
 # `step` calls `advance` with its optional argument and without.
+# What follows `opening` may belong to an internal routine of `advance`.
 FORCED = dedent("""\
     module steps
     implicit none
@@ -1110,6 +1112,7 @@ FORCED = dedent("""\
         if (present(src)) s(k,l) = s(k,l) + src(k,l)
       end do
     end do
+    {opening}
     f = s(2:n+1,1)
     do l = 1, m
       do k = 1, n
@@ -1117,24 +1120,34 @@ FORCED = dedent("""\
       end do
     end do
     end subroutine
+    {closing}
     end module
     """)
 
-# The same, with the work on `f` in an internal routine.
-FORCED_INSIDE = (
-    FORCED.replace("{declared}\n", "")
-    .replace(
-        "f = s(2:n+1,1)\n",
-        "call spread()\ncontains\nsubroutine spread()\n{declared}\n"
-        "integer :: k, l\nf = s(2:n+1,1)\n",
+
+def write_forced(declared, *, internal):
+    """
+    Write the source with `f` declared as `declared`: by `advance`, or by its
+    `internal` routine.
+    """
+    if not internal:
+        return FORCED.format(declared=declared, opening="", closing="")
+
+    opening = dedent("""\
+        call spread()
+        contains
+        subroutine spread()
+        {declared}
+        integer :: k, l
+        """)
+    return FORCED.format(
+        declared="",
+        opening=opening.format(declared=declared),
+        closing="end subroutine",
     )
-    .replace(
-        "end subroutine\nend module", "end subroutine\n" * 2 + "end module"
-    )
-)
 
 
-@pytest.mark.parametrize("template", [FORCED, FORCED_INSIDE])
+@pytest.mark.parametrize("place", ["routine", "internal"])
 @pytest.mark.parametrize(
     "declared",
     [
@@ -1143,8 +1156,8 @@ FORCED_INSIDE = (
         "real(8) :: f(n)",
     ],
 )
-def test_pruned_copy_has_kept_array_of_its_own(tmp_path, template, declared):
-    source = template.format(declared=declared)
+def test_pruned_copy_has_kept_array_of_its_own(tmp_path, declared, place):
+    source = write_forced(declared, internal=place == "internal")
     prepared, texts = prepare_sources(
         tmp_path / "project",
         {"steps.f90": source},
@@ -1153,8 +1166,8 @@ def test_pruned_copy_has_kept_array_of_its_own(tmp_path, template, declared):
     )
 
     # Only the nest that asks for `src` stays, and only in the routine itself.
-    # The nests that fill and read `f` are one entry in each: the kept array has
-    # the shape of its declaration.
+    # All others become entries, also the one of the statement that fills `f`:
+    # the kept array has the shape of its declaration.
     summary = prepared["selection"]
     assert (summary["entries"], summary["nests"]) == (3, 5)
     assert [

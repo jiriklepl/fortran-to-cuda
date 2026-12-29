@@ -42,7 +42,6 @@ from compiler.frontend.resolver import (
 )
 from compiler.frontend.syntax import (
     find_index_of,
-    find_part,
     kind_of,
     list_constant_names,
     list_enumerators,
@@ -216,7 +215,7 @@ class IntegerConstants:
             if isinstance(found, Declared):
                 node = self.resolver.find_declaring_node(found)
                 key = id(node), found.name
-                specification = find_part(node, "Specification_Part")
+                specification = list(list_specification_statements(node))
                 initializer = KindScope(specification).values.get(found.name)
                 if isinstance(initializer, Base) and key not in active:
                     # A module's constant sees that module alone.
