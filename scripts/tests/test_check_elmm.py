@@ -57,6 +57,10 @@ TINY_DATA = Path(__file__).parent / "tiny"
 # Relative to the temporary directory used by the repository fixture.
 PREPARATION_LOCK = Path("cache/ftc/check-elmm/prepare.lock")
 
+# Seconds to wait for progress and between checks of a running comparison.
+PROGRESS_TIMEOUT = 60
+POLL_INTERVAL = 0.05
+
 # The tests that prepare run the compiler's preprocessing.
 needs_fortran = pytest.mark.skipif(
     find_fortran_compiler() is None,
@@ -2223,14 +2227,14 @@ class RunningCheck(NamedTuple):
 
     def wait_for_progress(self, message):
         """Read progress while preparation or lock acquisition is blocked."""
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + PROGRESS_TIMEOUT
         while time.monotonic() < deadline:
             text = self.output.read_text()
             if message in text:
                 return text
             if self.process.poll() is not None or "Preparing" in text:
                 break
-            time.sleep(0.05)
+            time.sleep(POLL_INTERVAL)
         pytest.fail(f"Expected {message!r} in {self.output.read_text()}")
 
     def finish(self, status=SAME):
@@ -2284,10 +2288,10 @@ def test_waiter_reuses_only_published_preparation(
         with run_in_background(
             repository, tmp_path / "first", *options
         ) as first:
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + PROGRESS_TIMEOUT
             while not started.exists():
                 assert time.monotonic() < deadline, first.output.read_text()
-                time.sleep(0.05)
+                time.sleep(POLL_INTERVAL)
 
             if kill_driver:
                 # The compiler can outlive the comparison that started it.
