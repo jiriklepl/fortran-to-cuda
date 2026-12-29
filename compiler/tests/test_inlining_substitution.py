@@ -315,6 +315,57 @@ def test_each_inlined_call_gets_distinct_loop_name(tmp_path, name):
     assert [row.get("inlined") for row in prepared.records] == [True, True]
 
 
+def test_long_construct_names_stay_distinct_across_calls(tmp_path):
+    prefix = "r" * 62
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: total = 0
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            {prefix}a: if (n > 0) then
+              total = total + n
+            end if {prefix}a
+            {prefix}b: if (n > 1) then
+              total = total + 1
+            end if {prefix}b
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add(k)
+            call add(n)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, SCALAR_MAIN, "7")
+    assert [row.get("inlined") for row in prepared.records] == [True, True]
+
+
+def test_construct_name_avoids_caller_names_and_callee_dummy(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: total = 0
+        contains
+          subroutine add(fort_inl1)
+            integer, intent(in) :: fort_inl1
+            rows: if (fort_inl1 > 0) then
+              total = total + fort_inl1
+            end if rows
+          end subroutine
+          subroutine step(k, fort_inl2)
+            integer, intent(in) :: k, fort_inl2
+            FORT_INL3: if (k > 0) then
+              call add(fort_inl2)
+            end if fort_inl3
+          end subroutine
+        end module
+        """)
+    _, (record,) = check_inlining(tmp_path, source, SCALAR_MAIN, "5")
+    assert record.get("inlined")
+
+
 @pytest.mark.parametrize("suffix", ["", " rows"])
 def test_named_if_keeps_opener_when_first_condition_is_false(tmp_path, suffix):
     source = dedent(f"""\

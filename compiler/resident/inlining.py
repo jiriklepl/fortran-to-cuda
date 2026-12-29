@@ -54,8 +54,9 @@ separates the nests. Other locals get names of their own in the caller.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import count
 from typing import NamedTuple, TypedDict
 
 from fparser.two import Fortran2003
@@ -93,6 +94,7 @@ from compiler.resident.editing import (
     Numbered,
     Prefix,
     compile_name_pattern,
+    find_free_name,
     find_top_level_parts,
     read_code,
     read_comment,
@@ -208,8 +210,8 @@ class _Callee:
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
 
-    # Column of each construct name by line, such as rows in rows: do i = 1, n.
-    construct_positions: dict[int, int]
+    # Span of each construct name by line, such as rows in rows: do i = 1, n.
+    construct_positions: dict[int, tuple[int, int]]
 
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
@@ -318,7 +320,7 @@ class _Callee:
                 if match is None or shares_lines(lines[first - 1 : last]):
                     self.reason = f"cannot locate the construct name {name}"
                 else:
-                    self.construct_positions[index] = match.start()
+                    self.construct_positions[index] = match.span()
 
             if kind in {
                 "Intrinsic_Function_Reference",
@@ -1008,6 +1010,7 @@ def _write_statements(
     callee: _Callee,
     given: _Arguments,
     number: int,
+    constructs: Iterator[str],
     indent: str,
     lines: Sequence[str],
     constants: IntegerConstants,
@@ -1020,6 +1023,7 @@ def _write_statements(
     ``given`` is what the call gives the callee, ``indent`` the indentation
     of the call and ``lines`` the lines of the source. A local ``x`` that the
     statements keep is called ``fort_inl3_x`` for the number 3.
+    ``constructs`` numbers construct names separately from locals.
     ``modules`` are those of the project's sources.
 
     Raises ``Unchanged`` where the statements cannot be written for the call,
@@ -1032,11 +1036,13 @@ def _write_statements(
     # Rename only the construct before folding can move or drop its lines.
     if callee.construct_positions:
         renamed = list(lines)
-        for index, place in callee.construct_positions.items():
+        replacements: dict[str, str] = {}
+        for index, (start, stop) in callee.construct_positions.items():
             line = lines[index]
-            renamed[index] = (
-                line[:place] + f"{Prefix.INLINED}{number}_" + line[place:]
-            )
+            name = line[start:stop].lower()
+            if name not in replacements:
+                replacements[name] = find_free_name(constructs, lines, ())
+            renamed[index] = line[:start] + replacements[name] + line[stop:]
         lines = renamed
 
     known = constants.find_values(callee.scope)
@@ -1462,6 +1468,7 @@ def inline_calls(
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
+    constructs = (f"{Prefix.INLINED}{i}" for i in count(1))
     for scope, execution in reading.list_routines():
         if scope.qualified in inlined:
             continue
@@ -1553,6 +1560,7 @@ def inline_calls(
                     callee,
                     given,
                     numbers.next,
+                    constructs,
                     read_indent(lines[first - 1]),
                     lines,
                     constants,
