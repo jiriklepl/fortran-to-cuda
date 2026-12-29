@@ -153,3 +153,163 @@ def test_associate_actual_keeps_bounds_of_selector(tmp_path):
     assert (
         record.get("reason") == "an ASSOCIATE construct around the call names u"
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "reason"),
+    [
+        (
+            dedent("""\
+                associate (g => h)
+                  x(1) = x(1) + n
+                end associate
+                """),
+            "10 2",
+            "ASSOCIATE",
+        ),
+        (
+            dedent("""\
+                associate (z => h)
+                  x(1) = x(1) + n
+                end associate
+                """),
+            "10 2",
+            None,
+        ),
+        (
+            dedent("""\
+                block
+                  integer, parameter :: g = 1
+                  x(1) = x(1) + n
+                end block
+                """),
+            "10 2",
+            "BLOCK",
+        ),
+        (
+            "x(1:2) = (/ (g * 100 + n, g = 1, 2) /)",
+            "109 209",
+            "implied DO",
+        ),
+        (
+            "forall (g = 1:2) x(g) = x(g) + n",
+            "10 11",
+            "FORALL",
+        ),
+        (
+            dedent("""\
+                forall (g = 1:2)
+                  x(g) = x(g) + n
+                end forall
+                """),
+            "10 11",
+            "FORALL",
+        ),
+        (
+            dedent("""\
+                do concurrent (g = 1:2)
+                  x(g) = x(g) + n
+                end do
+                """),
+            "10 11",
+            "DO CONCURRENT",
+        ),
+    ],
+)
+def test_construct_inside_callee_can_hide_actual_argument(
+    tmp_path, body, expected, reason
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: g = 9, h = 0, a(2) = [1, 2]
+        contains
+          subroutine add(x, n)
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: n
+            {body}
+          end subroutine
+          subroutine step()
+            call add(a, g)
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          call step()
+          print *, a
+        end program
+        """)
+    _, (record,) = check_inlining(tmp_path, source, main, expected)
+    if reason:
+        assert "reason" in record
+        assert f"{reason} construct in the callee names g" in record["reason"]
+    else:
+        assert record.get("inlined")
+
+
+def test_block_inside_callee_hides_base_of_section(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: u(5, 2) = 100
+        contains
+          subroutine add(x, n)
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: n
+            block
+              integer :: u(5, 2)
+              u = 0
+              x(1) = x(1) + n
+            end block
+          end subroutine
+          subroutine step(n)
+            integer, intent(in) :: n
+            call add(u(:, 2), n)
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          call step(5)
+          print *, u(1, 2)
+        end program
+        """)
+    _, (record,) = check_inlining(tmp_path, source, main, "105")
+    assert record.get("reason") == "a BLOCK construct in the callee names u"
+
+
+def test_associate_in_callee_hides_name_in_local_value(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: g = 9, h = 0, a(1) = 1
+        contains
+          subroutine add(x, n)
+            integer, intent(inout) :: x(:)
+            integer, intent(in) :: n
+            integer :: k
+            k = g + 1
+            associate (g => h)
+              x(1) = x(1) + k
+            end associate
+          end subroutine
+          subroutine step(n)
+            integer, intent(in) :: n
+            call add(a, n)
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          call step(5)
+          print *, a
+        end program
+        """)
+    _, (record,) = check_inlining(tmp_path, source, main, "11")
+    assert (
+        record.get("reason") == "an ASSOCIATE construct in the callee names g"
+    )

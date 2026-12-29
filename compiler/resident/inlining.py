@@ -65,6 +65,8 @@ from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     find_part,
     find_statement_of,
+    get_assignment_target,
+    get_assignment_value,
     kind_of,
     list_children,
     read_index_scope,
@@ -194,6 +196,12 @@ class _Callee:
         )
         self.free: set[str] = set()
 
+        # Constructs can hide names in an actual argument or in a value
+        # substituted for a local. BLOCKs need the resolver for USE statements.
+        self.constructs: list[_ConstructNames] = []
+        self.blocks: list[Base] = []
+        self.local_values: set[str] = set()
+
         node = scope.node
         statement = find_part(node, "Subroutine_Stmt")
         self.execution = find_part(node, "Execution_Part")
@@ -261,8 +269,20 @@ class _Callee:
             if getattr(getattr(item, "item", None), "label", None) is not None:
                 self.reason = "it has a labelled statement"
 
-            if kind == "Assignment_Stmt" and kind_of(item.items[0]) == "Name":
-                assigned.add(str(item.items[0]).lower())
+            if kind == "Block_Construct":
+                self.blocks.append(item)
+            elif (inner := _find_construct_names(item)) is not None:
+                self.constructs.append(inner)
+
+            if kind == "Assignment_Stmt":
+                target = get_assignment_target(item)
+                if kind_of(target) == "Name":
+                    name = str(target).lower()
+                    assigned.add(name)
+                    if name in self.declared and name not in self.dummies:
+                        self.local_values.update(
+                            list_referenced_names(get_assignment_value(item))
+                        )
 
             if (
                 kind == "Nonlabel_Do_Stmt"
@@ -953,41 +973,63 @@ def _find_construct_names(node: Base) -> _ConstructNames | None:
         return _ConstructNames(
             f"{article} {label} construct", list_associate_names(node)
         )
-    if kind.endswith("Do_Construct"):
+    if kind == "Ac_Implied_Do":
+        header, description = node, "an implied DO construct"
+    elif kind in {"Forall_Stmt", "Forall_Construct_Stmt"}:
+        header = require_part(node, "Forall_Header")
+        description = "a FORALL construct"
+    elif kind.endswith("Do_Construct"):
         opening = find_part(node, "Nonlabel_Do_Stmt") or find_part(
             node, "Label_Do_Stmt"
         )
         header = find_part(find_part(opening, "Loop_Control"), "Forall_Header")
-        if header is not None:
-            return _ConstructNames(
-                "a DO CONCURRENT construct",
-                [
-                    str(index).lower()
-                    for index in read_index_scope(header).indices
-                ],
-            )
-    return None
+        if header is None:
+            return None
+        description = "a DO CONCURRENT construct"
+    else:
+        return None
+
+    return _ConstructNames(
+        description,
+        [str(index).lower() for index in read_index_scope(header).indices],
+    )
 
 
 def _check_construct_names(
-    callee: _Callee, call: Base, arguments: Sequence[Base]
+    callee: _Callee, call: Base, arguments: Sequence[Base], resolver: Resolver
 ) -> None:
-    """Check names before reading declarations for the actual arguments."""
-    actuals = {
-        name
-        for argument in arguments
-        for name in list_referenced_names(argument)
-    }
-
+    """Check for capture around the call and in the copied statements."""
     # The resolver sees declarations, not associate names. An array passed
     # under an associate name may have other bounds than the array it hides.
+    around = callee.free.copy()
+    inside = callee.local_values.union(callee.declared)
+    for dummy, actual in zip(callee.dummies, arguments, strict=True):
+        names = set(list_referenced_names(actual))
+        inside.update(names)
+        if callee.declared[dummy].bounds is not None:
+            around.update(names)
+
     for node in walk_ancestors(call):
         if (scope := _find_construct_names(node)) is not None:
             for name in scope.names:
-                if name in callee.free or name in actuals:
+                if name in around:
                     raise Unchanged(
                         f"{scope.description} around the call names {name}"
                     )
+
+    # A construct can also hide a dummy or local itself, which text
+    # substitution would rename along with the construct's own variable.
+    for scope in callee.constructs:
+        for name in scope.names:
+            if name in inside:
+                raise Unchanged(
+                    f"{scope.description} in the callee names {name}"
+                )
+
+    for block in callee.blocks:
+        for name in sorted(inside):
+            if resolver.find_meaning([block], name) is not None:
+                raise Unchanged(f"a BLOCK construct in the callee names {name}")
 
 
 def _check_names_keep_meaning(
@@ -1150,7 +1192,9 @@ def inline_calls(
                         "the arguments are not all given, by position"
                     )
 
-                _check_construct_names(callee, call, arguments)
+                _check_construct_names(
+                    callee, call, arguments, modules.resolver
+                )
                 declared = _read_argument_declarations(
                     arguments, scope.list_scopes_at(call), modules
                 )
