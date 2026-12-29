@@ -28,6 +28,29 @@ For changes affecting GPU execution, run the affected CUDA tests on a device and
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
 
+### When you need the full suite
+
+One passing full run on the final change is enough. If you plan to push, let the hook provide it.
+
+1. **Edit** — Run the affected tests and [type checks](#types) until the change is ready.
+2. **Push** — Commit, push and wait for the hook. Don't start your own full run meanwhile.
+3. **Read the log** — The `testing` line in the [push log](#push-checks) names the commit and any subset.
+   Compare the commit with `git rev-parse HEAD`. Test counts alone don't show whether the full suite ran.
+4. **Fill any gap** — Use the table below to see whether you still need a full run.
+5. **Compare ELMM** — If the change needs it, [compare both precisions](#compare-both-precisions).
+
+| Situation | Next step |
+| --- | --- |
+| `testing <commit>.`, then `selected` with `0 failed, 0 errored` | Count this as the full run. Check [CUDA coverage and skips](#passed-or-skipped) separately. |
+| `testing <commit> with … only.`, `skipping its tests` or no push planned | Run the full suite yourself unless an earlier full run still counts. |
+| Run failed (`nothing was pushed`) or interrupted (`test counts unavailable`) | Get a new result from the next push or your own full run. |
+| Edited after the last full run | Get a new result the same way. The hook tests committed files only. |
+
+An earlier passing run still counts if no [tested path](#push-checks) has changed since.
+
+For your own run, use the full-suite command [above](#local-verification). It tests your working files,
+so leave them unchanged until it ends. It starts one worker per CPU. Set a [worker limit](#push-checks) if memory is short.
+
 ## Pairwise tests
 
 Use [PairwiseCases](../compiler/tests/pairwise_support.py) when many forms of
