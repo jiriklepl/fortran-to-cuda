@@ -667,9 +667,16 @@ def test_unrelated_defined_assignment_keeps_intrinsic_replacement(
 
 
 @pytest.mark.parametrize("rhs", ["link%ptr", "made()"])
-@pytest.mark.parametrize("connect", ["link%ptr => obj", "link = link_t(obj)"])
-def test_read_through_pointer_component_takes_old_values(
-    tmp_path, rhs, connect
+@pytest.mark.parametrize(
+    ("connect", "array"),
+    [
+        ("link%ptr => obj", "obj%c"),
+        ("link = link_t(obj)", "obj%c"),
+        ("link%ptr => other", "other%c"),
+    ],
+)
+def test_read_through_pointer_component_preserves_old_values(
+    tmp_path, rhs, connect, array
 ):
     extra = dedent("""\
         type link_t
@@ -688,13 +695,15 @@ def test_read_through_pointer_component_takes_old_values(
         prepare_step(
             tmp_path,
             f"obj = {rhs}",
-            array="obj%c",
+            array=array,
             extra=extra,
             before_loop="call connect()",
             routines=routines,
         )
     )
-    check_access_before(host, "obj=", "obj%c", take)
+    # Taking obj%c alone would miss other%c when the target changes.
+    assert host.index("callresident%publish()") < host.index("obj=")
+    assert release(array) not in host
 
 
 @pytest.mark.parametrize(
