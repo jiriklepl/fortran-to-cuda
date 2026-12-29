@@ -2004,6 +2004,13 @@ def test_routine_whose_internal_routine_keeps_values_gets_no_pruned_copy(
         },
         {"last": "!$ if (present(factor)) a(1) = a(1) * factor"},
         {"last": "if (a(1) < 0) print *, 'present(src)'"},
+        # A component of the name.
+        {
+            "declared": "type :: marks; logical :: present(9); end type\n"
+            "type(marks) :: held\ninteger :: factor",
+            "statement": "held % present = .true.; factor = 1\n"
+            "if (held % present(factor)) a(1) = a(1) + 1",
+        },
         {"last": f"if ({SPLIT_PRESENT} .and. n > 0) a(1) = a(1) * factor"},
         # What stands before and after the reference has lines of its own.
         {
@@ -2037,6 +2044,175 @@ def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
     prepared, records = prepare_helpers(text, ["example::step"])
     assert _list_reasons(records) == ["the statements name an absent dummy"]
     assert prepared == text
+
+
+# `step` calls `advance` without `src`, and `run` calls `step` without `w` and
+# with it.
+HANDING = dedent("""\
+    module example
+    implicit none
+    type holder
+      real(8), allocatable :: part
+      real(8) :: plain = 2
+    end type
+    contains
+    subroutine run(a)
+      real(8), intent(inout) :: a(3)
+      call step(a, 3)
+      call step(a, 3, 5.0d0)
+    end subroutine
+    subroutine step(a, n, w)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      real(8), intent(in), optional :: w
+      real(8), allocatable :: unset
+      real(8), pointer :: aside
+      type(holder) :: held
+      real(8) :: local(2)
+      integer :: i
+      nullify(aside)
+      local = 3
+      {call}
+    end subroutine
+    subroutine advance(a, n, src, factor)
+      integer, intent(in) :: n
+      real(8), intent(inout) :: a(n)
+      {declared}
+      integer :: i
+      do i = 1, n
+        if (present(src)) a(i) = a(i) + src(i)
+        a(i) = a(i) + 1
+      end do
+      if (present(factor)) a(1) = a(1) * factor
+    end subroutine
+    real(8) function scaled(x, src, factor)
+      real(8), intent(in) :: x
+      real(8), intent(in), optional :: src, factor
+      scaled = x
+      if (present(src)) scaled = src
+      if (present(factor)) scaled = scaled * factor
+    end function
+    end module
+    """)
+HANDING_MAIN = SCALED_MAIN.replace("step", "run").replace(", 3)", ")")
+
+
+def _write_handing(
+    call: str,
+    declared: str = "real(8), intent(in), optional :: src(n), factor",
+) -> str:
+    return HANDING.format(call=call, declared=declared)
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "real(8), intent(in), optional :: src(n), factor",
+        "real(8), intent(in) :: src(n), factor\noptional :: src, factor",
+    ],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call advance(a, n, factor=w)",
+        "call advance(a, n, factor=unset)",
+        "call advance(a, n, factor=aside)",
+        "call advance(a, n, factor=held%part)",
+        "call advance(a, n, factor=null())",
+        "a(1) = scaled(a(1), factor=held%part)",
+        # The statement calls one copy for both.
+        "a(1) = scaled(a(1), factor=2.0d0) + scaled(a(2), factor=w)",
+        # Each branch hands over what it does not ask for.
+        """\
+if (present(w)) then
+  call advance(a, n, factor=unset)
+else if (n > 0) then
+  call advance(a, n, factor=w)
+end if""",
+        # The two calls need copies of their own.
+        "call advance(a, n, factor=w)\ncall advance(a, n, factor=2.0d0)",
+    ],
+)
+def test_pruned_copy_asks_for_argument_that_may_be_absent(
+    tmp_path, call, declared
+):
+    text = _write_handing(call, declared)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    original, copied = (
+        run_fortran_program(tmp_path / name, [source], main=HANDING_MAIN)
+        for name, source in (("original", text), ("copied", prepared))
+    )
+    assert copied == original
+
+    made = [record for record in records if "version" in record]
+    assert len(made) == call.count("factor=")
+    assert made[0].get("undecided") == ["factor"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call advance(a, n, factor=2.0d0)",
+        "call advance(a, n, factor=local(1))",
+        "call advance(a, n, factor=held%plain)",
+        """\
+if (present(w) .and. n > 0) then
+  do i = 1, 2
+    call advance(a, n, factor=w)
+  end do
+end if""",
+        "if (present(w)) a(1) = scaled(a(1), factor=w)",
+        """\
+if (.not. present(w)) then
+  a(1) = 7
+else
+  call advance(a, n, factor=w)
+end if""",
+    ],
+)
+def test_pruned_copy_knows_argument_that_call_shows_present(tmp_path, call):
+    text = _write_handing(call)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    (record,) = [item for item in records if "version" in item]
+    assert "undecided" not in record
+    assert prepared.count("present(factor)") == text.count("present(factor)")
+    original, copied = (
+        run_fortran_program(tmp_path / name, [source], main=HANDING_MAIN)
+        for name, source in (("original", text), ("copied", prepared))
+    )
+    assert copied == original
+
+
+def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
+    tmp_path,
+):
+    caller = dedent("""\
+        module callers
+        use example, only: advance
+        implicit none
+        contains
+        subroutine step(a, n, w)
+          integer, intent(in) :: n
+          real(8), intent(inout) :: a(n)
+          real(8), intent(in), optional :: w
+          call advance(a, n, factor=w)
+          call advance(a, n, factor=2.0d0)
+        end subroutine
+        end module
+        """)
+    texts = {"example": _write_handing("a(1) = 0"), "callers": caller}
+    prepared, records = prepare_helpers_across(texts, ["callers::step"])
+    made = [record for _source, record in records if "version" in record]
+    assert [record.get("undecided") for record in made] == [["factor"], None]
+    original, copied = (
+        run_fortran_program(
+            tmp_path / name,
+            list(sources.values()),
+            main=SCALED_MAIN.replace("example", "callers"),
+        )
+        for name, sources in (("original", texts), ("copied", prepared))
+    )
+    assert copied == original
 
 
 # A function with an ENTRY statement, `doubled`, which its body reaches without

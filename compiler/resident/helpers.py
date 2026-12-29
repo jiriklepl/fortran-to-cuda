@@ -22,6 +22,9 @@ source and only there:
   right after the routine. It is made only where nothing names an absent dummy
   once the branches are folded, and where the copy computes what the routine
   computes (see ``versions``). It leaves the BIND clause to the original.
+  A dummy that the call gives may be absent all the same: ``b`` is in
+  ``call s(b=w)`` where the caller's ``w`` is. The copy keeps it optional, with
+  its ``present`` (see ``_may_be_absent``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -93,11 +96,12 @@ from collections.abc import (
     Collection,
     Hashable,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import count
+from itertools import count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -116,6 +120,7 @@ from compiler.frontend.syntax import (
     list_dummy_argument_names,
     list_entity_names,
     list_written_in,
+    parse_alone,
     parse_fortran,
     parse_fortran_once,
     walk_ancestors,
@@ -180,11 +185,14 @@ from .element_versions import (
     write_element_version,
 )
 from .names import (
+    CALL_REFERENCES,
     ELEMENTAL,
     Modules,
     Names,
     Unchanged,
+    list_path_parts,
     list_subscripts,
+    read_path,
 )
 from .specialize import Decider, Folder
 from .versions import (
@@ -213,12 +221,15 @@ class VersionRecord(TypedDict):
     """
     A call that leaves out optional arguments: the ``version`` it calls now, or
     the ``reason`` it stays.
+
+    ``undecided`` are those that it gives and that may be absent all the same.
     """
 
     caller: str
     callee: str
     line: int
     absent: list[str]
+    undecided: NotRequired[list[str]]
     reason: NotRequired[str]
     version: NotRequired[str]
 
@@ -256,14 +267,61 @@ class _Literals(Decider):
         )
 
 
+class _Without(Decider):
+    """Decides conditions as they are where the dummy ``name`` is absent."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def decide_atom(self, node: Base) -> bool | None:
+        if kind_of(node) != "Intrinsic_Function_Reference":
+            return None
+
+        asked = _PRESENT.fullmatch(str(node))
+        return (
+            False
+            if asked is not None and asked.group(1).lower() == self.name
+            else None
+        )
+
+
+def _list_conditions_at(place: Base) -> Iterator[tuple[Base, bool]]:
+    """
+    List the conditions of the IFs that decide whether ``place`` runs, each
+    with the value it has where ``place`` runs.
+    """
+    inner = place
+    for node in walk_ancestors(place):
+        if kind_of(node) == "If_Stmt" and inner is node.items[1]:
+            yield node.items[0], True
+        elif kind_of(node) == "If_Construct":
+            condition: Base | None = None
+            for part in node.content:
+                branch = kind_of(part) in {
+                    "If_Then_Stmt",
+                    "Else_If_Stmt",
+                    "Else_Stmt",
+                }
+                if branch and condition is not None:
+                    yield condition, False
+                    condition = None
+                if part is inner:
+                    break
+                if branch and kind_of(part) != "Else_Stmt":
+                    condition = part.items[0]
+            if condition is not None:
+                yield condition, True
+        inner = node
+
+
 def _decide_present(
     scope: Routine,
     lines: Sequence[str],
     absent: Collection[str],
-    optional: Collection[str],
+    decided: Collection[str],
 ) -> list[str]:
     """
-    Write ``.true.`` or ``.false.`` for PRESENT of each of the ``optional``
+    Write ``.true.`` or ``.false.`` for PRESENT of each of the ``decided``
     dummies of a routine, as they are where a call leaves out ``absent``.
 
     Its internal routines, and the lines that only OpenMP compiles, ask for the
@@ -282,10 +340,11 @@ def _decide_present(
     given = lines[first - 1 : last]
     plain = [uncomment_openmp_line(line) for line in given]
     code = Code(plain)
-    for found in _PRESENT.finditer(code.masked):
+    for reference in code.list_references(_PRESENT, skip_components=True):
+        found = reference.match
         name = found.group(1).lower()
         number = first + code.masked.count("\n", 0, found.start())
-        if name not in optional or name in inner_dummies.get(number, ()):
+        if name not in decided or name in inner_dummies.get(number, ()):
             continue
 
         # What stood on several lines still does: the value stands on the last,
@@ -301,17 +360,17 @@ def _decide_present(
                 place = opening
         code.change(place, found.end(), breaks + value)
 
-    decided: list[str] = []
+    changed: list[str] = []
     for line, read, written in zip(
         given, plain, code.write_lines(), strict=True
     ):
         if written == read:
-            decided.append(line)
+            changed.append(line)
         elif read == line or not read_code(written).strip():
-            decided.append(written)
+            changed.append(written)
         else:
-            decided.append(f"!$ {written.lstrip()}")
-    return [*lines[: first - 1], *decided, *lines[last:]]
+            changed.append(f"!$ {written.lstrip()}")
+    return [*lines[: first - 1], *changed, *lines[last:]]
 
 
 def _copy(
@@ -319,9 +378,15 @@ def _copy(
     lines: list[str],
     name: str,
     absent: frozenset[str],
-    optional: set[str],
+    undecided: frozenset[str],
 ) -> list[str]:
-    """Write a Pruned copy, folding branches decided by PRESENT."""
+    """
+    Write a Pruned copy, folding branches decided by PRESENT.
+
+    It is that for calls that leave out ``absent`` and may leave out
+    ``undecided``: those dummies stay optional.
+    """
+    decided = _list_optional_dummies(scope.node) - undecided
 
     def prune(dummies: str) -> str:
         return ", ".join(
@@ -333,21 +398,22 @@ def _copy(
     def declare_kept(
         declared: TypeDeclaration | None, original: Sequence[str]
     ) -> list[str] | None:
-        if declared is None or not declared.split(optional).selected:
+        if declared is None or not declared.split(decided).selected:
             return None
 
-        entities = declared.split(absent).others
-        if not entities:
-            return []
+        # The bounds of one entity may name an earlier one: the order stays.
+        present = [
+            item for item in declared.attributes if item.upper() != "OPTIONAL"
+        ]
         return [
             declared.write_line(
                 read_indent(original[0]),
                 entities,
-                [
-                    item
-                    for item in declared.attributes
-                    if item.upper() != "OPTIONAL"
-                ],
+                present if known else declared.attributes,
+            )
+            for known, entities in groupby(
+                declared.split(absent).others,
+                lambda entity: read_entity_name(entity) in decided,
             )
         ]
 
@@ -363,23 +429,24 @@ def _copy(
             ),
             "Execution_Part",
         )
-        return (
-            Folder(["\n", *body], _Literals(), one_line=True).fold(
-                list(folded_execution.content)
-            )
-            if folded_execution is not None
-            else []
+        if folded_execution is None:
+            return []
+
+        folded = Folder(["\n", *body], _Literals(), one_line=True).fold(
+            list(folded_execution.content)
         )
+        return folded
 
     return write_version(
         scope,
-        _decide_present(scope, lines, absent, optional),
+        _decide_present(scope, lines, absent, decided),
         name,
         kind="pruned",
         dummies=prune,
         declaration=declare_kept,
         body=fold,
         absent=absent,
+        undecided=undecided,
     )
 
 
@@ -1401,8 +1468,8 @@ def _find_reached(
 
 
 # What ``versions`` keeps a version by: its routine, and either the dummy
-# arguments it is without or ``dummy->array`` or ``dummy->%fields`` for each
-# element.
+# arguments it is without, with ``dummy?`` for each that may be absent, or
+# ``dummy->array`` or ``dummy->%fields`` for each element.
 VersionKey = tuple[str, frozenset[str]]
 
 
@@ -1452,27 +1519,30 @@ class _Versioning:
         self.edits: list[Edit] = []
 
     def ensure_version(
-        self, callee: Routine, absent: frozenset[str], optional: set[str]
+        self,
+        callee: Routine,
+        absent: frozenset[str],
+        undecided: frozenset[str],
     ) -> str:
         """
         Find the name of the version of ``callee`` without ``absent``, and make
         the version if it is not there yet.
 
-        ``optional`` are all the optional dummy arguments of ``callee``.
+        ``undecided`` are the other dummy arguments that may be absent.
 
         Raises ``Unchanged`` where a copy of ``callee`` would not compute what
         it computes (see ``versions``) or the statements name an absent dummy,
         and ValueError where what the absent dummies decide cannot be folded
         away (see ``specialize.Folder``).
         """
-        key = (callee.qualified, absent)
+        key = (callee.qualified, absent | {f"{name}?" for name in undecided})
         if key not in self.versions:
             reason = find_reason_against_version(callee, self.kept)
             if reason is not None:
                 raise Unchanged(reason)
 
             name = self._find_free_name(callee)
-            copy = _copy(callee, self.lines, name, absent, optional)
+            copy = _copy(callee, self.lines, name, absent, undecided)
             self._add(key, callee, name, copy)
         return self.versions[key]
 
@@ -1540,12 +1610,16 @@ class _Versioning:
 
 
 class _Reference(NamedTuple):
-    """Call of a routine with optional dummies, including those left out."""
+    """
+    A call of a routine with optional dummies: the ``absent`` ones that it
+    leaves out, and the ``undecided`` ones that it gives and that may be absent
+    all the same.
+    """
 
     call: Base
     callee: Routine
     absent: frozenset[str]
-    optional: set[str]
+    undecided: frozenset[str]
 
     def try_version(
         self,
@@ -1567,6 +1641,9 @@ class _Reference(NamedTuple):
             "line": first,
             "absent": sorted(self.absent),
         }
+        if self.undecided:
+            record["undecided"] = sorted(self.undecided)
+
         match = None
         if kind_of(self.call) == "Call_Stmt":
             name = read_called_name(self.call)
@@ -1583,7 +1660,7 @@ class _Reference(NamedTuple):
 
         try:
             version = versioning.ensure_version(
-                self.callee, self.absent, self.optional
+                self.callee, self.absent, self.undecided
             )
         except (Unchanged, ValueError) as error:
             return {**record, "reason": str(error)}
@@ -1594,31 +1671,96 @@ class _Reference(NamedTuple):
         return {**record, "version": version}
 
 
-def _read_optional_reference(call: Base, callee: Routine) -> _Reference | None:
-    """
-    Find which optional dummies a call leaves out.
-
-    For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` OPTIONAL,
-    only ``b`` is absent. Return None if the arguments do not fit or the
-    routine has no optional dummy.
-    """
-    original_header = read_header(callee.node)
-    dummies = list_dummy_argument_names(original_header)
-    optional = {
+def _list_optional_dummies(node: Base) -> set[str]:
+    """List the names that a scope declares OPTIONAL."""
+    return {
         read_entity_name(entity)
-        for declaration in list_type_declarations(callee.node)
+        for declaration in list_type_declarations(node)
         if "OPTIONAL" in map(str.upper, declaration.attributes)
         for entity in declaration.entities
-    }
-    optional |= {
+    } | {
         name
-        for statement in list_children(
-            find_part(callee.node, "Specification_Part")
-        )
+        for statement in list_children(find_part(node, "Specification_Part"))
         if kind_of(statement) == "Optional_Stmt"
         for name in list_entity_names(statement)
     }
-    optional &= set(dummies)
+
+
+def _may_be_absent(
+    actual: Base, call: Base, names: Names, takes_unset: bool
+) -> bool:
+    """
+    Tell whether the dummy argument that gets ``actual`` may be absent.
+
+    It may where ``actual`` is an optional dummy argument of the caller itself,
+    unless the IFs around the call ask for that one.
+    A dummy argument without ALLOCATABLE or POINTER is absent also where
+    ``actual`` is not allocated or points at nothing. ``takes_unset`` tells
+    that it has one of them.
+    Where the sources do not show what ``actual`` is, it may.
+    """
+    # With the keyword of a function, as in f(a=d%x), fparser reads d%x so.
+    if kind_of(actual) == "Proc_Component_Ref":
+        actual = parse_alone(Fortran2003.Data_Ref, str(actual))
+
+    if kind_of(actual) not in {"Name", "Part_Ref", "Data_Ref"}:
+        # NULL() and a function's result may be such pointers.
+        return kind_of(actual) in CALL_REFERENCES or (
+            kind_of(actual) == "Intrinsic_Function_Reference"
+            and str(actual.items[0]).upper() == "NULL"
+        )
+
+    path = read_path(actual)
+    located = None if path is None else names.locate_component(path)
+    if (
+        path is None
+        or located is None
+        or any(
+            names.find_named_in(block, path[0]) is not None
+            for block in names.scope.list_blocks_at(call)
+        )
+    ):
+        return True
+
+    declared = located.declaration
+    if kind_of(list_path_parts(actual)[-1]) == "Part_Ref":
+        # An element or a section is there. A scalar may be a function.
+        return declared.bounds is None
+
+    if (
+        len(path) == 1
+        and any(
+            path[0] in _list_optional_dummies(node)
+            for node in names.scope.chain
+        )
+        and not any(
+            _Without(path[0]).decide(condition) is (not value)
+            for condition, value in _list_conditions_at(call)
+        )
+    ):
+        return True
+    return not takes_unset and any(
+        attribute in declared.attributes
+        for attribute in ("allocatable", "pointer")
+    )
+
+
+def _read_optional_reference(
+    call: Base, callee: Routine, read_names: Callable[[], Names]
+) -> _Reference | None:
+    """
+    Find which optional dummies a call leaves out, and which others may be
+    absent.
+
+    For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` and ``c``
+    OPTIONAL, ``b`` is absent, and ``c`` may be where the caller's ``z`` is
+    optional too (see ``_may_be_absent``).
+    ``read_names`` reads the names of the caller.
+    Return None if the arguments do not fit or the routine has no optional
+    dummy.
+    """
+    dummies = list_dummy_argument_names(read_header(callee.node))
+    optional = _list_optional_dummies(callee.node) & set(dummies)
     if not optional:
         return None
 
@@ -1626,8 +1768,24 @@ def _read_optional_reference(call: Base, callee: Routine) -> _Reference | None:
     if given is None:
         return None
 
+    absent = frozenset(optional - given.keys())
+    unset = {
+        read_entity_name(entity)
+        for declaration in list_type_declarations(callee.node)
+        if {"ALLOCATABLE", "POINTER"}
+        & set(map(str.upper, declaration.attributes))
+        for entity in declaration.entities
+    }
     return _Reference(
-        call, callee, frozenset(optional - given.keys()), optional
+        call,
+        callee,
+        absent,
+        frozenset(
+            name
+            for name in optional - absent
+            if absent
+            and _may_be_absent(given[name], call, read_names(), name in unset)
+        ),
     )
 
 
@@ -1661,6 +1819,8 @@ def _make_optional_versions(
     lines = text.splitlines(keepends=True)
     resolver = Resolver.read((text, *others))
     scopes, reached = _find_reached(text, selected, resolver, also)
+    modules = Modules(resolver)
+    read_names = _cache_names(lambda _scope: modules)
     versioning = _Versioning(lines, versions, others, kept)
     edits = versioning.edits
     records: list[VersionRecord] = []
@@ -1685,7 +1845,9 @@ def _make_optional_versions(
             ):
                 continue
 
-            reference = _read_optional_reference(call, callee)
+            reference = _read_optional_reference(
+                call, callee, lambda scope=scope: read_names(scope)
+            )
             if reference is None:
                 continue
             if is_function:
@@ -1735,7 +1897,15 @@ def _make_optional_versions(
                         scope, statement, name, callee, resolver
                     )
                 )
-                record = item.try_version(
+                # The statement names one version for all these references.
+                undecided = frozenset[str]().union(
+                    *(
+                        other.undecided
+                        for other in found
+                        if other.callee is callee
+                    )
+                )
+                record = item._replace(undecided=undecided).try_version(
                     scope, lines, edits, versioning, reason
                 )
                 outcomes[key] = record
@@ -2912,7 +3082,13 @@ def prepare_helpers_across[Source: Hashable](
                     if kind_of(call) != "Call_Stmt":
                         continue
 
-                    reference = _read_optional_reference(call, callee)
+                    reference = _read_optional_reference(
+                        call,
+                        callee,
+                        lambda scope=scope, resolver=resolver: Names(
+                            scope, Modules(resolver)
+                        ),
+                    )
                     if reference is None or not reference.absent:
                         continue
 

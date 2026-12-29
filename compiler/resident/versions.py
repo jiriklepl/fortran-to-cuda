@@ -40,6 +40,7 @@ from compiler.frontend.syntax import (
     has_result_clause,
     kind_of,
     list_children,
+    list_entity_names,
     list_written_in,
     parse_fortran_once,
 )
@@ -171,9 +172,13 @@ def write_version(
     uses: Sequence[str] = (),
     extra: Sequence[str] = (),
     absent: frozenset[str] = frozenset(),
+    undecided: frozenset[str] = frozenset(),
 ) -> list[str]:
     """
     Write a Version with new dummy arguments, declarations and statements.
+
+    A Pruned copy is without the ``absent`` dummies, and of the others only the
+    ``undecided`` ones stay optional.
 
     Keep a specification statement when declaration returns None.
     Insert uses before the specification part and extra declarations after it.
@@ -193,10 +198,19 @@ def write_version(
 
         output.extend(lines[covered : span[0] - 1])
         covered = span[1]
+        original = lines[span[0] - 1 : covered]
         if kind == "pruned" and kind_of(statement) == "Optional_Stmt":
+            stay = [
+                item
+                for item in list_entity_names(statement)
+                if item in undecided
+            ]
+            if stay:
+                output.append(
+                    f"{read_indent(original[0])}optional :: {', '.join(stay)}\n"
+                )
             continue
 
-        original = lines[span[0] - 1 : covered]
         rewritten = None
         if declaration is not None:
             declared = (
