@@ -46,7 +46,7 @@ from compiler.ir import CompilationError
 from compiler.resident.editing import shares_lines
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.region_context import collect_entry_nests_context
+from compiler.scopes.region_context import collect_preceding
 from compiler.scopes.regions import (
     IncomingScalarReads,
     ListChosenByHelper,
@@ -1253,16 +1253,11 @@ class _SelectedRoutine(_RoutineScan):
         which the entry was to bind a part (``sectioned``).
         """
         selected = group.selected
-        surroundings = collect_entry_nests_context(
-            self.routine, selected, self.spans
-        )
         extracted = extract_entry_nests(
             self.analysis,
             self.routine,
             selected,
-            preceding=surroundings.preceding,
-            following=surroundings.following,
-            cyclic_following=surroundings.cyclic_following,
+            preceding=collect_preceding(self.routine, selected, self.spans),
             spans=self.spans,
             check_storage=lambda used, written: self._check_storage(
                 group, sections, used, written

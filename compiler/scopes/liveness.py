@@ -22,8 +22,11 @@ from compiler.frontend.component_bindings import (
     find_references,
     find_source_scope,
 )
+from compiler.frontend.control_flow import ControlFlow, Effects
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    DoCounter,
+    find_do_counter,
     find_part,
     kind_of,
     list_children,
@@ -249,19 +252,6 @@ def write_loop_control(
     )
 
 
-def _is_counted(loop: Base) -> bool:
-    """
-    Tell whether a DO construct counts with a variable between bounds.
-
-    ``do i = 1, n`` does; ``do while (x > 0)`` and a plain ``do`` do not.
-    """
-    try:
-        read_loop_iterator(loop)
-    except CompilationError:
-        return False
-    return True
-
-
 def _find_defined_binding(
     analysis: SourceEffects, routine: Routine, name: Base | str, at: Base
 ) -> Binding | None:
@@ -274,6 +264,55 @@ def _find_defined_binding(
     return analysis._find_binding(
         find_source_scope(analysis, at, routine.scope), name
     )
+
+
+def _describe_counter(
+    analysis: SourceEffects, routine: Routine, counter: DoCounter
+) -> Effects[str]:
+    """
+    Describe what a counted DO does before its first iteration: it reads its
+    bounds and sets its variable.
+    """
+    reads = set[str]().union(
+        *(_collect_reads(analysis, routine, limit) for limit in counter.limits)
+    )
+    index = _find_defined_binding(
+        analysis, routine, counter.variable, counter.variable
+    )
+    return Effects(reads, {index.root} if index else set())
+
+
+def collect_later_reads(
+    analysis: SourceEffects,
+    routine: Routine,
+    nests: Sequence[Base],
+    roots: AbstractSet[str],
+) -> set[str]:
+    """
+    Collect those of the variables ``roots`` that the routine may read after
+    the entry nests before it sets them.
+
+    ``nests`` run one after another. A variable counts as read where the flow
+    of control is unknown.
+    """
+
+    def describe(part: Base) -> Effects[str]:
+        """Describe a part of the routine (see ``control_flow.Describe``)."""
+        if kind_of(part) in {"Assignment_Stmt", "Call_Stmt"}:
+            reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
+            return Effects(reads.keys(), sets)
+
+        if kind_of(part) == "Loop_Control" and (
+            counter := find_do_counter(part)
+        ):
+            return _describe_counter(analysis, routine, counter)
+
+        # Its writes may be conditional: they do not establish a subsequent
+        # definition.
+        return Effects(_collect_reads(analysis, routine, part))
+
+    flow = ControlFlow(list_children(routine.execution))
+    return set(flow.find_later_reads(nests, roots, describe))
 
 
 def collect_upward_reads(
@@ -353,26 +392,12 @@ def _collect_reads_and_sets(
             )
             if binding:
                 defined.add(binding.root)
-        elif kind == "Block_Nonlabel_Do_Construct" and not _is_counted(node):
-            # A loop that does not count may run any number of times: what it
-            # names counts as read, and it sets nothing for sure.
-            expose(_collect_reads(analysis, routine, node), node)
-        elif kind == "Block_Nonlabel_Do_Construct":
-            name, bounds = read_loop_iterator(node)
-            expose(
-                set[str]().union(
-                    *(
-                        _collect_reads(analysis, routine, bound)
-                        for bound in bounds
-                    )
-                ),
-                require_part(node, "Nonlabel_Do_Stmt"),
-            )
-
-            index = _find_defined_binding(analysis, routine, name, node)
-            if index:
-                defined.add(index.root)
-
+        elif kind == "Block_Nonlabel_Do_Construct" and (
+            counter := find_do_counter(node)
+        ):
+            counted = _describe_counter(analysis, routine, counter)
+            expose(counted.reads, require_part(node, "Nonlabel_Do_Stmt"))
+            defined.update(counted.sets)
             expose_each(
                 find_upward_reads(analysis, routine, list_loop_body(node))
             )
