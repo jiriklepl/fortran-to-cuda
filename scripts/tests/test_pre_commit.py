@@ -96,3 +96,40 @@ def test_moved_violation_fails_hook_until_fix_is_staged(repository: Repository):
     repository.write(MODULE, "answer = 42\n" + LONG_COMMENT)
     result = repository.run_script("scripts/pre-commit")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("folder", ["compiler/tests", "containers/tests"])
+def test_hook_reports_first_entries_in_staged_listings(
+    repository: Repository, folder: str
+):
+    module = f"{folder}/nested/support.py"
+    unsafe = """\
+import os
+
+
+def pick(path):
+    next(path.glob("*.f90"))
+    os.listdir(path)[0]
+    list(path.iterdir())[0]
+"""
+    safe = """\
+def pick(path):
+    (only,) = path.glob("*.f90")
+    return only, sorted(path.glob("*.f90"))[0]
+"""
+    repository.stage(module, unsafe)
+    repository.write(module, safe)
+    result = repository.run_script("scripts/pre-commit")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    correction = "unpack a single match or sort the directory listing"
+    for line in (5, 6, 7):
+        assert f"{module}:{line}: {correction}" in result.stdout
+
+    repository.stage(module, safe)
+    repository.write(module, unsafe)
+    # An invalid pytest option would fail the hook if it ran pytest.
+    result = repository.run_script(
+        "scripts/pre-commit", env={"PYTEST_ADDOPTS": "--unexpected-pytest"}
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
