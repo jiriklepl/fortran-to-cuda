@@ -217,7 +217,8 @@ def write_version(
 
     Keep a specification statement when declaration returns None.
     Insert uses before the specification part and extra declarations after it.
-    Raise Unchanged if the Version cannot be written or parsed.
+    Raise Unchanged if the Version cannot be written or parsed, and if its
+    statements name an absent dummy or the label of a folded branch.
     """
     node = routine.node
     first, last = read_line_span(node)

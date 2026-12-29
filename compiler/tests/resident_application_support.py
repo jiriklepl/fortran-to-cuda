@@ -435,10 +435,12 @@ def check_queue_modes(
     return native.output
 
 
-def run_before_and_after(tmp_path, source, main: str | Path, rewritten):
+def run_before_and_after(
+    tmp_path, source, main: str | Path, rewritten, flags: Sequence[str] = ()
+):
     """Return the words printed before and after a rewrite."""
     return [
-        run_fortran_program(tmp_path / name, [text], main=main).split()
+        run_fortran_program(tmp_path / name, [text], flags, main=main).split()
         for name, text in (("before", source), ("after", rewritten))
     ]
 

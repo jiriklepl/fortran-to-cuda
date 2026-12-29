@@ -192,7 +192,7 @@ from .element_versions import (
     write_element_version,
 )
 from .names import (
-    CALL_REFERENCES,
+    ALWAYS_CALLING,
     ELEMENTAL,
     Modules,
     Names,
@@ -304,9 +304,11 @@ def _list_conditions_at(place: Base) -> Iterator[tuple[Base, bool]]:
             if inner is get_conditional_statement(node):
                 yield get_condition(node), True
         elif kind_of(node) == "If_Construct":
-            for opening, body in _read_branches(node)[0]:
+            branches, _end = _read_branches(node)
+            for opening, body in branches:
                 if opening is inner:
                     break
+
                 runs = any(item is inner for item in body)
                 if kind_of(opening) != "Else_Stmt":
                     yield get_condition(opening), runs
@@ -387,7 +389,7 @@ def _copy(
     It is that for calls that leave out ``absent`` and give ``undecided``, which
     may be absent all the same: those dummies stay optional.
     """
-    decided = _list_names_with("OPTIONAL", scope.node) - undecided
+    decided = _list_optional_names(scope.node) - undecided
 
     def prune(dummies: str) -> str:
         return ", ".join(
@@ -1672,20 +1674,19 @@ class _Reference(NamedTuple):
         return {**record, "version": version}
 
 
-def _list_names_with(attribute: str, node: Base) -> set[str]:
+def _list_optional_names(node: Base) -> set[str]:
     """
-    List the names that a scope gives an attribute, such as ``OPTIONAL``, in
-    their type declaration or in a statement for the attribute alone.
+    List the names that a scope declares OPTIONAL, in their type declaration or
+    in a statement for the attribute alone.
     """
     return {
         read_entity_name(entity)
         for declaration in list_type_declarations(node)
-        if attribute in map(str.upper, declaration.attributes)
+        if "OPTIONAL" in map(str.upper, declaration.attributes)
         for entity in declaration.entities
     }.union(
         read_separate_attributes(
-            list_specification_statements(node),
-            {f"{attribute.capitalize()}_Stmt"},
+            list_specification_statements(node), {"Optional_Stmt"}
         )
     )
 
@@ -1706,7 +1707,8 @@ def _read_given(
     """
     Read what a path of names selects at a call (see ``names.read_path``).
 
-    Returns None where no type declaration shows it.
+    Returns None where no type declaration shows it, and where an INCLUDE line
+    may give it other attributes.
     """
     if len(path) > 1:
         declared = scopes.find_selected_declaration(path, call)
@@ -1723,8 +1725,8 @@ def _read_given(
         )
 
     # ASSOCIATE and SELECT TYPE give a name to what is there.
-    # What SELECT RANK names is an allocatable or a pointer where its selector
-    # is one.
+    # What SELECT RANK names may be an allocatable or a pointer, as its selector
+    # may be one.
     if scopes.is_associate_name(path[0], call):
         return _Given(
             may_be_unset=scopes.find_rank_guard(path[0], call) is not None,
@@ -1743,7 +1745,7 @@ def _read_given(
     return _Given(
         may_be_unset=found.name in scope.allocatables | scope.pointers,
         is_optional=found.node is not None
-        and found.name in _list_names_with("OPTIONAL", found.node),
+        and found.name in _list_optional_names(found.node),
     )
 
 
@@ -1759,6 +1761,8 @@ def _may_be_absent(
     the dummy argument is an allocatable or a pointer too, as ``takes_unset``
     tells.
     Where the sources do not show what ``actual`` is, it may.
+    An operator such as ``+`` counts as intrinsic: one that an interface extends
+    to give a null pointer is not found.
     """
     # With the keyword of a function, as in f(a=d%x), fparser reads d%x so.
     if kind_of(actual) == "Proc_Component_Ref":
@@ -1767,7 +1771,7 @@ def _may_be_absent(
     if kind_of(actual) not in {"Name", "Part_Ref", "Data_Ref"}:
         # NULL() and the result of a function may point at nothing.
         return not takes_unset and (
-            kind_of(actual) in CALL_REFERENCES
+            kind_of(actual) in ALWAYS_CALLING
             or (
                 kind_of(actual) == "Intrinsic_Function_Reference"
                 and get_reference_name(actual) == "null"
@@ -1776,14 +1780,15 @@ def _may_be_absent(
 
     path = read_path(actual)
     given = None if path is None else _read_given(path, call, scopes)
-    if path is None or given is None:
-        return True
 
     # An element, a section or a substring is there.
-    # So is the result of a function with a type declaration here: it is no
-    # pointer.
+    # The result of a function may point at nothing, but not where the function
+    # has a type declaration here.
     if kind_of(list_path_parts(actual)[-1]) == "Part_Ref":
-        return False
+        return given is None and not takes_unset
+
+    if path is None or given is None:
+        return True
 
     if given.is_optional and not any(
         _Without(path[0]).decide(condition) is (not value)
@@ -1809,7 +1814,7 @@ def _read_optional_reference(
     dummy.
     """
     dummies = list_dummy_argument_names(read_header(callee.node))
-    optional = _list_names_with("OPTIONAL", callee.node) & set(dummies)
+    optional = _list_optional_names(callee.node) & set(dummies)
     if not optional:
         return None
 
@@ -1823,9 +1828,8 @@ def _read_optional_reference(
 
     names = read_names()
     scopes = Scopes(names.scope, names)
-    taking_unset = _list_names_with(
-        "ALLOCATABLE", callee.node
-    ) | _list_names_with("POINTER", callee.node)
+    declared = names.modules.read_scope(callee.node)
+    taking_unset = declared.allocatables | declared.pointers
     return _Reference(
         call,
         callee,

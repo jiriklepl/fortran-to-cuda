@@ -24,6 +24,7 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
     read_entry_source,
     read_routine_text,
+    run_before_and_after,
     run_fortran_program,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -2032,13 +2033,10 @@ def test_pruned_copy_knows_present_arguments_everywhere(tmp_path, changes):
     text = _write_advanced(**changes)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert "advance_fort_1" in [record.get("version") for record in records]
-    original, copied = (
-        run_fortran_program(
-            tmp_path / name, [source], ["-fopenmp"], main=SCALED_MAIN
-        )
-        for name, source in (("original", text), ("copied", prepared))
+    before, after = run_before_and_after(
+        tmp_path, text, SCALED_MAIN, prepared, ["-fopenmp"]
     )
-    assert copied == original
+    assert before == after
 
 
 @pytest.mark.parametrize(
@@ -2125,11 +2123,8 @@ def test_pruned_copy_is_made_beside_labels(tmp_path, last):
     text = _write_advanced(last=last)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert _list_reasons(records) == [None]
-    original, copied = (
-        run_fortran_program(tmp_path / name, [source], main=SCALED_MAIN)
-        for name, source in (("original", text), ("copied", prepared))
-    )
-    assert copied == original
+    before, after = run_before_and_after(tmp_path, text, SCALED_MAIN, prepared)
+    assert before == after
 
 
 def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
@@ -2139,8 +2134,9 @@ def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
     assert prepared == text
 
 
-# `run` calls `step` without its optional arguments and with them. `step`, or
-# its internal routine `inner`, calls `advance` or `scaled` without `src`.
+# `run` calls `step` without its optional arguments and with them.
+# `step`, or its internal routine `inner`, calls `advance` or `scaled` without
+# `src`.
 HANDING = dedent("""\
     module example
     implicit none
@@ -2151,6 +2147,9 @@ HANDING = dedent("""\
     type loose
       real(8), allocatable :: plain
     end type
+    interface operator(.first.)
+      module procedure first
+    end interface
     contains
     subroutine run(a)
       real(8), intent(inout) :: a(3)
@@ -2177,6 +2176,12 @@ HANDING = dedent("""\
         {inner}
       end subroutine
     end subroutine
+    function first(from) result(r)
+      type(holder), intent(in) :: from
+      real(8), pointer :: r
+      nullify(r)
+      if (from%plain > 9) allocate(r)
+    end function
     function aim(i) result(r)
       integer, intent(in) :: i
       real(8), pointer :: r
@@ -2223,8 +2228,8 @@ class HandingCase(NamedTuple):
     # The attributes of `factor`.
     dummy: str
 
-    # The IF around the call. It asks for the optional argument that the call
-    # gives, or for `w`.
+    # The IF around the call.
+    # It asks for the optional argument that the call gives, or for `w`.
     guard: str
 
     # Where the call stands.
@@ -2282,7 +2287,7 @@ DUMMIES = {
 # What gfortran takes for a dummy that may be unallocated or point at nothing.
 TAKEN = {
     "allocatable": {"unset", "held%part"},
-    "pointer": {"aside", "null()"},
+    "pointer": {"aside", "null()", "aim(n)"},
 }
 GUARDS = {
     "none": "{call}",
@@ -2304,9 +2309,11 @@ GUARDS = {
         end if"""),
 }
 
-# A component given to a function by keyword was taken for present.
+# A component given to a function by keyword was taken for present, and the
+# result of a function for possibly absent where the dummy is a pointer.
 FAILED_HANDINGS = [
     HandingCase("held%part", "attribute", "none", "routine", "function"),
+    HandingCase("aim(n)", "pointer", "none", "routine", "subroutine"),
 ]
 HANDINGS = PairwiseCases(
     valid=(
@@ -2394,11 +2401,8 @@ def test_pruned_copy_asks_for_argument_that_may_be_absent(tmp_path, case):
     assert prepared.count("present(factor)") == asked + (
         copies if undecided else 0
     )
-    original, copied = (
-        run_fortran_program(tmp_path / name, [source], main=HANDING_MAIN)
-        for name, source in (("original", text), ("copied", prepared))
-    )
-    assert copied == original
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
 
 
 @pytest.mark.parametrize(
@@ -2445,6 +2449,14 @@ associate (w => local(1), kept => held)
 end associate""",
             [None, None, ["factor"]],
         ),
+        # Three ways to call a function whose result points at nothing.
+        (
+            """\
+call advance(a, n, factor=.first. held)
+call advance(a, n, factor=first(held))
+call advance(a, n, factor=first(from=held))""",
+            [["factor"], ["factor"], ["factor"]],
+        ),
         # Nothing but the allocation of `unset` tells that it is there.
         (
             "allocate(unset)\nunset = 1\ncall advance(a, n, factor=unset)",
@@ -2459,11 +2471,8 @@ def test_calls_decide_for_themselves_what_may_be_absent(
     prepared, records = prepare_helpers(text, ["example::step"])
     made = [record for record in records if "version" in record]
     assert [record.get("undecided") for record in made] == undecided
-    original, copied = (
-        run_fortran_program(tmp_path / name, [source], main=HANDING_MAIN)
-        for name, source in (("original", text), ("copied", prepared))
-    )
-    assert copied == original
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
 
 
 def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):
@@ -2473,11 +2482,18 @@ def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):
     prepared, records = prepare_helpers(text, ["example::step*"])
     (record,) = [item for item in records if "version" in item]
     assert "undecided" not in record
-    original, copied = (
-        run_fortran_program(tmp_path / name, [source], main=HANDING_MAIN)
-        for name, source in (("original", text), ("copied", prepared))
+    before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
+    assert before == after
+
+
+def test_variable_beside_include_line_may_be_absent():
+    text = _write_handing("call advance(a, n, factor=limit)").replace(
+        "implicit none\n",
+        "implicit none\nreal(8) :: limit\ninclude 'attributes.inc'\n",
+        1,
     )
-    assert copied == original
+    _prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("undecided") for record in records] == [["factor"]]
 
 
 def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
@@ -2501,15 +2517,13 @@ def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
     prepared, records = prepare_helpers_across(texts, ["callers::step"])
     made = [record for _source, record in records if "version" in record]
     assert [record.get("undecided") for record in made] == [["factor"], None]
-    original, copied = (
-        run_fortran_program(
-            tmp_path / name,
-            list(sources.values()),
-            main=SCALED_MAIN.replace("example", "callers"),
-        )
-        for name, sources in (("original", texts), ("copied", prepared))
+    before, after = run_before_and_after(
+        tmp_path,
+        "".join(texts.values()),
+        SCALED_MAIN.replace("example", "callers"),
+        "".join(prepared.values()),
     )
-    assert copied == original
+    assert before == after
 
 
 # A function with an ENTRY statement, `doubled`, which its body reaches without
