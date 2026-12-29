@@ -289,6 +289,13 @@ def test_close_leaves_no_lent_storage_allocated(
     assert "in use at exit: 0 bytes in 0 blocks" in result.stderr
 
 
+def test_assumed_size_holds_only_storage_from_start_onward(
+    reference_domain, tmp_path
+):
+    program = RESIDENT / "domain_reference/assumed_size.f90"
+    run(reference_domain, tmp_path, program)
+
+
 # An array without an element whose address is that of a kept one, and storage
 # lent without an element.
 EMPTY = RESIDENT / "domain_reference/empty.f90"

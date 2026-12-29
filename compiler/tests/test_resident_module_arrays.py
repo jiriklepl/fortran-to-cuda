@@ -16,6 +16,7 @@ from compiler.tests.resident_application_support import (
     PreparedSource,
     find_fortran_compiler,
     prepare_sources,
+    read_routine_text,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -127,29 +128,30 @@ def test_host_routine_deallocating_module_array_ends_device_stay(
     ) < finish.index("call drop()")
 
 
+@pytest.mark.parametrize(
+    ("routine", "condition"),
+    [("maybe", "wanted"), ("unless_empty", "w(1) > 0")],
+)
 def test_call_under_condition_ends_stay_only_where_condition_holds(
-    prepared,
+    prepared, routine, condition
 ):
     record, text = prepared
     found = {item["text"]: item["access"] for item in record["audit"]}
-    assert found["IF (wanted) CALL drop"] == "leave"
-    maybe = text[
-        text.index("subroutine maybe") : text.index("subroutine unless_empty")
-    ]
+    assert found[f"IF ({condition}) CALL drop"] == "leave"
+    body = read_routine_text(text, routine)
+    test = body.index(f"if ({condition}) then")
+    if routine == "unless_empty":
+        assert (
+            body.index("call resident%observe(")
+            < body.index("resident%held(w)")
+            < test
+        )
     assert (
-        maybe.index("if (wanted) then")
-        < maybe.index("if (resident%active) call resident%end_epoch()")
-        < maybe.index("CALL drop")
-        < maybe.index("end if")
+        test
+        < body.index("if (resident%active) call resident%end_epoch()")
+        < body.index("CALL drop")
+        < body.index("end if")
     )
-
-    # A condition that reads the array needs its values first: they come back
-    # before it is tested.
-    assert found["IF (w(1) > 0) CALL drop"] == "leave"
-    unless = text[text.index("subroutine unless_empty") :]
-    assert unless.index(
-        "if (resident%active) call resident%end_epoch()"
-    ) < unless.index("if (w(1) > 0) call drop()")
 
 
 def test_entry_binds_renamed_module_array_under_name_its_nest_uses(

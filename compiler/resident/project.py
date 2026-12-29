@@ -99,7 +99,11 @@ from compiler.scopes.resident_splice import (
     may_hold_kept,
     splice_resident_entries,
 )
-from compiler.scopes.resident_syntax import OPAQUE, UNRESOLVED
+from compiler.scopes.resident_syntax import (
+    OPAQUE,
+    UNRESOLVED,
+    is_dummy_resource,
+)
 
 type _Edit = Callable[[dict[Path, str]], Mapping[Path, str]]
 
@@ -356,7 +360,8 @@ class HostAudit:
     """
     The judgment on the host code of the routines that see to their own arrays.
 
-    Those are the ``selected`` routines and the ones the export followed.
+    These include followed Routines and exclude PURE Routines, even where
+    the selection names them.
     The code is a host statement, or a nest that stays on the host, as the
     export describes them.
 
@@ -373,10 +378,9 @@ class HostAudit:
         self,
         extracted: Mapping[str, Any],
         packages: Sequence[Mapping[str, Any]],
-        selected: Selected,
         gathered: Iterable[Mapping[str, Any]] = (),
     ) -> None:
-        self.selected = selected
+        self.asking = set(extracted["asking"])
         self.bound = collect_bound_resources(packages)
         gathered = [record for record in gathered if record.get("compiled")]
         self.gatherers = {
@@ -392,6 +396,23 @@ class HostAudit:
         # Fields of elements that host code may reach in an array no item of it
         # names (``inside``).
         self.fields = collect_bound_fields(packages)
+
+        # A component whose owner the caller cannot name may still be
+        # kept through a Dummy argument or a pointer.
+        # Direct field bindings are already checked against "inside".
+        self.indirect_allocation = any(
+            resource["rank"]
+            and (
+                (
+                    is_dummy_resource(resource["resource"])
+                    and "element_field" not in resource["attributes"]
+                )
+                or "pointer" in resource["attributes"]
+            )
+            for package in packages
+            for item in package["entries"]
+            for resource in item["entry_nests"]["resources"]
+        )
 
         self.forwarders: Mapping[str, Any] = extracted.get("forwarders", {})
         self.followed = set(extracted.get("followed", ()))
@@ -443,13 +464,13 @@ class HostAudit:
         entries: bool = False,
     ) -> bool:
         """
-        Check whether ``call`` names a selected routine, or a wrapper around
-        such routines.
+        Check whether the callee handles its own Host access or just
+        forwards arrays to Routines that do.
 
         With ``entries``, a followed routine does not count. ``visiting`` are
         the wrappers on the way to this one.
         """
-        if call in self.selected:
+        if call in self.asking:
             return not (entries and call in self.followed)
 
         wrapper = self.forwarders.get(call)
@@ -535,6 +556,11 @@ class HostAudit:
                 and item["resource"] in self.gathered_tables
             )
         }
+        # A BLOCK bound may read an array that first becomes visible
+        # inside the BLOCK.
+        # Its Host access must precede the BLOCK.
+        if any(item.get("unnameable") for item in items.values()):
+            return Need([], LEAVE, [])
         if code.get("reentrant"):
             # Publishing leaves Entries active.
             # Host code could launch one, then read or free its data.
@@ -542,10 +568,20 @@ class HostAudit:
         if code.get("acknowledged"):
             return None
 
+        # A callee handles its body, but the caller must supply the
+        # values read by its declarations, even before an Entry runs.
+        for root, item in items.items():
+            if item.get("on_entry") and self._is_theirs(item, code["calls"]):
+                items[root] = {**item, "handed": False, "access": "read"}
+
         touched, opaque = self.collect_reached(code["calls"])
         opaque = (
             opaque
             or code.get("opaque", False)
+            or (
+                self.indirect_allocation
+                and code.get("indirect_allocation", False)
+            )
             or not self.fields.isdisjoint(code.get("inside", ()))
         )
         forgets = False
@@ -599,6 +635,36 @@ class HostAudit:
             # registered.
             return Need(arrays, LEAVE, kept)
 
+        # A required leave takes precedence over publication.
+        # A call can launch and change the array even after publication.
+        calls = code["calls"]
+        launches = any(self.reaches(call) for call in calls)
+        if (
+            opaque
+            and code["kind"] == "Call_Stmt"
+            and UNRESOLVED in calls
+            and not behind
+            and not code.get("through")
+            and all(name == UNRESOLVED or name in self.asking for name in calls)
+        ):
+            # Re-entry was ruled out above.
+            # Publish before evaluating callback arguments, including copies.
+            # The known targets handle their own Host access when they run.
+            return Need(arrays, PUBLISH, kept)
+        rest = [item for item in kept if not self._is_theirs(item, calls)]
+        if (
+            launches
+            and arrays
+            and (
+                code.get("through")
+                or any(
+                    item["access"] != "read" or item["resource"] in behind
+                    for item in rest
+                )
+            )
+        ):
+            return Need(arrays, LEAVE, kept)
+
         if opaque:
             # What the code reaches is not all known, or cannot be named here:
             # every value comes back first.
@@ -609,11 +675,7 @@ class HostAudit:
             # where the statements stand.
             return Need([], ARRAYS, []) if code.get("through") else None
 
-        if (
-            all(self._is_theirs(item, code["calls"]) for item in kept)
-            and code["calls"]
-            and not code.get("through")
-        ):
+        if not rest and code["calls"] and not code.get("through"):
             return None
 
         # A loop statement that reads an array while entries run in its loop
@@ -621,34 +683,16 @@ class HostAudit:
         if code["kind"] == "Nonlabel_Do_Stmt":
             return Need(arrays, LEAVE, kept)
 
-        if any(self.reaches(call) for call in code["calls"]):
-            # The statement reads its own arrays before its calls run, and a
-            # function it references may not change what the rest of the
-            # statement reads: an array it only reads can come back first, and
-            # the entries in the calls find it on the device still.
-            # One it hands whole to routines that see to their own arrays is
-            # theirs.
-            # Anything else, a call into host code that itself reaches selected
-            # routines cannot simply be given: the entries in there need it on
-            # the device.
-            rest = [
-                item
-                for item in kept
-                if not self._is_theirs(item, code["calls"])
-            ]
-            if code.get("through") or any(
-                item["access"] != "read" or item["resource"] in behind
-                for item in rest
-            ):
-                return Need(arrays, LEAVE, kept)
-
-            return Need(_list_host_names(rest), ARRAYS, rest)
+        if launches:
+            # The host can read its own arrays before the calls.
+            # Arrays handed whole to Entries remain theirs.
+            return _need_arrays(rest)
 
         # No entry runs in the calls.
         # The routines they come to may ask for arrays where their statements
         # stand: the code takes the arrays before it and holds none across it
         # (see ``write_host_access_block``).
-        return Need(arrays, ARRAYS, kept)
+        return _need_arrays(kept)
 
     def list_findings(
         self, statements: Iterable[Mapping[str, Any]]
@@ -659,7 +703,20 @@ class HostAudit:
         """
         found: list[tuple[AuditFinding, dict[str, Any]]] = []
         for statement in statements:
-            need = self.find_need(statement)
+            # A conditional call can publish just before launching,
+            # exactly as the standalone CALL of a block IF does.
+            # Only the audit summary combines both paths.
+            condition = statement.get("condition_uses")
+            action = statement.get("action_uses")
+            branch = {}
+            if condition and action:
+                before = self.find_need(condition)
+                inside = self.find_need(action)
+                need = _combine_needs(before, inside)
+                branch["before_condition"] = _apply_need(condition, before)
+                branch["inside_branch"] = _apply_need(action, inside)
+            else:
+                need = self.find_need(statement)
             if need is None:
                 continue
             finding: AuditFinding = {
@@ -675,18 +732,27 @@ class HostAudit:
             }
             code = {
                 **statement,
+                **branch,
                 "arrays": need.records,
                 "gathering": statement["routine"] in self.gatherers,
             }
 
+            # Even a condition with no array names can read kept values
+            # through a call.
+            # Judge it before moving access into the branch.
+            if condition and not action:
+                code["action_only"] = self.find_need(condition) is None
+
             # Keep the fallback for an unseen caller.
             # Only skip it if ordinary dispatch needs no Host access.
             if callback := statement.get("callback"):
+                # A guard on the action cannot cover the condition.
+                dispatch = action or statement
                 calls = [
-                    name for name in statement["calls"] if name != UNRESOLVED
+                    name for name in dispatch["calls"] if name != UNRESOLVED
                 ]
                 known = {
-                    **statement,
+                    **dispatch,
                     "calls": calls,
                     "reentrant": False,
                     "opaque": False,
@@ -695,14 +761,16 @@ class HostAudit:
                 local = callback["targets"]
                 if (
                     need.access == LEAVE
+                    and not branch.get("before_condition", {}).get("leave")
                     and all(
-                        name in self.selected and name in local
-                        for name in calls
+                        name in self.asking and name in local for name in calls
                     )
                     and self.find_need(known) is None
                 ):
                     targets = [local[name] for name in calls]
-                    code["targets"] = targets
+                    guarded = branch.get("inside_branch", code)
+                    guarded["callback"] = callback
+                    guarded["targets"] = targets
                     finding["unless"] = (
                         f"{callback['name']} is {' or '.join(targets)}"
                     )
@@ -1944,7 +2012,6 @@ def prepare(
         host = _find_host_access(
             extracted,
             [package],
-            selected.extend_with(followed),
             passes["array_statements"].records,
             lowered,
             host_nests,
@@ -2284,6 +2351,14 @@ class _HostAccess(NamedTuple):
     kept: set[str]
 
 
+def _need_arrays(items: list[dict[str, Any]]) -> Need:
+    """Publish numeric values hidden behind unlimited polymorphic arrays."""
+    # Object access covers fields alone, and passing a CLASS(*) pointer
+    # to the runtime can give it the address of a temporary.
+    publish = any(item["type"] == "class(*)" for item in items)
+    return Need(_list_host_names(items), PUBLISH if publish else ARRAYS, items)
+
+
 def _list_host_names(items: Iterable[Mapping[str, Any]]) -> list[str]:
     """
     List the names of arrays as host code names them.
@@ -2299,19 +2374,37 @@ def _list_host_names(items: Iterable[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def _judge_nest(nest: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
+def _judge_host_code(code: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     """
-    Judge a nest that stays on the host.
+    Judge statements that stay on the host.
 
-    Returns it with the arrays it needs and whether the values leave the device
-    for it. A nest that lists no arrays is returned as it is.
+    Return the statements with the arrays they need and whether the values
+    leave the device for them.
     """
-    if "arrays" not in nest:
-        return nest
+    if "arrays" not in code:
+        return code
 
-    need = judge.find_need(nest)
+    return _apply_need(code, judge.find_need(code))
+
+
+def _combine_needs(before: Need | None, inside: Need | None) -> Need | None:
+    """Summarize access to the condition and the guarded statement."""
+    if before is None:
+        return inside
+    if inside is None:
+        return before
+    access = {before.access, inside.access}
+    return Need(
+        sorted(set(before.arrays + inside.arrays)),
+        LEAVE if LEAVE in access else PUBLISH if PUBLISH in access else ARRAYS,
+        before.records + inside.records,
+    )
+
+
+def _apply_need(code: Mapping[str, Any], need: Need | None) -> dict[str, Any]:
+    """Record the Host access that the splice will generate."""
     return {
-        **nest,
+        **code,
         "arrays": need.records if need else [],
         "leave": bool(need and need.access == LEAVE),
         "publish": bool(need and need.access == PUBLISH),
@@ -2380,7 +2473,6 @@ def _list_lent_storage(
 def _find_host_access(
     extracted: Mapping[str, Any],
     packages: Sequence[dict[str, Any]],
-    watched: Selected,
     array_statements: Iterable[dict[str, Any]],
     reductions: Iterable[dict[str, Any]],
     host_nests: Mapping[int, list[dict[str, Any]]],
@@ -2407,7 +2499,7 @@ def _find_host_access(
         for package in packages
         for item in package.get("host_statements", ())
     ]
-    judge = HostAudit(extracted, packages, watched, gathered=gathered)
+    judge = HostAudit(extracted, packages, gathered=gathered)
     audited = judge.list_findings(reached)
 
     # A nest that stays on the host is host code like any statement, and is
@@ -2422,7 +2514,7 @@ def _find_host_access(
                     **item,
                     "entry_nests": {
                         **item["entry_nests"],
-                        "fallback": _judge_nest(
+                        "fallback": _judge_host_code(
                             dict(item["entry_nests"].get("host_code", {})),
                             judge,
                         ),
@@ -2431,7 +2523,7 @@ def _find_host_access(
                 for item in package["entries"]
             ],
             "rejected": [
-                _judge_nest(nest, judge) for nest in package["rejected"]
+                _judge_host_code(nest, judge) for nest in package["rejected"]
             ],
         }
         for package in packages
@@ -2455,7 +2547,7 @@ def _find_host_access(
         # associated with one an entry elsewhere binds under another name.
         nests = (
             [
-                _judge_nest(nest, judge)
+                _judge_host_code(nest, judge)
                 for nest in host_nests.get(id(record), ())
             ]
             if record.get("lowered") is False
@@ -2505,7 +2597,8 @@ def _find_host_access(
         # not, as host code: no finding of the audit, since it does not run
         # while they do.
         nests = [
-            _judge_nest(nest, judge) for nest in host_nests.get(id(record), ())
+            _judge_host_code(nest, judge)
+            for nest in host_nests.get(id(record), ())
         ]
         accessed += [
             nest

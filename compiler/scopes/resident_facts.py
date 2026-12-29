@@ -36,12 +36,13 @@ from compiler.resident.callees import (
     DummyRoutine,
     list_specific_names,
 )
-from compiler.scopes.resident_syntax import DERIVED_TYPE
+from compiler.scopes.resident_syntax import DERIVED_TYPE, read_resource_owner
 
 if TYPE_CHECKING:
-    from compiler.frontend.source_effects import Routine
+    from compiler.frontend.source_effects import Binding, Routine
     from compiler.resident.associations import Scopes
     from compiler.resident.change_summaries import CallModel
+    from compiler.resident.names import StorageAssociation
 
 
 class CallSite(NamedTuple):
@@ -183,6 +184,20 @@ class ExportFacts:
     def get_routine_scopes(self, routine: Routine) -> Scopes:
         """Look up the scopes of a source Routine in the call model."""
         return self.get_call_model().scopes[routine.qualified]
+
+    def find_storage_association(
+        self, binding: Binding
+    ) -> StorageAssociation | None:
+        """Find COMMON and EQUIVALENCE storage by the declaring variable."""
+        owner = getattr(binding, "component_object", binding)
+        scope = owner.declaring_scope
+        if scope is None:
+            return None
+
+        declared = self.get_call_model().modules.read_scope(scope.node)
+        return declared.storage_associations.get(
+            read_resource_owner(owner.root)
+        )
 
     @cached_property
     def may_assign_integer(self) -> bool:

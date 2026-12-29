@@ -92,17 +92,22 @@ runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt
     )
 
 
+@pytest.mark.parametrize("source", ["other", "runs(1)%profs"])
 def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
-    tmp_path,
+    tmp_path, source
 ):
-    text = PROFILING.replace(
-        "runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt\n",
-        "if (dt < 0) current = runs(1)%profs\n",
+    text = PROFILING.replace(":: current", ":: current, other").replace(
+        "runs(1)%profs%flux(1) = runs(1)%profs%flux(1) + dt",
+        f"if (dt < 0) current = {source}",
     )
     prepared, text = prepare_text(tmp_path, text)
     finding = next(
-        item for item in prepared["audit"] if "current = runs" in item["text"]
+        item for item in prepared["audit"] if "current =" in item["text"]
     )
+    if source == "runs(1)%profs":
+        # The source can hold allocations separate from runs itself.
+        assert finding["access"] == "publish"
+        return
     assert (finding["access"], finding["arrays"]) == (
         "arrays",
         ["current%energy", "current%flux"],
@@ -1303,6 +1308,7 @@ def test_block_hiding_stand_in_keeps_declaration_before_host_access(tmp_path):
 
     body = routine[routine.index("associate (part") : routine.index("v = sum")]
     assert "block\n    integer :: d" in body
+    assert "resident%end_epoch()" not in body.split("call write_values")[0]
     assert "resident%held(d%bcs)" not in body
     assert "resident%publish()" in body
 
@@ -1609,6 +1615,18 @@ def test_defined_assignment_can_hand_component_to_writer(
     ).select_source("solver.f90")
     assert prepared["selection"]["entries"] == 1
     caller = read_routine_text(text, "init")
+    if statement.startswith("if "):
+        # The condition reads an untracked component.
+        # Only the assignment can hand that array to an Entry.
+        run = "".join(caller.lower().split())
+        assert (
+            run.index("resident%publish()")
+            < run.index("if(d%bcs(1)>0)then")
+            < run.index("resident%end_epoch()")
+            < run.index("d%bcs(:)=increment(1)")
+            < run.index("endif")
+        )
+        return
     before = caller[: caller.index(statement)]
     assert ("resident%end_epoch()" in before) is exit_needed
 

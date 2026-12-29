@@ -1020,7 +1020,9 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         if node is None:
             return None
 
-        return self.modules.read_scope(node).common_blocks.get(variable.name)
+        scope = self.modules.read_scope(node)
+        group = scope.storage_associations.get(variable.name)
+        return group.common_block if group is not None else None
 
     def is_module_or_common(self, variable: Variable) -> bool:
         """Tell whether a variable belongs to a module or stands in COMMON."""

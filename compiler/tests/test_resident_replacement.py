@@ -137,7 +137,6 @@ INCLUDING_NESTED = [*REPLACEMENTS, NESTED]
         "if (size([(1d0,j=1,int({x}(1)))]) > 3)",
         "if (size({x}) > 3)",
         "if (allocated({x}) .and. n > 3)",
-        "20 if (n > 3)",
     ],
 )
 def test_conditional_replacement_takes_before_test(
@@ -160,10 +159,16 @@ def test_replacement_when_allocated_releases(tmp_path, array, action, guard):
 
 
 @pytest.mark.parametrize(("array", "action"), INCLUDING_NESTED)
-@pytest.mark.parametrize("suffix", ["", "; print *, n"])
-def test_replacement_releases_inside_if(tmp_path, array, action, suffix):
-    statement = f"if (n > 3) {action}{suffix}"
+@pytest.mark.parametrize(
+    ("label", "suffix"), [("", ""), ("20 ", ""), ("", "; print *, n")]
+)
+def test_replacement_releases_inside_if(tmp_path, array, action, label, suffix):
+    statement = f"{label}if (n > 3) {action}{suffix}"
     host = extract_host_code(prepare_step(tmp_path, statement, array=array))
+    if label:
+        assert host.count("20") == 1
+        assert host.index("20continue") < host.index("if(n>3)then")
+    assert "resident%" not in host.split("if(n>3)then")[0]
     assert (
         host.index("if(n>3)then")
         < host.index(release(array))
@@ -667,9 +672,16 @@ def test_unrelated_defined_assignment_keeps_intrinsic_replacement(
 
 
 @pytest.mark.parametrize("rhs", ["link%ptr", "made()"])
-@pytest.mark.parametrize("connect", ["link%ptr => obj", "link = link_t(obj)"])
-def test_read_through_pointer_component_takes_old_values(
-    tmp_path, rhs, connect
+@pytest.mark.parametrize(
+    ("connect", "array"),
+    [
+        ("link%ptr => obj", "obj%c"),
+        ("link = link_t(obj)", "obj%c"),
+        ("link%ptr => other", "other%c"),
+    ],
+)
+def test_read_through_pointer_component_preserves_old_values(
+    tmp_path, rhs, connect, array
 ):
     extra = dedent("""\
         type link_t
@@ -688,13 +700,15 @@ def test_read_through_pointer_component_takes_old_values(
         prepare_step(
             tmp_path,
             f"obj = {rhs}",
-            array="obj%c",
+            array=array,
             extra=extra,
             before_loop="call connect()",
             routines=routines,
         )
     )
-    check_access_before(host, "obj=", "obj%c", take)
+    # Taking obj%c alone would miss other%c when the target changes.
+    assert host.index("callresident%publish()") < host.index("obj=")
+    assert release(array) not in host
 
 
 @pytest.mark.parametrize(
@@ -709,7 +723,11 @@ def test_status_subscript_reads_old_values(tmp_path, statement):
     host = extract_host_code(
         prepare_step(tmp_path, statement, extra="integer :: errors(20)")
     )
-    check_access_before(host, statement, "a", take)
+    action = statement.removeprefix("if (allocated(a)) ")
+    if action != statement:
+        assert host.index("if(allocated(a))then") < host.index(take("a"))
+        assert host.index(action.replace(" ", "")) < host.rindex("endif")
+    check_access_before(host, action, "a", take)
 
 
 @pytest.mark.parametrize(
@@ -1742,3 +1760,9 @@ def test_separate_pointer_reads_old_values(
         )
     )
     check_access_before(host, f"obj = {rhs}", "obj%c", take)
+    if rhs == "holder(alias%c)":
+        assert "resident%publish" not in host
+        assert host.index("associated(alias)") < host.index(
+            "allocated(alias%c)"
+        )
+        check_access_before(host, f"obj = {rhs}", "alias%c", observe)

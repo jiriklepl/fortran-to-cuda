@@ -342,8 +342,14 @@ def test_label_cannot_skip_handover(tmp_path):
             if (k==1) go to 10
             10 return"""),
     )
-    with pytest.raises(ValueError, match="label.*Host access"):
-        prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+    _, text = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    ).select_source("work.f90")
+    assert (
+        text.index("10 continue")
+        < text.index("resident%end_epoch()")
+        < text.index("return")
+    )
 
 
 def test_implicit_local_finalizes_at_return(tmp_path):

@@ -45,7 +45,6 @@ from compiler.frontend.syntax import (
     list_attributes,
     list_children,
     list_declared_names,
-    list_prefix_specs,
     list_reference_parts,
     require_header,
     walk_nodes,
@@ -506,7 +505,7 @@ def _list_calls(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
     ]
 
 
-def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
+def list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
     """Read each routine's statements once, before following any callbacks."""
     if name not in facts.direct_sites:
         execution = find_part(
@@ -561,7 +560,7 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     forwarded: dict[DummyRoutine, dict[int, DummyRoutine]] = {}
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
-        for site in _list_direct_sites(facts, name):
+        for site in list_direct_sites(facts, name):
             for target in site.call.callees.routines:
                 dummies = model.routines.dummy_names[target.routine]
                 for value, dummy in pair_call_arguments(
@@ -649,13 +648,13 @@ def _get_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
 
 
 def list_given_routines(
-    facts: ExportFacts, routine: Routine, name: str
+    facts: ExportFacts, routine: str, name: str
 ) -> list[str]:
     """Collect known callback targets without assuming all callers are known."""
     return [
         target.routine
         for target in _get_given(facts)
-        .get(DummyRoutine(routine.qualified, name), Callees())
+        .get(DummyRoutine(routine, name), Callees())
         .routines
     ]
 
@@ -738,7 +737,7 @@ def list_call_sites(
     if name not in facts.resolved_sites:
         facts.resolved_sites[name] = [
             _resolve_site_arguments(facts, routine, site)
-            for site in _list_direct_sites(facts, name)
+            for site in list_direct_sites(facts, name)
         ]
     sites = facts.resolved_sites[name]
     if part is None:
@@ -822,7 +821,7 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     looked at where they stand.
 
     They can in a routine of a module or inside one, with statements, that may
-    call the residency domain: one that is neither PURE nor ELEMENTAL.
+    call the residency domain, including IMPURE ELEMENTAL Routines.
     """
     routine = analysis.routines.get(name)
     if (
@@ -833,5 +832,4 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     ):
         return False
 
-    header = require_header(routine.scope.node)
-    return not list_prefix_specs(header) & {"pure", "elemental"}
+    return not is_declared_pure(routine.scope.node)

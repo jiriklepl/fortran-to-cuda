@@ -72,6 +72,8 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_condition,
+    get_conditional_statement,
     get_construct_name,
     get_item_span,
     get_label,
@@ -258,9 +260,11 @@ def place_copies(
         )
 
     # Separate loop termination from the branch target before moving labels.
-    loops = _expand_terminal_loops(lines, found)
-    if loops:
-        return place_copies("".join(apply_edits(lines, loops)), calls)
+    expanded = _expand_terminal_loops(lines, found) or _expand_conditions(
+        lines, found
+    )
+    if expanded:
+        return place_copies("".join(apply_edits(lines, expanded)), calls)
 
     # A statement with two calls or references that hand copies is written in
     # one branch only: as it stands.
@@ -558,6 +562,46 @@ def _expand_terminal_loops(
     return edits
 
 
+def _expand_conditions(
+    lines: Sequence[str], found: Sequence[Sequence[Base]]
+) -> list[Edit]:
+    """Keep temporaries and exits for an IF action inside its branch."""
+    edits = []
+    seen: set[int] = set()
+    for node in chain.from_iterable(found):
+        statement = find_statement_of(node)
+        if kind_of(statement) != "If_Stmt" or id(statement) in seen:
+            continue
+        action = get_conditional_statement(statement)
+        if node is not action and not any(
+            parent is action for parent in walk_ancestors(node)
+        ):
+            continue
+
+        first, last = get_item_span(statement)
+        if shares_lines(lines[first - 1 : last]):
+            raise ValueError(
+                "A conditional call that hands copies shares its lines"
+            )
+        seen.add(id(statement))
+        before, body = _move_label(statement, lines)
+        indent = read_indent(body[0])
+        condition = write_text_of(get_condition(statement))
+        edits.append(
+            Edit(
+                first,
+                last,
+                [
+                    *before,
+                    *wrap_statement(f"if ({condition}) then", indent),
+                    *wrap_statement(write_text_of(action), indent + "  "),
+                    f"{indent}end if\n",
+                ],
+            )
+        )
+    return edits
+
+
 def _move_label(
     statement: Base, lines: Sequence[str]
 ) -> tuple[list[str], Sequence[str]]:
@@ -632,9 +676,8 @@ def _rewrite_call(
     Rewrite a CALL statement so that it hands temporaries of its own.
 
     With a ``test`` of contiguity, it hands pointers where the test holds and
-    the temporaries otherwise. The call of a one-line IF becomes an IF
-    construct. Returns the edit; raises ValueError where the call shares its
-    lines with another statement.
+    the temporaries otherwise.
+    Raise ValueError where the call shares lines with another statement.
     """
     statement = find_statement_of(node)
     first, last = get_item_span(statement)
@@ -650,27 +693,20 @@ def _rewrite_call(
 
     before, body = _move_label(statement, lines)
     indent = read_indent(body[0])
-    inner = indent + "  " if kind_of(statement) == "If_Stmt" else indent
     if test:
         block = _write_branches(
             test,
             _write_call_block(
-                node, arguments, inner + "  ", names, pointed=True
+                node, arguments, indent + "  ", names, pointed=True
             ),
             _write_call_block(
-                node, arguments, inner + "  ", names, pointed=False
+                node, arguments, indent + "  ", names, pointed=False
             ),
-            inner,
+            indent,
         )
     else:
-        block = _write_call_block(node, arguments, inner, names, pointed=False)
+        block = _write_call_block(node, arguments, indent, names, pointed=False)
 
-    if kind_of(statement) == "If_Stmt":
-        block = [
-            f"{indent}if ({write_text_of(statement.items[0])}) then\n",
-            *block,
-            f"{indent}end if\n",
-        ]
     return Edit(first, last, [*before, *block])
 
 

@@ -2,6 +2,7 @@
 
 Apply these rules to Python under `compiler/` and `scripts/`, including tests.
 The [test name rule](#leave-out-words-that-carry-nothing) also applies to `containers/tests/`.
+The [directory listing rule](#directory-listing-order) applies only to `compiler/tests/` and `containers/tests/`.
 See [Markdown](#markdown) for repository docs.
 [READMEs](#readmes) and [Comments](#comments) also apply to repository READMEs and workflows under `.github/`.
 
@@ -203,6 +204,14 @@ Why: a verb tells the reader what calling the function does, where a noun such a
 - Resolve paths through [source_paths.py](compiler/tests/source_paths.py). Compile checked-in files directly.
   Use a private copy for edits or a required layout. Keep generated files, modules, objects, executables
   and logs in the test's temporary directory.
+
+## Directory listing order
+
+The first file in a directory listing can differ between filesystems.
+In compiler and container tests, avoid `next(directory.glob("*.f90"))` and `os.listdir(path)[0]`.
+
+- Expect exactly one match? Unpack it with `(only,) = directory.glob("*.f90")`.
+- Need the first file by name? Sort first with `sorted(directory.glob("*.f90"))[0]`.
 
 ## Fortran built in Python reads like the file
 

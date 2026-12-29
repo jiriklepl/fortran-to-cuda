@@ -1,6 +1,5 @@
 """Fortran declarations shared by lowering and resident preparation."""
 
-import subprocess
 from itertools import product
 from textwrap import dedent, indent
 from typing import NamedTuple
@@ -25,11 +24,10 @@ from compiler.tests.frontend_support import write_module
 from compiler.tests.pairwise_support import PairwiseCases
 from compiler.tests.resident_application_support import (
     build_and_run,
+    check_prepared_fortran,
     count_launches,
-    list_prepared_fortran,
     prepare_sources,
     read_entry_source,
-    require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -148,20 +146,6 @@ def test_select_rank_keeps_dependent_nest_on_host(tmp_path, selector, array):
     assert "implicit none (external)" in entry.lower()
 
     check_prepared_fortran(tmp_path, prepared)
-
-
-def check_prepared_fortran(tmp_path, prepared):
-    """Compile the prepared host source with its runtime and interfaces."""
-    subprocess.run(
-        [
-            require_fortran(),
-            "-fsyntax-only",
-            "-ffree-line-length-none",
-            *list_prepared_fortran(prepared),
-        ],
-        cwd=tmp_path,
-        check=True,
-    )
 
 
 @pytest.mark.parametrize(
