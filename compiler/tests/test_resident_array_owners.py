@@ -205,3 +205,68 @@ def test_condition_skips_invalid_owner(tmp_path, resident_builder):
     )
     output = check_queue_modes(binaries, "owners", tmp_path, launches=2)
     assert output.split() == ["2", "2"]
+
+
+@pytest.mark.parametrize(
+    "expression", ["(int(g(k)%s(1,1)),k=1,2)", "[(int(g(k)%s(1,1)),k=1,2)]"]
+)
+def test_publish_when_implied_do_selects_owner(tmp_path, expression):
+    source = write_run(
+        dedent(f"""\
+        call fill_plain(g(2)%s, 64)
+        k = 1
+        print *, {expression}""")
+    )
+    _, text = prepare_sources(
+        tmp_path, {"frames.f90": source}, ROUTINES
+    ).select_source("frames.f90")
+    run = read_routine_text(text, "run").split("k = 1")[1].split("print")[0]
+    assert "resident%publish()" in run
+    assert "resident%held(g(" not in run
+
+
+@pytest.mark.cuda
+def test_changed_owner_index(tmp_path, resident_builder):
+    source = write_run(
+        dedent("""\
+        call fill_plain(g(2)%s, 64)
+        k = 1
+        print *, (int(g(k)%s(1,1)), k=1,2)
+        g(2)%s(1,1) = -5
+        call fill_plain(g(2)%s, 64)
+        k = 2
+        associate (a => g(k))
+          k = 1
+          print *, int(a%s(1,1))
+        end associate""")
+    )
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"frames.f90": source},
+        {"owners": MAIN},
+        ROUTINES,
+    )
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=2)
+    assert output.split() == ["-5", "2", "2"]
+
+
+@pytest.mark.parametrize(
+    ("selector", "array"), [("g(k)", "a%s"), ("g(k)%s", "a")]
+)
+def test_associate_preserves_selected_owner(tmp_path, selector, array):
+    source = write_run(
+        dedent(f"""\
+        call fill_plain(g(2)%s, 64)
+        k = 2
+        associate (a => {selector})
+          k = 1
+          print *, int({array}(1,1))
+        end associate""")
+    )
+    _, text = prepare_sources(
+        tmp_path, {"frames.f90": source}, ROUTINES
+    ).select_source("frames.f90")
+    run = read_routine_text(text, "run").split("k = 1")[1].split("print")[0]
+    assert "resident%publish()" in run
+    assert "resident%held(g(" not in run

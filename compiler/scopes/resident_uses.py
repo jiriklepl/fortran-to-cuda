@@ -88,6 +88,7 @@ from compiler.resident.callees import (
 )
 from compiler.resident.names import Variable, list_entry_specifications
 from compiler.scopes.associate_names import (
+    StandIn,
     find_leading_name,
     find_stand_in,
 )
@@ -518,6 +519,29 @@ class _ArrayUses:
             else None
         )
 
+    def _loses_array_owner(self, stand_in: StandIn) -> bool:
+        """Does an array component belong to one selected element?"""
+        if stand_in.whole or kind_of(stand_in.reference) != "Data_Ref":
+            return False
+
+        # A Stand-in represents the whole array even for g(k).
+        # That suffices for an Element field, but each g(k)%s can have
+        # its own allocation and k may have changed since ASSOCIATE.
+        owner, field, *_ = list_reference_parts(stand_in.reference)
+        binding = self.analysis._find_binding(
+            stand_in.scope, find_leading_name(owner)
+        )
+        if binding is None or not binding.rank:
+            return False
+
+        member = find_member(
+            self.analysis,
+            binding.declaring_scope or stand_in.scope,
+            binding.dtype,
+            str(find_leading_name(field)).lower(),
+        )
+        return member is not None and member.rank > 0
+
     def note_hidden_names(self, node: Base) -> None:
         """
         Note the references of ``node`` through associate names whose stand-in
@@ -530,7 +554,9 @@ class _ArrayUses:
                 continue
 
             stand_in = find_stand_in(self.analysis, self.routine, reference)
-            if stand_in is not None and stand_in.hidden:
+            if stand_in is not None and (
+                stand_in.hidden or self._loses_array_owner(stand_in)
+            ):
                 self.calls.add(OPAQUE)
 
     def find_access(self, reference: Base) -> ComponentAccess | None:
@@ -1333,6 +1359,27 @@ class _ArrayUses:
             return None
         return arrays
 
+    def _may_change_owner(self, node: Base, target: Base) -> bool:
+        """Can the statement select a different object after Host access?"""
+        if kind_of(node).endswith("_Construct"):
+            return True
+
+        # An array constructor has a local index.
+        # An I/O list can read a new index or change it in an implied DO.
+        owner = list_reference_parts(target)[0]
+        if kind_of(owner) != "Part_Ref":
+            return False
+        indices = list_subscripts_of(owner)
+        if any(id(index) in self.others for index in indices):
+            return True
+        names = {
+            str(index).lower() for index in indices if kind_of(index) == "Name"
+        }
+        return bool(names and self.changed) and any(
+            id(name) in self.changed and str(name).lower() in names
+            for name in walk_nodes(node, Name)
+        )
+
     def note_components_in(self, node: Base, inquired: Collection[int]) -> None:
         """
         Note the arrays that ``node`` names as components, other than to ask
@@ -1374,8 +1421,7 @@ class _ArrayUses:
             ):
                 self.arrays[access.binding.root] = access.binding
                 if "dynamic_owner" in access.binding.attributes:
-                    # An unsplit loop may choose a new element each time.
-                    if kind_of(node).endswith("_Construct"):
+                    if self._may_change_owner(node, target):
                         self.calls.add(OPAQUE)
                     self.moved.add(id(find_leading_name(ref)))
                 if id(ref) not in self.passed:
