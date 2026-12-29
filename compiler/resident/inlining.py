@@ -341,6 +341,13 @@ class _Callee:
 
             if kind == "Block_Construct":
                 self.blocks.append(item)
+            elif kind == "Derived_Type_Def":
+                # A component has no leading % where the type declares it.
+                for name in read_declarations(item):
+                    if name in self.declared:
+                        self.reason = (
+                            f"a BLOCK in the callee declares component {name}"
+                        )
             elif (inner := _find_construct_names(item)) is not None:
                 self.inner_scopes.append(inner)
 

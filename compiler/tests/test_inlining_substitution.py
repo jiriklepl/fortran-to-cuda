@@ -390,8 +390,9 @@ def test_keyword_inquiry_keeps_dummy_bounds(tmp_path, inquiry, expected):
     assert record.get("reason") == "the bounds of x are asked for"
 
 
-def test_named_block_keeps_type_name_after_end_type(tmp_path):
-    source = dedent("""\
+@pytest.mark.parametrize("component", ["value", "n"])
+def test_named_block_keeps_type_and_component_names(tmp_path, component):
+    source = dedent(f"""\
         module m
           implicit none
           integer :: total
@@ -400,11 +401,11 @@ def test_named_block_keeps_type_name_after_end_type(tmp_path):
             integer, intent(in) :: n
             work: block
               type box
-                integer :: value
+                integer :: {component}
               end type box
               type(box) :: item
-              item%value = n
-              total = item%value
+              item%{component} = n
+              total = item%{component}
             end block work
           end subroutine
           subroutine step(k, n)
@@ -414,4 +415,9 @@ def test_named_block_keeps_type_name_after_end_type(tmp_path):
         end module
         """)
     _, (record,) = check_inlining(tmp_path, source, SCALAR_MAIN, "1")
-    assert record.get("inlined")
+    if component == "n":
+        assert (
+            record.get("reason") == "a BLOCK in the callee declares component n"
+        )
+    else:
+        assert record.get("inlined")
