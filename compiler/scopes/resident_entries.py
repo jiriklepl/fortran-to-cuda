@@ -14,11 +14,13 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import is_declared_pure, kind_of, walk_ancestors
 from compiler.ir import CompilationError
+from compiler.resident.change_summaries import write_openmp_source
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
@@ -60,6 +62,11 @@ from compiler.scopes.resident_records import (
 )
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
 from compiler.scopes.resident_temporaries import _list_temporaries
+from compiler.scopes.resident_threads import (
+    ThreadedRoutines,
+    find_threaded_routines,
+    holds_threads,
+)
 
 __all__ = [
     "compile_resident_entries",
@@ -68,6 +75,7 @@ __all__ = [
     "find_followed_routines",
     "make_host_statement_id",
     "list_reached_routines",
+    "list_threaded_routines",
     "make_compiling_pool",
 ]
 
@@ -178,6 +186,33 @@ def _read_program_names(paths: Iterable[Path]) -> set[str]:
             path.read_text(errors="replace")
         )
     }
+
+
+def list_threaded_routines(
+    texts: Iterable[str], *, outside_code: Sequence[str] = ()
+) -> ThreadedRoutines:
+    """
+    List the routines that the threads of the constructs of some sources run
+    (see ``find_threaded_routines``).
+
+    The texts are read as a compiler with OpenMP reads them, so a call on a
+    ``!$`` line counts. The routines of the OpenMP library call nothing back.
+    """
+    texts = list(texts)
+    if not any(map(holds_threads, texts)):
+        return ThreadedRoutines({}, False)
+
+    with TemporaryDirectory() as directory:
+        paths: list[Path] = []
+        for number, text in enumerate(texts):
+            path = Path(directory, f"source{number}.f90")
+            path.write_text(write_openmp_source(text) or text)
+            paths.append(path)
+
+        analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
+    return find_threaded_routines(
+        ExportFacts(analysis, (*outside_code, "omp_*"))
+    )
 
 
 def _find_reentering_callees(

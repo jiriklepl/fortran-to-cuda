@@ -96,6 +96,7 @@ from compiler.resident.routines import (
     read_separate_attributes,
 )
 from compiler.scopes.associate_names import find_leading_name
+from compiler.scopes.resident_entries import list_threaded_routines
 from compiler.scopes.resident_syntax import FUNCTION_NAMES
 from compiler.scopes.segments import read_private_names
 
@@ -481,8 +482,7 @@ def _may_run_twice_at_once(scope: Routine, resolver: Resolver) -> bool:
     RECURSIVE, PURE and ELEMENTAL say so, and since Fortran 2018 a routine
     without them may call itself too (see ``_names_itself``). A call that
     comes back in a way that the routine's own text does not show is not found:
-    through another routine, or a name that its module gives it. Nor are the
-    calls of several threads.
+    through another routine, or a name that its module gives it.
     """
     prefixes = list_prefix_specs(read_header(scope.node))
     return bool(prefixes & {"recursive", "pure", "elemental"}) or _names_itself(
@@ -494,6 +494,7 @@ def keep_automatic_arrays(
     text: str,
     routines: RoutinePatterns,
     constants: IntegerConstants = NO_CONSTANTS,
+    threaded: Container[str] | None = None,
 ) -> tuple[str, list[KeptArray]]:
     """
     Keep the automatic arrays that the loops of the selected routines use from
@@ -534,13 +535,16 @@ def keep_automatic_arrays(
     ``named_constants.collect_integer_constants``): an array whose bounds they
     give may be left for each iteration to have its own (see
     ``_is_left_private``). Other arrays of constant size count as automatic.
+    ``threaded`` are the routines that several threads may run at once. Without
+    it, they are those that the OpenMP constructs of ``text`` may call (see
+    ``resident_threads.find_threaded_routines``).
     Returns the new text and a record per array.
 
     These arrays stay as they are:
 
     - those of a routine that may run twice at once, since each call needs its
       own: a RECURSIVE, PURE or ELEMENTAL one, or one that names itself (see
-      ``_may_run_twice_at_once``);
+      ``_may_run_twice_at_once``), or a ``threaded`` one;
     - those of a routine with an ENTRY statement, where a call may begin after
       the allocation;
     - those that the specifications need before it (see
@@ -552,11 +556,15 @@ def keep_automatic_arrays(
     if rewrite is None:
         return text, []
 
+    if threaded is None:
+        threaded = list_threaded_routines([text]).holders
+
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_routines():
         if (
             kind_of(read_header(scope.node)) == "Program_Stmt"
+            or scope.qualified in threaded
             or _may_run_twice_at_once(scope, constants.resolver)
             or has_entry_statement(scope.node)
         ):
