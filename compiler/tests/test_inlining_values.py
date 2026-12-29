@@ -358,13 +358,27 @@ def test_call_keeps_lower_bound_value(tmp_path, bound, changed):
 @pytest.mark.parametrize(
     ("attribute", "assignment"), [("allocatable", "="), ("pointer", "=>")]
 )
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "integer, {attribute} :: idx(:)",
+        dedent("""\
+            integer :: idx(:)
+            {attribute} :: idx
+            """),
+        dedent("""\
+            integer :: idx
+            {attribute} :: idx(:)
+            """),
+    ],
+)
 def test_call_keeps_lower_bound_when_array_shape_changes(
-    tmp_path, attribute, assignment
+    tmp_path, attribute, assignment, declaration
 ):
     source = dedent(f"""\
         module m
           implicit none
-          integer, {attribute} :: idx(:)
+          {declaration.format(attribute=attribute)}
           integer, target :: first(1) = 1, second(2) = 1
           integer :: h(2) = 0
         contains

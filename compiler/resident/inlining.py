@@ -62,7 +62,7 @@ from typing import NamedTuple, TypedDict
 from fparser.two import Fortran2003
 from fparser.two.utils import Base, NoMatchError, walk
 
-from compiler.frontend.resolver import UNKNOWN, Resolver
+from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
 from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     find_parent_of_kind,
@@ -1297,22 +1297,26 @@ def _check_section_bounds(
     # A declared bound is evaluated on entry.
     # An offset written into each subscript reads it again.
     for name in sorted(bounds):
-        declared = names.find(name)
-        if (
-            declared is not None
-            and may_change_variable(
-                changes,
-                names.find_variable(name),
-                any(names.read_aliasing([[name]])),
+        found = names.find_meaning(name)
+        if not isinstance(found, Declared):
+            continue
+
+        # A separate POINTER or ALLOCATABLE statement also gives shape.
+        scope = names.modules.read_declaring(found)
+        if found.name in scope.not_variables:
+            continue
+
+        if may_change_variable(
+            changes,
+            names.find_variable(name),
+            any(names.read_aliasing([[name]])),
+        ) and (
+            found.name not in scope.arrays
+            or (
+                name not in assumed_shape
+                and found.name in scope.allocatables | scope.pointers
             )
-            and (
-                declared.bounds is None
-                or (
-                    name not in assumed_shape
-                    and _DEFERRED_SHAPE.search(declared.attributes)
-                )
-                or any(_reads_elements(bound, name, names) for bound in offsets)
-            )
+            or any(_reads_elements(bound, name, names) for bound in offsets)
         ):
             raise Unchanged(
                 f"the statements may change {name} in a lower bound"
