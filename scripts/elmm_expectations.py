@@ -195,6 +195,28 @@ class Routine(NamedTuple):
             return None
         return nest
 
+    def keeps_body(self, first: int, update: Nest) -> bool:
+        """Strip joining changes loop bounds but keeps the statements."""
+
+        def read_statements(lines: list[str]) -> list[str]:
+            depth = 0
+            result = []
+            for line in lines:
+                if DO.match(line):
+                    depth += 1
+                elif END_DO.match(line):
+                    depth -= 1
+                    if not depth:
+                        return result
+                elif line and not line.startswith("!"):
+                    result.append(line)
+            return []
+
+        original = read_statements(self.original[first - 1 :])
+        return bool(original) and original == read_statements(
+            self.rewritten[update.first - 1 : update.last]
+        )
+
     def find_tag(self, update: Nest) -> str | None:
         """Read the marker inside the host branch just before this update."""
         lines = self.rewritten
@@ -262,6 +284,9 @@ def _read_routine(
 
 def _check_records(records: list[dict], want: Expectation) -> Finding:
     """Check split and compilation independently at the Original line."""
+    if not isinstance(records, list):
+        return Finding(False, "invalid reduction records")
+
     selected = [
         r
         for r in records
@@ -271,6 +296,13 @@ def _check_records(records: list[dict], want: Expectation) -> Finding:
     ]
     splits = [r["split"] for r in selected if "split" in r]
     reductions = [r for r in selected if "variables" in r]
+    declined = [
+        r.get("reason", "unknown record")
+        for r in selected
+        if "split" not in r and "variables" not in r
+    ]
+    if declined:
+        return Finding(False, "reduction declined: " + ", ".join(declined))
     if not splits and not reductions and not want.reduction:
         return Finding(True, "whole")
 
@@ -284,7 +316,6 @@ def _check_records(records: list[dict], want: Expectation) -> Finding:
         details.append(
             "missing reduction" if not reductions else "ambiguous reduction"
         )
-        details.extend(r["reason"] for r in selected if r.get("reason"))
         return Finding(False, ", ".join(details))
 
     reduction = reductions[0]
@@ -312,7 +343,7 @@ def _read_point_loops(body: str, dimensions: int) -> set[str]:
     names = set()
     offset = "(t - 1)"
     if dimensions > 1:
-        if "\no = t - 1\n" not in body:
+        if "\no = t - 1\n" not in body or body.count("\no = ") != dimensions:
             return set()
         offset = "o"
 
@@ -372,19 +403,28 @@ def _check_work(
     if markers != [tag]:
         return missing
 
+    # Match each stride to its own slot count, which can vary by revision.
+    setup = [
+        line.replace(tag + "_", "")
+        for line in lines[: partial.first - 1]
+        if line.startswith(tag + "_")
+    ]
+    strides = {}
+    for line in setup:
+        if limit := re.fullmatch(r"(last|used) = min\((\d+), total\)", line):
+            strides[limit[1]] = int(limit[2])
+
     # The extent product tells how many source dimensions go into each slot.
-    prefix = (
-        "\n".join(
-            line
-            for line in lines[: direct.first - 1]
-            if line.startswith(tag + "_")
-        ).replace(tag + "_", "")
-        + "\n"
-    )
-    counts = re.findall(
-        r"^wide = int\(n1, kind\(wide\)\)((?: \* n\d+)*)$", prefix, re.M
-    )
-    if not counts or "\ntotal = int(wide)\n" not in prefix:
+    counts = [
+        match[1]
+        for line in setup
+        if (
+            match := re.fullmatch(
+                r"wide = int\(n1, kind\(wide\)\)((?: \* n\d+)*)", line
+            )
+        )
+    ]
+    if not counts or "total = int(wide)" not in setup:
         return missing
     dimensions = 1 + counts[-1].count("*")
     if counts[-1] != "".join(f" * n{i}" for i in range(2, dimensions + 1)):
@@ -400,8 +440,11 @@ def _check_work(
         body = nest.read_body(lines).replace(tag + "_", "")
         limit = "used" if nest is partial else "last"
         total = "used" if nest is combine else "total"
-        if not body.startswith(f"do slot = 1, {limit}\n") or not re.search(
-            rf"^do t = slot, {total}, \d+$", body, re.M
+        stride = strides.get(limit, 0)
+        if (
+            stride <= 1
+            or not body.startswith(f"do slot = 1, {limit}\n")
+            or f"do t = slot, {total}, {stride}" not in body.splitlines()
         ):
             return missing
 
@@ -427,7 +470,11 @@ def _check_update(
     body = update.read_body(routine.rewritten)
     iterators = {m[1] for line in body.splitlines() if (m := DO.match(line))}
     mapped = set(update.mapped)
-    ok = mapped == set(want.mapped) and mapped <= iterators
+    ok = (
+        len(mapped) == len(update.mapped)
+        and mapped == set(want.mapped)
+        and mapped <= iterators
+    )
     detail = "update " if want.reduction else ""
     return Finding(
         ok,
@@ -456,6 +503,8 @@ def _check_nest(record: dict, routine: Routine, want: Expectation) -> bool:
         expected = "whole, " + loops
         if update and routine.find_tag(update):
             checks = [Finding(False, "generated reduction before update")]
+        elif update and not routine.keeps_body(want.line, update):
+            checks.append(Finding(False, "source body changed"))
 
     checks.append(_check_update(routine, update, want))
     passed = all(check.passed for check in checks)

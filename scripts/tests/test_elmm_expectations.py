@@ -147,9 +147,11 @@ def write_plans(folder, *, sequential=False):
         dedent(f"""\
         fort_red1_wide = int(fort_red1_n1, kind(fort_red1_wide)) * fort_red1_n2{extra}
         fort_red1_total = int(fort_red1_wide)
+        fort_red1_last = min(256, fort_red1_total)
         """)
     )
     saved.add_entry((write_work("last", 256), "fort_red1_slot"))
+    saved.append("fort_red1_used = min(65536, fort_red1_total)\n")
     saved.add_entry(
         (write_work("used", 65536), "fort_red1_slot"),
         (combine, "fort_red1_slot"),
@@ -228,6 +230,9 @@ def test_duplicate_slot_path_cannot_replace_missing_path(tmp_path):
 @pytest.mark.parametrize(
     ("before", "after"),
     [
+        ("fort_red1_total, 65536", "fort_red1_total, 1"),
+        ("fort_red1_total, 256", "fort_red1_total, 0"),
+        ("min(256, fort_red1_total)", "min(1, fort_red1_total)"),
         ("! fort_red1_original", "! unrelated"),
         (" * fort_red1_n3\n", "\n"),
         ("fort_red1_o / fort_red1_n3", "fort_red1_o / fort_red1_n2"),
@@ -252,3 +257,55 @@ def test_missing_reduction_records_fail_without_traceback(tmp_path):
     del data["reductions"]
     saved.record.write_text(json.dumps(data))
     assert not check_expectations(tmp_path, [SWEEP])
+
+
+def test_conflicting_decline_cannot_satisfy_compiled_reduction(
+    tmp_path, capsys
+):
+    saved = write_plans(tmp_path)
+    saved.write_records(
+        [
+            {"split": ["s"]},
+            {"variables": ["s"], "compiled": True},
+            {"reason": "declined"},
+        ]
+    )
+    assert not check_expectations(tmp_path, [SWEEP])
+    assert "declined" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("mapped", "records"),
+    [
+        ("i,j,k,i", []),
+        ("i,j,k", {}),
+        (
+            "i,j,k",
+            [
+                {
+                    "routine": "m::sweep",
+                    "source": "m.f90",
+                    "line": 1,
+                    "reason": "declined",
+                }
+            ],
+        ),
+    ],
+)
+def test_whole_nest_needs_unambiguous_evidence(tmp_path, mapped, records):
+    saved = Preparation(tmp_path, UPDATE)
+    saved.add_entry((UPDATE, mapped))
+    data = json.loads(saved.record.read_text())
+    data["reductions"] = records
+    saved.record.write_text(json.dumps(data))
+    assert not check_expectations(
+        tmp_path, [SWEEP._replace(update=4, reduction=None)]
+    )
+
+
+def test_split_body_cannot_pass_as_whole_without_marker(tmp_path):
+    saved = write_plans(tmp_path)
+    saved.write_records([])
+    text = saved.rewritten.read_text()
+    saved.rewritten.write_text(text.replace("! fort_red1_original", ""))
+    assert not check_expectations(tmp_path, [SWEEP._replace(reduction=None)])

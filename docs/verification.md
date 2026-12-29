@@ -256,7 +256,7 @@ Otherwise, loops in added Entries appear as costs beside those Entries.
 
 For ELMM `ddb426f`, the [diffusion expectations](elmm-diffusion.toml) cover both colours in each precision.
 Six momentum Nests compute `work` without a reduction. Six momentum updates and four scalar updates
-each split into a reduction and an update. All parts must distribute `i`, `j` and `k`.
+each split into a reduction and an update. All parts must map `i`, `j` and `k`.
 
 Run from the repository root with the same four inputs used above.
 
@@ -294,10 +294,11 @@ Each row gives the following fields.
   The checker pairs repeated assignments in file order, including those on the host. The counts must agree.
 - **`mapped`** — Expected set of lower-case loop names. Schedule order can differ.
 - **`reduction`** — Lower-case name of the scalar. Omit it for a whole Nest.
-  When present, the split, compilation and distribution of source work must all succeed.
+  When present, both parts must compile and map the requested loops after the split.
 
-Use free-form counted loops with `end do`. The checker needs one Parallel region per Nest in an Entry.
-It recognizes the compiler's two paths from reduction slots to source iterations and checks both.
+Use free-form counted loops with `end do`. A whole Nest must retain its statements, though strip joining can change loop bounds.
+The checker needs one Parallel region per Nest in an Entry.
+For both reduction paths, it checks the slot limits, strides, iteration count and how each slot computes the source indices.
 A launch over partial results alone cannot satisfy the check. Missing or ambiguous evidence fails the Nest.
 
 ### Generated files
