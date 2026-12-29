@@ -38,6 +38,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     list_source_lines,
+    walk_ancestors,
     walk_nodes,
 )
 from compiler.ir import CompilationError
@@ -425,15 +426,6 @@ class _RoutineScan:
     def run(self) -> Exported:
         self.scan(list_host_nodes(self.facts, self.routine))
         return self.found
-
-    def record_nests(
-        self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
-    ) -> None:
-        """
-        Record what becomes of nests that stand next to each other among
-        the statements ``sequence``.
-        """
-        raise NotImplementedError
 
     def _collect_array_uses(self, nodes: Sequence[Base]) -> ArrayUses:
         return self._answers(
@@ -894,13 +886,6 @@ class _RoutineScan:
                     nodes, id(nodes[0]) in follows or carries, outer
                 )
 
-
-class _FollowedRoutine(_RoutineScan):
-    """
-    A routine that is followed, not selected: its nests are host code, no
-    entries.
-    """
-
     def record_nests(
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
     ) -> None:
@@ -984,6 +969,15 @@ class _SelectedRoutine(_RoutineScan):
         host's, and what stands in it binds the part of each iteration: the
         nests beside it are entries without it.
         """
+        # Open SELECT TYPE for Host access, but keep its Nests on the host.
+        # Entry extraction lacks the type guard's local bindings.
+        if any(
+            kind_of(node) == "Select_Type_Construct"
+            for node in walk_ancestors(nodes[0])
+        ):
+            super().record_nests(nodes, sequence, outer)
+            return
+
         subgroups = (
             self._split_into_subgroups(nodes) if len(nodes) > 1 else None
         )
@@ -1705,7 +1699,7 @@ def export_followed(setting: ExportSetting, qualified: str) -> Exported:
     Export a routine that selected code calls: its host statements, its nests
     among them.
     """
-    return _FollowedRoutine(setting, qualified).run()
+    return _RoutineScan(setting, qualified).run()
 
 
 def export_split(
