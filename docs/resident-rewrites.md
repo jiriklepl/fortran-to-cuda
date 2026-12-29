@@ -114,9 +114,12 @@ from a serial host sum in the low bits. Integer sums, extrema and logical accumu
 need no such permission.
 
 The ordinary long reduction divides work among up to 65,536 partial sums and folds them to 256 values.
-The host can finish without downloading the original arrays. Temporaries such as `p` must be local and
-unused afterward or explicitly private. Other array writes, subroutine calls, too many iterations for
-a default INTEGER or a rejected generated Nest can keep the original loop on the host.
+The host can finish without downloading the original arrays. Other array writes, subroutine calls,
+too many iterations for a default INTEGER or a rejected generated Nest can keep the original loop on the host.
+
+**Temporaries** such as `p` must be named in a `private` clause, or local and set again before any later read.
+Later trips of outer loops, jumps, calls of internal routines and the next call count as well. So does a read
+by another name, such as that of a pointer.
 
 | Report field | Example and behavior |
 | --- | --- |
