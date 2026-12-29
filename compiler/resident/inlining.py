@@ -935,6 +935,23 @@ def _check_argument_values(
     return changes
 
 
+def _check_dummy_bounds(dummy: str, callee: _Callee) -> None:
+    """
+    Reject lower bounds that name another array dummy.
+
+    Only scalar dummies are substituted in the bounds.
+    Before comparing bounds, check the original names: idx(1) may name
+    different arrays in the caller and callee.
+    """
+    for axis in callee.declared[dummy].axes or ():
+        for word in _BOUND_NAME.findall(axis.lower):
+            name = word.lower()
+            if name in callee.dummies and callee.declared[name].bounds:
+                raise Unchanged(
+                    f"a lower bound of {dummy} names the array dummy {name}"
+                )
+
+
 def _bind_arguments(
     arguments: Sequence[Base],
     callee: _Callee,
@@ -959,6 +976,7 @@ def _bind_arguments(
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
+            _check_dummy_bounds(dummy, callee)
             (written,) = _substitute_names([declaration.bounds], scalars, {})
             declaration = replace(declaration, bounds=written.rstrip("\n"))
         bounds = declaration.bounds
@@ -1248,22 +1266,10 @@ def _check_section_bounds(
 ) -> None:
     """Check names in the offsets that adjust each subscript."""
     offsets: set[str] = set()
-    for dummy, section in given.sections.items():
-        axes = callee.declared[dummy].axes
-        assert axes is not None
-        for axis, (lower, there) in zip(axes, section.lowers, strict=True):
-            if normalize(lower) == normalize(there):
-                continue
-
-            # Only scalar dummies were substituted in the callee's bounds.
-            # Check the original bound so the caller's names stay its own.
-            for word in _BOUND_NAME.findall(axis.lower):
-                name = word.lower()
-                if name in callee.dummies and callee.declared[name].bounds:
-                    raise Unchanged(
-                        f"a lower bound of {dummy} names the array dummy {name}"
-                    )
-            offsets.update((lower, there))
+    for section in given.sections.values():
+        for lower, there in section.lowers:
+            if normalize(lower) != normalize(there):
+                offsets.update((lower, there))
 
     bounds = {
         name.lower() for bound in offsets for name in _BOUND_NAME.findall(bound)

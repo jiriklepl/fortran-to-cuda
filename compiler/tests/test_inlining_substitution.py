@@ -513,3 +513,36 @@ def test_lower_bound_distinguishes_caller_and_callee_arrays(
         assert record.get("reason") == (
             "a lower bound of x names the array dummy idx"
         )
+
+
+@pytest.mark.parametrize("actual", ["a", "a(:)"])
+def test_identical_bounds_can_name_different_arrays(tmp_path, actual):
+    source = dedent(f"""\
+        module m
+          implicit none
+        contains
+          subroutine add(x, idx)
+            integer, intent(in) :: idx(:)
+            integer, intent(inout) :: x(idx(1):)
+            x(2) = 5
+          end subroutine
+          subroutine step(a, b, idx)
+            integer, intent(in) :: b(:), idx(:)
+            integer, intent(inout) :: a(idx(1):)
+            call add({actual}, b)
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          implicit none
+          integer :: a(2) = 0
+          call step(a, [2], [1])
+          print *, a
+        end program
+        """)
+    _, (record,) = check_inlining(tmp_path, source, main, "5 0")
+    assert record.get("reason") == (
+        "a lower bound of x names the array dummy idx"
+    )
