@@ -1,0 +1,31 @@
+# ELMM ddb426f. Each pair of lines identifies the point Nest's outer DO
+# and an assignment in its update, in the original file.
+["momentumdiffusion::implicitdiffusion_iterations"]
+source = "momentum_diffusion.f90"
+nests = [
+    # First colour. Each component computes work, then reduces and updates.
+    { line = 1739, update = 1743, mapped = ["i", "j", "k"] },
+    { line = 1777, update = 1784, mapped = ["i", "j", "k"], reduction = "su" },
+    { line = 1798, update = 1802, mapped = ["i", "j", "k"] },
+    { line = 1836, update = 1843, mapped = ["i", "j", "k"], reduction = "sv" },
+    { line = 1857, update = 1861, mapped = ["i", "j", "k"] },
+    { line = 1895, update = 1902, mapped = ["i", "j", "k"], reduction = "sw" },
+    # Second colour.
+    { line = 1917, update = 1921, mapped = ["i", "j", "k"] },
+    { line = 1955, update = 1962, mapped = ["i", "j", "k"], reduction = "su" },
+    { line = 1976, update = 1980, mapped = ["i", "j", "k"] },
+    { line = 2014, update = 2021, mapped = ["i", "j", "k"], reduction = "sv" },
+    { line = 2035, update = 2039, mapped = ["i", "j", "k"] },
+    { line = 2074, update = 2081, mapped = ["i", "j", "k"], reduction = "sw" },
+]
+
+["scalardiffusion::scalardiffusion_implicit"]
+source = "scalar_diffusion.f90"
+nests = [
+    # Both colours on the masked uniform grid.
+    { line = 213, update = 227, mapped = ["i", "j", "k"], reduction = "s" },
+    { line = 240, update = 254, mapped = ["i", "j", "k"], reduction = "s" },
+    # Both colours on the unmasked variable grid.
+    { line = 270, update = 283, mapped = ["i", "j", "k"], reduction = "s" },
+    { line = 295, update = 308, mapped = ["i", "j", "k"], reduction = "s" },
+]

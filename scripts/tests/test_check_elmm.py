@@ -31,11 +31,13 @@ from scripts.check_elmm import (
     CANNOT_COMPARE,
     OTHER_ENTRIES,
     SAME,
+    UNMET,
     WORSE,
     SetupError,
     Side,
     compare_files,
     compare_preparations,
+    print_refusals,
     read_preparation,
 )
 from scripts.tests.git_support import ROOT
@@ -1829,6 +1831,7 @@ def make_repository(folder: Path) -> Repository:
     for path in (
         Path(".gitignore"),
         CHECK_SCRIPT,
+        Path("scripts/elmm_expectations.py"),
         Path("scripts/git_tools.py"),
     ):
         shutil.copy(ROOT / path, folder / path)
@@ -2482,3 +2485,124 @@ def test_head_without_comparison_helpers_exits_3(repository, tmp_path):
     assert result.returncode == CANNOT_COMPARE
     assert head in result.stderr
     assert "read_preparation" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("contents", "error"),
+    [
+        ('["tiny::scale"]\nsource="tiny.f90"\nnests=[{}]\n', "line"),
+        ('["m::outer::inner::more"]', "Routine key"),
+        ('["tiny::scale"]\nsource="tiny.f90"\nnests=[]\n', "nonempty"),
+    ],
+)
+def test_invalid_expectations_exit_3_before_preparing(
+    repository, contents, error
+):
+    repository.write("bad.toml", contents)
+    result = repository.run_check(
+        "--base", "HEAD", "--expectations", "bad.toml"
+    )
+    assert result.returncode == CANNOT_COMPARE
+    assert "bad.toml" in result.stderr
+    assert error in result.stderr
+    assert "Preparing" not in result.stdout
+
+
+@needs_fortran
+@pytest.mark.parametrize(("iterator", "status"), [("i", SAME), ("j", UNMET)])
+def test_check_expected_loop_in_head(repository, tmp_path, iterator, status):
+    repository.write(
+        "check.toml",
+        dedent(f"""\
+            ["tiny::scale"]
+            source = "tiny.f90"
+            nests = [{{ line = 11, update = 12, mapped = ["{iterator}"] }}]
+            """),
+    )
+    out = check_application(
+        repository,
+        tmp_path / "report",
+        "--expectations",
+        "check.toml",
+        status=status,
+    )
+    assert "HEAD yields what base main does" in out
+    assert "tiny::scale (tiny.f90:11)" in out
+    assert f"expected whole, mapped [{iterator}]" in out
+    assert "observed whole, mapped [i]" in out
+
+
+@needs_fortran
+def test_mapped_sweeps_keep_yield_visible(repository, tmp_path):
+    from compiler.tests.test_diffusion_sweeps import write_components
+
+    base = repository.run_git("rev-parse", "HEAD")
+    repository.replace(TINY, '["Tiny::*"]', '["Tiny::*", "m::sweep"]')
+    repository.replace(
+        TINY, '["src/tiny.f90",', '["src/tiny.f90", "src/m.f90",'
+    )
+    repository.write("tiny/src/m.f90", write_components())
+    repository.commit_all("Add both colours of component sweeps")
+    repository.write(
+        "check.toml",
+        dedent("""\
+        ["m::sweep"]
+        source = "m.f90"
+        nests = [
+            { line=27, update=32, mapped=["i","j","k"], reduction="su" },
+            { line=44, update=47, mapped=["i","j","k"] },
+            { line=123, update=128, mapped=["i","j","k"], reduction="su" },
+        ]
+        """),
+    )
+
+    def check(name, status):
+        return check_application(
+            repository,
+            tmp_path / name,
+            "--expectations",
+            "check.toml",
+            base=base,
+            status=status,
+        )
+
+    added = check("added", OTHER_ENTRIES)
+    assert added.count("PASS m::sweep") == 3
+    assert added.count("internal loops 3") == 2
+
+    repository.replace(
+        TINY_SOURCE,
+        "a(i) = 2 * a(i)",
+        dedent("""\
+        a(i) = 2 * a(i)
+        print *, i"""),
+    )
+    repository.commit_all("Keep scale on host")
+    worse = check("worse", WORSE)
+    assert "HEAD yields less" in worse
+    assert worse.count("PASS m::sweep") == 3
+    assert "Added refusal: tiny::scale" in worse
+
+    repository.replace("check.toml", 'reduction="su"', 'reduction="other"')
+    failed = check("unmet", UNMET)
+    assert "HEAD yields less" in failed
+    assert "FAIL m::sweep (m.f90:27)" in failed
+    assert "PASS m::sweep (m.f90:123)" in failed
+
+
+def test_changed_refusals_at_equal_totals(tmp_path, capsys):
+    nest = {
+        "routine": "m::step",
+        "first_line": 5,
+        "last_line": 8,
+        "reason": "dependence",
+    }
+    base = write_preparation(tmp_path / "base", [], rejected=[nest, nest])
+    head = write_preparation(
+        tmp_path / "head", [], rejected=[nest, dict(nest, reason="call")]
+    )
+    print_refusals(read_preparation(base), read_preparation(head))
+    assert capsys.readouterr().out.splitlines() == [
+        "Removed refusal: m::step lines 5-8: dependence",
+        "Added refusal: m::step lines 5-8: call",
+    ]
