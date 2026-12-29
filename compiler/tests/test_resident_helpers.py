@@ -2855,8 +2855,13 @@ NAMED_IN_CONSTANT = dedent("""\
     """)
 
 
-def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
-    text = _write_scaled_module("    a(i) = scaled(a(i))\n", KEYWORD_SCALED)
+@pytest.mark.parametrize("sentinel", ["", "!$ "])
+def test_function_naming_itself_as_keyword_gets_no_pruned_copy(sentinel):
+    statement = "scaled = keep(scaled=scaled)"
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n",
+        KEYWORD_SCALED.replace(statement, sentinel + statement),
+    )
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
         "example::scaled names itself as a keyword"
@@ -2864,6 +2869,34 @@ def test_function_naming_itself_as_keyword_gets_no_pruned_copy():
 
     # A copy would rename the keyword, which `keep` does not take.
     assert prepared == text
+
+
+@pytest.mark.parametrize(
+    ("options", "printed"), [([], "1.0"), (["-fopenmp"], "4.0")]
+)
+def test_pruned_copy_names_itself_on_lines_that_only_openmp_compiles(
+    tmp_path, options, printed
+):
+    scaled = dedent("""\
+        real(8) function scaled(x, factor)
+          real(8), intent(in) :: x
+          real(8), intent(in), optional :: factor
+          scaled = x
+          !$ scaled = scaled + 1  ! scaled
+          !$ scaled = 2 * &
+          !$ & scaled
+          if (present(factor)) scaled = scaled * factor
+        end function
+        """)
+    text = _write_scaled_module("    a(i) = scaled(a(i))\n", scaled)
+    prepared, records = prepare_helpers(text, ["example::step"])
+    assert [record.get("version") for record in records] == ["scaled_fort_1"]
+    assert "!$ scaled_fort_1 = scaled_fort_1 + 1  ! scaled\n" in prepared
+
+    before, after = run_before_and_after(
+        tmp_path, text, SCALED_MAIN, prepared, options
+    )
+    assert before == after == [printed] * 3
 
 
 @pytest.mark.parametrize(

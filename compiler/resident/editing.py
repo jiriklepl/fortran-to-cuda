@@ -536,6 +536,30 @@ def uncomment_openmp_line(line: str) -> str:
     return line
 
 
+def restore_openmp_lines(
+    given: Iterable[str], written: Iterable[str]
+) -> list[str]:
+    """
+    Give the lines that only OpenMP compiles their sentinels back.
+
+    ``written`` has one line for each of the ``given``, as a rewrite left it
+    after ``uncomment_openmp_line`` read it: ``  tid = 1`` for ``!$ tid = 0``
+    becomes ``!$ tid = 1``.
+    A line that did not change is the given one, and a line left without code
+    gets no sentinel.
+    """
+    restored: list[str] = []
+    for line, text in zip(given, written, strict=True):
+        plain = uncomment_openmp_line(line)
+        if text == plain:
+            restored.append(line)
+        elif plain == line or not read_code(text).strip():
+            restored.append(text)
+        else:
+            restored.append(f"!$ {text.lstrip()}")
+    return restored
+
+
 def separate_statements(text: str) -> str:
     """
     Put every statement that follows a semicolon on a line of its own.

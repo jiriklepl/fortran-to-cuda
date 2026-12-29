@@ -52,6 +52,7 @@ from compiler.resident.editing import (
     compile_name_pattern,
     read_indent,
     rename_in_lines,
+    restore_openmp_lines,
     uncomment_openmp_line,
 )
 from compiler.resident.names import Unchanged, keeps_values
@@ -76,8 +77,8 @@ def find_reason_against_version(
     ``storage.keep_automatic_arrays`` kept.
     No call reads what another wrote to them, so those of its internal routines
     do not prevent a copy.
-    Its own do all the same, to limit which routines have copies: edits, stays
-    and ``reorder_sums`` know a routine by its name, and reach no copy.
+    Its own do all the same, to limit which routines have copies: what knows a
+    routine by its name, such as an edit, may not reach its copy.
     Returns None where the copy would.
     """
     if has_entry_statement(routine.node):
@@ -318,7 +319,8 @@ def rename_in_copy(
     other lines.
     An END statement that names the routine names the copy, and the result of
     a function that goes by the function's name goes by the copy's, where a
-    line names it outside its comment and its character constants:
+    line names it outside its comment and its character constants, also where
+    only OpenMP compiles the line:
 
         function f_fort_1(x)
           real(8), intent(in) :: x
@@ -350,13 +352,15 @@ def rename_in_copy(
     if kind_of(header) != "Function_Stmt" or has_result_clause(header):
         return renamed
 
-    renamed = [renamed[0], *rename_in_lines(renamed[1:], {original: name})]
+    plain = rename_in_lines(
+        map(uncomment_openmp_line, renamed[1:]), {original: name}
+    )
 
     # No source has the copy's name: before ``=`` in a list it is a keyword.
-    code = Code(renamed[1:]).read_plain()
+    code = Code(plain).read_plain()
     if re.search(rf"(?i)[(,]\s*{re.escape(name)}\s*=(?![=>])", code):
         raise Unchanged(f"{routine.qualified} names itself as a keyword")
-    return renamed
+    return [renamed[0], *restore_openmp_lines(renamed[1:], plain)]
 
 
 def declare_public(lines: Sequence[str], callee: Routine, version: str) -> Edit:

@@ -145,6 +145,7 @@ from compiler.resident.editing import (
     find_free_name,
     read_code,
     read_indent,
+    restore_openmp_lines,
     uncomment_openmp_line,
 )
 from compiler.resident.elements import (
@@ -344,8 +345,7 @@ def _decide_present(
 
     first, last = read_line_span(scope.node)
     given = lines[first - 1 : last]
-    plain = [uncomment_openmp_line(line) for line in given]
-    code = Code(plain)
+    code = Code([uncomment_openmp_line(line) for line in given])
     for reference in code.list_references(_PRESENT, skip_components=True):
         found = reference.match
         name = found.group(1).lower()
@@ -366,16 +366,7 @@ def _decide_present(
                 place = opening
         code.change(place, found.end(), breaks + value)
 
-    changed: list[str] = []
-    for line, read, written in zip(
-        given, plain, code.write_lines(), strict=True
-    ):
-        if written == read:
-            changed.append(line)
-        elif read == line or not read_code(written).strip():
-            changed.append(written)
-        else:
-            changed.append(f"!$ {written.lstrip()}")
+    changed = restore_openmp_lines(given, code.write_lines())
     return [*lines[: first - 1], *changed, *lines[last:]]
 
 
