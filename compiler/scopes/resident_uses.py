@@ -9,8 +9,9 @@ statements, to say which arrays the host must hold current values of.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
+from itertools import pairwise
 from typing import Literal, NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -21,6 +22,7 @@ from fparser.two.Fortran2003 import (
     Type_Declaration_Stmt,
     Write_Stmt,
 )
+from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import pair_actuals
@@ -37,21 +39,25 @@ from compiler.frontend.changed_references import (
 from compiler.frontend.component_bindings import (
     ComponentAccess,
     Member,
+    bind_component,
     find_assumed_rank_scope,
+    find_component_access,
     find_declaring_type,
     find_member,
     find_source_scope,
     holds_unlisted_array,
     list_array_components,
+    list_type_hierarchy,
     may_call_component_assignment,
 )
-from compiler.frontend.resolver import Unknown
+from compiler.frontend.resolver import Declared, Origins, Unknown
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
     Scope,
     SourceEffects,
 )
+from compiler.frontend.source_scopes import ComponentSchema
 from compiler.frontend.syntax import (
     collect_other_names,
     find_parent_begun_by,
@@ -63,9 +69,9 @@ from compiler.frontend.syntax import (
     get_namelist_group,
     get_result_name,
     get_specifier,
-    is_variable_name,
     kind_of,
     list_actual_arguments,
+    list_associations,
     list_children,
     list_names_given_values,
     list_operands,
@@ -84,8 +90,13 @@ from compiler.resident.callees import (
     OperandRanks,
     means_intrinsic,
 )
-from compiler.resident.names import Variable, list_entry_specifications
+from compiler.resident.names import (
+    Variable,
+    is_interoperable_pointer,
+    list_entry_specifications,
+)
 from compiler.scopes.associate_names import (
+    StandIn,
     find_leading_name,
     find_stand_in,
 )
@@ -96,6 +107,7 @@ from compiler.scopes.resident_calls import (
     find_expression_call,
     find_routine,
     list_call_sites,
+    list_scope_nodes,
     may_change_actual,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
@@ -107,6 +119,7 @@ from compiler.scopes.resident_records import (
     TableField,
 )
 from compiler.scopes.resident_syntax import (
+    ABSENT,
     CONSTRUCT_HEADERS,
     DERIVED_TYPE,
     DO_STATEMENT,
@@ -129,6 +142,11 @@ from compiler.scopes.resident_syntax import (
     read_resource_owner,
     write_text_of,
 )
+
+# With a plain USE, fparser can read an imported array element such as
+# all(1) as an intrinsic function reference.
+# Resolve either name in scope.
+_REFERENCE_NAMES = (Name, Intrinsic_Name)
 
 # The types of a field of elements that statements reach through the lists of a
 # table.
@@ -219,7 +237,7 @@ def build_statement_form(
         # USE and ASSOCIATE can give one array several names.
         # Include the selector and action spellings of a condition's alias.
         names: set[str] = set()
-        for name in walk_nodes(condition, Name):
+        for name in walk_nodes(condition, _REFERENCE_NAMES):
             names.add(str(name).lower())
             stand_in = find_stand_in(facts.analysis, routine, name)
             if stand_in is not None:
@@ -233,7 +251,7 @@ def build_statement_form(
             is not None
         }
         if roots:
-            for name in walk_nodes(action, Name):
+            for name in walk_nodes(action, _REFERENCE_NAMES):
                 binding = facts.analysis._find_binding(scope, name)
                 if binding is not None and binding.root in roots:
                     names.add(str(name).lower())
@@ -384,8 +402,8 @@ class ArrayUses(NamedTuple):
     # an associate name is no ALLOCATABLE or POINTER array.
     objects: dict[str, str]
 
-    # The pointers that the statements write through, or that a READ statement
-    # or a namelist group names, by resource (see ``may_point_at_kept``): ``p``
+    # The pointers that supply scalar values, that statements write through,
+    # or that READ or a namelist names (see ``may_point_at_kept``): ``p``
     # for ``p(1) = 0`` and for ``read (10, *) x(p(2))``.
     through: set[str]
 
@@ -393,12 +411,29 @@ class ArrayUses(NamedTuple):
     # ``is_askable_pointer``).
     pointers: set[str]
 
+    # Nonlocal arrays read by declarations before a called body runs.
+    declarations: dict[str, Binding]
+
     # Whether assumed-rank access needs publication because the host
     # cannot name the array in a runtime block.
     needs_rank_publication: bool = False
 
+    # A scalar or a view of another type may overlap a kept array.
+    uses_shared_storage: bool = False
+
+    # An allocation that Host access cannot name, such as a component
+    # of an element of an array of objects.
+    indirect_allocation: bool = False
+
+    # Element fields of arrays copied with a whole object.
+    copied_fields: frozenset[str] = frozenset()
+
     # A reference to an assumed-rank Dummy of the enclosing Routine.
     captures_assumed_rank: bool = False
+
+    # Actual arguments read in declarations and the calls that read them.
+    declaration_arguments: frozenset[str] = frozenset()
+    declaration_sites: frozenset[int] = frozenset()
 
     # Expressions evaluated before replacement and objects that can
     # survive failure of a multi-object DEALLOCATE with STAT.
@@ -417,9 +452,14 @@ class _ArrayUses:
         routine: Routine,
         *,
         checking_reads: bool = False,
+        asking: Collection[str] = (),
     ) -> None:
+        self.asking = asking
         self.checking_reads = checking_reads
         self.before_release: list[Base] = []
+        self.declarations: dict[str, Binding] = {}
+        self.declaration_arguments: set[str] = set()
+        self.declaration_sites: set[int] = set()
         self.facts, self.analysis, self.routine = facts, facts.analysis, routine
         self.arrays: dict[str, Binding] = {}
         self.calls: set[str] = set()
@@ -428,10 +468,19 @@ class _ArrayUses:
         self.released: set[str] = set()
         self.changed: set[int] = set()
         self.needs_rank_publication = False
+        self.uses_shared_storage = False
+        self.indirect_allocation = False
+        self.copied_fields: set[str] = set()
         self.captures_assumed_rank = False
 
         # The names that are whole arrays handed to a routine, by identity.
         self.passed: set[int] = set()
+
+        # A whole List passed in place to a Routine with Host access.
+        self.handed_lists: set[int] = set()
+
+        # A scalar overload can require the same argument in the caller.
+        self.scalar_arguments: set[int] = set()
 
         # Of those, the names of arrays handed as sections (see
         # ``note_arguments``).
@@ -443,6 +492,9 @@ class _ArrayUses:
         # See ``ArrayUses``.
         self.objects: dict[str, str] = {}
         self.through: set[str] = set()
+
+        # Associate names for the original targets of scalar pointers.
+        self.captured_owners: dict[str, str] = {}
 
         # The names of the statement at hand that are components or keywords: a
         # component or a keyword may be written like an array of the scope; it
@@ -490,20 +542,99 @@ class _ArrayUses:
             else None
         )
 
-    def note_hidden_names(self, node: Base) -> None:
-        """
-        Note the references of ``node`` through associate names whose stand-in
-        is hidden (see ``StandIn.hidden``).
+    def _note_selector(self, stand_in: StandIn) -> bool:
+        """Include copied fields and flag any lost owner for publication."""
+        if kind_of(stand_in.reference) != "Data_Ref":
+            return False
+        use = find_host_component(
+            self.analysis, stand_in.scope, stand_in.reference
+        )
+        # A captured List field can lack the Table reference that
+        # normally provides its Host access.
+        if use.elements is not None:
+            self._note_list_copy(stand_in.scope, use.elements)
+        elif (
+            use.access is not None
+            and "list" in use.access.root_binding.attributes
+        ):
+            self._note_list_copy(stand_in.scope, use.access.root_binding)
 
-        The access cannot name what they reach.
-        """
+        # A Stand-in represents the whole array even for g(k).
+        # Each g(k)%s can have its own allocation and k may have
+        # changed since ASSOCIATE.
+        return use.unsafe or (
+            not stand_in.whole
+            and use.access is not None
+            and "dynamic_owner" in use.access.binding.attributes
+            and bool(_list_owner_indices(stand_in.reference))
+        )
+
+    def note_associate_names(self, node: Base) -> None:
+        """Keep captured targets and publish for hidden or lost owners."""
         for reference in walk_nodes(node, (Name, Data_Ref)):
             if id(reference) in self.others:
                 continue
 
             stand_in = find_stand_in(self.analysis, self.routine, reference)
-            if stand_in is not None and stand_in.hidden:
+            if stand_in is None:
+                continue
+            if stand_in.hidden or self._note_selector(stand_in):
                 self.calls.add(OPAQUE)
+                continue
+            if kind_of(reference) != "Name":
+                continue
+
+            # ASSOCIATE captures the target, even if a call later
+            # redirects the pointer or a statement nullifies it.
+            # Only a whole scalar owner can replace the original pointer
+            # in every component and allocation check below.
+            if self.is_through_pointer_component(stand_in.reference):
+                self.calls.add(OPAQUE)
+                continue
+
+            owner = self.analysis._find_binding(
+                stand_in.scope, find_leading_name(stand_in.reference)
+            )
+            if (
+                owner is None
+                or not DERIVED_TYPE.fullmatch(owner.dtype)
+                or not _has_storage_attribute(self.facts, owner, "pointer")
+            ):
+                continue
+            alias = str(reference).lower()
+            if (
+                not stand_in.names_whole_variable
+                or owner.rank
+                or "pointer" not in owner.attributes
+                or kind_of(node).endswith("_Construct")
+                or alias in HOST_IMPORTS
+                or alias.startswith(GENERATED)
+            ):
+                self.calls.add(OPAQUE)
+            else:
+                self.captured_owners[owner.root] = alias
+
+    def _name_captured_owners(self) -> dict[str, Binding]:
+        """Name pointer targets by their associate names for Host access."""
+        if not self.captured_owners:
+            return self.arrays
+
+        arrays = self.arrays.copy()
+        for root, array in arrays.items():
+            owner = getattr(array, "component_object", array)
+            alias = self.captured_owners.get(owner.root)
+            if alias is None:
+                continue
+            captured = replace(
+                owner, name=alias, attributes=owner.attributes - ABSENT
+            )
+            if array is owner:
+                arrays[root] = captured
+            else:
+                name = alias + array.name[len(owner.name) :]
+                arrays[root] = replace(array, name=name)
+                arrays[root].component_object = captured
+        return arrays
 
     def find_access(self, reference: Base) -> ComponentAccess | None:
         """
@@ -546,10 +677,12 @@ class _ArrayUses:
         type-bound routine is called through, ``average`` above (see
         ``note_handed_object``).
         """
+        part = find_parent_begun_by(name, "Part_Ref")
         if (
             id(name) in self.others
-            or find_parent_begun_by(name, "Data_Ref") is not None
-            or find_parent_of_kind(name, "Procedure_Designator") is not None
+            or find_parent_begun_by(part or name, "Data_Ref") is not None
+            or find_parent_of_kind(part or name, "Procedure_Designator")
+            is not None
         ):
             return []
         arrays = self.held_arrays.get(id(name))
@@ -559,20 +692,43 @@ class _ArrayUses:
                 self.held_arrays[id(name)] = arrays
         return arrays
 
-    def _list_object_arrays(self, name: Base) -> list[Binding]:
-        """Resolve a whole object, including a type-bound call receiver."""
+    def _list_object_arrays(
+        self, name: Base, *, outside: bool = False
+    ) -> list[Binding]:
+        """
+        Resolve a whole object, including a type-bound call receiver.
+
+        Outside code may access targets behind pointers as well. If it can
+        follow a pointer that Host access cannot name, publish before the call.
+        """
         scope = find_source_scope(self.analysis, name, self.routine.scope)
         if kind_of(name) == "Data_Ref":
             access = self.find_access(name)
             binding = access.binding if access is not None else None
         elif kind_of(name) == "Name":
             binding = self.find_binding(name)
+        elif kind_of(name) == "Part_Ref":
+            binding = self.find_binding(find_leading_name(name))
         else:
             return []
         if (
             binding is None
-            or binding.rank
-            or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None
+            or (dtype := DERIVED_TYPE.fullmatch(binding.dtype.lower())) is None
+        ):
+            return []
+        # The call model includes the runtime interface.
+        # Its access descriptor holds only scalars and C pointers.
+        # Publishing before device access would invalidate its handles.
+        resolver = self.facts.get_call_model().modules.resolver
+        origins = resolver.find_origins(
+            list_scope_nodes(binding.declaring_scope or scope),
+            dtype[1],
+            type_name=True,
+        )
+        if is_interoperable_pointer(origins) or (
+            "fort_scoped_memory" not in self.analysis.modules
+            and origins
+            == Origins((Declared("fort_scoped_memory", "fort_scope_access"),))
         ):
             return []
         if (
@@ -580,7 +736,76 @@ class _ArrayUses:
             and find_stand_in(self.analysis, self.routine, name) is None
         ):
             binding = rename_binding_as_written(binding, name)
-        return list_array_components(self.analysis, scope, binding, scope)
+        # A scalar pointer or allocatable owner can be checked before
+        # asking about its components, just as when naming p%s directly.
+        dynamic = bool(binding.attributes & ABSENT)
+        owner = (
+            replace(binding, attributes=binding.attributes - ABSENT)
+            if dynamic
+            else binding
+        )
+        arrays = list_array_components(
+            self.analysis, scope, owner, scope, host_pointers=outside
+        )
+        if dynamic:
+            for array in arrays:
+                array.attributes |= {"dynamic_owner"}
+                array.component_object = binding
+        listed = {array.root for array in arrays}
+        if outside and holds_unlisted_array(
+            self.analysis, scope, binding, listed, check="pointers"
+        ):
+            self.calls.add(OPAQUE)
+        elif holds_unlisted_array(
+            self.analysis, scope, binding, listed, check="copies"
+        ):
+            self.indirect_allocation = True
+            self._note_copied_fields(binding.declaring_scope or scope, dtype[1])
+        return arrays
+
+    def _note_list_copy(self, scope: Scope, elements: Binding) -> None:
+        """A List, section or element copy reaches every Element field."""
+        typename = DERIVED_TYPE.fullmatch(elements.dtype)
+        if typename is None:
+            self.calls.add(OPAQUE)
+            return
+        self._note_copied_fields(
+            elements.declaring_scope or scope, typename[1], elements=True
+        )
+
+    def _note_copied_fields(
+        self, scope: Scope, typename: str, *, elements: bool = False
+    ) -> None:
+        """
+        Include Element fields copied with an object.
+
+        If an Entry keeps points%v through a Dummy argument, copying the
+        Table holding those points must also read that field.
+        """
+        resolve = self.analysis.derived_types.resolve
+        pending = [(resolve(scope, typename), elements)]
+        seen: set[int] = set()
+        while pending:
+            schema, array = pending.pop()
+            if schema is None or schema.reason:
+                self.calls.add(OPAQUE)
+                continue
+            if array:
+                self.copied_fields.update(
+                    write_field_origin(schema, name)
+                    for parent in list_type_hierarchy(schema, resolve)
+                    for name in parent.members
+                )
+            if id(schema.node) in seen:
+                continue
+            seen.add(id(schema.node))
+            for current in list_type_hierarchy(schema, resolve):
+                for member in current.members.values():
+                    match = DERIVED_TYPE.fullmatch(str(member.dtype).lower())
+                    if not match or "pointer" in member.flags:
+                        continue
+                    nested = resolve(current.scope, match[1])
+                    pending.append((nested, bool(member.axes)))
 
     def collect_named_arrays(self, node: Base) -> set[str]:
         """
@@ -589,7 +814,7 @@ class _ArrayUses:
         """
         found = (
             self.find_binding(name)
-            for name in walk_nodes(node, Name)
+            for name in walk_nodes(node, _REFERENCE_NAMES)
             if id(name) not in self.others
         )
         return {
@@ -618,7 +843,7 @@ class _ArrayUses:
 
     def note_arguments(
         self,
-        arguments: Sequence[Base],
+        site: CallSite,
         target: Callee | None = None,
     ) -> None:
         """
@@ -633,8 +858,24 @@ class _ArrayUses:
         """
         analysis = self.analysis
         callee = find_routine(analysis, target.routine) if target else None
+        arguments = site.list_written_arguments()
         for actual in bind_actuals(callee, arguments, target):
             value, dummy = actual.value, actual.dummy
+            scalar = (
+                dummy is not None
+                and not _is_array_or_pointer(dummy)
+                and not DERIVED_TYPE.fullmatch(dummy.dtype)
+            )
+            # A scalar Dummy argument sees only the value of an element
+            # or a pointer target.
+            # Its caller must request the array.
+            if scalar:
+                self._note_pointers_in(value)
+
+            # Operands of a possible defined operation or assignment
+            # count as local uses until the call is resolved.
+            if not site.call.actuals:
+                continue
             if actual.assumed_rank:
                 # The callee cannot request Host access without a known
                 # rank, so the caller takes the array before handing it on.
@@ -643,14 +884,37 @@ class _ArrayUses:
 
             if may_change_actual(self.facts, callee, dummy):
                 self._note_written_argument(value)
-            if kind_of(value) == "Data_Ref" and self.list_held_arrays(value):
-                self.passed.add(id(value))
+            if scalar:
+                named = (
+                    find_leading_name(value)
+                    if kind_of(value) == "Part_Ref"
+                    else value
+                )
+                self.scalar_arguments.add(id(named))
                 continue
+            if kind_of(value) == "Data_Ref":
+                if (
+                    target is not None
+                    and target.routine in self.asking
+                    and len(site.call.callees.routines) == 1
+                    and dummy is not None
+                    and _takes_sections(dummy)
+                    and dummy.intent != "out"
+                    and "value" not in dummy.attributes
+                    and (access := self.find_access(value)) is not None
+                    and "list" in access.binding.attributes
+                ):
+                    self.handed_lists.add(id(value))
+                if self.list_held_arrays(value):
+                    self.passed.add(id(value))
+                    continue
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
                 # stands for all of it.
                 stand_in = find_stand_in(self.analysis, self.routine, value)
-                if stand_in is None or stand_in.names_whole_variable:
+                if stand_in is None or (
+                    stand_in.whole and self._is_whole_array(stand_in.reference)
+                ):
                     self.passed.add(id(value))
                 continue
 
@@ -907,9 +1171,20 @@ class _ArrayUses:
                 )
             ):
                 self.calls.add(REENTRANT)
+        if found.outside:
+            values = site.list_argument_values()
+            if call.receiver is not None:
+                values.append(call.receiver)
+            for value in values:
+                for array in self._list_object_arrays(
+                    unwrap_parentheses(value), outside=True
+                ):
+                    if "pointer" in array.attributes:
+                        self.arrays[array.root] = array
+                        self.written.add(array.root)
         if found.reason or found.outside:
             self.calls.add(UNRESOLVED)
-            self.note_arguments(call.actuals)
+            self.note_arguments(site)
             if call.receiver is not None:
                 self.written.update(self.note_handed_object(call.receiver))
 
@@ -918,15 +1193,89 @@ class _ArrayUses:
                 for actual in bind_actuals(None, call.actuals):
                     self._note_written_argument(actual.value)
                 continue
-            self.note_arguments(call.actuals, target)
+            self.note_arguments(site, target)
+            if not self.checking_reads:
+                self._note_declarations(site, target)
             if target.passed and call.receiver is not None:
-                held = self.note_handed_object(call.receiver)
                 callee = find_routine(self.analysis, target.routine)
                 dummy = (
                     callee.scope.bindings.get(target.passed) if callee else None
                 )
+                # Passing one element as the Receiver does not copy its
+                # allocations.
+                # The callee asks for them when it uses them.
+                # Declaration reads were checked separately above.
+                if (
+                    target.routine in self.asking
+                    and kind_of(call.receiver) == "Part_Ref"
+                    and dummy is not None
+                    and dummy.intent in {"in", "inout"}
+                    and "value" not in dummy.attributes
+                    and all(
+                        is_one_index(self.analysis, self.routine.scope, index)
+                        for index in list_subscripts_of(call.receiver)
+                    )
+                ):
+                    continue
+                held = self.note_handed_object(call.receiver)
                 if may_change_actual(self.facts, callee, dummy):
                     self.written.update(held)
+
+    def _note_declarations(self, site: CallSite, target: Callee) -> None:
+        """A called Routine cannot request Host access before its bounds."""
+        owner = find_routine(self.analysis, target.routine)
+        if owner is None:
+            return
+
+        reads = self.facts.answers(
+            "declaration reads",
+            (owner.scope.node,),
+            lambda: _collect_declaration_reads(self.facts, owner),
+        )
+        if reads == {}:
+            return
+
+        self.declaration_sites.add(id(site.node))
+        if reads is None:
+            self.calls.add(OPAQUE)
+            return
+
+        dummies: dict[str, set[str]] = {}
+        for root, binding in reads.items():
+            if is_dummy_resource(root):
+                name = read_resource_owner(root)
+                if name not in owner.arguments:
+                    self.calls.add(OPAQUE)
+                dummies.setdefault(name, set()).add(root.partition("%")[2])
+            else:
+                self.declarations[root] = binding
+
+        if not dummies:
+            return
+
+        def note_actual(name: str, arrays: set[str]) -> None:
+            for field in dummies[name]:
+                if not field:
+                    self.declaration_arguments.update(arrays)
+                elif held := {
+                    root for root in arrays if root.endswith("%" + field)
+                }:
+                    self.declaration_arguments.update(held)
+                else:
+                    # An element such as g(2) can hide the allocation of
+                    # the component the declaration reads through it.
+                    self.calls.add(OPAQUE)
+
+        call = site.call
+        if target.passed in dummies and call.receiver is not None:
+            note_actual(target.passed, self.note_handed_object(call.receiver))
+        for actual in bind_actuals(owner, call.actuals, target):
+            if actual.dummy is not None and actual.dummy.name in dummies:
+                note_actual(
+                    actual.dummy.name,
+                    self.collect_named_arrays(actual.value)
+                    | self.find_component_array(actual.value),
+                )
 
     def note_handed_object(self, name: Base) -> set[str]:
         """
@@ -945,7 +1294,8 @@ class _ArrayUses:
         that may point at values entries keep, as ``holder%a(5)`` does where
         ``a`` is ``integer, pointer :: a(:)``.
 
-        Host code cannot ask where such a component points.
+        A structure constructor can associate a component without any
+        pointer assignment in the sources.
         """
         if kind_of(reference) != "Data_Ref":
             return False
@@ -968,12 +1318,9 @@ class _ArrayUses:
             if member is None:
                 return False
 
-            # A structure constructor can associate a pointer component
-            # without a pointer assignment anywhere in the sources.
-            if self.checking_reads and "pointer" in member.flags:
-                return True
-            name = str(find_leading_name(part))
-            if may_point_at_kept(member, name, self.facts.assigned_pointers):
+            if "pointer" in member.flags and not member.dtype.startswith(
+                "character"
+            ):
                 return True
 
             dtype, scope = member.dtype, member.scope
@@ -998,7 +1345,7 @@ class _ArrayUses:
 
     def _note_pointers_in(self, node: Base) -> None:
         """Note the pointers that ``node`` names (see ``_note_pointer``)."""
-        for name in walk_nodes(node, Name):
+        for name in walk_nodes(node, _REFERENCE_NAMES):
             binding = (
                 self.find_binding(name) if id(name) not in self.others else None
             )
@@ -1045,11 +1392,14 @@ class _ArrayUses:
         """
         Note that a statement gives a variable a value.
 
-        What a store through a pointer component changes is not known.
+        Publish for a store through a pointer component without a known
+        array binding.
         """
         self.changed.add(id(reference))
         if self.is_through_pointer_component(reference):
-            self.calls.update((UNRESOLVED, OPAQUE))
+            array = self._find_held_array(reference)
+            if array is None or "pointer" not in array.attributes:
+                self.calls.update((UNRESOLVED, OPAQUE))
 
         name = find_leading_name(reference)
         self.written.update(
@@ -1079,6 +1429,14 @@ class _ArrayUses:
         self.before_release.extend(
             item for item in walk(reference) if kind_of(item) == SUBSCRIPTS
         )
+        if (
+            self.is_through_pointer_component(reference)
+            and self._find_held_array(reference) is None
+        ):
+            # A pointer can free only an allocation.
+            # Check whether an Entry could bind it and visit every subscript.
+            self.indirect_allocation = True
+            self.moved.add(id(reference))
         self.written.update(self.find_component_array(reference))
         self.released.update(
             self.collect_named_arrays(find_leading_name(reference))
@@ -1160,6 +1518,8 @@ class _ArrayUses:
         binding = declaring.bindings.get(variable.name)
         if binding is None:
             return None
+        if self.facts.find_storage_association(binding) is not None:
+            self.uses_shared_storage = True
 
         scope = find_source_scope(self.analysis, statement, self.routine.scope)
         name = next(
@@ -1182,6 +1542,47 @@ class _ArrayUses:
             return None
         return arrays
 
+    def _may_change_owner(self, node: Base, target: Base) -> bool:
+        """Can the statement select a different object after Host access?"""
+        if kind_of(node).endswith("_Construct"):
+            return True
+
+        # An array constructor has a local index.
+        # An I/O list can read a new index or change it in an implied DO.
+        indices = _list_owner_indices(target)
+        if any(id(index) in self.others for index in indices):
+            return True
+        roots = set()
+        for index in indices:
+            if kind_of(index) != "Name":
+                continue
+            binding = self.find_binding(index)
+            if binding is None:
+                return True
+            roots.add(binding.root)
+
+        if not roots or not self.changed:
+            return False
+
+        # A READ can assign the index through a USE rename or an
+        # associate name.
+        # Only a distinct known variable is safe.
+        for item in walk_nodes(node):
+            if item is target or id(item) not in self.changed:
+                continue
+            if kind_of(item) != "Name":
+                if isinstance(node, Read_Stmt):
+                    return True
+                continue
+            changed = self.find_binding(item)
+            if (
+                changed is None
+                or changed.root in roots
+                or _has_storage_attribute(self.facts, changed, "pointer")
+            ):
+                return True
+        return False
+
     def note_components_in(self, node: Base, inquired: Collection[int]) -> None:
         """
         Note the arrays that ``node`` names as components, other than to ask
@@ -1194,14 +1595,33 @@ class _ArrayUses:
             if id(ref) in inquired or id(ref) in self.moved:
                 continue
 
-            if self.checking_reads and self.is_through_pointer_component(ref):
-                self.calls.add(OPAQUE)
-
             # A reference through an associate name, as the selector writes it.
             stand_in = find_stand_in(self.analysis, self.routine, ref)
             target = stand_in.reference if stand_in is not None else ref
 
             use = _find_component_use(self.analysis, self.routine, target)
+            if use.elements is not None and (
+                id(ref) not in self.handed_lists or self.declaration_sites
+            ):
+                self._note_list_copy(self.routine.scope, use.elements)
+
+            # A List has its own Host access.
+            # An unnameable target or read before replacement can alias
+            # any array.
+            if (
+                use.unsafe
+                or (
+                    (self.checking_reads or use.access is None)
+                    and self.is_through_pointer_component(target)
+                )
+            ) and (
+                self.checking_reads
+                or id(ref)
+                not in find_table_uses(
+                    self.analysis, self.routine, [ref], self.changed
+                ).references
+            ):
+                self.calls.add(OPAQUE)
             if use.whole_field:
                 self.moved.add(id(find_leading_name(ref)))
             access = use.access
@@ -1211,6 +1631,10 @@ class _ArrayUses:
                 and getattr(access.root_binding, "rank", 0) == 0
             ):
                 self.arrays[access.binding.root] = access.binding
+                if "dynamic_owner" in access.binding.attributes:
+                    if self._may_change_owner(node, target):
+                        self.calls.add(OPAQUE)
+                    self.moved.add(id(find_leading_name(ref)))
                 if id(ref) not in self.passed:
                     self.elsewhere.add(access.binding.root)
                 elif id(ref) in self.sectioned:
@@ -1255,6 +1679,19 @@ class _ArrayUses:
 
         return binding
 
+    def _shares_storage(self, name: Base, binding: Binding | None) -> bool:
+        """Include implicit scalars without a binding."""
+        if binding is not None:
+            return self.facts.find_storage_association(binding) is not None
+
+        scopes = self.facts.get_routine_scopes(self.routine)
+        found = scopes.find_declaration(str(name).lower(), name)
+        return (
+            found is not None
+            and found.name
+            in scopes.names.modules.read_declaring(found).storage_associations
+        )
+
     def note_names_in(self, node: Base, inquired: Collection[int]) -> None:
         """
         Note the arrays and the pointers that ``node`` names, and the arrays of
@@ -1272,8 +1709,8 @@ class _ArrayUses:
         calls_rank_dependent = not self.facts.rank_dependent.isdisjoint(
             self.calls
         )
-        for name in walk_nodes(node):
-            if not is_variable_name(name, self.others):
+        for name in walk_nodes(node, _REFERENCE_NAMES):
+            if id(name) in self.others:
                 continue
 
             # A caller can usually take the actual by name.
@@ -1295,6 +1732,18 @@ class _ArrayUses:
                     continue
 
             binding = self.find_binding(name)
+
+            # One resource cannot stand for both a%s and p%s when
+            # ASSOCIATE captured p before its target changed.
+            if binding is not None and self.captured_owners:
+                alias = self.captured_owners.get(binding.root)
+                if alias is not None and alias != str(name).lower():
+                    self.calls.add(OPAQUE)
+
+            # Include scalars and the owners of fields recorded above.
+            if id(name) not in inquired and self._shares_storage(name, binding):
+                self.uses_shared_storage = True
+
             if binding is None or id(name) in skipped:
                 continue
 
@@ -1336,22 +1785,29 @@ class _ArrayUses:
         arrays.
         """
         self.others = collect_other_names(node)
-        self.note_hidden_names(node)
+        self.note_associate_names(node)
         if self.facts.finalizations and any(
             id(item) in self.facts.finalizations for item in walk(node)
         ):
             self.calls.add(REENTRANT)
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
+        self.passed.difference_update(self.scalar_arguments)
         self.note_writes_in(node)
         for statement in walk(node, Read_Stmt):
             self._note_pointers_in(statement)
         self.note_namelists_in(node)
         inquired = (
-            collect_inquired_arguments(node)
+            collect_inquired_arguments(node, find_binding=self.find_binding)
             | collect_allocation_shapes(node)
             | collect_pointer_objects(node)
         )
+        if kind_of(node) == "Select_Type_Stmt":
+            # The selector supplies only its type.
+            # Count uses through the associate name where they occur.
+            inquired.update(
+                id(item.selector) for item in list_associations(node)
+            )
         self.note_components_in(node, inquired)
         self.note_names_in(node, inquired)
 
@@ -1367,10 +1823,16 @@ class _ArrayUses:
             for root in self.through & named
         )
         return ArrayUses(
-            arrays=self.arrays,
+            arrays=self._name_captured_owners(),
             needs_rank_publication=self.needs_rank_publication,
+            uses_shared_storage=self.uses_shared_storage,
+            indirect_allocation=self.indirect_allocation,
+            copied_fields=frozenset(self.copied_fields),
             captures_assumed_rank=self.captures_assumed_rank,
             before_release=tuple(self.before_release),
+            declarations=self.declarations,
+            declaration_arguments=frozenset(self.declaration_arguments),
+            declaration_sites=frozenset(self.declaration_sites),
             calls=self.calls | ({OPAQUE} if unknown else set()),
             elsewhere=self.elsewhere,
             written=self.written & named,
@@ -1465,6 +1927,10 @@ def is_askable_pointer(binding: Binding, assigned: Collection[str]) -> bool:
     declaration associates it, as ``p => null()`` does. Any other may be
     undefined: ``associated`` cannot be asked of it.
     """
+    # Only initialized pointers get component bindings for Host access.
+    if "pointer" in binding.attributes and hasattr(binding, "component_object"):
+        return True
+
     scope = binding.declaring_scope
     return may_point_at_kept(binding, binding.name, assigned) and (
         (is_dummy_resource(binding.root) and binding.intent != "out")
@@ -1502,6 +1968,76 @@ def _has_storage_attribute(
     return read_resource_owner(owner.root) in names
 
 
+def list_entry_expressions(scope: Base) -> list[Base]:
+    """Bounds and lengths evaluated on entry to a Routine or BLOCK."""
+    return [
+        item
+        for part in list_entry_specifications(scope)
+        for item in walk_nodes(part)
+        if kind_of(item) in SPECIFICATION_EXPRESSIONS
+    ]
+
+
+def _list_expression_reads(
+    facts: ExportFacts, routine: Routine, nodes: Sequence[Base]
+) -> Iterator[ArrayUses]:
+    """Include every function body a bound or replacement may evaluate."""
+
+    def scan_body(owner: Routine) -> ArrayUses:
+        nodes = list_entry_expressions(owner.scope.node)
+        if owner.execution is not None:
+            nodes.append(owner.execution)
+        return collect_array_uses(facts, owner, nodes, checking_reads=True)
+
+    def read_body(owner: Routine) -> ArrayUses:
+        return facts.answers(
+            "function reads",
+            (owner.scope.node,),
+            lambda: scan_body(owner),
+        )
+
+    seen: set[str] = set()
+    pending = [collect_array_uses(facts, routine, nodes, checking_reads=True)]
+    while pending:
+        reads = pending.pop()
+        yield reads
+        for name in reads.calls - seen:
+            seen.add(name)
+            callee = find_routine(facts.analysis, name)
+            if callee is not None:
+                pending.append(read_body(callee))
+
+
+def _collect_declaration_reads(
+    facts: ExportFacts, owner: Routine
+) -> dict[str, Binding] | None:
+    """Find the arrays a call must supply, or None to publish."""
+    arrays: dict[str, Binding] = {}
+    nodes = list_entry_expressions(owner.scope.node)
+    for index, reads in enumerate(_list_expression_reads(facts, owner, nodes)):
+        if (
+            OPAQUE in reads.calls
+            or reads.uses_shared_storage
+            or reads.needs_rank_publication
+        ):
+            return None
+        for root, binding in reads.arrays.items():
+            # The caller cannot repeat the callee's choice of element
+            # or name the fields of an object array such as first_of(g(2)).
+            if "dynamic_owner" in binding.attributes or DERIVED_TYPE.fullmatch(
+                str(binding.dtype).lower()
+            ):
+                return None
+
+            # A specification function's Actual arguments are already
+            # counted where the function is called.
+            if index and is_dummy_resource(root):
+                continue
+            if not root.startswith(owner.qualified + "::"):
+                arrays[root] = binding
+    return arrays
+
+
 def find_arrays_to_preserve(
     facts: ExportFacts, routine: Routine, uses: ArrayUses
 ) -> set[str]:
@@ -1515,26 +2051,6 @@ def find_arrays_to_preserve(
     if not uses.released or not uses.before_release:
         return set()
 
-    def scan_body(owner: Routine) -> ArrayUses:
-        # Bounds and character lengths can read module data on entry.
-        # A result length can appear on the FUNCTION statement itself.
-        nodes = [
-            item
-            for part in list_entry_specifications(owner.scope.node)
-            for item in walk_nodes(part)
-            if kind_of(item) in SPECIFICATION_EXPRESSIONS
-        ]
-        if owner.execution is not None:
-            nodes.append(owner.execution)
-        return collect_array_uses(facts, owner, nodes, checking_reads=True)
-
-    def read_body(owner: Routine) -> ArrayUses:
-        return facts.answers(
-            "reads before replacement",
-            (owner.scope.node,),
-            lambda: scan_body(owner),
-        )
-
     # A TARGET dummy and the module object passed to it can name the
     # same storage even when the function reads only the module name.
     targets = {
@@ -1544,16 +2060,10 @@ def find_arrays_to_preserve(
     }
     dummy_targets = {root for root in targets if is_dummy_resource(root)}
     needed: set[str] = set()
-    seen: set[str] = set()
-    pending = [
-        collect_array_uses(
-            facts, routine, uses.before_release, checking_reads=True
-        )
-    ]
-    while pending:
-        reads = pending.pop()
+    for reads in _list_expression_reads(facts, routine, uses.before_release):
         if OPAQUE in reads.calls or any(
-            "pointer" in binding.attributes for binding in reads.arrays.values()
+            _has_storage_attribute(facts, binding, "pointer")
+            for binding in reads.arrays.values()
         ):
             return uses.released
         needed.update(reads.arrays)
@@ -1563,11 +2073,6 @@ def find_arrays_to_preserve(
                     needed.update(
                         targets if is_dummy_resource(root) else dummy_targets
                     )
-        for name in reads.calls - seen:
-            seen.add(name)
-            callee = find_routine(facts.analysis, name)
-            if callee is not None:
-                pending.append(read_body(callee))
     return needed
 
 
@@ -1577,16 +2082,18 @@ def collect_array_uses(
     nodes: Sequence[Base],
     *,
     checking_reads: bool = False,
+    asking: Collection[str] = (),
 ) -> ArrayUses:
     """
     Collect what the statements ``nodes`` of a routine do with arrays.
 
     With ``checking_reads``, a pointer component can hide a read of any
-    old value before a replacement.
+    old value before a replacement. Routines in ``asking`` request their
+    own Host access when they use the Receiver.
 
     The result has the arrays they name, the routines they call, and the arrays
-    that are used outside a call. A whole array that is an actual argument is
-    the called routine's business, and so is a part of one that stands in memory
+    that are used outside a call. A whole array handed to an array Dummy
+    argument is the callee's business, and so is a part that stands in memory
     as an array of its own (see ``is_whole_part``). Any other section or an
     expression of it is evaluated here, so it counts as a use, like any other
     mention. Asking for an array's bounds or allocation, or allocating it, reads
@@ -1612,10 +2119,20 @@ def collect_array_uses(
     reading its values. What ``to`` held before is deallocated and can run
     a FINAL binding.
     """
-    uses = _ArrayUses(facts, routine, checking_reads=checking_reads)
+    uses = _ArrayUses(
+        facts, routine, checking_reads=checking_reads, asking=asking
+    )
     for node in nodes:
         uses.scan(node)
     return uses.build_uses()
+
+
+def can_name_resource(
+    analysis: SourceEffects, scope: Scope, name: str, resource: str
+) -> bool:
+    """Tell whether Host access can use the same owner as the reference."""
+    visible = analysis._find_binding(scope, name.split("%", 1)[0])
+    return visible is not None and visible.root == resource.split("%", 1)[0]
 
 
 class _TableFieldKey(NamedTuple):
@@ -1691,13 +2208,24 @@ def find_table_uses(
             if kind_of(listed) != "Name":
                 continue
 
-            table = analysis._find_binding(routine.scope, parts[0].items[0])
+            scope = find_source_scope(analysis, reference, routine.scope)
+            name = str(find_leading_name(reference))
+            table = analysis._find_binding(scope, name)
             if table is None or not table.rank:
+                continue
+
+            # A BLOCK bound or an unsplit loop can use a local Table.
+            # Leave hidden references to list_fields_inside before grouping
+            # fields with the same name.
+            access_scope = find_source_scope(analysis, nodes[0], routine.scope)
+            if scope is not access_scope and not can_name_resource(
+                analysis, access_scope, name, table.root
+            ):
                 continue
 
             component = find_member(
                 analysis,
-                table.declaring_scope or routine.scope,
+                table.declaring_scope or scope,
                 table.dtype,
                 str(listed).lower(),
             )
@@ -1719,12 +2247,12 @@ def find_table_uses(
                 continue
 
             key = _TableFieldKey(
-                str(parts[0].items[0]).lower(),
+                name.lower(),
                 str(listed).lower(),
                 str(parts[2]).lower(),
             )
             found[key] = {
-                "table": str(parts[0].items[0]),
+                "table": name,
                 "rank": table.rank,
                 "component": key.component,
                 "field": key.field,
@@ -1738,11 +2266,19 @@ def find_table_uses(
     )
 
 
+def write_field_origin(schema: ComponentSchema, field: str) -> str:
+    """Name an Element field by its type before any USE rename."""
+    return f"{schema.scope.module}::{schema.name}%{field}"
+
+
 def list_fields_inside(
     analysis: SourceEffects,
     routine: Routine,
     nodes: Sequence[Base],
     covered: Collection[int] = frozenset(),
+    *,
+    named: Collection[str] = (),
+    copied: Collection[str] = (),
 ) -> list[str]:
     """
     List the fields that statements reach in a way no array item records.
@@ -1758,7 +2294,7 @@ def list_fields_inside(
     count: those through the lists of a table (``find_table_uses``), where the
     statements get their access to them generated where they stand.
     """
-    found: set[str] = set()
+    found = set(copied)
     for node in nodes:
         for reference in walk_nodes(node, Data_Ref):
             if id(reference) in covered:
@@ -1777,6 +2313,15 @@ def list_fields_inside(
                 and access.binding.rank
                 and "element_field" not in access.binding.attributes
                 and "list" not in access.binding.attributes
+                # A scalar owner's allocation can be checked in place.
+                # A caller cannot repeat that lookup in a host Routine.
+                and (
+                    "dynamic_owner" not in access.binding.attributes
+                    or (
+                        access.binding.root in named
+                        and not access.binding.component_object.rank
+                    )
+                )
             ):
                 # So it does for an array that is a component of one object.
                 continue
@@ -1804,15 +2349,16 @@ def list_fields_reached(
     type of the elements.
 
     For ``faces(i, j)%points(k)%flux``, where the points are of ``type(point)``:
-    ``[("point%flux", False)]``.
+    include ``("point%flux", False)`` and its defining name after a rename.
     """
     found: list[tuple[str, bool]] = []
     parts = [
         part.items[0] if kind_of(part) == "Part_Ref" else part
         for part in reference.items
     ]
+    scope = find_source_scope(analysis, reference, routine.scope)
     owner = (
-        analysis._find_binding(routine.scope, parts[0])
+        analysis._find_binding(scope, parts[0])
         if kind_of(parts[0]) == "Name"
         else None
     )
@@ -1822,7 +2368,7 @@ def list_fields_reached(
     dtype, rank, scope = (
         str(owner.dtype),
         owner.rank,
-        owner.declaring_scope or routine.scope,
+        owner.declaring_scope or scope,
     )
     for part in parts[1:]:
         member = (
@@ -1847,7 +2393,12 @@ def list_fields_reached(
                 )
             )
             if declared is not None and typename:
-                found.append((f"{declared}%{str(part).lower()}", not rank))
+                field = str(part).lower()
+                found.append((f"{declared}%{field}", not rank))
+                if rank:
+                    schema = analysis.derived_types.resolve(scope, declared)
+                    if schema is not None:
+                        found.append((write_field_origin(schema, field), False))
 
         dtype, rank, scope = member_type, rank or member_rank, member_scope
     return found
@@ -1888,6 +2439,10 @@ class _ComponentUse(NamedTuple):
 
     access: ComponentAccess | None
     whole_field: bool
+    unsafe: bool = False
+
+    # A whole List or any part of it that includes complete elements.
+    elements: Binding | None = None
 
 
 def _find_component_use(
@@ -1895,12 +2450,180 @@ def _find_component_use(
 ) -> _ComponentUse:
     """Resolve a component in its own scope, including a BLOCK import."""
     scope = find_source_scope(analysis, reference, routine.scope)
-    access = find_known_access(analysis, scope, reference)
-    if access is not None:
-        return _ComponentUse(access, whole_field=False)
+    return find_host_component(analysis, scope, reference)
 
-    field = _find_whole_field(analysis, scope, reference)
-    return _ComponentUse(field, whole_field=field is not None)
+
+def _is_repeatable_index(
+    analysis: SourceEffects, scope: Scope, index: Base
+) -> bool:
+    """Can Host access use this index again before the statement?"""
+    if kind_of(index) == "Int_Literal_Constant":
+        return True
+    if kind_of(index) != "Name":
+        return False
+
+    binding = analysis._find_binding(scope, index)
+    return (
+        binding is not None
+        and not binding.rank
+        and not binding.attributes & (ABSENT | {"volatile", "asynchronous"})
+        and str(index).lower() not in HOST_IMPORTS
+        and not str(index).lower().startswith(GENERATED)
+    )
+
+
+def find_host_component(
+    analysis: SourceEffects, scope: Scope, reference: Base
+) -> _ComponentUse:
+    """
+    Resolve a component for Host access and calls that may copy it.
+
+    Beyond what an Entry can name, a host statement can ask for an array
+    of one element, pointer or allocatable object. Keep g(i)%s and g(j)%s
+    distinct so the runtime checks each allocation.
+    """
+    try:
+        access = find_component_access(
+            analysis, scope, reference, host_pointer=True
+        )
+    except CompilationError:
+        access = None
+    if access is not None:
+        return _ComponentUse(
+            access,
+            whole_field=False,
+            elements=access.binding
+            if "list" in access.binding.attributes
+            else None,
+        )
+
+    missing = _ComponentUse(None, whole_field=False)
+    unsafe = _ComponentUse(None, whole_field=False, unsafe=True)
+    parts = list_reference_parts(reference)
+    base = find_leading_name(parts[0])
+    owner = analysis._find_binding(scope, base)
+    if owner is None:
+        # The runtime's own handles and context are not application
+        # arrays.
+        # Publishing during device access invalidates these handles.
+        origins = analysis.resolver.find_origins(
+            list_scope_nodes(scope), str(base).lower()
+        )
+        if (
+            origins
+            and not origins.declared
+            and any(
+                item.module == "fort_resident_application"
+                and item.original_name == "resident"
+                for item in origins.outside_names
+            )
+        ):
+            return missing
+        return unsafe
+    if not (owner.rank or owner.attributes & ABSENT or len(parts) > 2):
+        member = find_member(
+            analysis,
+            owner.declaring_scope or scope,
+            owner.dtype,
+            str(find_leading_name(parts[-1])).lower(),
+        )
+        if member and (
+            member.rank
+            and _NUMERIC_COMPONENT.match(member.dtype)
+            or DERIVED_TYPE.fullmatch(member.dtype)
+        ):
+            return unsafe
+        return missing
+
+    # Resolve each owner before selecting its component.
+    # Keep subscripts on the resource and omit implicit parents,
+    # just as for fixed objects.
+    current = owner
+    defining = owner.declaring_scope or scope
+    path = []
+    for part, field in pairwise(parts):
+        indices = (
+            list_subscripts_of(part) if kind_of(part) == "Part_Ref" else ()
+        )
+        if current.rank != len(indices):
+            # A field of all elements needs no individual subscript.
+            whole = _find_whole_field(analysis, scope, reference)
+            return _ComponentUse(whole, whole_field=True) if whole else unsafe
+        name = str(part).lower()
+        scalar = replace(
+            current,
+            name=name,
+            root=current.root + name[len(str(find_leading_name(part))) :],
+            rank=0,
+            attributes=current.attributes - ABSENT,
+        )
+        member = str(find_leading_name(field)).lower()
+        path.append(member)
+        try:
+            current, defining = bind_component(
+                analysis,
+                defining,
+                scalar,
+                member,
+                reference,
+                consumer_scope=scope,
+                allocated=field is parts[-1],
+            )
+        except CompilationError:
+            # A Table can cover its List even when binding the component fails.
+            # Check what the elements hold in either case.
+            declared = find_member(analysis, defining, scalar.dtype, member)
+            if not (
+                field is parts[-1]
+                and declared
+                and declared.rank
+                and DERIVED_TYPE.fullmatch(declared.dtype)
+            ):
+                return unsafe
+            current = replace(
+                scalar,
+                dtype=declared.dtype,
+                declaring_scope=declared.scope,
+                rank=declared.rank,
+            )
+
+    if DERIVED_TYPE.fullmatch(current.dtype):
+        # A whole object can hold allocations separate from its own storage.
+        # A check of the enclosing array would miss them.
+        if holds_unlisted_array(analysis, scope, current, ()):
+            return unsafe
+        if current.rank:
+            return _ComponentUse(None, whole_field=False, elements=current)
+        return missing
+    if not current.rank:
+        return missing
+    if owner.attributes & {"volatile", "asynchronous"} or any(
+        not _is_repeatable_index(analysis, scope, i)
+        for i in _list_owner_indices(reference)
+    ):
+        return unsafe
+
+    current.name = "%".join(
+        [str(part).lower() for part in parts[:-1]] + [path[-1]]
+    )
+    current.attributes |= {"dynamic_owner"}
+    current.component_object = replace(owner, name=str(base).lower())
+    return _ComponentUse(
+        ComponentAccess(
+            current, replace(owner, rank=0), reference, tuple(path)
+        ),
+        whole_field=False,
+    )
+
+
+def _list_owner_indices(reference: Base) -> list[Base]:
+    """List each subscript selecting an owner in b(i)%g(j)%s."""
+    return [
+        index
+        for part in list_reference_parts(reference)[:-1]
+        if kind_of(part) == "Part_Ref"
+        for index in list_subscripts_of(part)
+    ]
 
 
 def _find_whole_field(
@@ -1980,6 +2703,7 @@ class _OptionalArrayKeys(TypedDict, total=False):
     object: str
     object_rank: int
     pointer: bool
+    owner_checks: list[str]
 
 
 def list_touched_arrays(
@@ -2040,6 +2764,17 @@ def list_touched_arrays(
                 _OptionalArrayKeys(object_rank=binding.component_object.rank)
                 if "element_field" in binding.attributes
                 and binding.component_object.rank > 1
+                else _OptionalArrayKeys()
+            ),
+            **(
+                _OptionalArrayKeys(
+                    owner_checks=[
+                        f"{inquiry}({binding.component_object.name})"
+                        for attr, inquiry in reversed(EXISTS.items())
+                        if attr in binding.component_object.attributes
+                    ]
+                )
+                if "dynamic_owner" in binding.attributes
                 else _OptionalArrayKeys()
             ),
             "exists": sorted(

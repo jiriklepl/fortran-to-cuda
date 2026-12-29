@@ -14,6 +14,7 @@ import pytest
 from compiler.resident.directives import find_stay_holders
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_events,
     count_launches,
     prepare_sources,
@@ -477,25 +478,23 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
         minimum_nests=1,
     )
 
-    device, native = run_twins(binaries, "main", tmp_path)
-    assert device.output == native.output
-
-    # The stay is entered once and stays open through every step: its storage
-    # has one generation.
-    assert (
-        max(
-            int(value)
-            for value in re.findall(
-                r"\bgeneration=(\d+)", "\n".join(device.trace)
+    def check_writes(trace):
+        # All four steps share one generation.
+        assert (
+            max(
+                int(value)
+                for value in re.findall(r"\bgeneration=(\d+)", "\n".join(trace))
             )
+            == 1
         )
-        == 1
-    )
 
-    # The field comes back for each of the two frames that are due, and an
-    # element of the series of times once, after the series grew by a copy on
-    # the device.
-    assert count_events(device.trace, "download") == 3
+        # Download the field for both frames and one series element
+        # after the series grew on the device.
+        assert count_events(trace, "download") == 3
+
+    check_queue_modes(
+        binaries, "main", tmp_path, launches=5, check_trace=check_writes
+    )
 
 
 @pytest.mark.cuda
@@ -569,6 +568,28 @@ def test_buffer_that_host_code_reaches_through_address_stays_on_host(
         for finding in reached["audit"]
         if finding["access"] != "arrays"
     ] == []
+
+
+def test_buffer_handed_to_plain_dummy_is_published_before_writer(tmp_path):
+    source = (
+        ADDRESSED.read_text()
+        .replace("fill(this,", "fill(buffer,")
+        .replace(
+            "type(frame), intent(inout) :: this",
+            "real(4), intent(inout) :: buffer(:)",
+        )
+        .replace("this%buffer(i)", "buffer(i)")
+        .replace("fill(last,", "fill(last%buffer,")
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"addressed.f90": source}, (), reach=("advance",)
+    )
+    assert report["selection"]["entries"] == 2
+    assert any(
+        item["calls"] == ["addressed::write_frame"]
+        and item["access"] == "publish"
+        for item in report["audit"]
+    )
 
 
 ADDRESSED_MAIN = RESIDENT / "stays/addressed/main.f90"

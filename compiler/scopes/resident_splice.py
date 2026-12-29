@@ -24,7 +24,8 @@ from pathlib import Path
 from textwrap import dedent, indent
 from typing import Any, NamedTuple
 
-from compiler.resident.editing import separate_statements
+from compiler.resident.editing import read_code, separate_statements
+from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     GENERATED,
@@ -1490,14 +1491,14 @@ def collect_bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
 def collect_bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
     """
     Collect the fields of elements of arrays of derived type that entries bind,
-    each as ``type%field``.
+    including the defining type after a USE rename.
     """
     return {
-        resource["of"]
+        field_name
         for package in packages
         for item in package["entries"]
         for resource in item["entry_nests"]["resources"]
-        if "of" in resource
+        for field_name in list_field_names(resource)
     }
 
 
@@ -1530,9 +1531,18 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
     can be asked where it points (``ArrayItem.pointer``) is known by its name
     only as well: it may point at an array, or at a field, that entries bind
     under its own name, and whether the domain holds what it points at is
-    asked when the statement runs.
+    asked when the statement runs. A variable index or a change of owner
+    can name the same allocation through different resources. Ask for the
+    allocation of that component whenever Entries can keep arrays.
     """
-    return may_be_kept(item["resource"], bound) or item.get("pointer", False)
+    return (
+        may_be_kept(item["resource"], bound)
+        or item.get("pointer", False)
+        # A CLASS(*) pointer can alias a kept numeric array even where
+        # we cannot ask for its address.
+        or (item.get("type") == "class(*)" and bool(bound))
+        or ("owner_checks" in item and bool(bound))
+    )
 
 
 def _holds_fields(resource: str, bound: Iterable[str]) -> bool:
@@ -1697,7 +1707,11 @@ def _write_precise_block(
     read through the lists of a table. With ``opening`` the block ends before
     the statements; otherwise ``@ORIGINAL@`` marks them in it.
     """
-    maybe = [item for item in arrays if item.get("exists")]
+    maybe = [
+        item
+        for item in arrays
+        if item.get("exists") or item.get("owner_checks")
+    ]
     flags = {
         id(item): f"{_HOST}{number}" for number, item in enumerate(maybe, 1)
     }
@@ -1706,7 +1720,7 @@ def _write_precise_block(
         """
         Find the variable that says whether the domain is asked about an array.
         """
-        return flags[id(item)] if item.get("exists") else _HOST
+        return flags.get(id(item), _HOST)
 
     def write_handles(items: Iterable[Mapping[str, Any]]) -> str:
         """Write the handles of arrays, one to a line."""
@@ -1724,8 +1738,8 @@ def _write_precise_block(
         that may not.
         """
         groups = [
-            [item for item in items if not item.get("exists")],
-            *([item] for item in items if item.get("exists")),
+            [item for item in items if id(item) not in flags],
+            *([item] for item in items if id(item) in flags),
         ]
         extra = (
             ", gathering=.true." if gathering and action == "host_takes" else ""
@@ -1743,14 +1757,20 @@ def _write_precise_block(
         Each is asked only where the one before holds, whether it is present
         first.
         """
-        first, *rest = sorted(
-            item["exists"], key=lambda inquiry: inquiry != "present"
-        )
         owner = item.get("object", item["name"])
-        return [
-            f"{margin}  {find_flag(item)} = {first}({owner})",
+        first, *rest = [
+            *item.get("owner_checks", ()),
             *(
-                f"{margin}  if ({find_flag(item)}) {find_flag(item)} = {inquiry}({owner})"
+                f"{inquiry}({owner})"
+                for inquiry in sorted(
+                    item["exists"], key=lambda inquiry: inquiry != "present"
+                )
+            ),
+        ]
+        return [
+            f"{margin}  {find_flag(item)} = {first}",
+            *(
+                f"{margin}  if ({find_flag(item)}) {find_flag(item)} = {inquiry}"
                 for inquiry in rest
             ),
         ]
@@ -1978,18 +1998,43 @@ def write_host_access_block(
 
     condition = code.get("condition")
 
-    # The **Host access** of a one-line IF belongs to its action where the
-    # condition reads none of the arrays: a condition that is rarely true must
-    # not bring arrays back, nor end the stay on the device.
-    # The condition the access then stands in, or None.
-    inner = (
-        condition
-        if condition is not None
+    if "inside_branch" in code and (condition or not code.get("leave")):
+        if condition is None:
+            # Shared lines cannot be rewritten as a block IF.
+            return write_published_native_block()
+
+        # The condition can change an index, or the index can be invalid
+        # on the path that skips the action.
+        before = write_host_access_block(
+            {**code["before_condition"], "kind": "If_Then_Stmt"}, bound
+        )
+        action = write_host_access_block(code["inside_branch"], bound)
+        if not action:
+            return before
+        body = indent(action, "  ").splitlines()
+        if not _has_statements(action):
+            body.append(ORIGINAL)
+        return (
+            (before or "")
+            + "\n".join(_wrap_in_condition(condition, body))
+            + "\n"
+        )
+
+    # Inquiries such as ALLOCATED(a) need no array values.
+    # Keep their replacement checks even when the audit found no other need.
+    inner = None
+    if (
+        condition is not None
+        and code.get("action_only")
         and not code.get("reentrant")
-        and not {item["name"].split("%", 1)[0].lower() for item in arrays}
-        & set(code["condition_names"])
-        else None
-    )
+    ):
+        replacements = {
+            item["name"].split("%", 1)[0].lower()
+            for item in arrays
+            if item["access"] == "release"
+        }
+        if replacements.isdisjoint(code["condition_names"]):
+            inner = condition
 
     # A release before a loop or a condition can discard values the host
     # still needs.
@@ -2222,7 +2267,7 @@ class _Edit(NamedTuple):
     # None for other statements.
     action: str | None
 
-    # A branch to this statement must run its Host access first.
+    # A branch to this statement must run its Host access or Entry decision.
     access_label: int | None = None
 
 
@@ -2257,7 +2302,8 @@ def _collect_edits(
                 Path(statement["source"]).read_text().splitlines(),
             )
             if not _is_alone(
-                lines[statement["first_line"] - 1 : statement["last_line"]]
+                lines[statement["first_line"] - 1 : statement["last_line"]],
+                statement.get("access_label"),
             ):
                 # The access cannot go inside the condition: the lines that
                 # would be written anew hold more.
@@ -2295,6 +2341,7 @@ def _collect_edits(
                     write_entry_call_block(entry_nests, item["entry"], bound),
                     None,
                     None,
+                    entry_nests.get("host_code", {}).get("access_label"),
                 )
             )
 
@@ -2325,20 +2372,20 @@ _LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 _LABEL = re.compile(r"\s*\d+")
 
 
-def _is_alone(lines: Sequence[str]) -> bool:
+def _is_alone(lines: Sequence[str], label: int | None) -> bool:
     """
-    Tell whether source lines hold one statement, without a label.
+    Check that rewriting the IF loses no other statement or label.
 
-    Another statement or a label would be lost.
+    A recorded label moves to a CONTINUE before the IF.
     """
     # The code of each line before its comment, with its literals emptied.
     code = " ".join(_LITERAL.sub("''", line).split("!", 1)[0] for line in lines)
-    return ";" not in code and not _LABEL.match(code)
+    return ";" not in code and (label is not None or not _LABEL.match(code))
 
 
 def _move_access_label(lines: list[str], first: int, label: int) -> str:
     """
-    Remove the target label and return what precedes Host access.
+    Move the target before Host access or the Entry decision.
 
     Preparation already separates statements, but a manual splice can
     encounter a line like k=47; 20 v(1)=v(1)+1. Keep k=47 before the
@@ -2350,6 +2397,15 @@ def _move_access_label(lines: list[str], first: int, label: int) -> str:
         if match and int(match.group()) == label:
             parts[index] = part[match.end() :]
             lines[first - 1] = "".join(parts[index:])
+            # In "10&" followed by "& do", the continuation belongs
+            # to the label.
+            # Keep any intervening comments in place.
+            if read_code(parts[index]).strip() == "&":
+                lines[first - 1] = lines[first - 1].replace("&", "", 1)
+                for row in range(first, len(lines)):
+                    if read_code(lines[row]).strip():
+                        lines[row] = re.sub(r"^(\s*)&", r"\1 ", lines[row])
+                        break
             return "".join(parts[:index]) + f"{label} continue\n"
 
     raise ValueError(f"No statement with label {label} on line {first}")

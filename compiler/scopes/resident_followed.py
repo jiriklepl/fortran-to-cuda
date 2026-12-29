@@ -788,6 +788,8 @@ class HostRecord(TypedDict):
     calls: list[str]
     opaque: bool
     captures_assumed_rank: NotRequired[bool]
+    uses_shared_storage: NotRequired[bool]
+    indirect_allocation: NotRequired[bool]
     reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
@@ -846,6 +848,7 @@ def build_host_routine_records(
         except CompilationError:
             uses = ArrayUses(
                 arrays={},
+                declarations={},
                 calls={OPAQUE},
                 elsewhere=set(),
                 written=set(),
@@ -858,9 +861,27 @@ def build_host_routine_records(
             )
 
         calls = uses.calls
+        indirect = uses.indirect_allocation
 
         outside: dict[str, OutsideArray] = {}
-        for root, binding in uses.arrays.items():
+        # A wrapper must include the declarations of the calls it makes.
+        used = (
+            uses.elsewhere
+            | uses.declaration_arguments
+            | uses.declarations.keys()
+        )
+        for root, binding in (uses.declarations | uses.arrays).items():
+            # A caller cannot repeat the callee's choice of owner, index
+            # or pointer target.
+            if "dynamic_owner" in binding.attributes:
+                indirect = True
+                continue
+            if "pointer" in binding.attributes and hasattr(
+                binding, "component_object"
+            ):
+                calls = calls | {OPAQUE}
+                continue
+
             # A pointer of its own may point at anything: what the statements
             # read or change through it, the callers cannot name.
             if root.startswith(name + "::") and root in uses.through:
@@ -889,20 +910,23 @@ def build_host_routine_records(
             outside[root] = {
                 "binding": binding,
                 "host": host,
-                "passed": root not in uses.elsewhere,
+                "passed": root not in used,
                 "written": root in uses.written,
                 "released": root in uses.released,
             }
 
         try:
             inside = list_fields_inside(
-                analysis, routine, tuple(list_children(routine.execution))
+                analysis,
+                routine,
+                tuple(list_children(routine.execution)),
+                copied=uses.copied_fields,
             )
         except CompilationError:
             inside, calls = [], calls | {OPAQUE}
 
         records[name] = {
-            "used": sorted(uses.elsewhere),
+            "used": sorted(used),
             "calls": sorted(calls - {OPAQUE, REENTRANT}),
             "opaque": OPAQUE in calls,
             "reentrant": REENTRANT in calls,
@@ -914,6 +938,11 @@ def build_host_routine_records(
         # an internal Routine reaches through host association.
         if uses.captures_assumed_rank:
             records[name]["captures_assumed_rank"] = True
+        # A local declaration of COMMON can alias another scope's array.
+        if uses.uses_shared_storage:
+            records[name]["uses_shared_storage"] = True
+        if indirect:
+            records[name]["indirect_allocation"] = True
         return records[name]
 
     return scan, records

@@ -705,15 +705,25 @@ contains
     class(resident_domain), intent(in) :: self
     type(*), target, intent(in) :: values(..)
     integer(c_int64_t), allocatable :: handles(:)
+    integer(c_int64_t) :: address, count
     allocate(handles(0))
     if (.not. self%active) return
-    if (size(values,kind=c_size_t)==0) return
+    ! SHAPE keeps the final -1 of an assumed-size array even where
+    ! SIZE gives zero (GNU Fortran 11). An empty dimension still gives zero.
+    count=product(shape(values,kind=c_int64_t))
+    if (count==0) return
     if (.not. is_contiguous(values)) then
       ! Where its elements stand cannot be told from its first: it may be of anything.
       handles=self%handles
       return
     endif
-    handles=pack(self%handles,sharing(self,transfer(c_loc(values),0_c_int64_t),size(values,kind=c_int64_t)))
+    address=transfer(c_loc(values),0_c_int64_t)
+    if (count<0) then
+      ! An assumed-size array may reach any kept storage from its first element onward.
+      handles=pack(self%handles,address < self%ends)
+    else
+      handles=pack(self%handles,sharing(self,address,count))
+    endif
   end function
 
   ! Which of the kept storage shares memory with count elements at address.

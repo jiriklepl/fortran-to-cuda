@@ -38,6 +38,7 @@ def inspect(call: Base):
 FORTRAN = """\
 SOURCE = "\\n".join(["subroutine f(a)", "end subroutine f"])
 """
+FIRST_LISTED = 'next(path.glob("*.f90"))\n'
 SUMMARY_HEADER = "rule                          violations  files\n"
 
 
@@ -139,8 +140,10 @@ def test_summary_counts_violations_and_files(
         "compiler/two_rules.py", POSITIONAL_READ + LONG_COMMENT + LONG_COMMENT
     )
     repository.stage("compiler/fortran.py", FORTRAN)
-    repository.stage("compiler/tests/long.py", LONG_COMMENT)
-    repository.stage("compiler/clean.py", "answer = 42\n")
+    repository.stage("compiler/tests/long.py", LONG_COMMENT + FIRST_LISTED)
+    repository.stage("containers/tests/support.py", FIRST_LISTED * 2)
+    repository.stage("compiler/clean.py", FIRST_LISTED)
+    repository.stage("scripts/tests/support.py", FIRST_LISTED)
 
     result = repository.run_check(*arguments)
 
@@ -151,8 +154,9 @@ def test_summary_counts_violations_and_files(
         "Fortran built without dedent           1      1\n"
         "glossary terms                         0      0\n"
         "articles in test names                 0      0\n"
-        "total                                  5      3\n"
-        "files scanned: 4\n"
+        "directory listing order                3      2\n"
+        "total                                  8      4\n"
+        "files scanned: 6\n"
     )
 
 
@@ -177,6 +181,7 @@ def test_clean_scan_passes(
             "Fortran built without dedent           0      0\n"
             "glossary terms                         0      0\n"
             "articles in test names                 0      0\n"
+            "directory listing order                0      0\n"
             "total                                  0      0\n"
             f"files scanned: {modules}\n"
         )
@@ -388,8 +393,9 @@ def test_commit_summarizes_and_skips_links(repository: Repository):
     repository.run_git("add", "other/outside.py")
     (repository.folder / "compiler/link.py").symlink_to("../other/outside.py")
     repository.run_git("add", "compiler/link.py")
-    repository.stage("compiler/long.py", LONG_COMMENT)
+    repository.stage("compiler/tests/long.py", LONG_COMMENT + FIRST_LISTED)
     topic = repository.commit()
+    repository.write("compiler/tests/long.py", "")
 
     result = repository.run_check(
         "--base", base, "--commit", topic, "--summary"
@@ -402,7 +408,8 @@ def test_commit_summarizes_and_skips_links(repository: Repository):
         "Fortran built without dedent           0      0\n"
         "glossary terms                         0      0\n"
         "articles in test names                 0      0\n"
-        "total                                  1      1\n"
+        "directory listing order                1      1\n"
+        "total                                  2      1\n"
         "files scanned: 1\n"
     )
 
@@ -555,7 +562,7 @@ class GlossaryChange(NamedTuple):
 
 HEADER_AVOIDS_TITLE = "**Header**:\n_Avoid_: title\n"
 HEADER_AVOIDS_HEADING = "**Header**:\n_Avoid_: heading\n"
-HEADING_FINDING = 'compiler/example.py:1: use Header instead of "heading"'
+HEADING_FINDING = 'compiler/tests/example.py:1: use Header instead of "heading"'
 
 
 @pytest.mark.parametrize(
@@ -597,7 +604,10 @@ def test_glossary_change_rechecks_unchanged_modules(
     repository.stage("GLOSSARY.md", change.before)
 
     # Only the glossary rule depends on the glossary.
-    repository.stage("compiler/example.py", "read_heading = 1\n" + LONG_COMMENT)
+    repository.stage(
+        "compiler/tests/example.py",
+        "read_heading = 1\n" + LONG_COMMENT + FIRST_LISTED,
+    )
 
     repository.stage("compiler/edited.py", "answer = 1\n")
     base = repository.commit()
@@ -605,7 +615,7 @@ def test_glossary_change_rechecks_unchanged_modules(
     repository.stage("GLOSSARY.md", change.after)
 
     # Unstaged edits hide neither the module nor the glossary.
-    repository.write("compiler/example.py", "answer = 1\n")
+    repository.write("compiler/tests/example.py", "answer = 1\n")
     repository.write("GLOSSARY.md", change.before)
     staged = repository.run_check()
     staged_summary = repository.run_check("--summary")

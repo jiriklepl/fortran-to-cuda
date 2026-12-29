@@ -33,6 +33,7 @@ from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Origins,
     Resolver,
+    find_implicit_types,
     list_brought_from,
 )
 from compiler.frontend.source_inputs import SourceInputs
@@ -48,11 +49,13 @@ from compiler.frontend.source_scopes import (
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    AttributeStatements,
     find_dimension,
     find_entity_initializer,
     find_entity_shape,
     find_header,
     find_kind_selector,
+    find_lower_bound,
     find_parent_past,
     find_part,
     find_result_type_spec,
@@ -77,6 +80,7 @@ from compiler.frontend.uses import (
     read_use_statement,
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
+from compiler.ir.kinds import DEFAULT_KIND
 
 __all__ = [
     "Binding",
@@ -796,7 +800,7 @@ class SourceEffects:
                     str(item).lower() for item in list_children(node.items[-1])
                 )
             elif name == "Type_Declaration_Stmt":
-                self._declare(scope, node, arguments, qualified)
+                self._declare(scope, node, arguments, qualified, attributes)
             elif name not in attributes.names_by_kind and name not in {
                 "Access_Stmt",
                 "Implicit_Part",
@@ -814,9 +818,43 @@ class SourceEffects:
             ):
                 issues.append(f"specification effect unavailable: {kind}")
 
-        for name in attributes.get_contiguous_names():
-            if name in scope.bindings:
-                scope.bindings[name].attributes |= {"contiguous"}
+        untyped = (
+            attributes.shapes.keys()
+            - scope.bindings.keys()
+            - scope.assumed_rank
+        )
+        if untyped:
+            implicit = find_implicit_types(scope.node)
+            header = find_header(scope.node)
+            result_type = find_result_type_spec(header) if header else None
+            for variable in sorted(untyped):
+                owner = scope
+                if (
+                    header
+                    and result_type
+                    and variable == get_result_name(header)
+                ):
+                    dtype = result_type
+                elif given := implicit.get(variable[0]):
+                    dtype = given.spec
+                    # A contained Routine can shadow a host's kind name.
+                    while (
+                        given.scope is not None
+                        and owner.node is not given.scope
+                        and owner.parent
+                    ):
+                        owner = owner.parent
+                else:
+                    continue
+                self._bind_variable(
+                    scope,
+                    variable,
+                    arguments,
+                    qualified,
+                    attributes,
+                    dtype,
+                    owner=owner,
+                )
 
         # An interface body can declare a dummy argument just as EXTERNAL can.
         scope.routine_arguments.update(scope.externals.intersection(arguments))
@@ -862,6 +900,7 @@ class SourceEffects:
         node: Base,
         arguments: Sequence[str],
         qualified: str | None,
+        separate: AttributeStatements,
     ) -> None:
         """
         Bind the entities of a type declaration statement in a scope.
@@ -871,12 +910,6 @@ class SourceEffects:
         ``qualified::name``, or ``module::name`` where ``qualified`` is None.
         """
         dtype, attrs, entities = node.items
-        intrinsic = kind_of(dtype) == "Intrinsic_Type_Spec"
-        base, width = (
-            _read_declared_type(dtype, scope)
-            if intrinsic
-            else (str(dtype).lower(), None)
-        )
         attrs = tuple(list_children(attrs))
         flags = frozenset(str(a).split("(")[0].lower() for a in attrs)
         dimension = find_dimension(attrs)
@@ -897,42 +930,73 @@ class SourceEffects:
             if variable in scope.assumed_rank:
                 continue
 
-            dimensions = list_shape_axes(shape)
-            lower_nodes = tuple(
-                d.items[1] if kind_of(d) == "Assumed_Size_Spec" else d.items[0]
-                for d in dimensions
-            )
-            lowers = tuple(
-                str(lower) if lower is not None else "1"
-                for lower in lower_nodes
-            )
-            persistent = "save" in flags or (
-                initializer is not None and "parameter" not in flags
-            )
-            attributes = flags | ({"save"} if persistent else set[str]())
-            root = (
-                f"{_ARGUMENT}::{variable}"
-                if variable in arguments
-                else f"{qualified}::{variable}"
-                if qualified
-                else f"{scope.module}::{variable}"
-            )
-            binding = Binding(
+            attributes = flags
+            if initializer is not None and "parameter" not in flags:
+                attributes |= {"save"}
+            self._bind_variable(
+                scope,
                 variable,
-                root,
-                base,
-                width,
-                len(dimensions),
-                intent,
-                frozenset(attributes),
-                lowers,
-                lower_nodes,
-                dimensions,
-                declaring_scope=scope,
+                arguments,
+                qualified,
+                separate,
+                dtype,
+                owner=scope,
+                shape=shape,
+                intent=intent,
+                attributes=attributes,
             )
-            scope.bindings[variable] = binding
-            if intrinsic and (kind := find_kind_selector(dtype)) is not None:
-                self.kind_expressions.append(KindSelector(binding, scope, kind))
+
+    def _bind_variable(
+        self,
+        scope: Scope,
+        variable: str,
+        arguments: Sequence[str],
+        qualified: str | None,
+        separate: AttributeStatements,
+        dtype: Base | str,
+        *,
+        owner: Scope,
+        shape: Base | None = None,
+        intent: str | None = None,
+        attributes: frozenset[str] = frozenset(),
+    ) -> None:
+        """Bind one variable in its own scope, resolving its type in owner."""
+        kind = None
+        if isinstance(dtype, str):
+            base, width = dtype.lower(), DEFAULT_KIND
+        elif kind_of(dtype) == "Intrinsic_Type_Spec":
+            base, width = _read_declared_type(dtype, owner)
+            kind = find_kind_selector(dtype)
+        else:
+            base, width = str(dtype).lower(), None
+        dimensions = list_shape_axes(separate.shapes.get(variable, shape))
+        lower_nodes = tuple(find_lower_bound(axis) for axis in dimensions)
+        lowers = tuple(
+            str(lower) if lower is not None else "1" for lower in lower_nodes
+        )
+        root = (
+            f"{_ARGUMENT}::{variable}"
+            if variable in arguments
+            else f"{qualified}::{variable}"
+            if qualified
+            else f"{scope.module}::{variable}"
+        )
+        binding = Binding(
+            variable,
+            root,
+            base,
+            width,
+            len(dimensions),
+            separate.intents.get(variable, intent),
+            attributes | separate.get_flags(variable),
+            lowers,
+            lower_nodes,
+            dimensions,
+            declaring_scope=scope,
+        )
+        scope.bindings[variable] = binding
+        if kind is not None:
+            self.kind_expressions.append(KindSelector(binding, owner, kind))
 
     def _find_binding(self, scope: Scope, name: Base | str) -> Binding | None:
         """
