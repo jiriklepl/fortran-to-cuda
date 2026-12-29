@@ -131,6 +131,8 @@ class IntegerConstants:
 
         # The values that the scopes asked about last declare.
         self._values = NodeCache(_read_values)
+
+        # The names of the constants of any type that they declare.
         self._constant_names = NodeCache(_collect_constant_names)
 
     def find_values(self, routine: Routine) -> Mapping[str, int]:

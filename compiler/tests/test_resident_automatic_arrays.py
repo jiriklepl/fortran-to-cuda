@@ -96,7 +96,7 @@ def test_each_array_of_declaration_is_judged_for_itself():
 @pytest.mark.parametrize(
     "changes",
     [
-        # The bounds are constants, declared so that each iteration has its own.
+        # The bounds are constants, and the declaration keeps the array private.
         {"declared": "real(8) :: az(0:levels+1)"},
         {"declared": "real(8), dimension(0:levels+1) :: az"},
         {"declared": "real(8), dimension(0:n+1) :: az(0:levels+1)"},

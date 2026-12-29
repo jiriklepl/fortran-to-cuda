@@ -30,7 +30,8 @@ class Bounds(NamedTuple):
 
 # Bounds as written, with their values, or None where a private array may not
 # have them.
-# `half` is 2 in the modules and in `outer`, but 3 in `inner`.
+# `half` is 2 in `base` and in `outer`, but 3 in `inner`.
+# `swapped` gives it and `long` the name of each other.
 BOUNDS = {
     "4": Bounds(outer=(1, 4), inner=(1, 4)),
     "half": Bounds(outer=(1, 2), inner=(1, 3)),

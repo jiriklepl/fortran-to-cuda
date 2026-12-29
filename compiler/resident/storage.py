@@ -144,6 +144,8 @@ _NOT_AUTOMATIC = re.compile(
 
 # The type specs of the arrays that live from call to call.
 _KEPT_TYPE_SPEC = re.compile(r"(?i)(real|double\s*precision)\b")
+
+# The type spec whose arrays may have any constant bounds and be left private.
 _DOUBLE_PRECISION = re.compile(r"(?i)double\s*precision\b")
 
 
@@ -247,13 +249,16 @@ def _is_left_private(
     Tell whether an array with an explicit shape is left for each iteration to
     have its own, as a **Private array** of constant bounds.
 
-    That serves small arrays that one iteration uses in loops with constant
-    ranges. An array that lives from call to call may be large and used by any
-    loops. Which of them an array is does not show here, so where both could
-    serve, its declaration decides.
-    With ``layers = 26`` and ``faces = layers + 1``, ``real :: f(faces)`` is
-    not left. ``real :: f(layers + 1)``, where the constant is a literal,
-    ``real, dimension(faces) :: f`` and ``double precision :: f(faces)`` are.
+    It is where every bound has a value that such an array may have. A REAL
+    array without a DIMENSION attribute has to name nothing but constants whose
+    values are literals too. With ``layers = 26`` and ``faces = layers + 1``,
+    these are ``real :: f(layers + 1)``, ``real, dimension(faces) :: f`` and
+    ``double precision :: f(faces)``, but not ``real :: f(faces)``.
+
+    The declaration decides since the use does not show here: private arrays
+    serve small arrays that one iteration uses in loops with constant ranges,
+    and those that live from call to call serve large ones and any loops. One
+    rule for all declarations would give some routines fewer **Entries**.
     """
     bounds = _list_bounds(shape)
     if any(constants.evaluate_bound(bound, scope) is None for bound in bounds):
@@ -320,7 +325,7 @@ def _find_automatic_arrays(
                 constant_sized.add(name)
 
     # An allocated array has no constant size.
-    # Most routines have no such array and need no search.
+    # Most routines have no array of constant size here and need no search.
     if constant_sized:
         for name in constant_sized & _collect_names_giving_constants(
             scope, constants.resolver

@@ -193,8 +193,9 @@ also as the action of a one-line `IF`.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
 - Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes arrays that
   a directive makes private and Routines that call or name themselves or have `ENTRY`, `RECURSIVE`, `PURE` or `ELEMENTAL`.
-  Constant bounds that FTC can evaluate leave the array private. An exception is `real :: f(faces)` where an expression
-  such as `faces = layers + 1` gives the constant. With a `DIMENSION` attribute or `DOUBLE PRECISION`, `f` stays private.
+  Constant bounds that FTC can evaluate leave the array private if it has a `DIMENSION` attribute or is
+  `DOUBLE PRECISION`. Other arrays must also name nothing but constants with literal values: given
+  `faces = layers + 1`, `real :: f(faces)` is converted.
   An array also stays when a remaining declaration needs it, as in `integer :: list(size(f))`, or when Fortran may
   need its size as a constant, as in `case (size(f))`.
   For explicit allocation pairs see [Lent storage](residency.md#temporary-storage).
