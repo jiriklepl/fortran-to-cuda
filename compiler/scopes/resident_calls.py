@@ -506,7 +506,7 @@ def _list_calls(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
     ]
 
 
-def _list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
+def list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
     """Read each routine's statements once, before following any callbacks."""
     if name not in facts.direct_sites:
         execution = find_part(
@@ -561,7 +561,7 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
     forwarded: dict[DummyRoutine, dict[int, DummyRoutine]] = {}
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
-        for site in _list_direct_sites(facts, name):
+        for site in list_direct_sites(facts, name):
             for target in site.call.callees.routines:
                 dummies = model.routines.dummy_names[target.routine]
                 for value, dummy in pair_call_arguments(
@@ -649,13 +649,13 @@ def _get_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
 
 
 def list_given_routines(
-    facts: ExportFacts, routine: Routine, name: str
+    facts: ExportFacts, routine: str, name: str
 ) -> list[str]:
     """Collect known callback targets without assuming all callers are known."""
     return [
         target.routine
         for target in _get_given(facts)
-        .get(DummyRoutine(routine.qualified, name), Callees())
+        .get(DummyRoutine(routine, name), Callees())
         .routines
     ]
 
@@ -738,7 +738,7 @@ def list_call_sites(
     if name not in facts.resolved_sites:
         facts.resolved_sites[name] = [
             _resolve_site_arguments(facts, routine, site)
-            for site in _list_direct_sites(facts, name)
+            for site in list_direct_sites(facts, name)
         ]
     sites = facts.resolved_sites[name]
     if part is None:

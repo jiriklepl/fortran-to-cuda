@@ -1671,7 +1671,13 @@ def resolve_name_at(
     routine, or outside code's: both count.
     Returns None where the name is no routine's, such as a variable's.
     """
-    lookup = scopes.names.look_at(at)
+    return resolve_name_in(name, scopes.names.look_at(at), routines)
+
+
+def resolve_name_in(
+    name: str, lookup: VisibleNames, routines: SourceRoutines
+) -> Callees | None:
+    """Resolve a callback name in a routine or a type's declaring scope."""
     found = lookup.find_meaning(name)
     if isinstance(found, Declared):
         meanings: Sequence[Declared] = [found]
@@ -1680,7 +1686,7 @@ def resolve_name_at(
         meanings = () if origins is None else origins.declared
 
     for meaning in meanings:
-        scope = scopes.names.modules.read_declaring(meaning)
+        scope = lookup.modules.read_declaring(meaning)
         declared = scope.declarations.get(meaning.name)
         if meaning.name in scope.not_variables or (
             declared is not None
