@@ -5137,8 +5137,10 @@ class _RoutineReductions:
                         f"{tag}wide = {tag}wides({tag}list)",
                         tag.write_on_test(),
                         f"if ({tag}on) then",
-                        *("  " + item for item in part["bounds"]),
+                        # Save the full count before a varying row uses
+                        # the wide integer for its own extent.
                         f"  {tag}total = int({tag}wide)",
+                        *("  " + item for item in part["bounds"]),
                         f"  {tag}last = min({FINAL}, {tag}total)",
                         "end if",
                     ],

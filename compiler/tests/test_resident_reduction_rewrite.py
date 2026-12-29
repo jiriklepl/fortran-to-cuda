@@ -3223,3 +3223,34 @@ def test_split_checks_names_from_conditional_openmp_import(name):
         "1, nx", f"1, {name}"
     )
     assert _is_split(text, [settings]) == (name == "nx")
+
+
+def test_listed_reduction_folds_whole_triangular_domain(tmp_path):
+    source = (
+        LISTED.replace("real(8) :: flux", "real(8) :: flux = 1")
+        .replace(
+            "type(point), pointer :: points(:)", "type(point) :: points(3)"
+        )
+        .replace("integer :: i, j, k", "integer :: i, j, k, row")
+        .replace(
+            "do k = 1, size(faces(i, j)%points)",
+            "do row = 1, 3\n          do k = row, 3",
+        )
+        .replace("points(k)%flux", "points(k)%flux\n          end do")
+    )
+    text, (record,) = lower_reductions(source, ["walls::through"])
+    assert record["listed"]
+    active = text.replace(
+        "!$fort active(fort_red1_now)", "fort_red1_now = .true."
+    )
+    main = dedent("""\
+        program main
+          use walls
+          print *, through()
+        end program
+        """)
+    for name, program in [("original", source), ("slots", active)]:
+        result = run_fortran_program(
+            tmp_path / name, [program], ["-ffree-line-length-none"], main=main
+        )
+        assert float(result) == 12 * 6
