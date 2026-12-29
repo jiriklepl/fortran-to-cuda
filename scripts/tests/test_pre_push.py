@@ -306,7 +306,8 @@ def test_reports_failure_before_refusing_push(repository):
     )
 
     assert "assert 1 == 2" in log
-    assert "FAILED scripts/tests/test_example.py::test_difference" in log
+    failure = "FAILED scripts/tests/test_example.py::test_difference"
+    assert log.index(failure) < log.index(" FAILURES ")
     assert "selected: 0 passed, 1 failed, 0 errored, 0 skipped" in log
     assert "cuda: 0 passed, 1 failed, 0 errored, 0 skipped" in log
     assert (
@@ -338,7 +339,36 @@ def test_counts_error_once_per_test(repository, phase):
 
     assert "selected: 0 passed, 0 failed, 1 errored, 0 skipped" in log
     assert "cuda: 0 passed, 0 failed, 1 errored, 0 skipped" in log
-    assert "ERROR scripts/tests/test_example.py::test_error" in log
+    error = "ERROR scripts/tests/test_example.py::test_error"
+    phases = ("setup", "teardown") if phase == "both" else (phase,)
+    for when in phases:
+        assert log.index(f"{error} ({when})") < log.index(" ERRORS ")
+
+
+def test_direct_pytest_names_failure_without_final_summary(
+    repository, monkeypatch
+):
+    monkeypatch.delenv("FTC_PRE_PUSH_REPORT", raising=False)
+    repository.write(
+        "test_example.py",
+        "def test_difference(): assert 1 == 2\n",
+    )
+    result = repository.run_script(
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "scripts.ftc_pre_push_report",
+        "-q",
+        "--no-summary",
+        "-rN",
+        env={"PYTHONPATH": str(ROOT)},
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert not result.stderr
+    assert "FAILED test_example.py::test_difference" in result.stdout
+    assert "pre-push:" not in result.stdout
 
 
 def test_counts_subtests_separately_from_failed_parent(repository):
