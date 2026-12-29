@@ -51,6 +51,97 @@ def test_reads_become_constant_and_what_made_array_goes():
     assert (text.count("do j = 1, n"), text.count("do i = ")) == (3, 2)
 
 
+@pytest.mark.parametrize(
+    ("above", "below"),
+    [
+        ("!$omp parallel do", "!$omp end parallel do"),
+        ("!$fort independent", ""),
+        ("!$fort private(i)", ""),
+        ("!$fort private(i)\n!$fort independent(1)", ""),
+        ("!$OMP DO private(i)", "!$omp enddo nowait"),
+        ("!$omp simd", "!$omp end simd"),
+        ("!$omp parallel &\n!$omp& do", "!$omp end &\n!$omp& parallel do"),
+    ],
+)
+def test_loop_directives_go_with_emptied_loop(above, below):
+    source = FILLED_MASK.format(
+        jump=above,
+        above="! note",
+        opening="do i = 1, 1",
+        closing=f"end do\n{below}",
+    )
+    text, records = fold(source, "m::step")
+    assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
+    assert "do i = 1, 1" not in text
+    assert "do i = 1, n" in text
+    assert "!$" not in text
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("do i = 1, 1", "end do"), ("if (n > 0) then", "end if")],
+)
+@pytest.mark.parametrize(
+    "inside",
+    ["!$fort publish", "!$unknown", "!$fort independent", "! note"],
+)
+def test_directive_inside_emptied_construct_keeps_construct(
+    opening, closing, inside
+):
+    source = FILLED_MASK.format(
+        jump="",
+        above="!$fort publish",
+        opening=f"{opening}\n  {inside}",
+        closing=closing,
+    )
+    text, records = fold(source, "m::step")
+    assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
+    if inside == "! note":
+        assert opening not in text
+        assert inside not in text
+        assert "!$fort publish" in text
+    else:
+        assert f"!$fort publish\n{opening}\n  {inside}\n{closing}" in text
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    [("do j = 1, 1", "end do"), ("if (n > 0) then", "end if")],
+)
+def test_directives_of_inner_loop_do_not_keep_outer_construct(opening, closing):
+    source = FILLED_MASK.format(
+        jump="",
+        above=opening,
+        opening="!$omp parallel do\ndo i = 1, 1",
+        closing=f"end do\n!$omp end parallel do\n{closing}",
+    ).replace("integer :: i\n", "integer :: i, j\n")
+    text, _ = fold(source, "m::step")
+    assert opening not in text
+    assert "!$" not in text
+
+
+def test_directives_go_with_only_executable_construct():
+    source = dedent("""\
+        module masks
+        contains
+        subroutine smooth()
+        integer, allocatable :: use(:)
+        integer :: i
+        !$omp parallel do
+        do i = 1, 1
+          allocate(use(1))
+          use(i) = 1
+          deallocate(use)
+        end do
+        !$omp end parallel do
+        end subroutine
+        end module
+        """)
+    text, _ = fold(source)
+    assert "do i" not in text
+    assert "!$" not in text
+
+
 def test_folded_routine_computes_same_result_as_original(tmp_path):
     fortran = require_fortran()
     text, _records = fold(MASKS)

@@ -32,9 +32,10 @@ with the loops and the IF constructs that they leave empty:
       end do
     end do
 
-An emptied construct stays where its condition or its bounds call a function.
-One that goes leaves its labels on CONTINUE statements, since a GOTO may name
-them.
+An emptied construct stays where its condition or its bounds call a function,
+or it holds a directive that does not go with a loop. A loop that goes takes
+its directives with it. Labels stay on CONTINUE statements, since a GOTO may
+name them.
 
 The array is an allocatable INTEGER or LOGICAL array of default kind that the
 routine declares for itself and that is no dummy argument. It stays where
@@ -57,6 +58,14 @@ from typing import NotRequired, TypedDict
 from fparser.two.utils import Base
 
 from compiler.frontend.changed_references import list_reassociated_objects
+from compiler.frontend.openmp import (
+    LOOP_CONSTRUCTS,
+    Directive,
+    is_ordinary_comment,
+    join_directive,
+    read_openmp_line,
+    skip_comments,
+)
 from compiler.frontend.syntax import (
     find_parent_begun_by,
     find_statement_of,
@@ -203,6 +212,79 @@ def _list_content(node: Base) -> list[Base]:
     return [item for item in node.content if kind_of(item) not in own]
 
 
+def _read_openmp(lines: Sequence[str], index: int) -> Directive | None:
+    """Read an OpenMP directive starting at the given line index."""
+    if (
+        index == len(lines)
+        or (opening := read_openmp_line(lines[index])) is None
+    ):
+        return None
+    following = ((i, lines[i]) for i in range(index + 1, len(lines)))
+    return join_directive(index, opening, following)
+
+
+def _list_loop_directives(loop: Base, lines: Sequence[str]) -> set[int]:
+    """List the lines of directives that go with a loop."""
+    first, last = read_line_span(loop)
+    start = first - 1
+    while start and (
+        not lines[start - 1].strip()
+        or lines[start - 1].lstrip().startswith("!")
+    ):
+        start -= 1
+
+    attached: set[int] = set()
+    name = ""
+    while start < first - 1:
+        line = lines[start]
+        if is_ordinary_comment(line):
+            start += 1
+            continue
+        if re.match(r"(?i)\s*!\$fort\s+(?:independent|private|alone)\b", line):
+            attached.add(start + 1)
+            start += 1
+            continue
+
+        opening = _read_openmp(lines, start)
+        # Drop trailing clauses without arguments, as in "do ordered".
+        name = opening.words if opening else ""
+        while name and name not in LOOP_CONSTRUCTS:
+            name = name.rpartition(" ")[0]
+        if opening and name:
+            attached.update(i + 1 for i in opening.lines)
+        else:
+            attached.clear()
+        start = opening.lines[-1] + 1 if opening else start + 1
+
+    if name:
+        after = skip_comments(lines, last, len(lines))
+        closing = _read_openmp(lines, after)
+        if closing and closing.words.removesuffix(" nowait") == f"end {name}":
+            attached.update(i + 1 for i in closing.lines)
+    return attached
+
+
+def _holds_directive(node: Base, lines: Sequence[str]) -> bool:
+    """
+    Check for directives inside a construct whose statements all go.
+
+    fparser can put a leading comment in the construct it precedes.
+    Count only directives between its opening and closing statements,
+    excluding those that go with inner loops.
+    """
+    first, last = read_line_span(node)
+    directives = {
+        number
+        for number in range(first + 1, last)
+        if lines[number - 1].lstrip().startswith("!$")
+    }
+    if directives:
+        for loop in walk_nodes(node):
+            if kind_of(loop) == LOOP:
+                directives.difference_update(_list_loop_directives(loop, lines))
+    return bool(directives)
+
+
 def _goes(node: Base, gone: Mapping[int, Base]) -> bool:
     """Tell whether a node, or a construct that holds it, is among ``gone``."""
     return any(id(part) in gone for part in (node, *walk_ancestors(node)))
@@ -234,7 +316,8 @@ def _mark_emptied(
     Note in ``gone`` the loops and the IF constructs of one branch that hold
     nothing but what goes: they go too.
 
-    A construct whose opening statement calls a function stays.
+    A construct stays if it holds a directive that stays or its opening
+    statement calls a function.
     """
     for node in list(gone.values()):
         for parent in walk_ancestors(node):
@@ -248,9 +331,11 @@ def _mark_emptied(
             else:
                 break
 
-            if any(
-                id(item) not in gone for item in _list_content(parent)
-            ) or _calls(statement, scopes):
+            if (
+                any(id(item) not in gone for item in _list_content(parent))
+                or _calls(statement, scopes)
+                or _holds_directive(parent, lines)
+            ):
                 break
 
             _mark_gone(parent, gone, lines)
@@ -565,6 +650,10 @@ def _fold(
         )
     }
 
+    for node in gone.values():
+        if kind_of(node) == LOOP:
+            removed.update(_list_loop_directives(node, lines))
+
     changes: list[tuple[int, int, str]] = []
 
     # What takes the place of the labelled lines of constructs that go.
@@ -625,6 +714,14 @@ def _fold(
             ],
         )
     ]
+
+    # Directives around the first or last loop can fall outside the span of
+    # the executable statements.
+    edits.extend(
+        Edit(number, number, [])
+        for number in removed
+        if not first <= number <= last
+    )
 
     # The declarations lose the arrays, and go where they declare nothing else.
     folded = {array.name for array in arrays}
