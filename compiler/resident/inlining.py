@@ -451,6 +451,17 @@ def _list_selector_names(type_spec: str) -> list[str]:
     ]
 
 
+class _LowerBounds(NamedTuple):
+    """The lower bounds of one axis in the caller's names."""
+
+    dummy: str
+    actual: str
+
+    def needs_offset(self) -> bool:
+        """Does a subscript of the dummy need adjusting in the caller?"""
+        return normalize(self.dummy) != normalize(self.actual)
+
+
 @dataclass
 class _Placed:
     """
@@ -468,7 +479,7 @@ class _Placed:
 
     base: str
     subscripts: list[str | None]
-    lowers: list[tuple[str, str]]
+    lowers: list[_LowerBounds]
 
 
 def _read_lower_bounds(
@@ -568,7 +579,10 @@ def _place_dummy(
     return _Placed(
         base,
         subscripts,
-        [(lower, own[axis]) for lower, axis in zip(lowers, slots, strict=True)],
+        [
+            _LowerBounds(lower, own[axis])
+            for lower, axis in zip(lowers, slots, strict=True)
+        ],
     )
 
 
@@ -651,8 +665,8 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
         raise Unchanged(f"{dummy} is not given a subscript for each dimension")
 
     code.change(match.start(), match.end(), placed.base)
-    for (first, last), (lower, there) in zip(given, placed.lowers, strict=True):
-        if normalize(lower) == normalize(there):
+    for (first, last), bounds in zip(given, placed.lowers, strict=True):
+        if not bounds.needs_offset():
             continue
 
         # Each bound of a section, and the subscript of an element,
@@ -664,7 +678,9 @@ def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
                     + start
                     + len(plain[first + start : first + stop].rstrip())
                 )
-                code.change(end, end, f" - ({lower}) + ({there})")
+                code.change(
+                    end, end, f" - ({bounds.dummy}) + ({bounds.actual})"
+                )
 
     # The subscripts the call gives stand where the array has them.
     order, position = 0, 0
@@ -992,9 +1008,8 @@ def _bind_arguments(
                 continue
 
             placed = _place_dummy(dummy, actual, declared, declaration)
-            if kind_of(actual) == "Name" and all(
-                normalize(lower) == normalize(there)
-                for lower, there in placed.lowers
+            if kind_of(actual) == "Name" and not any(
+                bounds.needs_offset() for bounds in placed.lowers
             ):
                 # The whole array, with the dummy's lower bounds: every
                 # reference means the same.
@@ -1267,9 +1282,9 @@ def _check_section_bounds(
     """Check names in the offsets that adjust each subscript."""
     offsets: set[str] = set()
     for section in given.sections.values():
-        for lower, there in section.lowers:
-            if normalize(lower) != normalize(there):
-                offsets.update((lower, there))
+        for pair in section.lowers:
+            if pair.needs_offset():
+                offsets.update(pair)
 
     bounds = {
         name.lower() for bound in offsets for name in _BOUND_NAME.findall(bound)
