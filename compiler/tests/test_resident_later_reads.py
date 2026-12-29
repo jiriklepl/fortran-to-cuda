@@ -414,6 +414,14 @@ _NOT_READ = {
           y(1) = 1
         end critical
         """,
+    "comment in block below": """\
+        NEST
+        block
+          y(1) = 1
+          ! Nothing reads the value.
+          y(1) = 2
+        end block
+        """,
     "variable of block": """\
         NEST
         block

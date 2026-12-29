@@ -138,6 +138,10 @@ _INERT = frozenset(
 _LAST = frozenset({"Error_Stop_Stmt", "Return_Stmt", "Stop_Stmt"})
 
 # The constructs whose statements the flow follows one by one.
+#
+# A Specification_Part here is not the first of its BLOCK.
+# fparser puts comments, FORMAT and INCLUDE lines between the statements into
+# one, most of them within an Implicit_Part.
 _CONSTRUCTS = frozenset(
     {
         "Action_Term_Do_Construct",
@@ -148,8 +152,10 @@ _CONSTRUCTS = frozenset(
         "Case_Construct",
         "Critical_Construct",
         "If_Construct",
+        "Implicit_Part",
         "Select_Rank_Construct",
         "Select_Type_Construct",
+        "Specification_Part",
     }
 )
 

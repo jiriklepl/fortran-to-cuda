@@ -1070,6 +1070,22 @@ def test_named_exit_leaves_construct(construct):
         pytest.param(
             """\
             do i = 1, 5; p = x(i); end do
+            block
+              integer :: j
+              j = 1
+
+              ! fparser reads these lines as declarations.
+              10 format (i5)
+              p = j
+            end block
+            y = p
+            """,
+            "not read",
+            id="lines-between-statements-of-block",
+        ),
+        pytest.param(
+            """\
+            do i = 1, 5; p = x(i); end do
             select type (z => p)
             class default
               p = 3
@@ -1288,6 +1304,18 @@ def test_labelled_do_ends_at_label(statements, answer):
             """,
             "unknown: block",
             id="include-first-in-block",
+        ),
+        pytest.param(
+            """\
+            do i = 1, 5; p = x(i); end do
+            block
+              y = 1
+
+              include 'more.inc'
+            end block
+            """,
+            "unknown: include 'more.inc'",
+            id="include-later-in-block",
         ),
         pytest.param(
             """\
