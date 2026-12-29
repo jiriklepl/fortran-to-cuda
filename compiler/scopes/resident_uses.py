@@ -135,7 +135,8 @@ from compiler.scopes.resident_syntax import (
 )
 
 # With a plain USE, fparser can read an imported array element such as
-# all(1) as an intrinsic function reference. Resolve either name in scope.
+# all(1) as an intrinsic function reference.
+# Resolve either name in scope.
 _REFERENCE_NAMES = (Name, Intrinsic_Name)
 
 # The types of a field of elements that statements reach through the lists of a
@@ -716,7 +717,8 @@ class _ArrayUses:
                 and not DERIVED_TYPE.fullmatch(dummy.dtype)
             )
             # A scalar Dummy argument sees only the value of an element
-            # or a pointer target. Its caller must request the array.
+            # or a pointer target.
+            # Its caller must request the array.
             if scalar:
                 self._note_pointers_in(value)
 
@@ -1250,8 +1252,8 @@ class _ArrayUses:
             self.is_through_pointer_component(reference)
             and self._find_held_array(reference) is None
         ):
-            # A pointer can free only an allocation. Check whether an
-            # Entry could bind it, and still visit every subscript.
+            # A pointer can free only an allocation.
+            # Check whether an Entry could bind it and visit every subscript.
             self.indirect_allocation = True
             self.moved.add(id(reference))
         self.written.update(self.find_component_array(reference))
@@ -1397,8 +1399,9 @@ class _ArrayUses:
             target = stand_in.reference if stand_in is not None else ref
 
             use = _find_component_use(self.analysis, self.routine, target)
-            # A List has its own Host access. An unnameable target
-            # elsewhere, or a read before replacement, may alias anything.
+            # A List has its own Host access.
+            # An unnameable target or read before replacement can alias
+            # any array.
             if use.unsafe or (
                 (self.checking_reads or use.access is None)
                 and self.is_through_pointer_component(target)
@@ -1584,8 +1587,8 @@ class _ArrayUses:
             | collect_pointer_objects(node)
         )
         if kind_of(node) == "Select_Type_Stmt":
-            # The selector supplies only its type. Count reads and writes
-            # through the associate name where they occur.
+            # The selector supplies only its type.
+            # Count uses through the associate name where they occur.
             inquired.update(
                 id(item.selector) for item in list_associations(node)
             )

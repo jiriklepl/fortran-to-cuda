@@ -588,8 +588,8 @@ class _RoutineScan:
 
         block = bool(nodes) and kind_of(nodes[0]) == "Block_Stmt"
         if block:
-            # A declaration names the object it introduces. Only bounds
-            # and lengths can read arrays on entry to the BLOCK.
+            # A declaration names the object it introduces.
+            # Only bounds and lengths can read arrays on BLOCK entry.
             nodes = (nodes[0], *list_entry_expressions(get_parent(nodes[0])))
 
         uses = self._collect_array_uses(nodes)

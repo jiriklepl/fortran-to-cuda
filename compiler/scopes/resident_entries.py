@@ -411,8 +411,8 @@ def export_resident_entries(
     facts.finalizations = collect_finalizations(facts)
     facts.rank_dependent = find_rank_dependent_routines(facts)
 
-    # PURE Routines cannot call the resident runtime. Report their Nests
-    # but handle their effects at the caller.
+    # PURE Routines cannot call the resident runtime.
+    # Report their Nests but handle their effects at the caller.
     selected_routines = [
         name
         for name in requested

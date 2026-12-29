@@ -2397,7 +2397,8 @@ def _move_access_label(lines: list[str], first: int, label: int) -> str:
             parts[index] = part[match.end() :]
             lines[first - 1] = "".join(parts[index:])
             # In "10&" followed by "& do", the continuation belongs
-            # to the label. Keep any intervening comments in place.
+            # to the label.
+            # Keep any intervening comments in place.
             if read_code(parts[index]).strip() == "&":
                 lines[first - 1] = lines[first - 1].replace("&", "", 1)
                 for row in range(first, len(lines)):

@@ -398,8 +398,8 @@ class HostAudit:
         self.fields = collect_bound_fields(packages)
 
         # A component whose owner the caller cannot name may still be
-        # kept through a Dummy argument or a pointer. Direct field
-        # bindings are already checked against "inside".
+        # kept through a Dummy argument or a pointer.
+        # Direct field bindings are already checked against "inside".
         self.indirect_allocation = any(
             resource["rank"]
             and (
@@ -554,7 +554,8 @@ class HostAudit:
             )
         }
         # A BLOCK bound may read an array that first becomes visible
-        # inside the BLOCK. Its Host access must precede the BLOCK.
+        # inside the BLOCK.
+        # Its Host access must precede the BLOCK.
         if any(item.get("unnameable") for item in items.values()):
             return Need([], LEAVE, [])
         if code.get("reentrant"):
@@ -631,8 +632,8 @@ class HostAudit:
             # registered.
             return Need(arrays, LEAVE, kept)
 
-        # A required leave takes precedence over publication. Even
-        # after publishing, a call can launch and then change the array.
+        # A required leave takes precedence over publication.
+        # A call can launch and change the array even after publication.
         calls = code["calls"]
         launches = any(self.reaches(call) for call in calls)
         if (
@@ -643,9 +644,9 @@ class HostAudit:
             and not code.get("through")
             and all(name == UNRESOLVED or name in self.asking for name in calls)
         ):
-            # Re-entry was ruled out above. Publish before evaluating
-            # callback arguments, including copies. The known targets
-            # handle their own Host access when they run.
+            # Re-entry was ruled out above.
+            # Publish before evaluating callback arguments, including copies.
+            # The known targets handle their own Host access when they run.
             return Need(arrays, PUBLISH, kept)
         rest = [item for item in kept if not self._is_theirs(item, calls)]
         if (
@@ -680,8 +681,8 @@ class HostAudit:
             return Need(arrays, LEAVE, kept)
 
         if launches:
-            # The host can read its own arrays before the calls. Arrays
-            # handed whole to Entries remain theirs.
+            # The host can read its own arrays before the calls.
+            # Arrays handed whole to Entries remain theirs.
             return _need_arrays(rest)
 
         # No entry runs in the calls.
