@@ -64,6 +64,7 @@ from compiler.frontend.resolver import UNKNOWN, Resolver
 from compiler.frontend.syntax import (
     find_part,
     find_statement_of,
+    get_construct_name,
     kind_of,
     list_children,
     require_part,
@@ -164,6 +165,9 @@ class _Callee:
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
 
+    # Construct names, such as rows in rows: do i = 1, n.
+    constructs: set[str]
+
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
     # module's, its host's, or those of intrinsic functions.
@@ -190,6 +194,7 @@ class _Callee:
             {},
         )
         self.free: set[str] = set()
+        self.constructs = set()
 
         node = scope.node
         statement = find_part(node, "Subroutine_Stmt")
@@ -236,6 +241,9 @@ class _Callee:
         passed: set[str] = set()
         for item in walk(self.execution):
             kind = kind_of(item)
+            if construct := get_construct_name(item):
+                self.constructs.add(construct.lower())
+
             if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
                 self.reason = (
                     "it has a "
@@ -312,6 +320,7 @@ class _Callee:
             }
             - set(self.dummies)
             - set(self.locals)
+            - self.constructs
         )
 
 
@@ -836,17 +845,18 @@ def _write_statements(
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
-        for name in callee.locals
+        for name in callee.locals.keys() | callee.constructs
         if name not in gone
     }
     used = {
         name
         for name in fresh
-        if any(compile_name_pattern(name).search(line) for line in body_lines)
+        if name in callee.locals
+        and any(compile_name_pattern(name).search(line) for line in body_lines)
     }
     body_lines = _substitute_names(
         body_lines,
-        {**{name: fresh[name] for name in used}, **given.mapping},
+        {**fresh, **given.mapping},
         given.sections,
     )
 

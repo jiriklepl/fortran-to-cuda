@@ -271,3 +271,27 @@ def test_constructor_keeps_keywords_and_replaces_values(tmp_path):
         """)
     prepared = check_inlining(tmp_path, source, SCALAR_MAIN, "15")
     assert [row.get("inlined") for row in prepared.records] == [True]
+
+
+def test_each_inlined_call_gets_distinct_loop_name(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: total = 0
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            integer :: i
+            rows: do i = 1, n
+              total = total + 5
+            end do rows
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add(k)
+            call add(n)
+          end subroutine
+        end module
+        """)
+    prepared = check_inlining(tmp_path, source, SCALAR_MAIN, "30")
+    assert [row.get("inlined") for row in prepared.records] == [True, True]
