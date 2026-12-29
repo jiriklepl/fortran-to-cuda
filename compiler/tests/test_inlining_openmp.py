@@ -18,15 +18,82 @@ MAIN = dedent("""\
 @pytest.mark.parametrize(
     ("body", "expected", "keep"),
     [
-        ("k = n\n!$ k = 2 * n\ng = g + k", "110 0", True),
-        ("!$ integer :: j\ng = g + n", "105 0", True),
-        ("!$ h = 2 * n\ng = g + n", "105 10", True),
-        ("g = g + n\n!$ h = 2 * n", "105 10", True),
-        ("if (n > 0) then\n!$ h = 2 * n\nend if", "100 10", True),
-        ("!$ h = 2 * &\n!$& n\ng = g + n", "105 10", True),
-        ("g = g + n\n!$ return", "105 0", True),
-        ("k = 2 * n\ng = g + k", "110 0", False),
-        ("! ordinary comment\n!$omp atomic\ng = g + n", "105 0", False),
+        (
+            dedent("""\
+                k = n
+                !$ k = 2 * n
+                g = g + k
+                """),
+            "110 0",
+            True,
+        ),
+        (
+            dedent("""\
+                !$ integer :: j
+                g = g + n
+                """),
+            "105 0",
+            True,
+        ),
+        (
+            dedent("""\
+                !$ h = 2 * n
+                g = g + n
+                """),
+            "105 10",
+            True,
+        ),
+        (
+            dedent("""\
+                g = g + n
+                !$ h = 2 * n
+                """),
+            "105 10",
+            True,
+        ),
+        (
+            dedent("""\
+                if (n > 0) then
+                  !$ h = 2 * n
+                end if
+                """),
+            "100 10",
+            True,
+        ),
+        (
+            dedent("""\
+                !$ h = 2 * &
+                !$& n
+                g = g + n
+                """),
+            "105 10",
+            True,
+        ),
+        (
+            dedent("""\
+                g = g + n
+                !$ return
+                """),
+            "105 0",
+            True,
+        ),
+        (
+            dedent("""\
+                k = 2 * n
+                g = g + k
+                """),
+            "110 0",
+            False,
+        ),
+        (
+            dedent("""\
+                ! ordinary comment
+                !$omp atomic
+                g = g + n
+                """),
+            "105 0",
+            False,
+        ),
     ],
 )
 def test_openmp_only_lines_anywhere_in_callee_keep_call(
@@ -109,7 +176,16 @@ def test_openmp_only_assignment_to_section_keeps_internal_call(
         ("", "!$ integer :: g = 0", "", "5 0", "names g"),
         ("!$ use other, only: g", "", "", "5 0", "brings g from other"),
         ("", "!$ associate (g => h)", "!$ end associate", "5 0", "ASSOCIATE"),
-        ("", "!$ block\n!$ integer :: g = 0", "!$ end block", "5 0", "BLOCK"),
+        (
+            "",
+            dedent("""\
+                !$ block
+                !$ integer :: g = 0
+                """),
+            "!$ end block",
+            "5 0",
+            "BLOCK",
+        ),
         ("!$ use omp_lib", "", "", "5 0", "sources do not show"),
         ("!$ use omp_lib, only: omp_get_thread_num", "", "", "5 0", None),
         ("", "!$ h = 4", "", "5 4", None),

@@ -108,7 +108,15 @@ def test_section_dummy_leaves_callers_expressions_intact(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "component", ["c%a(1)", "c % a(1)", "c % &\n        & a(1)"]
+    "component",
+    [
+        "c%a(1)",
+        "c % a(1)",
+        dedent("""\
+            c % &
+              & a(1)
+            """),
+    ],
 )
 def test_section_dummy_leaves_components_intact(tmp_path, component):
     source = dedent(f"""\
@@ -217,7 +225,15 @@ SCALAR_MAIN = dedent("""\
     [
         ("k, n", "n, k", "", "15"),
         ("1, n", "n, k", "", "15"),
-        ("n", "n", "integer :: k\n            k = 1", "51"),
+        (
+            "n",
+            "n",
+            dedent("""\
+                integer :: k
+                k = 1
+                """),
+            "51",
+        ),
     ],
 )
 def test_function_keeps_keywords_and_replaces_values(

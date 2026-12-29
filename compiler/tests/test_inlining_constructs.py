@@ -13,14 +13,20 @@ from compiler.tests.inlining_support import check_inlining
         ("associate (g => h)", "end associate", "n", "5 0", "ASSOCIATE"),
         ("associate (k => h)", "end associate", "n", "5 0", None),
         (
-            "select rank (g => r)\nrank (0)",
+            dedent("""\
+                select rank (g => r)
+                rank (0)
+                """),
             "end select",
             "n",
             "5 0",
             "SELECT RANK",
         ),
         (
-            "select type (g => q)\ntype is (integer)",
+            dedent("""\
+                select type (g => q)
+                type is (integer)
+                """),
             "end select",
             "n",
             "5 0",
@@ -34,15 +40,27 @@ from compiler.tests.inlining_support import check_inlining
             "ASSOCIATE",
         ),
         (
-            "block\nassociate (g => h)",
-            "end associate\nend block",
+            dedent("""\
+                block
+                  associate (g => h)
+                """),
+            dedent("""\
+                  end associate
+                end block
+                """),
             "n",
             "5 0",
             "ASSOCIATE",
         ),
         (
-            "associate (g => h)\nblock",
-            "end block\nend associate",
+            dedent("""\
+                associate (g => h)
+                  block
+                """),
+            dedent("""\
+                  end block
+                end associate
+                """),
             "n",
             "5 0",
             "ASSOCIATE",

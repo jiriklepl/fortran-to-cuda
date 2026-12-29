@@ -135,7 +135,7 @@ def test_section_subscript_keeps_value_on_entry(tmp_path):
         ("c", "(c(1))", "9 9", False),
     ],
 )
-def test_parenthesized_element_of_changed_array(
+def test_parenthesized_element_keeps_value_on_entry(
     tmp_path, array, argument, expected, inlined
 ):
     source = dedent(f"""\
@@ -175,7 +175,9 @@ def test_parenthesized_element_of_changed_array(
     ("argument", "changed"),
     [("k + 1", "g"), ("g + 1", "alias")],
 )
-def test_associate_names_in_caller_and_callee(tmp_path, argument, changed):
+def test_associate_names_expose_changes_in_caller_and_callee(
+    tmp_path, argument, changed
+):
     source = dedent(f"""\
         module m
           implicit none

@@ -24,7 +24,7 @@ class Argument(NamedTuple):
     read: str
 
 
-# Each actual argument gives add the value 5. Even the constant names a.
+# Each actual argument uses the name a and gives add the value 5.
 ARGUMENTS = {
     "array": Argument("integer :: a(2) = 5", "a", "x(:)", "x(1)"),
     "section": Argument(
