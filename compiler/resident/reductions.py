@@ -167,12 +167,14 @@ from compiler.resident.elements import (
     list_element_places,
     rewrite_element,
 )
+from compiler.resident.iteration_space import write_maximum_trips
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
     Entity,
     Modules,
     Names,
+    Unchanged,
     compute_once,
     list_subscripts,
 )
@@ -452,7 +454,7 @@ class _Reduction(NamedTuple):
 
 @dataclass
 class _Nest:
-    # The loops of the rectangular prefix, outermost first.
+    # The loops distributed among slots, outermost first.
     loops: list[Counting]
 
     # First and last line of the innermost prefix loop's body.
@@ -463,6 +465,9 @@ class _Nest:
 
     # The type spec of each scalar the nest assigns.
     temporaries: dict[str, str]
+
+    # The maximum trip count where the last loop depends on outer ones.
+    row_extent: str | None = None
 
 
 class _Lowered(TypedDict):
@@ -705,6 +710,27 @@ def _analyse(
     if any(loop.variable in assigned for loop in loops):
         return "an assignment to a loop variable"
 
+    row_extent = None
+    inner = Loop(innermost).find_inner()
+    if inner is not None and (row := inner.read_counting()) is not None:
+        reads = {
+            name for bound in inner.limits for name in list_names_in(bound)
+        }
+        outer = {loop.variable for loop in loops}
+        if reads & outer and reads.isdisjoint(
+            set(assigned) | (scan.loop_variables - outer)
+        ):
+            try:
+                row_extent = write_maximum_trips(
+                    Loop(nest).list_chain(len(loops) + 1),
+                    Scopes(routine.scope, names),
+                )
+            except Unchanged:
+                pass
+            else:
+                loops.append(row)
+                innermost = inner.node
+
     body = (
         read_line_span(Loop(innermost).statement)[1] + 1,
         read_line_span(Loop(innermost).end)[0] - 1,
@@ -722,7 +748,7 @@ def _analyse(
     )
     if isinstance(temporaries, str):
         return temporaries
-    return _Nest(loops, body, described, temporaries)
+    return _Nest(loops, body, described, temporaries, row_extent)
 
 
 def _collect_private_scalars(
@@ -1132,6 +1158,7 @@ class _Slots:
     tag: _Tag
     loops: Sequence[Counting]
     temporaries: Mapping[str, str]
+    row_extent: str | None = None
 
     def name_copies(self) -> dict[str, str]:
         """Name each slot's loop variables and private scalars."""
@@ -1152,17 +1179,24 @@ class _Slots:
             yield f"{dtype} :: {tag.name_copy(name)}"
 
     def write_bounds(self) -> list[str]:
-        """Save each loop's lower bound, stride and iteration count."""
+        """Save rectangular bounds and the maximum for a varying last row."""
         tag = self.tag
-        return [
-            item
-            for axis, loop in enumerate(self.loops, 1)
-            for item in (
-                f"{tag.name_low(axis)} = {loop.lower}",
-                f"{tag.name_stride(axis)} = {loop.step}",
-                f"{tag.name_trips(axis)} = max(0, (({loop.upper}) - {tag.name_low(axis)} + {tag.name_stride(axis)}) / {tag.name_stride(axis)})",
-            )
-        ]
+        result = []
+        for axis, loop in enumerate(self.loops, 1):
+            if axis == len(self.loops) and self.row_extent:
+                result.append(f"{tag.name_stride(axis)} = {loop.step}")
+                result.append(
+                    f"{tag.name_trips(axis)} = int({self.row_extent})"
+                )
+            else:
+                result.extend(
+                    [
+                        f"{tag.name_low(axis)} = {loop.lower}",
+                        f"{tag.name_stride(axis)} = {loop.step}",
+                        f"{tag.name_trips(axis)} = max(0, (({loop.upper}) - {tag.name_low(axis)} + {tag.name_stride(axis)}) / {tag.name_stride(axis)})",
+                    ]
+                )
+        return result
 
     def write_count(self) -> str:
         """Count iterations with a wide integer from the first product."""
@@ -1176,10 +1210,25 @@ class _Slots:
     def write_final_variables(self) -> list[str]:
         """Leave each DO variable one step past its last iteration."""
         tag = self.tag
-        return [
-            f"  {loop.variable} = {tag.name_low(axis)} + {tag.name_trips(axis)} * {tag.name_stride(axis)}"
-            for axis, loop in enumerate(self.loops, 1)
-        ]
+        result = []
+        for axis, loop in enumerate(self.loops, 1):
+            if axis == len(self.loops) and self.row_extent:
+                previous = {
+                    item.variable: f"({tag.name_low(i)} + ({tag.name_trips(i)} - 1) * {tag.name_stride(i)})"
+                    for i, item in enumerate(self.loops[:-1], 1)
+                }
+                low, high = rename_in_lines(
+                    [loop.lower + "\n", loop.upper + "\n"], previous
+                )
+                step = tag.name_stride(axis)
+                result += [
+                    f"  {tag.name_low(axis)} = {low.strip()}",
+                    f"  {tag.name_trips(axis)} = max(0, (({high.strip()}) - {tag.name_low(axis)} + {step}) / {step})",
+                ]
+            result.append(
+                f"  {loop.variable} = {tag.name_low(axis)} + {tag.name_trips(axis)} * {tag.name_stride(axis)}"
+            )
+        return result
 
     def write_loop(
         self,
@@ -1209,18 +1258,40 @@ class _Slots:
             lines += _put(indent, 2, [f"{offset} = {tag}t - 1"])
             for axis in range(len(self.loops), 1, -1):
                 variable = tag.name_copy(self.loops[axis - 1].variable)
+                first = (
+                    "0"
+                    if self.row_extent and axis == len(self.loops)
+                    else tag.name_low(axis)
+                )
                 lines += _put(
                     indent,
                     2,
                     [
-                        f"{variable} = {tag.name_low(axis)} + mod({offset}, {tag.name_trips(axis)}) * {tag.name_stride(axis)}",
+                        f"{variable} = {first} + mod({offset}, {tag.name_trips(axis)}) * {tag.name_stride(axis)}",
                         f"{offset} = {offset} / {tag.name_trips(axis)}",
                     ],
                 )
 
         outer = tag.name_copy(self.loops[0].variable)
         lines += _put(indent, 2, [f"{outer} = {tag}l1 + {offset} * {tag}s1"])
+        if self.row_extent:
+            row = self.loops[-1]
+            point = tag.name_copy(row.variable)
+            low, high = rename_in_lines(
+                [row.lower + "\n", row.upper + "\n"], self.name_copies()
+            )
+            step = tag.name_stride(len(self.loops))
+            lines += _put(
+                indent,
+                2,
+                [
+                    f"{point} = ({low.strip()}) + {point}",
+                    f"if (({step} > 0 .and. {point} <= ({high.strip()})) .or. ({step} < 0 .and. {point} >= ({high.strip()}))) then",
+                ],
+            )
         lines += body
+        if self.row_extent:
+            lines += _put(indent, 2, ["end if"])
         lines += _put(indent, 1, ["end do"])
         for items in store:
             lines += _put(indent, 1, items)
@@ -1251,7 +1322,7 @@ def _lower_nest(
     first, last = read_line_span(nest)
     original = lines[first - 1 : last]
     indent = read_indent(original[0])
-    slots = _Slots(tag, info.loops, info.temporaries)
+    slots = _Slots(tag, info.loops, info.temporaries, info.row_extent)
     accumulators = {
         name: tag.name_accumulator(index)
         for index, name in enumerate(info.reductions, 1)
