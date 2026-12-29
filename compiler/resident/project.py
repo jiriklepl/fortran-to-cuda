@@ -635,11 +635,18 @@ class HostAudit:
         # after publishing, a call can launch and then change the array.
         calls = code["calls"]
         launches = any(self.reaches(call) for call in calls)
-        if opaque and launches and code["kind"] == "Call_Stmt":
-            # Re-entry was ruled out above. Publication covers an unknown
-            # callback. The known targets that can launch must still
-            # handle the arrays they receive.
-            calls = [name for name in calls if name != UNRESOLVED]
+        if (
+            opaque
+            and code["kind"] == "Call_Stmt"
+            and UNRESOLVED in calls
+            and not behind
+            and not code.get("through")
+            and all(name == UNRESOLVED or name in self.asking for name in calls)
+        ):
+            # Re-entry was ruled out above. Publish before evaluating
+            # callback arguments, including copies. The known targets
+            # handle their own Host access when they run.
+            return Need(arrays, PUBLISH, kept)
         rest = [item for item in kept if not self._is_theirs(item, calls)]
         if (
             launches
