@@ -259,6 +259,19 @@ class LaterReads:
         """
         return self._flow.find_later_reads([nest], scalars, self._describe)
 
+    def reads_certainly(self, nest: Base, scalars: Collection[str]) -> bool:
+        """
+        Tell whether a later statement is known to read the value that ``nest``
+        leaves in one of ``scalars``.
+
+        It is not known for a scalar with another name, by which a statement on
+        the way may set it.
+        """
+        return any(
+            read.certain and not self.has_other_name(name)
+            for name, read in self.find_later(nest, scalars).items()
+        )
+
     def find_carried(
         self, body: Sequence[Base], scalars: Collection[str]
     ) -> dict[str, FirstRead]:

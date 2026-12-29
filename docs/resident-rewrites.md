@@ -107,6 +107,8 @@ its Nest. The original Nest stays whole if, for example:
 - **The accumulation reads another iteration's element**, such as `x(i+1)` beside a write to `x(i)`.
 - **The accumulation reads both values** of an element, before and after its write.
 - **An iteration may read a scalar left by an earlier one**, such as `p` after `if (x(i) > 0) p = x(i)`.
+- **Both Nests would have to stay on the host** for a scalar that later statements read, such as `p`
+  with `p = abs(x(i))` and `s = max(s, p)` in the Nest and `y(1) = p` after it.
 
 **Order matters for REAL sums.** Permit reordering with an OpenMP reduction clause,
 `!$fort reduction(+: s)` or the description's `reorder_sums`. Fixed device order can still differ

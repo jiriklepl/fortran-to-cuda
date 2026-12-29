@@ -578,7 +578,9 @@ class _Scan(NamedTuple):
 
 
 def _scan(
-    nest: Base, names_only: bool = False, directives: bool = True
+    nest: Base,
+    names_only: bool = False,
+    left_out: Collection[str] | None = None,
 ) -> _Scan:
     """
     Scan ``nest`` for its loop variables, its assignments and anything else.
@@ -586,7 +588,10 @@ def _scan(
     Anything else is a reason: a directive inside the nest, a statement of
     another kind or a loop that does not count.
     With ``names_only``, an assignment to an element or a field is a reason
-    too. Without ``directives``, a directive is none.
+    too.
+    With ``left_out``, scan the nest that a split writes: without the
+    assignments to those variables and without comment lines, directives
+    included.
     """
     opening = read_line_span(nest)[0]
     scan = _Scan(set(), [], None)
@@ -597,7 +602,7 @@ def _scan(
             # A comment before the DO statement belongs to the construct, but
             # not to the loop.
             if (
-                directives
+                left_out is None
                 and _DIRECTIVE.match(str(node))
                 and node.item is not None
                 and node.item.span[0] > opening
@@ -613,7 +618,11 @@ def _scan(
             else:
                 scan.loop_variables.add(variable)
         elif kind == "Assignment_Stmt":
-            if names_only and kind_of(node.items[0]) != "Name":
+            target = get_assignment_target(node)
+            if left_out is not None and find_target_base(target) in left_out:
+                continue
+
+            if names_only and kind_of(target) != "Name":
                 reasons.append("an assignment to an array element or a field")
             else:
                 scan.assignments.append(node)
@@ -632,18 +641,15 @@ def _analyse(
     otherwise say why not.
 
     With ``left_out``, describe the nest that a split writes for the
-    accumulations: without the assignments to those scalars and without
-    comment lines, directives included.
+    accumulations, without the assignments to those variables (see ``_scan``).
     None for a nest that accumulates no scalar.
     A sum of reals needs a stated order, or a routine whose sums the description
     leaves in any order (``unordered``).
     """
-    scan = _scan(nest, names_only=True, directives=left_out is None)
+    scan = _scan(nest, names_only=True, left_out=left_out)
     assigned: dict[str, list[Base]] = {}
     for node in scan.assignments:
-        name = str(node.items[0]).lower()
-        if name not in (left_out or ()):
-            assigned.setdefault(name, []).append(node)
+        assigned.setdefault(str(node.items[0]).lower(), []).append(node)
 
     counts = Counter(list_names_in(nest))
     reductions: dict[str, str] = {}
@@ -5037,6 +5043,10 @@ class _Division(NamedTuple):
     # Whether the rest writes array elements.
     writes_elements: bool
 
+    def list_computed(self) -> set[str]:
+        """List the scalars that the rest assigns."""
+        return collect_assigned_names(self.others)
+
     def list_left_out(self) -> set[str]:
         """List the variables that only the rest assigns."""
         return collect_assigned_names(
@@ -5240,8 +5250,18 @@ def _split_accumulations(
 
     See ``_divide_accumulations`` for the nests split. One that the rewrite
     takes whole stays whole: ``p = abs(x(i))`` before ``s = max(s, p)``, with a
-    private ``p``. So does one that writes no elements and whose accumulations
-    the rewrite would not take on their own either.
+    private ``p``. So does one of which neither nest could leave the host: the
+    rewrite would not take the accumulations on their own either, and the rest
+    writes no elements or computes a scalar that is read afterwards::
+
+        !$fort reduction(max: s) private(i)
+        do i = 1, size(x)
+          p = abs(x(i))
+          s = max(s, p)
+          x(i) = x(i) + 1
+        end do
+        y(1) = p
+
     ``sources`` are the texts of the project's other sources, for what the names
     of a module stand for.
     Returns the new text and a record for each nest split.
@@ -5270,15 +5290,20 @@ def _split_accumulations(
                     candidate.operators,
                     calls,
                 )
-                # A nest of scalars alone gains nothing on the device, so the
-                # split is for the accumulations: the rewrite must take theirs.
-                if division is None or not (
-                    division.writes_elements
-                    or isinstance(
-                        reductions.analyse(
-                            candidate, division.list_left_out()
-                        ).info,
-                        _Nest,
+                if division is None:
+                    continue
+
+                # A split must help one of the two nests to leave the host.
+                # The rest gains nothing where it writes no elements, or where
+                # an entry would lose a scalar that is read afterwards.
+                reduced = reductions.analyse(
+                    candidate, division.list_left_out()
+                ).info
+                if not isinstance(reduced, _Nest) and (
+                    not division.writes_elements
+                    or routine.later_reads.reads_certainly(
+                        candidate.nest,
+                        division.list_computed() - candidate.private,
                     )
                 ):
                     continue
