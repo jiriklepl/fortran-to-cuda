@@ -855,6 +855,12 @@ def _check_argument_values(
             if reference is actual and kind_of(actual) == "Part_Ref":
                 continue
             if not isinstance(read, Change):
+                if (
+                    changes.stores_aliased or changes.reasons
+                ) and summaries.may_return_pointer(read, scopes):
+                    raise Unchanged(
+                        f"the argument {collapse_blanks(actual)} may read a changed pointer target"
+                    )
                 continue
 
             # A BLOCK local with no SAVE is omitted from summaries, even

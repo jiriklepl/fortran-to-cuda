@@ -280,3 +280,34 @@ def test_local_reads_another_local_changed_by_input(tmp_path):
         """)
     result = check_inlining(tmp_path, source, MAIN, "12")
     assert result.records[0].get("inlined")
+
+
+@pytest.mark.parametrize("pointer", [True, False])
+def test_associate_selector_can_return_changed_target(tmp_path, pointer):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer, target :: t = 4
+          integer :: h
+        contains
+          function f() result(p)
+            integer{", pointer" if pointer else ""} :: p
+            p {"=>" if pointer else "="} t
+          end function
+          subroutine add(n)
+            integer, intent(in) :: n
+            t = 3
+            h = n
+          end subroutine
+          subroutine step()
+            associate (k => f())
+              call add(k + 1)
+            end associate
+          end subroutine
+        end module
+        """)
+    _, (record,) = check_inlining(tmp_path, source, MAIN, "5")
+    if pointer:
+        assert "k + 1" in record.get("reason", "")
+    else:
+        assert record.get("inlined")
