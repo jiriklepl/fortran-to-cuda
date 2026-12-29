@@ -241,3 +241,30 @@ def test_split_requires_literal_divisor(divisor, splits):
     joined, _ = join_strips(serialize(source), ROUTINES)
     _, records = lower_reductions(joined, ROUTINES)
     assert any("split" in r for r in records) == splits
+
+
+@pytest.mark.parametrize("guard", [False, True])
+def test_sweep_inside_grid_selection(tmp_path, guard):
+    source = write_sweep(IN_PLACE).replace("integer :: n,", "integer :: l, n,")
+    outer = "if (l == 1) then" if guard else ""
+    close = "end if" if guard else ""
+    opening = dedent(f"""\
+        do l = 1, 2
+          {outer}
+          if (n > 1) then
+            !$omp parallel do""")
+    closing = dedent(f"""\
+            end if
+          {close}
+        end do
+        end subroutine""")
+    source = source.replace("  !$omp parallel do", opening).replace(
+        "end subroutine", closing
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"m.f90": source}, ROUTINES, minimum_nests=0
+    )
+    assert [r["split"] for r in report["reductions"] if "split" in r] == [["s"]]
+    assert [
+        r["variables"] for r in report["reductions"] if r.get("compiled")
+    ] == [["s"]]

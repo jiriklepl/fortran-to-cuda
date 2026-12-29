@@ -1182,7 +1182,11 @@ class _Slots:
     def write_trips(self, axis: int, upper: str) -> str:
         tag = self.tag
         step = tag.name_stride(axis)
-        return f"{tag.name_trips(axis)} = max(0, (({upper}) - {tag.name_low(axis)} + {step}) / {step})"
+        low = tag.name_low(axis)
+        if self.varying:
+            # The difference can overflow even in an empty final row.
+            return f"{tag.name_trips(axis)} = int(max(0_8, (int({upper},8) - {low} + {step}) / {step}))"
+        return f"{tag.name_trips(axis)} = max(0, (({upper}) - {low} + {step}) / {step})"
 
     def write_bounds(self) -> list[str]:
         """Save rectangular bounds and the maximum for a varying last row."""
@@ -1240,8 +1244,11 @@ class _Slots:
                     f"  {tag.name_low(axis)} = {low.strip()}",
                     "  " + self.write_trips(axis, high.strip()),
                 ]
+            trips = tag.name_trips(axis)
+            if self.varying:
+                trips = f"int({trips},8)"
             result.append(
-                f"  {loop.variable} = {tag.name_low(axis)} + {tag.name_trips(axis)} * {tag.name_stride(axis)}"
+                f"  {loop.variable} = {tag.name_low(axis)} + {trips} * {tag.name_stride(axis)}"
             )
         return result
 
@@ -4749,6 +4756,7 @@ def _find_runs(
     accumulation of its own in every iteration; the source says which
     by stating the order of the accumulation there.
     """
+    wrappers = {"If_Construct", "Block_Construct", "Associate_Construct"}
     run: list[Base] = []
     for item in getattr(node, "content", ()):
         kind = kind_of(item)
@@ -4761,15 +4769,24 @@ def _find_runs(
         if run:
             yield run, in_loop
             run = []
-        if kind in {"If_Construct", "Block_Construct", "Associate_Construct"}:
+        if kind in wrappers:
             yield from _find_runs(item, in_loop)
 
     if run:
         yield run, in_loop
 
     for item in getattr(node, "content", ()):
-        if (loop := Loop.match(item)) is not None and loop.runs_around_nests():
+        loop = Loop.match(item)
+        if loop is None:
+            continue
+        if loop.runs_around_nests():
             yield from _find_runs(item, True)
+        else:
+            # A convergence loop can hold just an IF around both colours.
+            # Do not revisit the inner loops of a perfect nest.
+            for part in loop.list_body():
+                if kind_of(part) in wrappers:
+                    yield from _find_runs(part, True)
 
 
 class _Part(NamedTuple):

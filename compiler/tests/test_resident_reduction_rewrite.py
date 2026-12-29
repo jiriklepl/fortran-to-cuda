@@ -3157,14 +3157,15 @@ def test_preparation_carries_openmp_clause_to_rewrite_and_reports_what_compiled(
 
 
 @pytest.mark.parametrize(
-    ("lower", "upper", "step"),
+    ("lower", "upper", "step", "final", "count"),
     [
-        ("2147483640+3*j", "2147483646", 1),
-        ("-2147483640-3*j", "-2147483646", -1),
+        ("2147483640+3*j", "2147483646", 1, 2147483647, 5),
+        ("-2147483640-3*j", "-2147483646", -1, -2147483647, 5),
+        ("-1+(j-1)*2147483647", "1-(j-1)*2147483647", 1, 2147483646, 3),
     ],
 )
-def test_padded_points_cannot_wrap_into_short_rows(
-    tmp_path, lower, upper, step
+def test_short_last_row_preserves_count_and_final_iterator(
+    tmp_path, lower, upper, step, final, count
 ):
     source = dedent(f"""\
         module m
@@ -3178,7 +3179,7 @@ def test_padded_points_cannot_wrap_into_short_rows(
               s=s+1
             end do
           end do
-          print *,s
+          print *,i,s
         end subroutine
         end module
         program main
@@ -3195,7 +3196,7 @@ def test_padded_points_cannot_wrap_into_short_rows(
         result = run_fortran_program(
             tmp_path / name, [program], ["-O0", "-ffree-line-length-none"]
         )
-        assert int(result) == 5
+        assert list(map(int, result.split())) == [final, count]
 
 
 def test_unused_openmp_library_does_not_hide_reduction_intrinsics():
