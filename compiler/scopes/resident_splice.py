@@ -1997,8 +1997,30 @@ def write_host_access_block(
 
     condition = code.get("condition")
 
-    # Inquiries such as ALLOCATED(a) need no array values. Keep their
-    # replacement checks below even when the audit found no other need.
+    if "inside_branch" in code and not code.get("leave"):
+        if condition is None:
+            # Shared lines cannot be rewritten as a block IF.
+            return write_published_native_block()
+
+        # The condition can change an index, or the index can be invalid
+        # on the path that skips the action.
+        before = write_host_access_block(
+            {**code["before_condition"], "kind": "If_Then_Stmt"}, bound
+        )
+        action = write_host_access_block(code["inside_branch"], bound)
+        if not action:
+            return before
+        body = indent(action, "  ").splitlines()
+        if not _has_statements(action):
+            body.append(ORIGINAL)
+        return (
+            (before or "")
+            + "\n".join(_wrap_in_condition(condition, body))
+            + "\n"
+        )
+
+    # Inquiries such as ALLOCATED(a) need no array values.
+    # Keep their replacement checks even when the audit found no other need.
     inner = None
     if (
         condition is not None

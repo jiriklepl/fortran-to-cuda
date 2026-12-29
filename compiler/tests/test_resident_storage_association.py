@@ -114,3 +114,30 @@ def test_prepared_equivalence_objects_compile_without_target(tmp_path):
         cwd=tmp_path,
         check=True,
     )
+
+
+@pytest.mark.parametrize("array", ["same", "shared"])
+def test_array_free_condition_guards_shared_write(tmp_path, array):
+    source = (
+        (SOURCES / "equivalence.f90").read_text().split("  subroutine run()")[0]
+    )
+    source += dedent(f"""\
+        subroutine run(i)
+          integer :: i
+          call fill(shared, 64)
+          if (i > 3) {array}(1) = 7
+        end subroutine
+        end module
+        """)
+    _, text = prepare_sources(
+        tmp_path, {"work.f90": source}, ("solver::run", "solver::fill")
+    ).select_source("work.f90")
+    run = "".join(read_routine_text(text, "run").lower().split()).split(
+        "callfill(shared,64)"
+    )[1]
+    assert (
+        run.index("if(i>3)then")
+        < run.index("resident%publish()")
+        < run.index(f"{array}(1)=7")
+        < run.index("endif")
+    )

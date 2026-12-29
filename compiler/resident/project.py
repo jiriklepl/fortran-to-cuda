@@ -720,9 +720,14 @@ class HostAudit:
             }
 
             # Even a condition with no array names can read kept values
-            # through a call. Judge it before moving access into the branch.
+            # through a call.
+            # Judge it before moving access into the branch.
             if condition := statement.get("condition_uses"):
-                code["action_only"] = self.find_need(condition) is None
+                if action := statement.get("action_uses"):
+                    code["before_condition"] = _judge_host_code(condition, self)
+                    code["inside_branch"] = _judge_host_code(action, self)
+                else:
+                    code["action_only"] = self.find_need(condition) is None
 
             # Keep the fallback for an unseen caller.
             # Only skip it if ordinary dispatch needs no Host access.
@@ -2345,19 +2350,19 @@ def _list_host_names(items: Iterable[Mapping[str, Any]]) -> list[str]:
     ]
 
 
-def _judge_nest(nest: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
+def _judge_host_code(code: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     """
-    Judge a nest that stays on the host.
+    Judge statements that stay on the host.
 
-    Returns it with the arrays it needs and whether the values leave the device
-    for it. A nest that lists no arrays is returned as it is.
+    Return the statements with the arrays they need and whether the values
+    leave the device for them.
     """
-    if "arrays" not in nest:
-        return nest
+    if "arrays" not in code:
+        return code
 
-    need = judge.find_need(nest)
+    need = judge.find_need(code)
     return {
-        **nest,
+        **code,
         "arrays": need.records if need else [],
         "leave": bool(need and need.access == LEAVE),
         "publish": bool(need and need.access == PUBLISH),
@@ -2467,7 +2472,7 @@ def _find_host_access(
                     **item,
                     "entry_nests": {
                         **item["entry_nests"],
-                        "fallback": _judge_nest(
+                        "fallback": _judge_host_code(
                             dict(item["entry_nests"].get("host_code", {})),
                             judge,
                         ),
@@ -2476,7 +2481,7 @@ def _find_host_access(
                 for item in package["entries"]
             ],
             "rejected": [
-                _judge_nest(nest, judge) for nest in package["rejected"]
+                _judge_host_code(nest, judge) for nest in package["rejected"]
             ],
         }
         for package in packages
@@ -2500,7 +2505,7 @@ def _find_host_access(
         # associated with one an entry elsewhere binds under another name.
         nests = (
             [
-                _judge_nest(nest, judge)
+                _judge_host_code(nest, judge)
                 for nest in host_nests.get(id(record), ())
             ]
             if record.get("lowered") is False
@@ -2550,7 +2555,8 @@ def _find_host_access(
         # not, as host code: no finding of the audit, since it does not run
         # while they do.
         nests = [
-            _judge_nest(nest, judge) for nest in host_nests.get(id(record), ())
+            _judge_host_code(nest, judge)
+            for nest in host_nests.get(id(record), ())
         ]
         accessed += [
             nest

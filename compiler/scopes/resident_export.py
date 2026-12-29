@@ -32,6 +32,7 @@ from compiler.frontend.component_bindings import (
 from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
     get_condition,
+    get_conditional_statement,
     get_first_line,
     get_label,
     get_parent,
@@ -165,7 +166,7 @@ _OPENED_CONSTRUCTS = frozenset(
 Outer = tuple[tuple[int, int], ...]
 
 
-def _access_label(node: Base) -> int | None:
+def _find_access_label(node: Base) -> int | None:
     """Read the label of a statement or the opening of a construct."""
     for item in walk_nodes(node):
         if get_first_line(item) is not None:
@@ -224,7 +225,7 @@ def group_entry_nests(
             )
         ):
             # A jump to this Nest must skip the preceding ones.
-            if pending and _access_label(group) is not None:
+            if pending and _find_access_label(group) is not None:
                 yield mark(tuple(pending))
                 pending = []
             pending.append(group)
@@ -640,7 +641,7 @@ class _RoutineScan:
                 self.facts,
                 self.routine,
                 nodes,
-                conditional_access=not needs_publication,
+                conditional_access=True,
             ),
         }
 
@@ -680,7 +681,7 @@ class _RoutineScan:
                 ):
                     item["unnameable"] = True
 
-        if nodes and (label := _access_label(nodes[0])) is not None:
+        if nodes and (label := _find_access_label(nodes[0])) is not None:
             found["access_label"] = label
 
         if not needs_publication and (
@@ -801,6 +802,11 @@ class _RoutineScan:
                 statement["condition_uses"] = self.collect_uses(
                     (get_condition(nodes[0]),)
                 )
+                # Only the taken branch may evaluate an action's owner.
+                if any("owner_checks" in item for item in used["arrays"]):
+                    statement["action_uses"] = self.collect_uses(
+                        (get_conditional_statement(nodes[0]),)
+                    )
 
             # The test goes around the statement's lines: no other statement
             # may share them.

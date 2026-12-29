@@ -257,6 +257,7 @@ class HostStatement(HostCode):
     id: str
     acknowledged: bool
     condition_uses: NotRequired[HostCode]
+    action_uses: NotRequired[HostCode]
     callback: NotRequired[CallbackTest]
     opens: NotRequired[int]
     alternative_of: NotRequired[LineSpans]

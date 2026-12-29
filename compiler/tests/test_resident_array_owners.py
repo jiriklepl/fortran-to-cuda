@@ -4,8 +4,10 @@ from textwrap import dedent
 
 import pytest
 
+from compiler.resident.build import FORTRAN_OPTIONS
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_launches,
     prepare_sources,
     read_routine_text,
@@ -141,3 +143,65 @@ def test_publish_before_unsafe_element_lookup(tmp_path, read):
     )[0]
     assert "resident%publish" in before
     assert "resident%held(g(" not in before
+
+
+def write_run(body):
+    start = SOURCE.index("    call fill_plain(d")
+    end = SOURCE.index("  end subroutine", start)
+    return SOURCE[:start] + body + "\n" + SOURCE[end:]
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_condition_precedes_indexed_owner_check(tmp_path, block):
+    action = "print *, int(g(k)%s(1,1))"
+    if block:
+        action = f"then\n  {action}\nend if"
+    source = write_run(
+        dedent(f"""\
+        call fill_plain(d%s, 64)
+        call fill_plain(g(2)%s, 64)
+        k = 0
+        if (d%s(1,1) < 0) {action}""")
+    )
+    _, text = prepare_sources(
+        tmp_path, {"frames.f90": source}, ROUTINES
+    ).select_source("frames.f90")
+    run = "".join(read_routine_text(text, "run").lower().split()).split("k=0")[
+        1
+    ]
+    assert (
+        run.index("resident%held(d%s)")
+        < run.index("if(d%s(1,1)<0)then")
+        < run.index("allocated(g(k)%s)")
+        < run.index("resident%held(g(k)%s)")
+        < run.index("print*,int(g(k)%s(1,1))")
+    )
+
+
+@pytest.mark.cuda
+def test_condition_skips_invalid_owner(tmp_path, resident_builder):
+    source = write_run(
+        dedent("""\
+        call fill_plain(d%s, 64)
+        call fill_plain(g(2)%s, 64)
+        k = 0
+        if (d%s(1,1) < 0) print *, int(g(k)%s(1,1))
+        if (d%s(1,1) < 0) then
+          print *, int(g(k)%s(1,1))
+        end if
+        k = 2
+        if (d%s(1,1) > 0) print *, int(g(k)%s(1,1))
+        if (d%s(1,1) > 0) then
+          print *, int(g(k)%s(1,1))
+        end if""")
+    )
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"frames.f90": source},
+        {"owners": MAIN},
+        ROUTINES,
+        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
+    )
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=2)
+    assert output.split() == ["2", "2"]
