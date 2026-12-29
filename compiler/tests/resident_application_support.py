@@ -7,7 +7,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, NamedTuple
@@ -430,7 +430,12 @@ def count_launches(trace: Sequence[str]) -> int:
 
 
 def check_queue_modes(
-    binaries, name, directory, *arguments, launches: int
+    binaries,
+    name,
+    directory,
+    *arguments,
+    launches: int,
+    check_trace: Callable[[Sequence[str]], None] | None = None,
 ) -> str:
     """Compare native output with both queue modes and verify launches."""
     native = run_program(binaries[name + "-native"], *arguments, cwd=directory)
@@ -447,6 +452,8 @@ def check_queue_modes(
             queue,
             device.trace[-40:],
         )
+        if check_trace is not None:
+            check_trace(device.trace)
     return native.output
 
 

@@ -14,11 +14,11 @@ import pytest
 from compiler.resident.directives import find_stay_holders
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_events,
     count_launches,
     prepare_sources,
     read_routine_text,
-    run_program,
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -478,31 +478,23 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
         minimum_nests=1,
     )
 
-    native = run_program(binaries["main-native"], cwd=tmp_path)
-    for queue in ("0", "1"):
-        device = run_program(
-            binaries["main"],
-            cwd=tmp_path,
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        assert count_launches(device.trace) == 5
-        assert device.output == native.output
-
+    def check_writes(trace):
         # All four steps share one generation.
         assert (
             max(
                 int(value)
-                for value in re.findall(
-                    r"\bgeneration=(\d+)", "\n".join(device.trace)
-                )
+                for value in re.findall(r"\bgeneration=(\d+)", "\n".join(trace))
             )
             == 1
         )
 
         # Download the field for both frames and one series element
         # after the series grew on the device.
-        assert count_events(device.trace, "download") == 3
+        assert count_events(trace, "download") == 3
+
+    check_queue_modes(
+        binaries, "main", tmp_path, launches=5, check_trace=check_writes
+    )
 
 
 @pytest.mark.cuda
