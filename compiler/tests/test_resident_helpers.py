@@ -2164,6 +2164,7 @@ def test_openmp_line_that_names_absent_argument_prevents_pruned_copy():
 # `run` calls `step` without its optional arguments and with them.
 # `step`, or its internal routine `inner`, calls `advance` or `scaled` without
 # `src`.
+# Some tests let it call `count_up` or `own`, which calls `count_up`.
 HANDING = dedent("""\
     module example
     implicit none
@@ -2234,19 +2235,19 @@ HANDING = dedent("""\
       end do
       if (present(factor)) a(1) = a(1) * 2
     end subroutine
-    subroutine count_up(a, n, src, step)
+    subroutine count_up(a, n, src, amount)
       integer, intent(in) :: n
       real(8), intent(inout) :: a(n)
       real(8), intent(in), optional :: src
-      integer, intent(in), optional :: step
+      integer, intent(in), optional :: amount
       if (present(src)) a(1) = src
-      if (present(step)) a(1) = a(1) + step
+      if (present(amount)) a(1) = a(1) + amount
     end subroutine
     integer function own(a, n)
       integer, intent(in) :: n
       real(8), intent(inout) :: a(n)
       own = 2
-      call count_up(a, n, step=own)
+      call count_up(a, n, amount=own)
     end function
     real(8) function scaled(x, src, factor)
       real(8), intent(in) :: x
@@ -2513,7 +2514,7 @@ end block""",
             [None, None, ["factor"]],
         ),
         # An enumerator and a function's own result are there.
-        ("call count_up(a, n, step=wall)", [None]),
+        ("call count_up(a, n, amount=wall)", [None]),
         ("a(1) = own(a, n)", [None]),
         # Three ways to call a function whose result points at nothing.
         (
@@ -2549,6 +2550,37 @@ def test_variable_without_declaration_is_present(tmp_path):
     assert "undecided" not in record
     before, after = run_before_and_after(tmp_path, text, HANDING_MAIN, prepared)
     assert before == after
+
+
+@pytest.mark.parametrize(
+    ("declared", "undecided"),
+    [
+        ("real(8) :: outer", None),
+        ("real(8), external :: outer", None),
+        ("real(8) :: outer; external :: outer", None),
+        # Only an interface can tell of a pointer.
+        (
+            dedent("""\
+                interface
+                  function outer(i) result(r)
+                    integer, intent(in) :: i
+                    real(8), pointer :: r
+                  end function
+                end interface"""),
+            ["factor"],
+        ),
+    ],
+)
+def test_result_of_function_with_type_declaration_is_present(
+    declared, undecided
+):
+    text = _write_handing("call advance(a, n, factor=outer(n))")
+    old = "real(8), allocatable :: unset"
+    assert text.count(old) == 1
+    text = text.replace(old, declared)
+    _, records = prepare_helpers(text, ["example::step"])
+    (record,) = [item for item in records if "version" in item]
+    assert record.get("undecided") == undecided
 
 
 def test_name_that_hides_optional_argument_of_host_is_present(tmp_path):

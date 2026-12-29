@@ -1708,8 +1708,9 @@ def _read_given(
     """
     Read what a path of names selects at a call (see ``names.read_path``).
 
-    Returns None where the sources do not show it, for a name that is no
-    variable, and where an INCLUDE line may give it other attributes.
+    Returns None where the sources do not show it, for a routine without a type
+    declaration here, and where an INCLUDE line may give a variable other
+    attributes.
     """
     if len(path) > 1:
         declared = scopes.find_component(path, call)
@@ -1742,17 +1743,19 @@ def _read_given(
     if not isinstance(found, Declared):
         return None
 
-    declaring = names.modules.resolver.find_declaring_node(found)
-    if found.name in collect_constant_names(declaring):
-        return _Given()
-
-    scope = names.modules.read_scope(declaring)
-    if found.name in scope.not_variables or scope.include is not None:
-        return None
+    scope = names.modules.read_declaring(found)
+    untyped = scope.not_variables - scope.type_specs.keys()
+    if found.name in untyped or scope.include is not None:
+        # Named constants, of which enumerators have no type declaration, are
+        # there all the same.
+        declaring = names.modules.resolver.find_declaring_node(found)
+        constants = collect_constant_names(declaring)
+        return _Given() if found.name in constants else None
 
     return _Given(
         may_be_unset=found.name in scope.allocatables | scope.pointers,
-        is_optional=found.name in _list_optional_names(declaring),
+        is_optional=found.node is not None
+        and found.name in _list_optional_names(found.node),
     )
 
 

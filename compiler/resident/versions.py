@@ -295,11 +295,13 @@ def write_version(
             f"a {what} of {routine.qualified} would not parse"
         ) from None
 
-    copy = next(item for item in walk(parsed) if kind_of(item) == kind_of(node))
-    copied = find_part(copy, "Execution_Part")
-    if copied is not None:
-        start, stop = read_line_span(copied)
-        lost = _find_lost_label(node, copy, version[start - 1 : stop])
+    written = next(
+        item for item in walk(parsed) if kind_of(item) == kind_of(node)
+    )
+    statements = find_part(written, "Execution_Part")
+    if statements is not None:
+        start, stop = read_line_span(statements)
+        lost = _find_lost_label(node, written, version[start - 1 : stop])
         if lost is not None:
             raise Unchanged(
                 f"a statement names {lost}, which goes with a folded branch"

@@ -99,7 +99,7 @@ def _read_values(node: Base) -> _Values:
 def collect_constant_names(node: Base) -> frozenset[str]:
     """
     Collect the lower-case names of the named constants of any type that a
-    module or a routine declares.
+    module, a routine or a BLOCK construct declares.
 
     They are ``m`` and ``k`` for ``real, parameter :: m = 1`` and
     ``parameter (k = 2)``, and the enumerators.

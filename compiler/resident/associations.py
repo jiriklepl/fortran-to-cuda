@@ -952,7 +952,12 @@ class Scopes:
     def find_selected_declaration(
         self, path: Sequence[str], at: Base
     ) -> Declaration | None:
-        """Find the declaration of a component through its visible variable."""
+        """
+        Find the declaration of a component through its visible variable.
+
+        The type is the one that the variable is declared with, also where a
+        SELECT TYPE guard names another (see ``find_component``).
+        """
         selected = self._find_selected(path, at)
         if isinstance(selected, Named) and selected.located is not None:
             return selected.located.declaration
@@ -1007,8 +1012,8 @@ class Scopes:
 
         Returns None where the sources do not show it.
         """
-        *_, selected = [None, *self._list_components(path, at)]
-        return selected
+        components = list(self._list_components(path, at))
+        return components[-1] if components else None
 
     def _list_components(
         self, path: Sequence[str], at: Base
