@@ -2385,6 +2385,8 @@ def extract_entry_nests(
     cyclic_following: Sequence[Base] = (),
     spans: Callable[[Base], tuple[int, int]] = read_statement_span,
     readable: Callable[[DummyArgument], bool] = lambda _parameter: False,
+    check_storage: Callable[[Mapping[str, Binding], set[str]], None]
+    | None = None,
 ) -> EntryNestsExtraction:
     """
     Extract serial counted loops of a routine as a candidate for an entry.
@@ -2396,7 +2398,8 @@ def extract_entry_nests(
     which run after them when that loop comes round again. ``spans`` gives the
     source lines of a node (see ``segments.Spans``), and ``readable`` whether
     the caller can read a scalar input wherever the entry nests are reached,
-    which the entry then takes by VALUE.
+    which the entry then takes by VALUE. ``check_storage`` sees all uses and
+    writes, including those of Helpers, before inputs become values.
 
     Raises an error where the loops cannot be an entry. The ordinary frontend
     still has to accept the entry that is returned.
@@ -2408,6 +2411,13 @@ def extract_entry_nests(
     _check_origin(routine, (*loops, *preceding, *following, *cyclic_following))
 
     effects = _collect_effects(analysis, routine, loops)
+    if check_storage is not None:
+        check_storage(
+            effects.used,
+            effects.writes
+            | effects.scalar_writes
+            | effects.written_private_arrays,
+        )
     privacy = _collect_privacy(
         analysis, routine, loops, effects, following, cyclic_following
     )

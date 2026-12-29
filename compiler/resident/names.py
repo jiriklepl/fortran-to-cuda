@@ -448,6 +448,23 @@ class StorageAssociation(NamedTuple):
     # Empty for blank COMMON and None outside COMMON.
     common_block: str | None
 
+    # A name listed in COMMON, as opposed to a view via EQUIVALENCE.
+    common_member: bool
+
+    def may_overlap(self, other: StorageAssociation) -> bool:
+        """Compare two distinct variables that use shared storage."""
+        if self.scope == other.scope:
+            if self.aliases == other.aliases:
+                return True
+            if self.common_member and other.common_member:
+                return False
+        # An EQUIVALENCE view can span consecutive COMMON members.
+        # Another scope can partition the same block differently.
+        return (
+            self.common_block is not None
+            and self.common_block == other.common_block
+        )
+
 
 class _Scope(NamedTuple):
     """
@@ -766,8 +783,10 @@ def _read_storage_associations(node: Base) -> dict[str, StorageAssociation]:
             compute_closure([name], lambda item: aliases.get(item, ()))
         )
         block_name = next((blocks[m] for m in members if m in blocks), None)
-        group = StorageAssociation(id(node), members, block_name)
-        groups.update(dict.fromkeys(members, group))
+        for member in members:
+            groups[member] = StorageAssociation(
+                id(node), members, block_name, member in blocks
+            )
     return groups
 
 
