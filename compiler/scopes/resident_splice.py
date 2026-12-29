@@ -1997,7 +1997,7 @@ def write_host_access_block(
 
     condition = code.get("condition")
 
-    if "inside_branch" in code and not code.get("leave"):
+    if "inside_branch" in code and (condition or not code.get("leave")):
         if condition is None:
             # Shared lines cannot be rewritten as a block IF.
             return write_published_native_block()

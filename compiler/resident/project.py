@@ -700,7 +700,20 @@ class HostAudit:
         """
         found: list[tuple[AuditFinding, dict[str, Any]]] = []
         for statement in statements:
-            need = self.find_need(statement)
+            # A conditional call can publish just before launching,
+            # exactly as the standalone CALL of a block IF does.
+            # Only the audit summary combines both paths.
+            condition = statement.get("condition_uses")
+            action = statement.get("action_uses")
+            branch = {}
+            if condition and action:
+                before = self.find_need(condition)
+                inside = self.find_need(action)
+                need = _combine_needs(before, inside)
+                branch["before_condition"] = _apply_need(condition, before)
+                branch["inside_branch"] = _apply_need(action, inside)
+            else:
+                need = self.find_need(statement)
             if need is None:
                 continue
             finding: AuditFinding = {
@@ -716,6 +729,7 @@ class HostAudit:
             }
             code = {
                 **statement,
+                **branch,
                 "arrays": need.records,
                 "gathering": statement["routine"] in self.gatherers,
             }
@@ -723,21 +737,19 @@ class HostAudit:
             # Even a condition with no array names can read kept values
             # through a call.
             # Judge it before moving access into the branch.
-            if condition := statement.get("condition_uses"):
-                if action := statement.get("action_uses"):
-                    code["before_condition"] = _judge_host_code(condition, self)
-                    code["inside_branch"] = _judge_host_code(action, self)
-                else:
-                    code["action_only"] = self.find_need(condition) is None
+            if condition and not action:
+                code["action_only"] = self.find_need(condition) is None
 
             # Keep the fallback for an unseen caller.
             # Only skip it if ordinary dispatch needs no Host access.
             if callback := statement.get("callback"):
+                # A guard on the action cannot cover the condition.
+                dispatch = action or statement
                 calls = [
-                    name for name in statement["calls"] if name != UNRESOLVED
+                    name for name in dispatch["calls"] if name != UNRESOLVED
                 ]
                 known = {
-                    **statement,
+                    **dispatch,
                     "calls": calls,
                     "reentrant": False,
                     "opaque": False,
@@ -746,13 +758,16 @@ class HostAudit:
                 local = callback["targets"]
                 if (
                     need.access == LEAVE
+                    and not branch.get("before_condition", {}).get("leave")
                     and all(
                         name in self.asking and name in local for name in calls
                     )
                     and self.find_need(known) is None
                 ):
                     targets = [local[name] for name in calls]
-                    code["targets"] = targets
+                    guarded = branch.get("inside_branch", code)
+                    guarded["callback"] = callback
+                    guarded["targets"] = targets
                     finding["unless"] = (
                         f"{callback['name']} is {' or '.join(targets)}"
                     )
@@ -2361,7 +2376,25 @@ def _judge_host_code(code: dict[str, Any], judge: HostAudit) -> dict[str, Any]:
     if "arrays" not in code:
         return code
 
-    need = judge.find_need(code)
+    return _apply_need(code, judge.find_need(code))
+
+
+def _combine_needs(before: Need | None, inside: Need | None) -> Need | None:
+    """Summarize access to the condition and the guarded statement."""
+    if before is None:
+        return inside
+    if inside is None:
+        return before
+    access = {before.access, inside.access}
+    return Need(
+        sorted(set(before.arrays + inside.arrays)),
+        LEAVE if LEAVE in access else PUBLISH if PUBLISH in access else ARRAYS,
+        before.records + inside.records,
+    )
+
+
+def _apply_need(code: Mapping[str, Any], need: Need | None) -> dict[str, Any]:
+    """Record the Host access that the splice will generate."""
     return {
         **code,
         "arrays": need.records if need else [],

@@ -746,6 +746,12 @@ def test_ambiguous_renamed_target_keeps_exit(tmp_path, edit):
 SCALAR = REENTRY / "scalar.f90"
 
 
+def write_conditional_dispatch():
+    return SCALAR.read_text().replace(
+        "call callback(x, n)", "if (n > 0) call callback(x, n)"
+    )
+
+
 @pytest.mark.parametrize(
     ("dispatch", "statement"),
     [
@@ -818,8 +824,9 @@ def test_open_scalar_input_keeps_exit(tmp_path, edits):
         (name_arguments(FORWARD.read_text()), "3\n8\n"),
         (rename_left(FORWARD.read_text()), "3\n8\n"),
         (SCALAR.read_text(), "3\n13\n"),
+        (write_conditional_dispatch(), "3\n13\n"),
     ],
-    ids=["continued", "keywords", "renamed", "scalar"],
+    ids=["continued", "keywords", "renamed", "scalar", "conditional"],
 )
 def test_equivalent_dispatch_launches_for_guarded_targets(
     tmp_path, resident_builder, source, expected
@@ -833,3 +840,67 @@ def test_equivalent_dispatch_launches_for_guarded_targets(
     )
     output = check_queue_modes(binaries, "main", tmp_path, launches=6)
     assert output == expected
+
+
+def write_guarded_callback(block=False):
+    action = "call p(other)"
+    guarded = f"then\n  {action}\nend if" if block else action
+    return (
+        (REENTRY / "external.f90")
+        .read_text()
+        .replace("call apply(touch)", "")
+        .replace(action, f"if (k == 2) {guarded}\n    call advance()")
+    )
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_conditional_reentry_leaves_inside_branch(tmp_path, block):
+    _, text = prepare_sources(
+        tmp_path,
+        {"work.f90": write_guarded_callback(block)},
+        ("work::step", "work::advance"),
+    ).select_source("work.f90")
+    run = "".join(text.lower().split()).split("p=>apply")[1]
+    assert (
+        run.index("if(k==2)then")
+        < run.index("resident%end_epoch()")
+        < run.index("callp(other)")
+        < run.index("endif")
+    )
+
+
+@pytest.mark.cuda
+def test_untaken_callback_preserves_later_launch(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": write_guarded_callback()},
+        {"main": REENTRY / "main.f90"},
+        ("work::step", "work::advance"),
+    )
+    output = check_queue_modes(binaries, "main", tmp_path, launches=3)
+    assert output.split() == ["2", "4", "5"]
+
+
+def test_reentrant_condition_leaves_before_evaluation(tmp_path):
+    source = (
+        (REENTRY / "external.f90")
+        .read_text()
+        .replace("k = f()", "if (f() > 0) call advance()")
+    )
+    _, text = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step", "work::advance")
+    ).select_source("work.f90")
+    run = (
+        "".join(text.lower().split())
+        .split("subroutineapply(f)")[1]
+        .split("endsubroutine")[0]
+    )
+    assert run.count("f()") == 1
+    assert run.index("resident%end_epoch()") < run.index("if(f()>0)")
+
+
+def test_conditional_dispatch_keeps_identity_test(tmp_path):
+    check_guarded_dispatch(
+        tmp_path, write_conditional_dispatch(), "IF (n > 0) CALL callback(x, n)"
+    )

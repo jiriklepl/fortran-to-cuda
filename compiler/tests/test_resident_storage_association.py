@@ -86,28 +86,66 @@ def test_prepared_equivalence_objects_compile_without_target(tmp_path):
     check_prepared_fortran(tmp_path, prepared, preprocess=True)
 
 
-@pytest.mark.parametrize("array", ["same", "shared"])
-def test_array_free_condition_guards_shared_write(tmp_path, array):
+def write_guarded_action(action):
     source = (
         (SOURCES / "equivalence.f90").read_text().split("  subroutine run()")[0]
     )
-    source += dedent(f"""\
+    return source + dedent(f"""\
         subroutine run(i)
           integer :: i
+          real(8), save :: v(64)
           call fill(shared, 64)
-          if (i > 3) {array}(1) = 7
+          if (i > 3) {action}
+          call fill(v, 64)
+          print *, int(shared(1)), int(v(1))
         end subroutine
         end module
         """)
-    _, text = prepare_sources(
+
+
+@pytest.mark.parametrize("array", ["same", "shared"])
+@pytest.mark.parametrize("action", ["{}(1) = 7", "call fill({}, 64)"])
+@pytest.mark.parametrize("block", [False, True])
+def test_array_free_condition_guards_shared_action(
+    tmp_path, array, action, block
+):
+    statement = action.format(array)
+    source = write_guarded_action(
+        f"then\n  {statement}\nend if" if block else statement
+    )
+    report, text = prepare_sources(
         tmp_path, {"work.f90": source}, ("solver::run", "solver::fill")
     ).select_source("work.f90")
     run = "".join(read_routine_text(text, "run").lower().split()).split(
-        "callfill(shared,64)"
+        "callfill(shared,64)", 1
     )[1]
+    assert not any(item["access"] == "leave" for item in report["audit"])
+    assert "resident%end_epoch" not in run
     assert (
         run.index("if(i>3)then")
         < run.index("resident%publish()")
-        < run.index(f"{array}(1)=7")
+        < run.index(statement.replace(" ", ""))
         < run.index("endif")
     )
+
+
+@pytest.mark.cuda
+def test_conditional_entry_keeps_stay_active(tmp_path, resident_builder):
+    source = write_guarded_action("call fill(shared, 64)")
+    main = (
+        (RESIDENT / "run_solver.f90")
+        .read_text()
+        .replace("call run()", "call run(4 * command_argument_count())")
+    )
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": source},
+        {"example": main},
+        ("solver::run", "solver::fill"),
+    )
+    for arguments, launches in [((), 2), (("taken",), 3)]:
+        output = check_queue_modes(
+            binaries, "example", tmp_path, *arguments, launches=launches
+        )
+        assert output.split() == ["3", "3"]

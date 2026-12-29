@@ -798,15 +798,21 @@ class _RoutineScan:
                 "acknowledged": acknowledged,
             }
 
+            dispatch = nodes[0]
             if "condition" in used:
                 statement["condition_uses"] = self.collect_uses(
                     (get_condition(nodes[0]),)
                 )
-                # Only the taken branch may evaluate an action's owner.
-                if any("owner_checks" in item for item in used["arrays"]):
-                    statement["action_uses"] = self.collect_uses(
-                        (get_conditional_statement(nodes[0]),)
-                    )
+                # Only the taken branch may evaluate an indexed owner,
+                # publish for a call or end the stay before re-entry.
+                action = get_conditional_statement(nodes[0])
+                if (
+                    used.get("reentrant")
+                    or (kind_of(action) == "Call_Stmt" and used["calls"])
+                    or any("owner_checks" in item for item in used["arrays"])
+                ) and not shares_lines(list_source_lines(nodes[0])):
+                    statement["action_uses"] = self.collect_uses((action,))
+                    dispatch = action
 
             # The test goes around the statement's lines: no other statement
             # may share them.
@@ -815,7 +821,7 @@ class _RoutineScan:
                 and len(nodes) == 1
                 and (
                     callback := find_testable_callback(
-                        self.facts, self.routine, nodes[0]
+                        self.facts, self.routine, dispatch
                     )
                 )
                 and not shares_lines(list_source_lines(nodes[0]))
