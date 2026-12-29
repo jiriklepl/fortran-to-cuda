@@ -18,6 +18,7 @@ from compiler.tests.resident_application_support import (
     count_launches,
     prepare_sources,
     read_routine_text,
+    run_program,
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -477,25 +478,31 @@ def test_writers_bring_back_what_they_write_when_they_write_it(
         minimum_nests=1,
     )
 
-    device, native = run_twins(binaries, "main", tmp_path)
-    assert device.output == native.output
-
-    # The stay is entered once and stays open through every step: its storage
-    # has one generation.
-    assert (
-        max(
-            int(value)
-            for value in re.findall(
-                r"\bgeneration=(\d+)", "\n".join(device.trace)
-            )
+    native = run_program(binaries["main-native"], cwd=tmp_path)
+    for queue in ("0", "1"):
+        device = run_program(
+            binaries["main"],
+            cwd=tmp_path,
+            FORT_RUNTIME_TRACE="1",
+            FORT_SCOPE_GRAPH_QUEUE=queue,
         )
-        == 1
-    )
+        assert count_launches(device.trace) == 5
+        assert device.output == native.output
 
-    # The field comes back for each of the two frames that are due, and an
-    # element of the series of times once, after the series grew by a copy on
-    # the device.
-    assert count_events(device.trace, "download") == 3
+        # All four steps share one generation.
+        assert (
+            max(
+                int(value)
+                for value in re.findall(
+                    r"\bgeneration=(\d+)", "\n".join(device.trace)
+                )
+            )
+            == 1
+        )
+
+        # Download the field for both frames and one series element
+        # after the series grew on the device.
+        assert count_events(device.trace, "download") == 3
 
 
 @pytest.mark.cuda

@@ -354,6 +354,35 @@ def test_whole_owner_handed_to_outside_code(tmp_path, owner):
     assert "resident%publish()" in before
 
 
+@pytest.mark.parametrize("passing", ["reference", "value", "separate"])
+def test_indexed_receiver_needs_access_before_copy(tmp_path, passing):
+    body = dedent("""\
+        call fill_plain(g(2)%s, 64)
+        call g(2)%show()""")
+    binding = dedent("""\
+        contains
+          procedure :: show
+        end type""")
+    source = write_run(body).replace("  end type", indent(binding, "  "), 1)
+    attribute = ", value" if passing == "value" else ""
+    separate = "value :: self" if passing == "separate" else ""
+    show = dedent(f"""\
+        subroutine show(self)
+          class(frame), intent(in){attribute} :: self
+          {separate}
+          print *, int(self%s(1,1))
+        end subroutine
+        end module""")
+    run = prepare_run(tmp_path, source.replace("end module", show))
+    before = run.split("call fill_plain(g(2)%s, 64)")[1].split(
+        "call g(2)%show()"
+    )[0]
+    if passing == "reference":
+        assert "resident" not in before
+    else:
+        assert "resident%publish()" in before
+
+
 def write_list_copy(attribute, parent):
     owner = f"{parent}%items(1)"
     source = write_run(

@@ -432,7 +432,9 @@ class _RoutineScan:
         return self._answers(
             "array uses",
             nodes,
-            lambda: collect_array_uses(self.facts, self.routine, nodes),
+            lambda: collect_array_uses(
+                self.facts, self.routine, nodes, asking=self.asking
+            ),
         )
 
     def _write_runs_condition(self, nodes: Sequence[Base]) -> str | None:

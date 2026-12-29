@@ -451,7 +451,9 @@ class _ArrayUses:
         routine: Routine,
         *,
         checking_reads: bool = False,
+        asking: Collection[str] = (),
     ) -> None:
+        self.asking = asking
         self.checking_reads = checking_reads
         self.before_release: list[Base] = []
         self.declarations: dict[str, Binding] = {}
@@ -665,7 +667,8 @@ class _ArrayUses:
         if (
             id(name) in self.others
             or find_parent_begun_by(part or name, "Data_Ref") is not None
-            or find_parent_of_kind(name, "Procedure_Designator") is not None
+            or find_parent_of_kind(part or name, "Procedure_Designator")
+            is not None
         ):
             return []
         arrays = self.held_arrays.get(id(name))
@@ -1155,11 +1158,26 @@ class _ArrayUses:
             if not self.checking_reads:
                 self._note_declarations(site, target)
             if target.passed and call.receiver is not None:
-                held = self.note_handed_object(call.receiver)
                 callee = find_routine(self.analysis, target.routine)
                 dummy = (
                     callee.scope.bindings.get(target.passed) if callee else None
                 )
+                # Passing one element as the Receiver does not copy its
+                # allocations. The callee asks for them when it uses them.
+                # Declaration reads were checked separately above.
+                if (
+                    target.routine in self.asking
+                    and kind_of(call.receiver) == "Part_Ref"
+                    and dummy is not None
+                    and dummy.intent in {"in", "inout"}
+                    and "value" not in dummy.attributes
+                    and all(
+                        is_one_index(self.analysis, self.routine.scope, index)
+                        for index in list_subscripts_of(call.receiver)
+                    )
+                ):
+                    continue
+                held = self.note_handed_object(call.receiver)
                 if may_change_actual(self.facts, callee, dummy):
                     self.written.update(held)
 
@@ -2019,12 +2037,14 @@ def collect_array_uses(
     nodes: Sequence[Base],
     *,
     checking_reads: bool = False,
+    asking: Collection[str] = (),
 ) -> ArrayUses:
     """
     Collect what the statements ``nodes`` of a routine do with arrays.
 
     With ``checking_reads``, a pointer component can hide a read of any
-    old value before a replacement.
+    old value before a replacement. Routines in ``asking`` request their
+    own Host access when they use the Receiver.
 
     The result has the arrays they name, the routines they call, and the arrays
     that are used outside a call. A whole array handed to an array Dummy
@@ -2054,7 +2074,9 @@ def collect_array_uses(
     reading its values. What ``to`` held before is deallocated and can run
     a FINAL binding.
     """
-    uses = _ArrayUses(facts, routine, checking_reads=checking_reads)
+    uses = _ArrayUses(
+        facts, routine, checking_reads=checking_reads, asking=asking
+    )
     for node in nodes:
         uses.scan(node)
     return uses.build_uses()
