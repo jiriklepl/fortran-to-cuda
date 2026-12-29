@@ -14,3 +14,4 @@ Prefer small commits with a short subject, e.g. `Refactor type spec lowering tes
   follow the [tracker guide](docs/agents/issue-tracker.md).
   Use `gh` on `mntjams/ftc` only for this project's issues.
 - For triage, use the [label mapping](docs/agents/triage-labels.md).
+- For reviews and their findings, see [review rounds](docs/agents/review-rounds.md).

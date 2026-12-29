@@ -15,6 +15,18 @@ or a mask, check both rows with a rank-two integer array `a`.
 | Dimension | `sum(a, 1)` | `sum(a, dim=1)` | Vector |
 | Mask | `sum(a, a > 0)` | `sum(a, mask=a > 0)` | Scalar |
 
+Once a decision has missed two forms, prefer an allowlist: accept the forms it recognizes. For the
+rest, keep the Nest on the host or publish the arrays.
+
+## Decide what blocks
+
+Run a failing input on the base too. A finding blocks if the base handles the input correctly, if the
+branch misses an acceptance criterion, or if code that a description in `benchmarks/` selects hits it.
+[Add other faults to the issue for their rule](issue-tracker.md#scope).
+
+From the third round on, focus on the diff since the previous round and the callers that rely on it.
+The review is done when a round finds nothing that blocks.
+
 ## Carry decisions between rounds
 
 Keep a short record for this change in a temporary file outside the repository. Start with
