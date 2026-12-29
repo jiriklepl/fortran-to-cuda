@@ -2744,21 +2744,8 @@ def collect_other_names(node: NodeOrSequence) -> set[int]:
         elif kind in {"Procedure_Designator", "Data_Pointer_Object"}:
             _, _, component = item.items
             found.add(id(component))
-        elif isinstance(item, EndStmtBase) or kind in {
-            "Case_Stmt",
-            "Cycle_Stmt",
-            "Else_If_Stmt",
-            "Else_Stmt",
-            "Elsewhere_Stmt",
-            "Exit_Stmt",
-            "Masked_Elsewhere_Stmt",
-            "Select_Rank_Case_Stmt",
-            "Type_Guard_Stmt",
-        }:
-            # The optional trailing name refers to the construct itself.
-            *_, construct_name = item.items
-            if construct_name is not None:
-                found.add(id(construct_name))
+        elif (name := find_trailing_name(item)) is not None:
+            found.add(id(name))
         elif kind in ASSOCIATION_HEADERS.values():
             # With no explicit alias, the selector itself is still read.
             found.update(
@@ -2787,3 +2774,21 @@ def get_construct_name(statement: Base) -> str | None:
     ``inner: do j = 1, n``; None for one that gives none.
     """
     return getattr(getattr(statement, "item", None), "name", None)
+
+
+def find_trailing_name(statement: Base) -> Base | None:
+    """Find the optional name after END DO, ELSE, CASE and similar clauses."""
+    if isinstance(statement, EndStmtBase) or kind_of(statement) in {
+        "Case_Stmt",
+        "Cycle_Stmt",
+        "Else_If_Stmt",
+        "Else_Stmt",
+        "Elsewhere_Stmt",
+        "Exit_Stmt",
+        "Masked_Elsewhere_Stmt",
+        "Select_Rank_Case_Stmt",
+        "Type_Guard_Stmt",
+    }:
+        *_, name = statement.items
+        return name
+    return None

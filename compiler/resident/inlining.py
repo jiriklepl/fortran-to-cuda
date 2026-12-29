@@ -54,34 +54,52 @@ separates the nests. Other locals get names of their own in the caller.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import count
 from typing import NamedTuple, TypedDict
 
-from fparser.two.utils import Base, walk
+from fparser.two import Fortran2003
+from fparser.two.utils import Base, NoMatchError, walk
 
-from compiler.frontend.resolver import UNKNOWN, Resolver
+from compiler.frontend.resolver import UNKNOWN, Declared, Resolver
 from compiler.frontend.syntax import (
+    ASSOCIATION_HEADERS,
+    find_parent_of_kind,
     find_part,
     find_statement_of,
+    find_trailing_name,
+    get_actual_value,
+    get_assignment_target,
+    get_assignment_value,
+    get_construct_name,
+    get_parent,
+    get_reference_name,
     kind_of,
+    list_actual_arguments,
     list_children,
+    list_declared_names,
+    parse_alone,
+    read_index_scope,
     require_part,
     walk_ancestors,
 )
+from compiler.ir.intrinsics import ARRAY_INQUIRIES
 from compiler.resident.editing import (
     INTEGER_LITERAL,
+    NAME_NUMBER_OR_OPERATOR,
+    OPENMP_ONLY_LINE,
     Code,
     Edit,
     Numbered,
     Prefix,
     compile_name_pattern,
-    find_called_before,
     find_top_level_parts,
     read_code,
     read_comment,
     read_indent,
-    rename_in_lines,
+    shares_lines,
+    uncomment_openmp_line,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
@@ -93,6 +111,7 @@ from compiler.resident.routines import (
     collapse_blanks,
     find_do_variable,
     find_local_candidate,
+    join_split_words,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
@@ -103,17 +122,39 @@ from compiler.resident.routines import (
     read_declarations,
     read_line_span,
 )
-from compiler.scopes.resident_syntax import is_whole_axis
+from compiler.scopes.resident_syntax import (
+    collect_inquired_arguments,
+    is_whole_axis,
+)
 from compiler.scopes.segments import read_private_names
 
+from .associations import (
+    Change,
+    Scopes,
+    list_associate_names,
+    list_changed_names,
+)
 from .calls import find_reason_in_caller
+from .change_summaries import (
+    ChangeSummaries,
+    FollowedChanges,
+    find_variable_at,
+    list_explicit_calls,
+    list_referenced_variables,
+    may_change_variable,
+    summarize_changes,
+    write_openmp_source,
+)
 from .configure import serialize_openmp
-from .names import Modules, Names, Unchanged, list_subscripts
+from .names import Modules, Names, Unchanged, Variable, list_subscripts
 from .specialize import Conditions, Folder
 
 # A name in the bounds of an array or in the selector of a type spec: a
 # variable, an inquiry, a named constant or a derived type.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
+
+# Reallocation or pointer association can change an array's bounds.
+_DEFERRED_SHAPE = re.compile(r"\b(allocatable|pointer)\b")
 
 
 class _CallPlace(TypedDict):
@@ -139,6 +180,12 @@ class InlinedCall(_CallPlace):
 InlineRecord = KeptCall | InlinedCall
 
 
+def _has_openmp_line(node: Base, lines: Sequence[str]) -> bool:
+    """Check the original lines from the header through the END statement."""
+    first, last = read_line_span(node)
+    return any(OPENMP_ONLY_LINE.match(line) for line in lines[first - 1 : last])
+
+
 class _Callee:
     """
     What a routine looks like to a caller that takes its statements; ``reason``
@@ -158,11 +205,14 @@ class _Callee:
     # whole or count a loop with, and all that they pass to a call.
     assigned: set[str]
 
-    # The names in the arguments of the calls its statements make.
-    passed: set[str]
+    # Locals a statement can write besides a plain assignment.
+    kept: set[str]
 
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
+
+    # Span of each construct name by line, such as rows in rows: do i = 1, n.
+    construct_positions: dict[int, tuple[int, int]]
 
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
@@ -171,7 +221,7 @@ class _Callee:
 
     execution: Base | None
 
-    def __init__(self, scope: Routine):
+    def __init__(self, scope: Routine, modules: Modules, lines: Sequence[str]):
         self.scope, self.reason = scope, None
 
         # What a routine that cannot be taken in has: no dummies, declarations,
@@ -180,7 +230,7 @@ class _Callee:
             self.dummies,
             self.declared,
             self.assigned,
-            self.passed,
+            self.kept,
             self.locals,
         ) = (
             [],
@@ -190,10 +240,25 @@ class _Callee:
             {},
         )
         self.free: set[str] = set()
+        self.construct_positions = {}
+
+        # Arrays whose own bounds the statements need.
+        self.inquiries: set[str] = set()
+
+        # Constructs can hide names in an actual argument or in a value
+        # substituted for a local.
+        # BLOCKs need the resolver for USE statements.
+        self.inner_scopes: list[_ConstructNames] = []
+        self.blocks: list[Base] = []
+        self.local_values: set[str] = set()
 
         node = scope.node
-        statement = find_part(node, "Subroutine_Stmt")
         self.execution = find_part(node, "Execution_Part")
+        if _has_openmp_line(node, lines):
+            self.reason = "the callee has an OpenMP-only line"
+            return
+
+        statement = find_part(node, "Subroutine_Stmt")
         if statement is None or self.execution is None:
             self.reason = "it is not a subroutine with statements"
             return
@@ -234,8 +299,41 @@ class _Callee:
 
         assigned: set[str] = set()
         passed: set[str] = set()
+        constructs: dict[int, str] = {}
         for item in walk(self.execution):
             kind = kind_of(item)
+            opening = get_construct_name(item)
+            if opening:
+                constructs[id(get_parent(item))] = opening.lower()
+
+            # END TYPE in a BLOCK can also have a trailing name.
+            trailing = find_trailing_name(item)
+            if opening or (
+                trailing is not None and id(get_parent(item)) in constructs
+            ):
+                first, last = read_line_span(item)
+                index = (first if opening else last) - 1
+                name = opening or str(trailing)
+                pattern = compile_name_pattern(
+                    name, r"(?=\s*:)" if opening else r"(?=\s*$)"
+                )
+                match = pattern.search(read_code(lines[index]))
+                if match is None or shares_lines(lines[first - 1 : last]):
+                    self.reason = f"cannot locate the construct name {name}"
+                else:
+                    self.construct_positions[index] = match.span()
+
+            if kind in {
+                "Intrinsic_Function_Reference",
+                "Part_Ref",
+                "Function_Reference",
+            } and get_reference_name(item) in {"lbound", "ubound"}:
+                self.inquiries.update(
+                    str(value).lower()
+                    for argument in list_actual_arguments(item)
+                    if kind_of(value := get_actual_value(argument)) == "Name"
+                )
+
             if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
                 self.reason = (
                     "it has a "
@@ -258,8 +356,27 @@ class _Callee:
             if getattr(getattr(item, "item", None), "label", None) is not None:
                 self.reason = "it has a labelled statement"
 
-            if kind == "Assignment_Stmt" and kind_of(item.items[0]) == "Name":
-                assigned.add(str(item.items[0]).lower())
+            if kind == "Block_Construct":
+                self.blocks.append(item)
+            elif kind in {"Data_Component_Def_Stmt", "Proc_Component_Def_Stmt"}:
+                # A component has no leading % where the type declares it.
+                for name in list_declared_names(item):
+                    if name in self.declared:
+                        self.reason = (
+                            f"a BLOCK in the callee declares component {name}"
+                        )
+            elif (inner := _find_construct_names(item)) is not None:
+                self.inner_scopes.append(inner)
+
+            if kind == "Assignment_Stmt":
+                target = get_assignment_target(item)
+                if kind_of(target) == "Name":
+                    name = str(target).lower()
+                    assigned.add(name)
+                    if name in self.declared and name not in self.dummies:
+                        self.local_values.update(
+                            list_referenced_names(get_assignment_value(item))
+                        )
 
             if (
                 kind == "Nonlabel_Do_Stmt"
@@ -273,7 +390,7 @@ class _Callee:
                 passed.update(list_names_in(item.items[1]))
 
         assigned |= passed
-        self.assigned, self.passed = assigned, passed
+        self.assigned = assigned
 
         scalar_dummies = {
             name
@@ -289,6 +406,10 @@ class _Callee:
             for name, found in self.declared.items()
             if name not in self.dummies
         }
+
+        if self.locals and not self.reason:
+            scopes = Scopes(scope, Names(scope, modules))
+            self.kept = _list_kept_locals(self.execution, scopes)
 
         # The bounds of an array dummy are read in the caller's names, and the
         # type spec of a local stands in the caller's declaration of it.
@@ -312,6 +433,7 @@ class _Callee:
             }
             - set(self.dummies)
             - set(self.locals)
+            - set(constructs.values())
         )
 
 
@@ -328,6 +450,17 @@ def _list_selector_names(type_spec: str) -> list[str]:
         name.lower()
         for name in _BOUND_NAME.findall(re.sub(r"\b\w+\s*=(?!=)", "", selector))
     ]
+
+
+class _LowerBounds(NamedTuple):
+    """The lower bounds of one axis in the caller's names."""
+
+    dummy: str
+    actual: str
+
+    def needs_offset(self) -> bool:
+        """Does a subscript of the dummy need adjusting in the caller?"""
+        return normalize(self.dummy) != normalize(self.actual)
 
 
 @dataclass
@@ -347,7 +480,7 @@ class _Placed:
 
     base: str
     subscripts: list[str | None]
-    lowers: list[tuple[str, str]]
+    lowers: list[_LowerBounds]
 
 
 def _read_lower_bounds(
@@ -376,7 +509,7 @@ def _read_lower_bounds(
         if (
             not lower
             and not assumed
-            and re.search(r"\b(allocatable|pointer)\b", declaration.attributes)
+            and _DEFERRED_SHAPE.search(declaration.attributes)
         ):
             lower = f"lbound({name},{axis})"
         lowers.append(lower or "1")
@@ -386,7 +519,6 @@ def _read_lower_bounds(
 def _place_dummy(
     dummy: str,
     actual: Base,
-    callee: _Callee,
     declared: Mapping[str, Declaration],
     declaration: Declaration,
 ) -> _Placed:
@@ -398,9 +530,8 @@ def _place_dummy(
     dummy's, with its bounds in the caller's names.
 
     Raises ``Unchanged`` where the call cannot say: where ``actual`` is
-    neither a whole array nor whole lines of one, such as ``u(:,j,k)``, and
-    where one of its subscripts names an array or something that the
-    callee's statements change.
+    neither a whole array nor whole lines of one, such as ``u(:,j,k)``, or
+    where one of its subscripts names an array.
     """
     value = collapse_blanks(actual)
     refusal = (
@@ -439,10 +570,6 @@ def _place_dummy(
                 for name in list_names_in(item)
             ):
                 raise Unchanged(f"a subscript of {value} names an array")
-            elif set(list_names_in(item)) & callee.assigned:
-                raise Unchanged(
-                    f"the statements change what the argument {value} names"
-                )
             else:
                 subscripts[axis] = collapse_blanks(item)
 
@@ -453,106 +580,153 @@ def _place_dummy(
     return _Placed(
         base,
         subscripts,
-        [(lower, own[axis]) for lower, axis in zip(lowers, slots, strict=True)],
+        [
+            _LowerBounds(lower, own[axis])
+            for lower, axis in zip(lowers, slots, strict=True)
+        ],
     )
 
 
-def _resubscript(
-    lines: Sequence[str], sections: Mapping[str, _Placed]
-) -> list[str]:
+def _find_keywords(plain: str) -> set[int]:
     """
-    Write the statements with each reference to an array dummy as the elements
-    it stands for.
+    Find argument keywords such as the first i in ibits(i=i, pos=0, len=2).
 
-    ``sections`` says where the elements of each such dummy are. Where ``a``
+    An I/O implied DO also has a comma before its counter in (i, i=1,n).
+    Only an argument list has a name before its opening parenthesis.
+    """
+    keywords: set[int] = set()
+    arguments: list[bool] = []
+    for match in re.finditer(
+        r"(?:(\w+)\s*)?\(|\)|(?<=[(,])\s*(\w+)\s*=(?![=>])", plain
+    ):
+        if match.group().endswith("("):
+            arguments.append(match.group(1) is not None)
+        elif match.group() == ")":
+            arguments.pop()
+        elif arguments and arguments[-1]:
+            keywords.add(match.start(2))
+    return keywords
+
+
+def _substitute_names(
+    lines: Sequence[str],
+    mapping: Mapping[str, str],
+    sections: Mapping[str, _Placed],
+) -> list[str]:
+    """Apply all edits to the callee's text so none sees another's result."""
+    if not lines or not (mapping or sections):
+        return list(lines)
+
+    code = Code(lines)
+    plain = code.read_plain()
+
+    keywords = _find_keywords(plain)
+    for match in NAME_NUMBER_OR_OPERATOR.finditer(plain):
+        name = match.group().lower()
+        if match.start() in keywords or code.follows_percent(match.start()):
+            continue
+
+        if name in mapping:
+            code.change(match.start(), match.end(), mapping[name])
+        elif name in sections:
+            _resubscript(code, match, sections[name])
+    return code.write_lines()
+
+
+def _resubscript(code: Code, match: re.Match[str], placed: _Placed) -> None:
+    """
+    Write one reference to an array dummy as the elements it stands for.
+
+    ``placed`` says where the elements of this dummy are. Where ``a``
     stands for ``u(:,j,k)``, ``a(i)`` becomes ``u(i, j, k)`` and ``a`` alone
     becomes ``u(:, j, k)``. Where the lower bound of ``a`` is 0 and that of
     ``u`` is 1, ``a(i)`` becomes ``u(i - (0) + (1), j, k)``.
 
-    Raises ``Unchanged`` where a reference asks for the dummy's own bounds,
-    which the array it stands for does not have, and where one does not give
-    a subscript for each dimension of the dummy.
+    Raises ``Unchanged`` where a reference does not give a subscript for each
+    dimension of the dummy.
     """
-    code = Code(lines)
-    for dummy, placed in sections.items():
-        whole = (
-            placed.base
-            + "("
-            + ", ".join(item or ":" for item in placed.subscripts)
-            + ")"
+    dummy = match.group().lower()
+    plain = match.string
+    following = match.end()
+    while following < len(plain) and plain[following].isspace():
+        following += 1
+    if plain[following : following + 1] != "(":
+        subscripts = ", ".join(item or ":" for item in placed.subscripts)
+        code.change(match.start(), match.end(), f"{placed.base}({subscripts})")
+        return
+
+    closing = code.find_closing(following)
+    given = [
+        (first + following + 1, last + following + 1)
+        for first, last in find_top_level_parts(
+            plain[following + 1 : closing], ","
         )
-        for match in compile_name_pattern(dummy).finditer(code.masked):
-            following = code.skip_blanks(match.end())
-            if code.masked[following : following + 1] != "(":
-                if find_called_before(code.masked, match.start()) in {
-                    "lbound",
-                    "ubound",
-                }:
-                    raise Unchanged(f"the bounds of {dummy} are asked for")
+    ]
+    if len(given) != len(placed.lowers):
+        raise Unchanged(f"{dummy} is not given a subscript for each dimension")
 
-                code.change(match.start(), match.end(), whole)
-                continue
+    code.change(match.start(), match.end(), placed.base)
+    for (first, last), bounds in zip(given, placed.lowers, strict=True):
+        if not bounds.needs_offset():
+            continue
 
-            closing = code.find_closing(following)
-            given = [
-                (first + following + 1, last + following + 1)
-                for first, last in find_top_level_parts(
-                    code.masked[following + 1 : closing], ","
+        # Each bound of a section, and the subscript of an element,
+        # moves with the lower bound.
+        for start, stop in find_top_level_parts(plain[first:last], ":")[:2]:
+            if plain[first + start : first + stop].strip():
+                end = (
+                    first
+                    + start
+                    + len(plain[first + start : first + stop].rstrip())
                 )
-            ]
-            if len(given) != len(placed.lowers):
-                raise Unchanged(
-                    f"{dummy} is not given a subscript for each dimension"
+                code.change(
+                    end, end, f" - ({bounds.dummy}) + ({bounds.actual})"
                 )
 
-            code.change(match.start(), match.end(), placed.base)
-            for (first, last), (lower, there) in zip(
-                given, placed.lowers, strict=True
-            ):
-                if normalize(lower) == normalize(there):
-                    continue
+    # The subscripts the call gives stand where the array has them.
+    order, position = 0, 0
+    for item in placed.subscripts:
+        if item is None:
+            position += 1
+            continue
 
-                # Each bound of a section, and the subscript of an element,
-                # moves with the lower bound.
-                for start, stop in find_top_level_parts(
-                    code.masked[first:last], ":"
-                )[:2]:
-                    if code.masked[first + start : first + stop].strip():
-                        end = (
-                            first
-                            + start
-                            + len(
-                                code.masked[
-                                    first + start : first + stop
-                                ].rstrip()
-                            )
-                        )
-                        code.change(end, end, f" - ({lower}) + ({there})")
-
-            # The subscripts the call gives stand where the array has them.
-            order, position = 0, 0
-            for item in placed.subscripts:
-                if item is None:
-                    position += 1
-                    continue
-
-                order += 1
-                if position < len(given):
-                    code.change(
-                        given[position][0],
-                        given[position][0],
-                        item + ", ",
-                        order - len(placed.subscripts),
-                    )
-                else:
-                    code.change(closing, closing, ", " + item, order)
-    return code.write_lines()
+        order += 1
+        if position < len(given):
+            code.change(
+                given[position][0],
+                given[position][0],
+                item + ", ",
+                order - len(placed.subscripts),
+            )
+        else:
+            code.change(closing, closing, ", " + item, order)
 
 
-def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
+def _list_kept_locals(execution: Base, scopes: Scopes) -> set[str]:
+    """Keep assignments to locals written by READ, a call or another name."""
+    kept = set()
+    for change in list_changed_names(execution, scopes).named:
+        name = scopes.find_standing_for(change.name, change.at).name
+        if (
+            name != change.name
+            or find_parent_of_kind(change.at, "Assignment_Stmt") is None
+        ):
+            kept.add(name)
+
+    for call in list_explicit_calls(execution, scopes):
+        kept.update(
+            scopes.find_standing_for(name, call).name
+            for name in list_names_in(call)
+        )
+    return kept
+
+
+def _keeps_value(
+    value: str, names: Names, dtype: str, changes: FollowedChanges
+) -> bool:
     """
     Tell whether assigning ``value`` to an integer local of type ``dtype``
-    leaves it as it is.
+    leaves it as it is and the call cannot change it.
 
     It does when ``value`` is integer literals and scalars of the local's own
     type under + - * / and parentheses: substituted for the local, it then has
@@ -578,6 +752,11 @@ def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
                 declared is None
                 or declared.bounds is not None
                 or normalize(declared.dtype) != wanted
+                or may_change_variable(
+                    changes,
+                    names.find_variable(token),
+                    any(names.read_aliasing([[token]])),
+                )
             ):
                 return False
         elif token not in "+-*/()":
@@ -586,7 +765,11 @@ def _converts_nothing(value: str, names: Names, dtype: str) -> bool:
 
 
 def _substitute_locals(
-    lines: Sequence[str], callee: _Callee, indent: str, names: Names
+    lines: Sequence[str],
+    callee: _Callee,
+    indent: str,
+    names: Names,
+    changes: FollowedChanges,
 ) -> tuple[list[str], set[str]]:
     """
     Replace locals that are assigned once, at the top, from values the
@@ -601,8 +784,8 @@ def _substitute_locals(
 
     Returns the lines without those assignments, indented by ``indent`` in
     place of the indentation they share, and the names of the locals
-    replaced. ``names`` are the callee's, which say which values keep the
-    type of the local (see ``_converts_nothing``).
+    replaced. Resolve the names of the callee against what the call
+    changes, including changes by routines it calls.
     """
     code = [read_code(line) for line in lines]
     base = min(
@@ -633,8 +816,10 @@ def _substitute_locals(
             match
             and depth == 0
             and name in callee.locals
-            and name not in callee.passed
-            and _converts_nothing(match.group(2), names, callee.locals[name])
+            and name not in callee.kept
+            and _keeps_value(
+                match.group(2), names, callee.locals[name], changes
+            )
             and sum(
                 bool(compile_name_pattern(name, r"\s*=(?!=)").search(other))
                 for other in code
@@ -648,7 +833,7 @@ def _substitute_locals(
                 item.lower()
                 for item in re.findall(r"[A-Za-z]\w*", match.group(2))
             }
-            & callee.assigned
+            & (callee.assigned | callee.kept)
         ):
             value = match.group(2)
             replaced[name] = (
@@ -658,7 +843,7 @@ def _substitute_locals(
             kept.append(lines[index])
         depth += opens
 
-    kept = rename_in_lines(kept, replaced)
+    kept = _substitute_names(kept, replaced, {})
     return [
         indent + line[base:] if line.strip() else line for line in kept
     ], set(replaced)
@@ -718,6 +903,72 @@ def _read_argument_declarations(
     return declared
 
 
+def _check_argument_values(
+    call: Base,
+    arguments: Sequence[Base],
+    caller: Routine,
+    summaries: ChangeSummaries,
+) -> FollowedChanges:
+    """Check arguments and return what the call may change."""
+    scopes = Scopes(caller, Names(caller, summaries.modules))
+    changes = summaries.list_statement_changes(call, scopes)
+    for actual in arguments:
+        if kind_of(actual) == "Name":
+            continue
+
+        if summaries.list_functions(actual, scopes) != frozenset():
+            raise Unchanged(
+                f"the argument {collapse_blanks(actual)} may call a function"
+            )
+
+        for read, reference in list_referenced_variables(actual, scopes):
+            # For an element or a section, it is the subscripts that need
+            # their values at the call.
+            # The array itself can change.
+            if reference is actual and kind_of(actual) == "Part_Ref":
+                continue
+            if not isinstance(read, Change):
+                if (
+                    changes.stores_aliased or changes.reasons
+                ) and summaries.may_return_pointer(read, scopes):
+                    raise Unchanged(
+                        f"the argument {collapse_blanks(actual)} may read a changed pointer target"
+                    )
+                continue
+
+            # A BLOCK local with no SAVE is omitted from summaries, even
+            # when the call writes it through a different argument.
+            variable = find_variable_at(read.name, read.at, scopes)
+            if not isinstance(variable, Variable) or may_change_variable(
+                changes,
+                variable,
+                scopes.may_designate_pointer(reference, actual)
+                or scopes.may_designate_target(reference, actual),
+            ):
+                raise Unchanged(
+                    f"the statements change what the argument {collapse_blanks(actual)} names"
+                )
+
+    return changes
+
+
+def _check_dummy_bounds(dummy: str, callee: _Callee) -> None:
+    """
+    Reject lower bounds that name another array dummy.
+
+    Only scalar dummies are substituted in the bounds.
+    Before comparing bounds, check the original names: idx(1) may name
+    different arrays in the caller and callee.
+    """
+    for axis in callee.declared[dummy].axes or ():
+        for word in _BOUND_NAME.findall(axis.lower):
+            name = word.lower()
+            if name in callee.dummies and callee.declared[name].bounds:
+                raise Unchanged(
+                    f"a lower bound of {dummy} names the array dummy {name}"
+                )
+
+
 def _bind_arguments(
     arguments: Sequence[Base],
     callee: _Callee,
@@ -742,12 +993,9 @@ def _bind_arguments(
     for dummy, actual in zip(callee.dummies, arguments, strict=False):
         declaration = callee.declared[dummy]
         if declaration.bounds is not None:
-            declaration = replace(
-                declaration,
-                bounds=rename_in_lines([declaration.bounds], scalars)[0].rstrip(
-                    "\n"
-                ),
-            )
+            _check_dummy_bounds(dummy, callee)
+            (written,) = _substitute_names([declaration.bounds], scalars, {})
+            declaration = replace(declaration, bounds=written.rstrip("\n"))
         bounds = declaration.bounds
         value = collapse_blanks(actual)
         if bounds is not None:
@@ -760,17 +1008,18 @@ def _bind_arguments(
                 given.mapping[dummy] = value
                 continue
 
-            placed = _place_dummy(dummy, actual, callee, declared, declaration)
-            if kind_of(actual) == "Name" and all(
-                normalize(lower) == normalize(there)
-                for lower, there in placed.lowers
+            placed = _place_dummy(dummy, actual, declared, declaration)
+            if kind_of(actual) == "Name" and not any(
+                bounds.needs_offset() for bounds in placed.lowers
             ):
                 # The whole array, with the dummy's lower bounds: every
                 # reference means the same.
                 given.mapping[dummy] = value
+            elif dummy in callee.inquiries:
+                raise Unchanged(f"the bounds of {dummy} are asked for")
             else:
                 given.sections[dummy] = placed
-        elif set(list_names_in(actual)) & callee.assigned:
+        elif kind_of(actual) == "Name" and value.lower() in callee.assigned:
             raise Unchanged(
                 f"the statements change what the argument {value} names"
             )
@@ -779,6 +1028,27 @@ def _bind_arguments(
             if INTEGER_LITERAL.match(value):
                 given.facts.append(f"{dummy} == {value}")
     return given
+
+
+def _list_construct_names(text: str, others: Sequence[str]) -> Iterator[str]:
+    """Yield names absent from the caller and every module a USE can name."""
+    pattern = re.compile(rf"\b{Prefix.INLINED}\d+\b")
+    taken: set[str] = set()
+    for source in (text, *others):
+        taken.update(pattern.findall(source.lower()))
+        if "&" not in source:
+            continue
+        variants = [source]
+        if "!$" in source:
+            lines = source.splitlines(keepends=True)
+            variants.append("".join(map(uncomment_openmp_line, lines)))
+        for variant in variants:
+            taken.update(pattern.findall(join_split_words(variant).lower()))
+
+    for number in count(1):
+        name = f"{Prefix.INLINED}{number}"
+        if name not in taken:
+            yield name
 
 
 class _Taken(NamedTuple):
@@ -795,10 +1065,12 @@ def _write_statements(
     callee: _Callee,
     given: _Arguments,
     number: int,
+    constructs: Iterator[str],
     indent: str,
     lines: Sequence[str],
     constants: IntegerConstants,
     modules: Modules,
+    changes: FollowedChanges,
 ) -> _Taken:
     """
     Write the statements of a callee for one call, the ``number``-th inlined.
@@ -806,6 +1078,7 @@ def _write_statements(
     ``given`` is what the call gives the callee, ``indent`` the indentation
     of the call and ``lines`` the lines of the source. A local ``x`` that the
     statements keep is called ``fort_inl3_x`` for the number 3.
+    ``constructs`` numbers construct names separately from locals.
     ``modules`` are those of the project's sources.
 
     Raises ``Unchanged`` where the statements cannot be written for the call,
@@ -813,6 +1086,20 @@ def _write_statements(
     away.
     """
     execution = require_part(callee.scope.node, "Execution_Part")
+
+    # A construct named do also has DO as a keyword on the same line.
+    # Rename only the construct before folding can move or drop its lines.
+    if callee.construct_positions:
+        renamed = list(lines)
+        replacements: dict[str, str] = {}
+        for index, (start, stop) in callee.construct_positions.items():
+            line = lines[index]
+            name = line[start:stop].lower()
+            if name not in replacements:
+                replacements[name] = next(constructs)
+            renamed[index] = line[:start] + replacements[name] + line[stop:]
+        lines = renamed
+
     known = constants.find_values(callee.scope)
     if given.facts:
         folder = Folder(lines, Conditions(given.facts, known))
@@ -826,7 +1113,7 @@ def _write_statements(
     serialize_openmp(body_lines, 0, len(body_lines))
 
     body_lines, gone = _substitute_locals(
-        body_lines, callee, indent, Names(callee.scope, modules)
+        body_lines, callee, indent, Names(callee.scope, modules), changes
     )
     fresh = {
         name: f"{Prefix.INLINED}{number}_{name}"
@@ -838,13 +1125,11 @@ def _write_statements(
         for name in fresh
         if any(compile_name_pattern(name).search(line) for line in body_lines)
     }
-    body_lines = rename_in_lines(
-        body_lines, {**{name: fresh[name] for name in used}, **given.mapping}
+    body_lines = _substitute_names(
+        body_lines,
+        {**fresh, **given.mapping},
+        given.sections,
     )
-    if given.sections:
-        # After the names of the callee are those of the caller: the call's
-        # subscripts are the caller's.
-        body_lines = _resubscript(body_lines, given.sections)
 
     return _Taken(
         body_lines,
@@ -934,6 +1219,184 @@ def _keeps_nest_on_host(
     return False
 
 
+class _ConstructNames(NamedTuple):
+    """The names given by a construct in the statements it encloses."""
+
+    description: str
+    names: list[str]
+
+
+def _find_construct_names(node: Base) -> _ConstructNames | None:
+    """Find associate names and indices that have no declaration."""
+    kind = kind_of(node)
+    if kind in ASSOCIATION_HEADERS:
+        label = kind.removesuffix("_Construct").replace("_", " ").upper()
+        article = "an" if label == "ASSOCIATE" else "a"
+        return _ConstructNames(
+            f"{article} {label} construct", list_associate_names(node)
+        )
+    if kind == "Ac_Implied_Do":
+        header, description = node, "an implied DO construct"
+    elif kind in {"Forall_Stmt", "Forall_Construct_Stmt"}:
+        header = require_part(node, "Forall_Header")
+        description = "a FORALL construct"
+    elif kind.endswith("Do_Construct"):
+        opening = find_part(node, "Nonlabel_Do_Stmt") or find_part(
+            node, "Label_Do_Stmt"
+        )
+        header = find_part(find_part(opening, "Loop_Control"), "Forall_Header")
+        if header is None:
+            return None
+        description = "a DO CONCURRENT construct"
+    else:
+        return None
+
+    return _ConstructNames(
+        description,
+        [str(index).lower() for index in read_index_scope(header).indices],
+    )
+
+
+def _check_construct_names(
+    callee: _Callee, call: Base, arguments: Sequence[Base], resolver: Resolver
+) -> None:
+    """Check for capture around the call and in the copied statements."""
+    # An array passed under an associate name may have other bounds than
+    # the hidden array whose declaration the resolver finds.
+    around = callee.free.copy()
+    inside = callee.local_values.union(callee.declared)
+    for dummy, actual in zip(callee.dummies, arguments, strict=True):
+        names = set(list_referenced_names(actual))
+        inside.update(names)
+        if callee.declared[dummy].bounds is not None:
+            around.update(names)
+
+    _check_scopes(callee, call, resolver, around, inside)
+
+
+def _reads_elements(bound: str, array: str, names: Names) -> bool:
+    """Tell whether a bound may read values of the array's elements."""
+    try:
+        expression = parse_alone(Fortran2003.Expr, bound)
+    except NoMatchError:
+        return True
+
+    # A change of idx(1) cannot affect size(idx) or lbound(idx, 1).
+    inquiries = {
+        name for name in ARRAY_INQUIRIES if names.find_meaning(name) is None
+    }
+    inquired = collect_inquired_arguments(expression, inquiries)
+    return any(
+        kind_of(item) in {"Name", "Intrinsic_Name"}
+        and str(item).lower() == array
+        and id(item) not in inquired
+        for item in walk(expression)
+    )
+
+
+def _check_section_bounds(
+    callee: _Callee,
+    call: Base,
+    given: _Arguments,
+    names: Names,
+    changes: FollowedChanges,
+) -> None:
+    """Check names in the offsets that adjust each subscript."""
+    offsets: set[str] = set()
+    for section in given.sections.values():
+        for pair in section.lowers:
+            if pair.needs_offset():
+                offsets.update(pair)
+
+    bounds = {
+        name.lower() for bound in offsets for name in _BOUND_NAME.findall(bound)
+    }
+    if not bounds:
+        return
+
+    resolver = names.resolver
+
+    # A caller's array can be declared outside a BLOCK around the call.
+    for block in (
+        node
+        for node in walk_ancestors(call)
+        if kind_of(node) == "Block_Construct"
+    ):
+        for name in sorted(bounds):
+            if resolver.find_meaning([block], name) is not None:
+                raise Unchanged(
+                    f"a BLOCK construct around the call names {name}"
+                )
+    _check_scopes(callee, call, resolver, bounds, bounds)
+
+    # A write through an ordinary assumed-shape dummy can change elements
+    # of its actual argument, but cannot reallocate it or retarget it.
+    assumed_shape = {
+        section.base.lower()
+        for dummy, section in given.sections.items()
+        if not _DEFERRED_SHAPE.search(callee.declared[dummy].attributes)
+    }
+
+    # A declared bound is evaluated on entry.
+    # An offset written into each subscript reads it again.
+    for name in sorted(bounds):
+        found = names.find_meaning(name)
+        if not isinstance(found, Declared):
+            continue
+
+        # A separate POINTER or ALLOCATABLE statement also gives shape.
+        scope = names.modules.read_declaring(found)
+        if found.name in scope.not_variables:
+            continue
+
+        if may_change_variable(
+            changes,
+            names.find_variable(name),
+            any(names.read_aliasing([[name]])),
+        ) and (
+            found.name not in scope.arrays
+            or (
+                name not in assumed_shape
+                and found.name in scope.allocatables | scope.pointers
+            )
+            or any(_reads_elements(bound, name, names) for bound in offsets)
+        ):
+            raise Unchanged(
+                f"the statements may change {name} in a lower bound"
+            )
+
+
+def _check_scopes(
+    callee: _Callee,
+    call: Base,
+    resolver: Resolver,
+    around: set[str],
+    inside: set[str],
+) -> None:
+    """Check names around the call and inside the callee respectively."""
+    for node in walk_ancestors(call):
+        if (scope := _find_construct_names(node)) is not None:
+            for name in scope.names:
+                if name in around:
+                    raise Unchanged(
+                        f"{scope.description} around the call names {name}"
+                    )
+
+    # A construct can also hide a dummy or local itself, which text
+    # substitution would rename along with the construct's own variable.
+    for scope in callee.inner_scopes:
+        for name in scope.names:
+            if name in inside:
+                raise Unchanged(
+                    f"{scope.description} in the callee names {name}"
+                )
+
+    for block in callee.blocks:
+        for name in sorted(inside):
+            if resolver.find_meaning([block], name) is not None:
+                raise Unchanged(f"a BLOCK construct in the callee names {name}")
+
+
 def _check_names_keep_meaning(
     callee: _Callee, call: Base, caller: Routine, resolver: Resolver
 ) -> None:
@@ -1005,6 +1468,8 @@ def inline_calls(
     callees: Iterable[str],
     constants: IntegerConstants = NO_CONSTANTS,
     others: Sequence[str] = (),
+    *,
+    summaries: ChangeSummaries | None = None,
 ) -> tuple[str, list[InlineRecord]]:
     """
     Replace calls to ``callees`` in the routines matching ``callers`` by the
@@ -1017,6 +1482,7 @@ def inline_calls(
     branches a constant argument decides and for telling the arrays of run-time
     size. ``others`` are the texts of the project's other sources, which hold
     the modules that USE statements may bring names from.
+    Pass ``summaries`` to share change summaries across the project.
 
     Returns the new text and one record per call: ``caller``, ``callee``,
     ``line`` and either ``inlined`` or the ``reason`` the call stays.
@@ -1027,15 +1493,35 @@ def inline_calls(
         return text, []
 
     lines, edits = rewrite.lines, rewrite.edits
-    modules = Modules.read(text, others)
-    routines = {scope.qualified: scope for scope in list_routines(rewrite.tree)}
+    if summaries is None:
+        summaries = summarize_changes([text, *others])
+
+    # Read the scopes that an OpenMP build sees.
+    # Edit the original lines so conditional statements keep their sentinels.
+    source = write_openmp_source(text)
+    reading = rewrite
+    if source is not None and source != text:
+        reading = Rewrite(source, rewrite.selected)
+
+    summaries = summaries.with_openmp
+
+    # A bare USE of a module outside the sources may hide any name here.
+    # Only the change summaries restrict it to the names of outside code.
+    modules = Modules(Resolver(summaries.modules.find_module))
+    if summaries.compiles_openmp:
+        constants = IntegerConstants(modules.resolver)
+
+    routines = {scope.qualified: scope for scope in list_routines(reading.tree)}
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
-    for scope, execution in rewrite.list_routines():
+    constructs = _list_construct_names(text, others)
+    for scope, execution in reading.list_routines():
         if scope.qualified in inlined:
             continue
 
+        outer = scope.hosts[0] if scope.is_internal() else scope.node
+        conditional = reading is not rewrite and _has_openmp_line(outer, lines)
         added: list[str] = []
         for call in walk(execution):
             if kind_of(call) != "Call_Stmt":
@@ -1062,7 +1548,9 @@ def inline_calls(
 
             callee = looked_at.get(target.qualified)
             if callee is None:
-                callee = looked_at[target.qualified] = _Callee(target)
+                callee = looked_at[target.qualified] = _Callee(
+                    target, modules, lines
+                )
 
             # A call in an IF statement stands on the lines of the IF statement.
             first, last = read_line_span(find_statement_of(call))
@@ -1072,6 +1560,9 @@ def inline_calls(
                 "line": first,
             }
             try:
+                if source is None:
+                    raise Unchanged("cannot parse the OpenMP-only lines")
+
                 refusal = find_reason_in_caller(
                     scope, call, name, target, modules.resolver
                 )
@@ -1094,10 +1585,21 @@ def inline_calls(
                         "the arguments are not all given, by position"
                     )
 
+                _check_construct_names(
+                    callee, call, arguments, modules.resolver
+                )
                 declared = _read_argument_declarations(
                     arguments, scope.list_scopes_at(call), modules
                 )
                 given = _bind_arguments(arguments, callee, declared)
+                changes = _check_argument_values(
+                    call, arguments, scope, summaries
+                )
+
+                if given.sections:
+                    _check_section_bounds(
+                        callee, call, given, Names(scope, modules), changes
+                    )
 
                 _check_names_keep_meaning(callee, call, scope, modules.resolver)
 
@@ -1105,13 +1607,18 @@ def inline_calls(
                     callee,
                     given,
                     numbers.next,
+                    constructs,
                     read_indent(lines[first - 1]),
                     lines,
                     constants,
                     modules,
+                    changes,
                 )
             except (Unchanged, ValueError) as reason:
-                records.append({**record, "reason": str(reason)})
+                explanation = str(reason)
+                if conditional and explanation != callee.reason:
+                    explanation += " (including OpenMP-only lines)"
+                records.append({**record, "reason": explanation})
                 continue
 
             numbers.take()
