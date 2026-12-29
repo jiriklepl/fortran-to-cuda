@@ -8,62 +8,11 @@ from compiler.tests.resident_application_support import (
     check_queue_modes,
     prepare_sources,
 )
-from compiler.tests.source_paths import RESIDENT
+from compiler.tests.source_paths import RESIDENT, resolve_source
 
-MODULE = dedent("""\
-    module m
-      use iso_c_binding
-      implicit none
-      integer :: w(64), seen
-      interface
-        module subroutine register()
-        end subroutine
-        subroutine ext_set(p) bind(c, name="save_callback")
-          use iso_c_binding
-          type(c_funptr), value :: p
-        end subroutine
-        subroutine ext_run() bind(c, name="finish")
-        end subroutine
-      end interface
-    contains
-      subroutine note() bind(c)
-        seen = w(1)
-      end subroutine
-      subroutine fill(a,n)
-        integer :: n, a(n), i
-        do i=1,n
-          a(i)=2+i
-        end do
-      end subroutine
-      subroutine step(total)
-        integer :: total
-        call fill(w,64)
-        call ext_run()
-        total = seen
-      end subroutine
-    end module
-    """)
-SUBMODULE = dedent("""\
-    submodule (m) impl
-    contains
-      module subroutine register()
-        call ext_set(c_funloc(note))
-      end subroutine
-    end submodule
-    """)
-MAIN = dedent("""\
-    program main
-      use m
-      integer :: total
-      w=-5
-      call register()
-      !$fort enter
-      call step(total)
-      !$fort leave
-      !$fort close
-      print '(i0)', total
-    end program
-    """)
+MODULE = RESIDENT / "submodule_callbacks/m.f90"
+SUBMODULE = RESIDENT / "submodule_callbacks/impl.f90"
+MAIN = RESIDENT / "submodule_callbacks/main.f90"
 
 REGISTER = "call ext_set(c_funloc(note))"
 OUTSIDE = ("ext_set", "ext_run")
@@ -103,18 +52,24 @@ def test_outside_call_observes_array_after_submodule_registration(tmp_path):
 def test_callback_reads_device_write(tmp_path, resident_builder, location):
     main, submodule = MAIN, SUBMODULE
     if location == "main":
-        main = MAIN.replace("call register()", REGISTER)
-        submodule = SUBMODULE.replace(REGISTER, "")
+        main = resolve_source(
+            MAIN.read_text().replace("call register()", REGISTER),
+            tmp_path / "main.f90",
+        )
+        submodule = SUBMODULE.read_text().replace(REGISTER, "")
     report, _ = prepare(
         tmp_path,
         submodule=submodule,
         main=main,
         fortran=resident_builder.get_fortran(),
     )
-    assert run_callback(tmp_path, resident_builder, report, launches=1) == "3\n"
+    output = run_callback(
+        tmp_path, resident_builder, report, launches=1, main=main
+    )
+    assert output == "3\n"
 
 
-def run_callback(tmp_path, resident_builder, report, launches):
+def run_callback(tmp_path, resident_builder, report, launches, main=MAIN):
     library = str(RESIDENT / "callbacks/library.c")
     report["sources"].append(
         {"original": library, "resident": library, "changed": False}
@@ -122,7 +77,7 @@ def run_callback(tmp_path, resident_builder, report, launches):
     binaries = resident_builder(
         report,
         tmp_path / "build",
-        programs={"main": tmp_path / "main.f90"},
+        programs={"main": main},
         name="callbacks",
     )
     return check_queue_modes(binaries, "main", tmp_path, launches=launches)
@@ -136,7 +91,8 @@ def test_separate_module_procedure_preserves_known_and_unknown_targets(
           procedure() :: cb
         """)
     module = (
-        MODULE.replace("module subroutine register()", header)
+        MODULE.read_text()
+        .replace("module subroutine register()", header)
         .replace('bind(c, name="save_callback")', "")
         .replace("type(c_funptr), value :: p", "procedure() :: p")
     )
@@ -152,7 +108,7 @@ def test_separate_module_procedure_preserves_known_and_unknown_targets(
         tmp_path,
         module,
         submodule,
-        MAIN.replace("call register()", "call register(note)"),
+        MAIN.read_text().replace("call register()", "call register(note)"),
     )
     (access,) = report["audit"]
     assert access["text"] == "CALL ext_run"
@@ -182,8 +138,10 @@ def write_registration(private=True):
         call fill(w,64)
         total = w(1)
         """)
-    module = MODULE.replace("a(i)=2+i", "a(i)=a(i)+2+i").replace(
-        "total = seen", steps
+    module = (
+        MODULE.read_text()
+        .replace("a(i)=2+i", "a(i)=a(i)+2+i")
+        .replace("total = seen", steps)
     )
     if not private:
         module = module.replace("seen = w(1)", "w(1) = 2*w(1) + 10")
@@ -215,12 +173,13 @@ def test_callback_and_entries_see_intervening_writes(
         *write_registration(private),
         fortran=resident_builder.get_fortran(),
     )
-    # Registration writes 0. Entries add 3 and callbacks write 16 and 48.
+    # Registration writes 0.
+    # Entries add 3 and callbacks write 16 and 48.
     assert run_callback(tmp_path, resident_builder, report, launches) == "51\n"
 
 
 def test_direct_submodule_call_ends_epoch(tmp_path):
-    module = MODULE.replace("call ext_run()", "call register()")
+    module = MODULE.read_text().replace("call ext_run()", "call register()")
     report, text = prepare(tmp_path, module)
     (access,) = report["audit"]
     assert access["access"] == "leave"
@@ -240,15 +199,17 @@ def test_direct_submodule_call_ends_epoch(tmp_path):
 def test_unrelated_described_call_stays_narrow(tmp_path, registration, outside):
     report, _ = prepare(
         tmp_path,
-        submodule=SUBMODULE.replace(REGISTER, registration),
+        submodule=SUBMODULE.read_text().replace(REGISTER, registration),
         outside=outside,
     )
     assert report["audit"] == []
 
 
 def test_submodule_callback_component_keeps_possible_targets(tmp_path):
-    module = MODULE.replace('bind(c, name="save_callback")', "").replace(
-        "type(c_funptr), value :: p", "procedure() :: p"
+    module = (
+        MODULE.read_text()
+        .replace('bind(c, name="save_callback")', "")
+        .replace("type(c_funptr), value :: p", "procedure() :: p")
     )
     module = module.replace("note() bind(c)", "note()")
     submodule = dedent("""\
@@ -274,8 +235,10 @@ def test_submodule_callback_component_keeps_possible_targets(tmp_path):
 
 
 def test_saved_function_pointer_guards_unknown_callback(tmp_path):
-    module = MODULE.replace('bind(c, name="save_callback")', "").replace(
-        "type(c_funptr), value :: p", "class(*) :: p"
+    module = (
+        MODULE.read_text()
+        .replace('bind(c, name="save_callback")', "")
+        .replace("type(c_funptr), value :: p", "class(*) :: p")
     )
     registration = dedent("""\
         type(c_funptr) :: saved
@@ -283,7 +246,7 @@ def test_saved_function_pointer_guards_unknown_callback(tmp_path):
         call ext_set(saved)
         """)
     report, _ = prepare(
-        tmp_path, module, SUBMODULE.replace(REGISTER, registration)
+        tmp_path, module, SUBMODULE.read_text().replace(REGISTER, registration)
     )
     (access,) = report["audit"]
     assert access["access"] == "leave"

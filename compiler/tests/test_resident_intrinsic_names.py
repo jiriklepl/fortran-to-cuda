@@ -9,41 +9,10 @@ from compiler.tests.resident_application_support import (
     check_queue_modes,
     prepare_sources,
 )
+from compiler.tests.source_paths import RESIDENT
 
 ROUTINES = ("operations::fill", "operations::double_values")
-SOURCE = dedent("""\
-    module data
-      implicit none
-      real(8) :: all(64), range(64), size(64), maxval(64), w(64)
-    end module
-
-    module operations
-      implicit none
-    contains
-      subroutine fill(x, n)
-        integer, intent(in) :: n
-        real(8), intent(out) :: x(n)
-        integer :: i
-        do i = 1, n
-          x(i) = 2 + i
-        end do
-      end subroutine
-
-      subroutine increment(x)
-        real(8), intent(inout) :: x
-        x = x + 1
-      end subroutine
-
-      subroutine double_values(x, n)
-        integer, intent(in) :: n
-        real(8), intent(inout) :: x(n)
-        integer :: i
-        do i = 1, n
-          x(i) = x(i) * 2
-        end do
-      end subroutine
-    end module
-    """)
+SOURCE = RESIDENT / "intrinsic_names/work.f90"
 
 
 def _write_program(name="all", imported="use data", local=""):
@@ -111,25 +80,13 @@ def test_host_access_follows_visible_array(tmp_path, name, imported, local):
 
 
 def test_imported_size_reads_subscript_array(tmp_path):
-    program = dedent("""\
-        program main
-          use operations
-          use data
-          implicit none
-          integer :: indices(2)
-          integer :: total
-          !$fort enter
-          call fill(indices, 2)
-          call fill(size, 64)
-          total = sum(size(indices))
-          !$fort leave
-          print *, total
-          !$fort close
-        end program
-        """)
+    program = RESIDENT / "intrinsic_names/indices.f90"
     prepared, _ = prepare_sources(
         tmp_path,
-        {"work.f90": SOURCE.replace("real(8)", "integer"), "main.f90": program},
+        {
+            "work.f90": SOURCE.read_text().replace("real(8)", "integer"),
+            "main.f90": program,
+        },
         ROUTINES,
     )
     assert any(
@@ -138,30 +95,7 @@ def test_imported_size_reads_subscript_array(tmp_path):
 
 
 def test_genuine_intrinsic_calls_respect_local_scope(tmp_path):
-    program = dedent("""\
-        program main
-          use operations
-          use data
-          implicit none
-          real(8) :: total
-          !$fort enter
-          call fill(w, 64)
-          call fill(all, 64)
-          call fill(size, 64)
-          call fill(maxval, 64)
-          block
-            intrinsic size, maxval
-            real(8) :: all
-            total = size(w)
-            total = maxval(w)
-            all = 7
-            total = all
-          end block
-          !$fort leave
-          print *, total
-          !$fort close
-        end program
-        """)
+    program = RESIDENT / "intrinsic_names/intrinsic.f90"
     prepared, _ = prepare_sources(
         tmp_path, {"work.f90": SOURCE, "main.f90": program}, ROUTINES
     )
@@ -171,25 +105,9 @@ def test_genuine_intrinsic_calls_respect_local_scope(tmp_path):
 
 
 def test_associate_name_hides_imported_array(tmp_path):
-    program = dedent("""\
-        program main
-          use operations
-          use data
-          implicit none
-          real(8) :: total
-          !$fort enter
-          call fill(all, 64)
-          call fill(w, 64)
-          associate (all => w(1:3))
-            total = all(1)
-          end associate
-          !$fort leave
-          print *, total
-          !$fort close
-        end program
-        """)
+    program = RESIDENT / "intrinsic_names/associate.f90"
     _, texts = prepare_sources(
         tmp_path, {"work.f90": SOURCE, "main.f90": program}, ROUTINES
     )
-    body = texts["main.f90"].split("associate (all => w(1:3))")[1]
+    body = texts[program.name].split("associate (all => w(1:3))")[1]
     assert "resident%held(w)" in body.split("total = all(1)")[0]

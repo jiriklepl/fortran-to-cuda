@@ -149,6 +149,21 @@ def prepare_sources(
     )
 
 
+def check_prepared_fortran(tmp_path, prepared, *, preprocess=False):
+    """Compile the prepared host source with its runtime and interfaces."""
+    subprocess.run(
+        [
+            require_fortran(),
+            *(["-cpp"] if preprocess else []),
+            "-fsyntax-only",
+            "-ffree-line-length-none",
+            *list_prepared_fortran(prepared),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
+
 class Run(NamedTuple):
     """What a program printed, and the trace of its runtime."""
 

@@ -1,31 +1,19 @@
 """Host access through EQUIVALENCE and COMMON storage."""
 
-import subprocess
 from textwrap import dedent
 
 import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
-    count_launches,
-    list_prepared_fortran,
+    check_prepared_fortran,
+    check_queue_modes,
     prepare_sources,
     read_routine_text,
-    require_fortran,
-    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
 SOURCES = RESIDENT / "storage_association"
-PROGRAM = dedent("""\
-    program main
-      use solver
-      !$fort enter
-      call run()
-      !$fort leave
-      !$fort close
-    end program
-    """)
 
 
 @pytest.mark.parametrize(
@@ -53,19 +41,11 @@ def test_host_access_through_storage_association(
         tmp_path,
         resident_builder,
         [SOURCES / source],
-        {"example": PROGRAM},
+        {"example": RESIDENT / "run_solver.f90"},
         ("solver::run", *entries),
     )
-    native = run_program(binaries["example-native"])
-    assert native.output.split() == expected
-    for queue in ("0", "1"):
-        device = run_program(
-            binaries["example"],
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        assert count_launches(device.trace) == launches, "\n".join(device.trace)
-        assert device.output == native.output
+    output = check_queue_modes(binaries, "example", tmp_path, launches=launches)
+    assert output.split() == expected
 
 
 def test_host_access_follows_namelist_but_skips_unrelated_local(tmp_path):
@@ -103,17 +83,7 @@ def test_prepared_equivalence_objects_compile_without_target(tmp_path):
     routine = read_routine_text(text, "run")
     assert "c_loc(local" not in routine.lower()
     assert "c_loc(one_cell" not in routine.lower()
-    subprocess.run(
-        [
-            require_fortran(),
-            "-cpp",
-            "-ffree-line-length-none",
-            "-fsyntax-only",
-            *list_prepared_fortran(prepared),
-        ],
-        cwd=tmp_path,
-        check=True,
-    )
+    check_prepared_fortran(tmp_path, prepared, preprocess=True)
 
 
 @pytest.mark.parametrize("array", ["same", "shared"])

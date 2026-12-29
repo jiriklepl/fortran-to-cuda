@@ -1,15 +1,12 @@
 """Writes through one name of storage that a Nest uses through another."""
 
-from textwrap import dedent
-
 import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
-    count_launches,
+    check_queue_modes,
     prepare_sources,
     read_routine_text,
-    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -40,30 +37,17 @@ def test_overlapping_writes_stay_on_host(tmp_path):
 
 @pytest.mark.cuda
 def test_overlapping_writes_keep_source_order(tmp_path, resident_builder):
-    program = dedent("""\
-        program main
-          use solver
-          !$fort enter
-          call run()
-          !$fort leave
-          !$fort close
-        end program
-        """)
     _, binaries = build_programs(
-        tmp_path, resident_builder, [SOURCE], {"example": program}, ROUTINES
+        tmp_path,
+        resident_builder,
+        [SOURCE],
+        {"example": RESIDENT / "run_solver.f90"},
+        ROUTINES,
     )
-    native = run_program(binaries["example-native"])
-    assert native.output.split() == ["5", "76", "76", "6", "6", "2", "6", "6"]
-    for queue in ("0", "1"):
-        device = run_program(
-            binaries["example"],
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        # Six fills, one write to an independent COMMON member and one
-        # read through both EQUIVALENCE names.
-        assert count_launches(device.trace) == 8, "\n".join(device.trace)
-        assert device.output == native.output
+    # Six fills, one write to an independent COMMON member and one
+    # read through both EQUIVALENCE names.
+    output = check_queue_modes(binaries, "example", tmp_path, launches=8)
+    assert output.split() == ["5", "76", "76", "6", "6", "2", "6", "6"]
 
 
 def test_common_members_and_fields_only_conflict_with_other_views(tmp_path):

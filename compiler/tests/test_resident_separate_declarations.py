@@ -1,18 +1,13 @@
 """Host access to arrays declared across statements."""
 
-import subprocess
-from textwrap import dedent
-
 import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
-    count_launches,
-    list_prepared_fortran,
+    check_prepared_fortran,
+    check_queue_modes,
     prepare_sources,
     read_routine_text,
-    require_fortran,
-    run_program,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -24,15 +19,6 @@ ROUTINES = (
     "operations::fill",
     "operations::double_values",
 )
-PROGRAM = dedent("""\
-    program main
-      use solver
-      !$fort enter
-      call run()
-      !$fort leave
-      !$fort close
-    end program
-    """)
 
 
 @pytest.mark.cuda
@@ -40,10 +26,14 @@ def test_host_reads_and_writes_separately_declared_arrays(
     tmp_path, resident_builder
 ):
     _, binaries = build_programs(
-        tmp_path, resident_builder, [SOURCE], {"example": PROGRAM}, ROUTINES
+        tmp_path,
+        resident_builder,
+        [SOURCE],
+        {"example": RESIDENT / "run_solver.f90"},
+        ROUTINES,
     )
-    native = run_program(binaries["example-native"])
-    assert list(map(int, native.output.split())) == [
+    output = check_queue_modes(binaries, "example", tmp_path, launches=12)
+    assert list(map(int, output.split())) == [
         3,
         14,
         3,
@@ -53,14 +43,6 @@ def test_host_reads_and_writes_separately_declared_arrays(
         18,
         19,
     ]
-    for queue in ("0", "1"):
-        device = run_program(
-            binaries["example"],
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        assert count_launches(device.trace) == 12, "\n".join(device.trace)
-        assert device.output == native.output
 
 
 def test_mixed_declarations_bind_only_arrays(tmp_path):
@@ -94,14 +76,4 @@ def test_mixed_declarations_bind_only_arrays(tmp_path):
         assert f"resident%held({name})" in run
     assert "allocated(scratch)" in run
     assert "associated(p)" in run
-    subprocess.run(
-        [
-            require_fortran(),
-            "-cpp",
-            "-ffree-line-length-none",
-            "-fsyntax-only",
-            *list_prepared_fortran(prepared),
-        ],
-        cwd=tmp_path,
-        check=True,
-    )
+    check_prepared_fortran(tmp_path, prepared, preprocess=True)

@@ -10,75 +10,11 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
 )
+from compiler.tests.source_paths import RESIDENT
 
-SOURCE = dedent("""\
-    module m
-      implicit none
-      type frame
-        real(8), allocatable :: s(:,:)
-      end type
-      type, extends(frame) :: sframe
-        integer :: q = 0
-      end type
-    contains
-      subroutine step(a, d, n, total, action)
-        integer, intent(in) :: n
-        real(8), contiguous, intent(inout) :: a(:,:)
-        class(sframe), intent(inout) :: d
-        real(8), intent(out) :: total
-        character(*), intent(in) :: action
-        type(frame) :: o
-        integer :: i, j
-        do j = 1, n
-          do i = 1, n
-            d%s(i,j) = a(i,j) + 1
-          end do
-        end do
-        select case (action)
-        case ('parent')
-          total = d%frame%s(1,1) + d%frame%s(n,n)
-        case ('direct')
-          total = d%s(1,1) + d%s(n,n)
-        case ('associate')
-          associate (f => d%frame)
-            total = f%s(1,1)
-          end associate
-        case ('write', 'replace')
-          if (action == 'write') then
-            d%frame%s(1,1) = 7
-          else
-            o%s = a + 6
-            d%frame = o
-          end if
-          do j = 1, n
-            do i = 1, n
-              d%s(i,j) = d%s(i,j) * 2
-            end do
-          end do
-          total = d%s(1,1)
-        end select
-      end subroutine
-    end module
-    """)
+SOURCE = RESIDENT / "parent_components/m.f90"
 
-MAIN = dedent("""\
-    program main
-      use m
-      implicit none
-      integer, parameter :: n = 64
-      real(8) :: a(n,n), total
-      type(sframe) :: d
-      character(16) :: action
-      call get_command_argument(1, action)
-      a = 1
-      allocate(d%s(n,n), source=-5d0)
-      !$fort stay
-      call step(a, d, n, total, action)
-      !$fort end stay
-      !$fort close
-      print *, int(total)
-    end program
-    """)
+MAIN = RESIDENT / "parent_components/main.f90"
 
 
 @pytest.mark.cuda

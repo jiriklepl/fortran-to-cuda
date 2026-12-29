@@ -1,7 +1,5 @@
 """Host access follows pointer components to arrays kept by Entries."""
 
-from textwrap import dedent
-
 import pytest
 
 from compiler.tests.resident_application_support import (
@@ -11,90 +9,14 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.source_paths import RESIDENT
 
-SOURCE = dedent("""\
-    module frames
-      implicit none
-      type frame
-        real(8), allocatable :: s(:,:)
-      end type
-      type holder
-        real(8), pointer :: p(:,:) => null()
-      end type
-      type link_type
-        type(frame), pointer :: f => null()
-      end type
-      type(link_type) :: link
-      type(frame), target :: d, other
-      type(holder) :: one, h(2)
-    contains
-      subroutine fill_s(d,n)
-        type(frame) :: d
-        integer :: n,i
-        do i=1,n
-          d%s(i,1) = 2
-        end do
-      end subroutine
-      subroutine increment(d,n)
-        type(frame) :: d
-        integer :: n,i
-        do i=1,n
-          d%s(i,1) = d%s(i,1) + 1
-        end do
-      end subroutine
-      subroutine run()
-        one%p => d%s
-        call fill_s(d,64)
-        print *, int(one%p(1,1))
-        one%p(1,1) = 7
-        call increment(d,64)
-        print *, int(one%p(1,1))
-        one%p => other%s
-        call fill_s(d,64)
-        print *, int(one%p(1,1))
-        one%p => d%s
-        print *, int(one%p(1,1))
-        nullify(one%p)
-        if (associated(one%p)) print *, int(one%p(1,1))
-
-        h(2)%p => d%s
-        d%s(1,1) = -5
-        call fill_s(d,64)
-        print *, int(h(2)%p(1,1))
-        h(2)%p(1,1) = 7
-        call increment(d,64)
-        print *, int(h(2)%p(1,1))
-
-        link%f => d
-        call fill_s(d,64)
-        call ext(link)
-        call increment(d,64)
-        print *, int(d%s(1,1))
-      end subroutine
-    end module
-    """)
+SOURCE = RESIDENT / "pointer_components/frames.f90"
 ROUTINES = ("frames::*",)
 
 
-MAIN = dedent("""\
-    program main
-      use frames
-      implicit none
-      allocate(d%s(64,1), other%s(64,1), source=-5d0)
-      !$fort enter
-      call run()
-      !$fort leave
-      !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "pointer_components/main.f90"
 
 
-OUTSIDE = dedent("""\
-    subroutine ext(obj)
-      use frames, only: link_type
-      type(link_type) :: obj
-      obj%f%s(1,1) = 10 * obj%f%s(1,1)
-    end subroutine
-    """)
+OUTSIDE = RESIDENT / "pointer_components/outside.f90"
 
 
 def prepare_run(tmp_path, outside=("ext",), source=SOURCE):
@@ -131,7 +53,7 @@ def test_fixed_pointer_component_follows_target(tmp_path):
 def test_uncertain_pointer_target_is_published(tmp_path, target):
     source = SOURCE
     if target == "one%p":
-        source = source.replace("p(:,:) => null()", "p(:,:)")
+        source = source.read_text().replace("p(:,:) => null()", "p(:,:)")
     run = prepare_run(tmp_path, source=source).split(f"{target} =>")[1]
     read, write, _ = run.split(f"print *, int({target}(1,1))")
     assert "resident%publish" in read.split("call fill_s(d,64)")[1]
@@ -147,7 +69,8 @@ def test_handed_object_reaches_arrays_behind_pointer(tmp_path, outside):
 
 def test_handed_object_checks_pointer_target(tmp_path):
     run = prepare_run(
-        tmp_path, source=SOURCE.replace("call ext(link)", "call ext(one)")
+        tmp_path,
+        source=SOURCE.read_text().replace("call ext(link)", "call ext(one)"),
     )
     before = run.rsplit("call fill_s(d,64)", 1)[1].split("call ext(one)")[0]
     assert "associated(one%p)" in before
@@ -182,15 +105,14 @@ def test_pointer_components_and_outside_writes(tmp_path, resident_builder):
         fortran=resident_builder.get_fortran(),
     )
     # Outside code is available only when linking.
-    library = tmp_path / "outside.f90"
-    library.write_text(OUTSIDE)
+    library = OUTSIDE
     project["sources"].append(
         {"original": str(library), "resident": str(library), "changed": False}
     )
     binaries = resident_builder(
         project,
         tmp_path / "built",
-        programs={"links": tmp_path / "main.f90"},
+        programs={"links": MAIN},
         name="links",
     )
     output = check_queue_modes(binaries, "links", tmp_path, launches=7)

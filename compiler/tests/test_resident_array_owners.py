@@ -1,6 +1,6 @@
 """Host access to arrays handed to Entries through their owners."""
 
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
@@ -8,77 +8,19 @@ from compiler.resident.build import FORTRAN_OPTIONS
 from compiler.tests.resident_application_support import (
     build_programs,
     check_queue_modes,
-    count_launches,
     prepare_sources,
     read_routine_text,
-    run_program,
 )
+from compiler.tests.source_paths import RESIDENT
 
-SOURCE = dedent("""\
-    module frames
-      implicit none
-      type frame
-        real(8), allocatable :: s(:,:)
-      end type
-      type(frame), target :: g(2), d, other
-      type(frame), allocatable :: al
-      type(frame), pointer :: p => null()
-    contains
-      subroutine fill_plain(x, n)
-        integer :: n, i
-        real(8) :: x(:,:)
-        do i = 1, n
-          x(i,1) = 2
-        end do
-      end subroutine
-      subroutine increment(x, n)
-        integer :: n, i
-        real(8) :: x(:,:)
-        do i = 1, n
-          x(i,1) = x(i,1) + 1
-        end do
-      end subroutine
-      subroutine run()
-        integer :: k
-        call fill_plain(d%s, 64)
-        print *, int(d%s(1,1))
-        call fill_plain(al%s, 64)
-        print *, int(al%s(1,1))
-        call fill_plain(p%s, 64)
-        print *, int(p%s(1,1))
-        call fill_plain(g(2)%s, 64)
-        print *, int(other%s(1,1))
-        print *, int(g(2)%s(1,1))
-        k = 1
-        g(k)%s(1,1) = -5
-        call fill_plain(g(k)%s, 64)
-        print *, int(g(k)%s(1,1))
-        k = 2
-        g(k)%s(1,1) = 7
-        call increment(g(k)%s, 64)
-        print *, int(g(2)%s(1,1))
-      end subroutine
-    end module
-    """)
+SOURCE = RESIDENT / "array_owners/frames.f90"
 ROUTINES = ("frames::*",)
-MAIN = dedent("""\
-    program main
-      use frames
-      implicit none
-      allocate(al)
-      p => g(1)
-      allocate(d%s(64,1), al%s(64,1), p%s(64,1), g(2)%s(64,1), other%s(64,1), source=-5d0)
-      !$fort enter
-      call run()
-      !$fort leave
-      !$fort close
-    end program
-    """)
+MAIN = RESIDENT / "array_owners/main.f90"
 
 
 @pytest.mark.parametrize("dtype", ["real(8)", "integer"])
 def test_element_array_read_after_plain_argument(tmp_path, dtype):
-    source = SOURCE.replace("real(8)", dtype)
+    source = SOURCE.read_text().replace("real(8)", dtype)
     _, text = prepare_sources(
         tmp_path, {"frames.f90": source}, ROUTINES
     ).select_source("frames.f90")
@@ -110,16 +52,8 @@ def test_host_changes_element_array_before_next_entry(
         {"owners": MAIN},
         ROUTINES,
     )
-    native = run_program(binaries["owners-native"])
-    assert native.output.split() == ["2", "2", "2", "-5", "2", "2", "8"]
-    for queue in ("0", "1"):
-        run = run_program(
-            binaries["owners"],
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        assert count_launches(run.trace) == 6, "\n".join(run.trace)
-        assert run.output == native.output
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=6)
+    assert output.split() == ["2", "2", "2", "-5", "2", "2", "8"]
 
 
 @pytest.mark.parametrize(
@@ -133,7 +67,7 @@ def test_host_changes_element_array_before_next_entry(
     ],
 )
 def test_publish_before_unsafe_element_lookup(tmp_path, read):
-    source = SOURCE.replace("print *, int(g(k)%s(1,1))", read)
+    source = SOURCE.read_text().replace("print *, int(g(k)%s(1,1))", read)
     _, text = prepare_sources(
         tmp_path, {"frames.f90": source}, ROUTINES
     ).select_source("frames.f90")
@@ -146,9 +80,10 @@ def test_publish_before_unsafe_element_lookup(tmp_path, read):
 
 
 def write_run(body):
-    start = SOURCE.index("    call fill_plain(d")
-    end = SOURCE.index("  end subroutine", start)
-    return SOURCE[:start] + body + "\n" + SOURCE[end:]
+    source = SOURCE.read_text()
+    start = source.index("    call fill_plain(d")
+    end = source.index("  end subroutine", start)
+    return source[:start] + indent(body, "    ") + "\n" + source[end:]
 
 
 @pytest.mark.parametrize("block", [False, True])
