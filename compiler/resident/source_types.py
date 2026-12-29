@@ -28,7 +28,7 @@ from compiler.resident.names import (
     VisibleNames,
     read_derived_type,
 )
-from compiler.resident.routines import normalize
+from compiler.resident.routines import Declaration, normalize
 
 
 # Compared by identity: each binding statement is one binding.
@@ -96,6 +96,17 @@ class SourceType:
             chain.append(current)
             current = current.parent
         return chain
+
+    def find_component(self, name: str) -> Declaration | None:
+        """Find a component of its own or inherited, or its parent component."""
+        return next(
+            (
+                component
+                for owner in self.list_chain()
+                if (component := owner.derived.find_component(name)) is not None
+            ),
+            None,
+        )
 
     def extends_unknown(self) -> bool:
         """Tell whether it extends, at some step, a type no source defines."""
