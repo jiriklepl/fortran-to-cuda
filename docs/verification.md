@@ -437,7 +437,9 @@ pre-push: skips: 1 (0 CUDA) ELMM_CONFIGURED names no sources
 | Report | Meaning |
 | --- | --- |
 | `selected` | Each test once. Setup and teardown errors take precedence. |
-| `cuda` | Selected GPU tests, including module marks. `no CUDA tests selected` means the selection included none. `all 20 CUDA tests skipped` means it included 20 and none ran. |
+| `cuda` | Selected GPU tests, including module marks |
+| `no CUDA tests selected` | The selection included no GPU tests |
+| `all 20 CUDA tests skipped` | The selection included 20 GPU tests, but none ran |
 | `subtests` | Counted separately, including skips |
 | `skips` | Grouped by reason, with the CUDA share in parentheses |
 | `test counts unavailable` | Interrupted run, worker failure or missing report. Pytest still determines the push result. |
