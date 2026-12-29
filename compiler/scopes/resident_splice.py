@@ -25,6 +25,7 @@ from textwrap import dedent, indent
 from typing import Any, NamedTuple
 
 from compiler.resident.editing import read_code, separate_statements
+from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     GENERATED,
@@ -1490,14 +1491,14 @@ def collect_bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
 def collect_bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
     """
     Collect the fields of elements of arrays of derived type that entries bind,
-    each as ``type%field``.
+    including the defining type after a USE rename.
     """
     return {
-        resource["of"]
+        field_name
         for package in packages
         for item in package["entries"]
         for resource in item["entry_nests"]["resources"]
-        if "of" in resource
+        for field_name in list_field_names(resource)
     }
 
 

@@ -57,6 +57,7 @@ from compiler.frontend.source_effects import (
     Scope,
     SourceEffects,
 )
+from compiler.frontend.source_scopes import ComponentSchema
 from compiler.frontend.syntax import (
     collect_other_names,
     find_parent_begun_by,
@@ -776,7 +777,7 @@ class _ArrayUses:
                     pending.append(nested)
                     if nested is not None and member.axes:
                         self.copied_fields.update(
-                            f"{nested.name}%{name}"
+                            field_origin(nested, name)
                             for parent in list_type_hierarchy(nested, resolve)
                             for name in parent.members
                         )
@@ -2200,6 +2201,11 @@ def find_table_uses(
         not references.isdisjoint(changed),
         references,
     )
+
+
+def field_origin(schema: ComponentSchema, field: str) -> str:
+    """Name an Element field by its type before any USE rename."""
+    return f"{schema.scope.module}::{schema.name}%{field}"
 
 
 def list_fields_inside(

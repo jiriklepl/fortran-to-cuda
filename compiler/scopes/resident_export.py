@@ -111,6 +111,7 @@ from compiler.scopes.resident_uses import (
     check_lists_as_bound,
     collect_array_uses,
     collect_structure_fields,
+    field_origin,
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
@@ -1352,9 +1353,8 @@ class _SelectedRoutine(_RoutineScan):
                 typename[1],
             )
             if schema is not None:
-                records[resource]["field_origin"] = (
-                    f"{schema.scope.module}::{schema.name}%"
-                    + "%".join(access.path)
+                records[resource]["field_origin"] = field_origin(
+                    schema, "%".join(access.path)
                 )
 
             if "list" in access.root_binding.attributes:

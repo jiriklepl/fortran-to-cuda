@@ -1,16 +1,20 @@
-module frames
+module kinds
   implicit none
   type point
     real(8) :: v
   end type
+end module
+module frames
+  use kinds, only: joint => point
+  implicit none
   type container
-    type(point), allocatable :: items(:)
+    type(joint), allocatable :: items(:)
   end type
   type(container), target :: b(2)
 contains
   subroutine fill_plain(x, n)
     integer :: n, i
-    type(point), target :: x(:)
+    type(joint), target :: x(:)
     do i = 1, n
       x(i)%v = 2
     end do

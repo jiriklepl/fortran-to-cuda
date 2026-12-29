@@ -8,7 +8,7 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
@@ -46,6 +46,13 @@ class ResourceRecord(BindingRecord):
 
     # The field under the type's defining name, even after a USE rename.
     field_origin: NotRequired[str]
+
+
+def list_field_names(resource: Mapping[str, Any]) -> tuple[str, ...]:
+    """Name an Entry's field by its local and defining types."""
+    if "field_origin" in resource:
+        return resource["of"], resource["field_origin"]
+    return (resource["of"],) if "of" in resource else ()
 
 
 class Structure(TypedDict):

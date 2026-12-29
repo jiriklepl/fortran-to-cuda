@@ -55,6 +55,7 @@ from compiler.scopes.resident_followed import (
 from compiler.scopes.resident_records import (
     RetriedExport,
     Temporary,
+    list_field_names,
     make_rejection,
 )
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
@@ -241,7 +242,8 @@ def _keep_untracked_arrays_on_host(
                 {
                     of
                     for resource in entry.get("resources", ())
-                    if (of := resource.get("of")) in unnamed
+                    for of in list_field_names(resource)
+                    if of in unnamed
                 }
             )
             if entry["routine"] in reentering:

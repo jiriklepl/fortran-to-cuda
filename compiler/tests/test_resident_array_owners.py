@@ -482,8 +482,17 @@ def test_publish_when_selector_cannot_identify_target(tmp_path, selector, read):
     assert "resident%held(p%s)" not in before
 
 
-def test_table_copy_protects_fields_kept_through_list(tmp_path):
-    run = prepare_run(tmp_path, RESIDENT / "array_owners/table.f90")
+TABLE = RESIDENT / "array_owners/table.f90"
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_table_copy_protects_fields_kept_through_list(tmp_path, renamed):
+    source = TABLE.read_text()
+    if not renamed:
+        source = source.replace("joint => point", "point").replace(
+            "joint", "point"
+        )
+    run = prepare_run(tmp_path, source)
     _, read, replace = run.split("call fill_plain(b(1)%items, 64)")
     assert "resident%publish()" in read.split("copy =")[0]
     assert "resident%publish()" in replace.split("b(1) =")[0]
