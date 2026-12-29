@@ -32,6 +32,7 @@ from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     KEYWORD_ARGUMENTS,
     NodeOrSequence,
+    find_entity_initializer,
     find_part,
     get_association_header,
     get_extended_type,
@@ -334,7 +335,12 @@ def may_call_component_assignment(
 
 
 def list_array_components(
-    analysis: SourceEffects, scope: Scope, owner: Binding, consumer_scope: Scope
+    analysis: SourceEffects,
+    scope: Scope,
+    owner: Binding,
+    consumer_scope: Scope,
+    *,
+    host_pointers: bool = False,
 ) -> list[Binding]:
     """
     List the arrays of numbers that a scalar object of derived type holds.
@@ -355,6 +361,8 @@ def list_array_components(
     inside an object that is a component. Those behind a pointer or inside an
     allocatable or array-valued component are not found this way. An object
     that is itself an array, a pointer, allocatable or optional has none.
+    With ``host_pointers``, include initialized array pointers whose targets
+    Outside code can also reach.
 
     ``scope`` is where the type of the object is looked up when the binding
     names no declaring scope. ``consumer_scope`` is the scope that names the
@@ -386,6 +394,7 @@ def list_array_components(
                         Fortran2003.Name(member),
                         consumer_scope=consumer_scope,
                         allocated=True,
+                        host_pointer=host_pointers,
                     )
                 except CompilationError:
                     continue
@@ -410,6 +419,8 @@ def holds_unlisted_array(
     scope: Scope,
     owner: Binding,
     listed: Collection[str],
+    *,
+    pointers_only: bool = False,
 ) -> bool:
     """
     Tell whether a variable of derived type may hold an array that is not
@@ -426,9 +437,12 @@ def holds_unlisted_array(
     a type that the sources do not show, and in a CLASS object, whose type can
     extend the declared one.
     Characters and complex numbers do not count: no entry keeps them.
+    With ``pointers_only``, check for reachable targets behind pointers.
     """
 
-    def visit(defining: Scope, dtype: str, resource: str) -> bool:
+    def visit(
+        defining: Scope, dtype: str, resource: str, ancestors: tuple[int, ...]
+    ) -> bool:
         if not dtype.startswith(("type", "class")):
             return False
 
@@ -440,6 +454,9 @@ def holds_unlisted_array(
         )
         if schema is None or schema.reason:
             return True
+        if id(schema.node) in ancestors:
+            return False
+        ancestors = (*ancestors, id(schema.node))
 
         for name, component in schema.members.items():
             member = f"{resource}%{name}"
@@ -450,19 +467,22 @@ def holds_unlisted_array(
                 continue
 
             if (
-                component.axes
-                or component.flags & {"pointer", "allocatable"}
-                or visit(schema.scope, member_type, member)
+                "pointer" in component.flags
+                or (
+                    not pointers_only
+                    and (component.axes or "allocatable" in component.flags)
+                )
+                or visit(schema.scope, member_type, member, ancestors)
             ):
                 return True
 
         # Inherited components are named like the type's own.
         return schema.parent is not None and visit(
-            schema.scope, f"type({schema.parent})", resource
+            schema.scope, f"type({schema.parent})", resource, ancestors
         )
 
     return visit(
-        owner.declaring_scope or scope, str(owner.dtype).lower(), owner.root
+        owner.declaring_scope or scope, str(owner.dtype).lower(), owner.root, ()
     )
 
 
@@ -537,6 +557,7 @@ def _bind_field(
     *,
     consumer_scope: Scope,
     allocated: bool = False,
+    host_pointer: bool = False,
 ) -> tuple[Binding, Scope]:
     """
     Build the binding of the component ``member`` of the object ``parent``.
@@ -548,7 +569,8 @@ def _bind_field(
     With ``allocated``, the component may be an allocatable array of numbers:
     an array of its own, with a descriptor in the object, that is there or
     not and has the bounds it was allocated with. Its binding says so like
-    that of any allocatable array.
+    that of any allocatable array. With ``host_pointer``, a Host access may
+    also ask an initialized array pointer for its target.
 
     ``scope`` is where the type of ``parent`` is looked up, and
     ``consumer_scope`` is the scope of the reference. Raises
@@ -605,16 +627,17 @@ def _bind_field(
             "source component is private in its defining module: " + member
         )
 
+    pointing = (
+        host_pointer
+        and "pointer" in flags
+        and find_entity_initializer(component.entity) is not None
+    )
     deferred = (
         allocated
-        and "allocatable" in flags
+        and ("allocatable" in flags or pointing)
         and kind_of(component.dtype) == "Intrinsic_Type_Spec"
     )
-    if (
-        flags & (_UNSTEADY | {"pointer"})
-        or "allocatable" in flags
-        and not deferred
-    ):
+    if flags & _UNSTEADY or flags & {"allocatable", "pointer"} and not deferred:
         raise CompilationError(
             "source component association or lifetime is uncertain: " + member
         )
@@ -952,7 +975,11 @@ def _read_element_field(
 
 
 def find_component_access(
-    analysis: SourceEffects, scope: Scope, node: Base
+    analysis: SourceEffects,
+    scope: Scope,
+    node: Base,
+    *,
+    host_pointer: bool = False,
 ) -> ComponentAccess | None:
     """
     Find what a component reference accesses.
@@ -963,11 +990,17 @@ def find_component_access(
     """
     if kind_of(node) != "Data_Ref":
         return None
-    return _read_component_access(analysis, scope, node)
+    return _read_component_access(
+        analysis, scope, node, host_pointer=host_pointer
+    )
 
 
 def _read_component_access(
-    analysis: SourceEffects, scope: Scope, node: Base
+    analysis: SourceEffects,
+    scope: Scope,
+    node: Base,
+    *,
+    host_pointer: bool = False,
 ) -> ComponentAccess:
     """Read what a ``Data_Ref`` accesses."""
     parts = tuple(node.items)
@@ -1054,6 +1087,7 @@ def _read_component_access(
             node,
             consumer_scope=scope,
             allocated=index == len(parts) - 1,
+            host_pointer=host_pointer,
         )
         path.append(member)
 

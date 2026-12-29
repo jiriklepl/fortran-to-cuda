@@ -38,6 +38,7 @@ from compiler.frontend.component_bindings import (
     ComponentAccess,
     Member,
     find_assumed_rank_scope,
+    find_component_access,
     find_declaring_type,
     find_member,
     find_source_scope,
@@ -560,19 +561,28 @@ class _ArrayUses:
                 self.held_arrays[id(name)] = arrays
         return arrays
 
-    def _list_object_arrays(self, name: Base) -> list[Binding]:
-        """Resolve a whole object, including a type-bound call receiver."""
+    def _list_object_arrays(
+        self, name: Base, *, outside: bool = False
+    ) -> list[Binding]:
+        """
+        Resolve a whole object, including a type-bound call receiver.
+
+        Outside code may access targets behind pointers as well. If it can
+        follow a pointer that Host access cannot name, publish before the call.
+        """
         scope = find_source_scope(self.analysis, name, self.routine.scope)
         if kind_of(name) == "Data_Ref":
             access = self.find_access(name)
             binding = access.binding if access is not None else None
         elif kind_of(name) == "Name":
             binding = self.find_binding(name)
+        elif outside and kind_of(name) == "Part_Ref":
+            binding = self.find_binding(find_leading_name(name))
         else:
             return []
         if (
             binding is None
-            or binding.rank
+            or (binding.rank and not outside)
             or DERIVED_TYPE.fullmatch(str(binding.dtype).lower()) is None
         ):
             return []
@@ -581,7 +591,18 @@ class _ArrayUses:
             and find_stand_in(self.analysis, self.routine, name) is None
         ):
             binding = rename_binding_as_written(binding, name)
-        return list_array_components(self.analysis, scope, binding, scope)
+        arrays = list_array_components(
+            self.analysis, scope, binding, scope, host_pointers=outside
+        )
+        if outside and holds_unlisted_array(
+            self.analysis,
+            scope,
+            binding,
+            {array.root for array in arrays},
+            pointers_only=True,
+        ):
+            self.calls.add(OPAQUE)
+        return arrays
 
     def collect_named_arrays(self, node: Base) -> set[str]:
         """
@@ -908,6 +929,17 @@ class _ArrayUses:
                 )
             ):
                 self.calls.add(REENTRANT)
+        if found.outside:
+            values = site.list_argument_values()
+            if call.receiver is not None:
+                values.append(call.receiver)
+            for value in values:
+                for array in self._list_object_arrays(
+                    unwrap_parentheses(value), outside=True
+                ):
+                    if "pointer" in array.attributes:
+                        self.arrays[array.root] = array
+                        self.written.add(array.root)
         if found.reason or found.outside:
             self.calls.add(UNRESOLVED)
             self.note_arguments(call.actuals)
@@ -946,7 +978,8 @@ class _ArrayUses:
         that may point at values entries keep, as ``holder%a(5)`` does where
         ``a`` is ``integer, pointer :: a(:)``.
 
-        Host code cannot ask where such a component points.
+        A structure constructor can associate a component without any
+        pointer assignment in the sources.
         """
         if kind_of(reference) != "Data_Ref":
             return False
@@ -969,12 +1002,9 @@ class _ArrayUses:
             if member is None:
                 return False
 
-            # A structure constructor can associate a pointer component
-            # without a pointer assignment anywhere in the sources.
-            if self.checking_reads and "pointer" in member.flags:
-                return True
-            name = str(find_leading_name(part))
-            if may_point_at_kept(member, name, self.facts.assigned_pointers):
+            if "pointer" in member.flags and not member.dtype.startswith(
+                "character"
+            ):
                 return True
 
             dtype, scope = member.dtype, member.scope
@@ -1046,11 +1076,14 @@ class _ArrayUses:
         """
         Note that a statement gives a variable a value.
 
-        What a store through a pointer component changes is not known.
+        Publish for a store through a pointer component without a known
+        array binding.
         """
         self.changed.add(id(reference))
         if self.is_through_pointer_component(reference):
-            self.calls.update((UNRESOLVED, OPAQUE))
+            array = self._find_held_array(reference)
+            if array is None or "pointer" not in array.attributes:
+                self.calls.update((UNRESOLVED, OPAQUE))
 
         name = find_leading_name(reference)
         self.written.update(
@@ -1195,15 +1228,24 @@ class _ArrayUses:
             if id(ref) in inquired or id(ref) in self.moved:
                 continue
 
-            if self.checking_reads and self.is_through_pointer_component(ref):
-                self.calls.add(OPAQUE)
-
             # A reference through an associate name, as the selector writes it.
             stand_in = find_stand_in(self.analysis, self.routine, ref)
             target = stand_in.reference if stand_in is not None else ref
 
             use = _find_component_use(self.analysis, self.routine, target)
-            if use.unsafe:
+            # A List has its own Host access. An unnameable target
+            # elsewhere, or a read before replacement, may alias anything.
+            if use.unsafe or (
+                (self.checking_reads or use.access is None)
+                and self.is_through_pointer_component(target)
+                and (
+                    self.checking_reads
+                    or id(ref)
+                    not in find_table_uses(
+                        self.analysis, self.routine, [ref], self.changed
+                    ).references
+                )
+            ):
                 self.calls.add(OPAQUE)
             if use.whole_field:
                 self.moved.add(id(find_leading_name(ref)))
@@ -1473,6 +1515,10 @@ def is_askable_pointer(binding: Binding, assigned: Collection[str]) -> bool:
     declaration associates it, as ``p => null()`` does. Any other may be
     undefined: ``associated`` cannot be asked of it.
     """
+    # Only initialized pointers get component bindings for Host access.
+    if "pointer" in binding.attributes and hasattr(binding, "component_object"):
+        return True
+
     scope = binding.declaring_scope
     return may_point_at_kept(binding, binding.name, assigned) and (
         (is_dummy_resource(binding.root) and binding.intent != "out")
@@ -1943,7 +1989,12 @@ def find_host_component(
     of one element, pointer or allocatable object. Keep g(i)%s and g(j)%s
     distinct so the runtime checks each allocation.
     """
-    access = find_known_access(analysis, scope, reference)
+    try:
+        access = find_component_access(
+            analysis, scope, reference, host_pointer=True
+        )
+    except CompilationError:
+        access = None
     if access is not None:
         return _ComponentUse(access, whole_field=False)
 
