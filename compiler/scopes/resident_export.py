@@ -111,7 +111,6 @@ from compiler.scopes.resident_uses import (
     check_lists_as_bound,
     collect_array_uses,
     collect_structure_fields,
-    field_origin,
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
@@ -121,6 +120,7 @@ from compiler.scopes.resident_uses import (
     list_same_fields,
     list_touched_arrays,
     rename_binding_as_written,
+    write_field_origin,
 )
 from compiler.scopes.resident_values import (
     BRANCH_TRIALS,
@@ -1353,7 +1353,7 @@ class _SelectedRoutine(_RoutineScan):
                 typename[1],
             )
             if schema is not None:
-                records[resource]["field_origin"] = field_origin(
+                records[resource]["field_origin"] = write_field_origin(
                     schema, "%".join(access.path)
                 )
 

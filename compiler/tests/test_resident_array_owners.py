@@ -486,13 +486,63 @@ TABLE = RESIDENT / "array_owners/table.f90"
 
 
 @pytest.mark.parametrize("renamed", [False, True])
-def test_table_copy_protects_fields_kept_through_list(tmp_path, renamed):
+def test_table_and_list_copies_protect_kept_fields(tmp_path, renamed):
     source = TABLE.read_text()
     if not renamed:
         source = source.replace("joint => point", "point").replace(
             "joint", "point"
         )
     run = prepare_run(tmp_path, source)
-    _, read, replace = run.split("call fill_plain(b(1)%items, 64)")
-    assert "resident%publish()" in read.split("copy =")[0]
-    assert "resident%publish()" in replace.split("b(1) =")[0]
+    _, *copies = run.split("call fill_plain(b(1)%items,")
+    assert len(copies) == 10
+    for copy in copies:
+        assert "resident%publish()" in copy.split(" = ")[0].split("print")[0]
+
+
+@pytest.mark.cuda
+def test_list_copies_preserve_entry_and_host_writes(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (TABLE,),
+        {"owners": RESIDENT / "array_owners/table_main.f90"},
+        ROUTINES,
+    )
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=10)
+    assert output.split() == ["2", "11", "2", "2", "2", "7", "7", "2", "8", "9"]
+
+
+def test_passing_whole_list_and_reading_field_need_no_publication(tmp_path):
+    run = prepare_run(tmp_path, TABLE)
+    before, *_ = run.split("call fill_plain(b(1)%items,")
+    assert "resident%publish" not in before.split("b(1)%items%v = -5")[1]
+    explicit = run.split("b(1) = copy")[1].split("call fill_plain")[0]
+    assert "resident%observe_field" in explicit
+    assert "resident%publish" not in explicit
+
+
+def test_renamed_vector_field_in_list_needs_host_access(tmp_path):
+    source = TABLE.read_text().split("    copy = b(1)")[0]
+    source = (
+        source.replace("real(8) :: v", "real(8) :: v(2)")
+        .replace(
+            "integer :: n, i",
+            "use kinds, only: vertex => point\n    integer :: n, i",
+        )
+        .replace("type(joint), target", "type(vertex), target")
+        .replace("%v =", "%v(1) =")
+    )
+    source += indent(
+        dedent("""\
+        print *, int(b(1)%items(1)%v(1))
+        call fill_plain(b(1)%items, 64)
+        b(1)%items(1)%v(1) = 3
+        end subroutine
+        end module
+        """),
+        "    ",
+    )
+    run = prepare_run(tmp_path, source)
+    _, read, write = run.split("call fill_plain(b(1)%items, 64)")
+    assert "resident%publish()" in read.split("print")[0]
+    assert "resident%publish()" in write.split(" = 3")[0]

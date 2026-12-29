@@ -476,6 +476,9 @@ class _ArrayUses:
         # The names that are whole arrays handed to a routine, by identity.
         self.passed: set[int] = set()
 
+        # A whole List passed in place to a Routine with Host access.
+        self.handed_lists: set[int] = set()
+
         # A scalar overload can require the same argument in the caller.
         self.scalar_arguments: set[int] = set()
 
@@ -539,16 +542,26 @@ class _ArrayUses:
             else None
         )
 
-    def _loses_array_owner(self, stand_in: StandIn) -> bool:
-        """Does an array component belong to one selected element?"""
+    def _note_selector(self, stand_in: StandIn) -> bool:
+        """Include copied fields and flag any lost owner for publication."""
         if kind_of(stand_in.reference) != "Data_Ref":
             return False
         use = find_host_component(
             self.analysis, stand_in.scope, stand_in.reference
         )
+        # A captured List field can lack the Table reference that
+        # normally provides its Host access.
+        if use.elements is not None:
+            self._note_list_copy(stand_in.scope, use.elements)
+        elif (
+            use.access is not None
+            and "list" in use.access.root_binding.attributes
+        ):
+            self._note_list_copy(stand_in.scope, use.access.root_binding)
+
         # A Stand-in represents the whole array even for g(k).
-        # That suffices for an Element field, but each g(k)%s can have
-        # its own allocation and k may have changed since ASSOCIATE.
+        # Each g(k)%s can have its own allocation and k may have
+        # changed since ASSOCIATE.
         return use.unsafe or (
             not stand_in.whole
             and use.access is not None
@@ -565,7 +578,7 @@ class _ArrayUses:
             stand_in = find_stand_in(self.analysis, self.routine, reference)
             if stand_in is None:
                 continue
-            if stand_in.hidden or self._loses_array_owner(stand_in):
+            if stand_in.hidden or self._note_selector(stand_in):
                 self.calls.add(OPAQUE)
                 continue
             if kind_of(reference) != "Name":
@@ -703,9 +716,9 @@ class _ArrayUses:
             or (dtype := DERIVED_TYPE.fullmatch(binding.dtype.lower())) is None
         ):
             return []
-        # The call model includes the runtime interface. Its access
-        # descriptor holds only scalars and C pointers. Publishing before
-        # device access would invalidate the handles it needs.
+        # The call model includes the runtime interface.
+        # Its access descriptor holds only scalars and C pointers.
+        # Publishing before device access would invalidate its handles.
         resolver = self.facts.get_call_model().modules.resolver
         origins = resolver.find_origins(
             list_scope_nodes(binding.declaring_scope or scope),
@@ -750,7 +763,19 @@ class _ArrayUses:
             self._note_copied_fields(binding.declaring_scope or scope, dtype[1])
         return arrays
 
-    def _note_copied_fields(self, scope: Scope, typename: str) -> None:
+    def _note_list_copy(self, scope: Scope, elements: Binding) -> None:
+        """A List, section or element copy reaches every Element field."""
+        typename = DERIVED_TYPE.fullmatch(elements.dtype)
+        if typename is None:
+            self.calls.add(OPAQUE)
+            return
+        self._note_copied_fields(
+            elements.declaring_scope or scope, typename[1], elements=True
+        )
+
+    def _note_copied_fields(
+        self, scope: Scope, typename: str, *, elements: bool = False
+    ) -> None:
         """
         Include Element fields copied with an object.
 
@@ -758,13 +783,19 @@ class _ArrayUses:
         Table holding those points must also read that field.
         """
         resolve = self.analysis.derived_types.resolve
-        pending = [resolve(scope, typename)]
+        pending = [(resolve(scope, typename), elements)]
         seen: set[int] = set()
         while pending:
-            schema = pending.pop()
+            schema, array = pending.pop()
             if schema is None or schema.reason:
                 self.calls.add(OPAQUE)
                 continue
+            if array:
+                self.copied_fields.update(
+                    write_field_origin(schema, name)
+                    for parent in list_type_hierarchy(schema, resolve)
+                    for name in parent.members
+                )
             if id(schema.node) in seen:
                 continue
             seen.add(id(schema.node))
@@ -774,13 +805,7 @@ class _ArrayUses:
                     if not match or "pointer" in member.flags:
                         continue
                     nested = resolve(current.scope, match[1])
-                    pending.append(nested)
-                    if nested is not None and member.axes:
-                        self.copied_fields.update(
-                            field_origin(nested, name)
-                            for parent in list_type_hierarchy(nested, resolve)
-                            for name in parent.members
-                        )
+                    pending.append((nested, bool(member.axes)))
 
     def collect_named_arrays(self, node: Base) -> set[str]:
         """
@@ -867,9 +892,22 @@ class _ArrayUses:
                 )
                 self.scalar_arguments.add(id(named))
                 continue
-            if kind_of(value) == "Data_Ref" and self.list_held_arrays(value):
-                self.passed.add(id(value))
-                continue
+            if kind_of(value) == "Data_Ref":
+                if (
+                    target is not None
+                    and target.routine in self.asking
+                    and len(site.call.callees.routines) == 1
+                    and dummy is not None
+                    and _takes_sections(dummy)
+                    and dummy.intent != "out"
+                    and "value" not in dummy.attributes
+                    and (access := self.find_access(value)) is not None
+                    and "list" in access.binding.attributes
+                ):
+                    self.handed_lists.add(id(value))
+                if self.list_held_arrays(value):
+                    self.passed.add(id(value))
+                    continue
             if kind_of(value) == "Name":
                 # An associate name hands over all of an array only where it
                 # stands for all of it.
@@ -1164,7 +1202,8 @@ class _ArrayUses:
                     callee.scope.bindings.get(target.passed) if callee else None
                 )
                 # Passing one element as the Receiver does not copy its
-                # allocations. The callee asks for them when it uses them.
+                # allocations.
+                # The callee asks for them when it uses them.
                 # Declaration reads were checked separately above.
                 if (
                     target.routine in self.asking
@@ -1561,6 +1600,11 @@ class _ArrayUses:
             target = stand_in.reference if stand_in is not None else ref
 
             use = _find_component_use(self.analysis, self.routine, target)
+            if use.elements is not None and (
+                id(ref) not in self.handed_lists or self.declaration_sites
+            ):
+                self._note_list_copy(self.routine.scope, use.elements)
+
             # A List has its own Host access.
             # An unnameable target or read before replacement can alias
             # any array.
@@ -2203,7 +2247,7 @@ def find_table_uses(
     )
 
 
-def field_origin(schema: ComponentSchema, field: str) -> str:
+def write_field_origin(schema: ComponentSchema, field: str) -> str:
     """Name an Element field by its type before any USE rename."""
     return f"{schema.scope.module}::{schema.name}%{field}"
 
@@ -2286,7 +2330,7 @@ def list_fields_reached(
     type of the elements.
 
     For ``faces(i, j)%points(k)%flux``, where the points are of ``type(point)``:
-    ``[("point%flux", False)]``.
+    include ``("point%flux", False)`` and its defining name after a rename.
     """
     found: list[tuple[str, bool]] = []
     parts = [
@@ -2329,7 +2373,12 @@ def list_fields_reached(
                 )
             )
             if declared is not None and typename:
-                found.append((f"{declared}%{str(part).lower()}", not rank))
+                field = str(part).lower()
+                found.append((f"{declared}%{field}", not rank))
+                if rank:
+                    schema = analysis.derived_types.resolve(scope, declared)
+                    if schema is not None:
+                        found.append((write_field_origin(schema, field), False))
 
         dtype, rank, scope = member_type, rank or member_rank, member_scope
     return found
@@ -2371,6 +2420,9 @@ class _ComponentUse(NamedTuple):
     access: ComponentAccess | None
     whole_field: bool
     unsafe: bool = False
+
+    # A whole List or any part of it that includes complete elements.
+    elements: Binding | None = None
 
 
 def _find_component_use(
@@ -2417,7 +2469,13 @@ def find_host_component(
     except CompilationError:
         access = None
     if access is not None:
-        return _ComponentUse(access, whole_field=False)
+        return _ComponentUse(
+            access,
+            whole_field=False,
+            elements=access.binding
+            if "list" in access.binding.attributes
+            else None,
+        )
 
     missing = _ComponentUse(None, whole_field=False)
     unsafe = _ComponentUse(None, whole_field=False, unsafe=True)
@@ -2503,7 +2561,10 @@ def find_host_component(
             ):
                 return unsafe
             current = replace(
-                scalar, dtype=declared.dtype, declaring_scope=declared.scope
+                scalar,
+                dtype=declared.dtype,
+                declaring_scope=declared.scope,
+                rank=declared.rank,
             )
 
     if DERIVED_TYPE.fullmatch(current.dtype):
@@ -2511,6 +2572,8 @@ def find_host_component(
         # A check of the enclosing array would miss them.
         if holds_unlisted_array(analysis, scope, current, ()):
             return unsafe
+        if current.rank:
+            return _ComponentUse(None, whole_field=False, elements=current)
         return missing
     if not current.rank:
         return missing
