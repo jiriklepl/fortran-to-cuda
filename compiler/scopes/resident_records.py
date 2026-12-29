@@ -8,7 +8,7 @@ types say which keys a record has and who adds them.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, NotRequired, TypedDict, TypeGuard
 
 from compiler.frontend.source_effects import BindingRecord
@@ -46,6 +46,13 @@ class ResourceRecord(BindingRecord):
 
     # The field under the type's defining name, even after a USE rename.
     field_origin: NotRequired[str]
+
+
+def list_field_names(resource: Mapping[str, Any]) -> tuple[str, ...]:
+    """Name an Entry's field by its local and defining types."""
+    if "field_origin" in resource:
+        return resource["of"], resource["field_origin"]
+    return (resource["of"],) if "of" in resource else ()
 
 
 class Structure(TypedDict):
@@ -147,11 +154,17 @@ class ArrayItem(TypedDict):
     field: bool
     handed: bool
 
+    # The callee reads this array in its declarations.
+    on_entry: NotRequired[bool]
+
     # Handed as a section that a dummy of assumed shape takes where it stands.
     section: NotRequired[bool]
 
     # The inquiries that say whether the array is there, such as ``allocated``.
     exists: list[str]
+
+    # Tests before asking about an array of an element or dynamic object.
+    owner_checks: NotRequired[list[str]]
 
     # A pointer whose association can be asked where the statements start (see
     # ``resident_uses.is_askable_pointer``).
@@ -201,6 +214,7 @@ class HostUses(TypedDict):
     reached: NotRequired[list[ArrayItem]]
     through: NotRequired[list[TableField]]
     inside: NotRequired[list[str]]
+    indirect_allocation: NotRequired[bool]
     opaque: NotRequired[bool]
     reentrant: NotRequired[bool]
 
@@ -249,6 +263,8 @@ class HostStatement(HostCode):
     text: str
     id: str
     acknowledged: bool
+    condition_uses: NotRequired[HostCode]
+    action_uses: NotRequired[HostCode]
     callback: NotRequired[CallbackTest]
     opens: NotRequired[int]
     alternative_of: NotRequired[LineSpans]

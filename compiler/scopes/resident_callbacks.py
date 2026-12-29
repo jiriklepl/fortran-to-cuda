@@ -19,23 +19,26 @@ from compiler.frontend.syntax import (
     get_reference_name,
     kind_of,
     list_actual_arguments,
-    list_declared_names,
     list_reference_parts,
     require_part,
     unwrap_parentheses,
     walk_ancestors,
 )
+from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
     may_mean_intrinsic,
     read_outside_call,
-    resolve_name_at,
+    read_receiver_type_name,
+    resolve_name_in,
 )
+from compiler.resident.names import VisibleNames, read_path
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_declared_type,
     find_routine,
     list_call_sites,
     list_called,
+    list_direct_sites,
     list_given_routines,
     list_scope_nodes,
 )
@@ -48,7 +51,7 @@ def _find_targets(
     facts: ExportFacts,
     scope: Scope,
     target: Base,
-    routine: Routine | None = None,
+    routine: Routine,
 ) -> set[str]:
     """Keep known routines alongside the possibility of another target."""
     analysis = facts.analysis
@@ -56,46 +59,35 @@ def _find_targets(
         name if find_routine(analysis, name) else REENTRANT
         for name in analysis._list_candidates(scope, target)
     }
-    if routine is not None:
-        names.update(list_given_routines(facts, routine, str(target).lower()))
+    names.update(
+        list_given_routines(facts, routine.qualified, str(target).lower())
+    )
     return names or {REENTRANT}
 
 
 def _collect_components(facts: ExportFacts) -> dict[str, set[str]]:
     """Collect all targets assigned to each pointer component by name."""
-    analysis = facts.analysis
-    components: dict[str, set[str]] = {}
-    for scope in (
-        *analysis.modules.values(),
-        *(routine.scope for routine in analysis.routines.values()),
-    ):
-        # A routine may also declare a type in a BLOCK.
-        for node in walk(
-            (
-                find_part(scope.node, "Specification_Part"),
-                find_part(scope.node, "Execution_Part"),
-            )
-        ):
-            if kind_of(node) != "Proc_Component_Def_Stmt":
-                continue
-            for name in list_declared_names(node):
-                components.setdefault(name, set())
-            for declaration in walk(node):
-                if kind_of(declaration) != "Proc_Decl":
-                    continue
-                target = get_initial_target(declaration)
-                if kind_of(target) == "Name":
-                    component = str(require_part(declaration, "Name")).lower()
-                    defining = find_source_scope(analysis, node, scope)
-                    components[component].update(
-                        _find_targets(facts, defining, target)
-                    )
-
+    model = facts.get_call_model()
+    components: dict[str, set[str]] = {
+        name: set() for name in model.routines.pointer_components
+    }
     if not components:
         return {}
 
-    for routine in analysis.routines.values():
-        for node in walk(routine.execution):
+    for source_type in model.routines.types:
+        for declaration in walk(source_type.derived.definition):
+            if kind_of(declaration) != "Proc_Decl":
+                continue
+            target = get_initial_target(declaration)
+            if kind_of(target) == "Name":
+                component = str(require_part(declaration, "Name")).lower()
+                components[component].update(
+                    _read_named_callback(facts, source_type.lookup, target)
+                    or {REENTRANT}
+                )
+
+    for scopes in model.scopes.values():
+        for node in walk(find_part(scopes.routine.node, "Execution_Part")):
             if kind_of(node) != "Pointer_Assignment_Stmt":
                 continue
             for obj in list_reassociated_objects(node):
@@ -104,12 +96,12 @@ def _collect_components(facts: ExportFacts) -> dict[str, set[str]]:
                 component = str(list_reference_parts(obj)[-1]).lower()
                 if component in components:
                     components[component].update(
-                        _find_targets(
+                        _read_named_callback(
                             facts,
-                            find_source_scope(analysis, node, routine.scope),
+                            scopes.names.look_at(node),
                             get_pointer_target(node),
-                            routine,
                         )
+                        or {REENTRANT}
                     )
     return components
 
@@ -167,9 +159,24 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
     return False
 
 
+def _read_named_callback(
+    facts: ExportFacts, lookup: VisibleNames, value: Base
+) -> set[str]:
+    """Resolve a callback in its lexical scope, including a submodule."""
+    name = str(value).lower()
+    given = resolve_name_in(name, lookup, facts.get_call_model().routines)
+    if given is None:
+        return set()
+    targets = {target.routine for target in given.routines}
+    if given.reason:
+        targets.update(list_given_routines(facts, lookup.qualified, name))
+        targets.add(REENTRANT)
+    return targets
+
+
 def _read_callback(
     facts: ExportFacts,
-    routine: Routine,
+    scopes: Scopes,
     value: Base,
     components: dict[str, set[str]],
 ) -> set[str]:
@@ -177,78 +184,90 @@ def _read_callback(
     analysis = facts.analysis
     value = unwrap_parentheses(value)
     kind = kind_of(value)
-    scope = find_source_scope(analysis, value, routine.scope)
-
+    routine = analysis.routines.get(scopes.routine.qualified)
     if kind in {"Name", "Part_Ref", "Data_Ref"}:
-        declared = find_declared_type(analysis, routine, value)
-        if declared is not None:
-            if declared.name and may_mean_intrinsic(
-                analysis.resolver,
-                list_scope_nodes(declared.scope),
-                declared.name,
+        # INTEGER, EXTERNAL :: f types a function, not a variable.
+        if kind == "Name" and (
+            targets := _read_named_callback(
+                facts, scopes.names.look_at(value), value
+            )
+        ):
+            return targets
+
+        # A data component can share a name with a pointer to a routine
+        # in an unrelated type.
+        if routine is None:
+            declared_name = read_receiver_type_name(value, value, scopes)
+            if declared_name and may_mean_intrinsic(
+                scopes.names.resolver,
+                scopes.routine.list_scopes_at(value),
+                declared_name,
                 "c_funptr",
             ):
                 return {REENTRANT}
+            if (
+                kind == "Data_Ref"
+                and (path := read_path(value))
+                and scopes.find_selected_declaration(path, value) is not None
+            ):
+                return set()
+        else:
+            declared = find_declared_type(analysis, routine, value)
+            if declared is not None:
+                if declared.name and may_mean_intrinsic(
+                    analysis.resolver,
+                    list_scope_nodes(declared.scope),
+                    declared.name,
+                    "c_funptr",
+                ):
+                    return {REENTRANT}
+                return set()
 
-            # INTEGER, EXTERNAL :: f types a function, not a variable.
             if kind == "Name":
-                model = facts.get_call_model()
-                given = resolve_name_at(
-                    str(value).lower(),
-                    value,
-                    model.scopes[routine.qualified],
-                    model.routines,
-                )
-                if given is not None:
-                    targets = {target.routine for target in given.routines}
-                    if given.reason:
-                        targets.update(
-                            _find_targets(facts, scope, value, routine)
-                        )
-                        targets.add(REENTRANT)
-                    return targets
-
-            # A data component can share a name with a pointer to a routine
-            # in an unrelated type.
-            return set()
-
-    if kind == "Name":
-        name = str(value).lower()
-        if name in routine.arguments or name in facts.routine_pointers:
-            return _find_targets(facts, scope, value, routine)
-        return {
-            target
-            for target in analysis._list_candidates(scope, value)
-            if find_routine(analysis, target)
-        }
+                scope = find_source_scope(analysis, value, routine.scope)
+                name = str(value).lower()
+                if name in routine.arguments or name in facts.routine_pointers:
+                    return _find_targets(facts, scope, value, routine)
+                return {
+                    target
+                    for target in analysis._list_candidates(scope, value)
+                    if find_routine(analysis, target)
+                }
 
     if kind == "Data_Ref":
         component = str(list_reference_parts(value)[-1]).lower()
         if component in components:
             targets = components[component]
-            if targets and _is_set_locally(routine, value):
+            if (
+                targets
+                and routine is not None
+                and _is_set_locally(routine, value)
+            ):
                 return targets
             return targets | {REENTRANT}
-    return _read_funloc(facts, routine, value)
+    return _read_funloc(facts, scopes, value)
 
 
-def _read_funloc(facts: ExportFacts, routine: Routine, value: Base) -> set[str]:
+def _read_funloc(facts: ExportFacts, scopes: Scopes, value: Base) -> set[str]:
     """Collect known targets whose address C_FUNLOC takes."""
     if kind_of(value) not in {"Part_Ref", "Function_Reference"}:
         return set()
-    scope = find_source_scope(facts.analysis, value, routine.scope)
+    model = facts.get_call_model()
     if not may_mean_intrinsic(
-        facts.analysis.resolver,
-        list_scope_nodes(scope),
+        model.modules.resolver,
+        scopes.routine.list_scopes_at(value),
         get_reference_name(value),
         "c_funloc",
     ):
         return set()
-    return {
-        name
-        for item in list_actual_arguments(value)
-        for name in _find_targets(facts, scope, get_actual_value(item), routine)
-    }
+    targets: set[str] = set()
+    for item in list_actual_arguments(value):
+        target = get_actual_value(item)
+        targets.update(
+            _read_named_callback(facts, scopes.names.look_at(value), target)
+            or {REENTRANT}
+        )
+    return targets
 
 
 def _protect_callbacks(
@@ -275,29 +294,37 @@ def collect_callbacks(
     described: set[str] = set()
     other: set[str] = set()
     sites: dict[int, bool] = {}
-    analysis = facts.analysis
-    for routine in analysis.routines.values():
-        if routine.execution is None:
+    # The call model includes submodule bodies even though the export
+    # cannot select or follow their Nests.
+    model = facts.get_call_model()
+    for name, scopes in model.scopes.items():
+        routine = facts.analysis.routines.get(name)
+        if routine is None and not any(
+            kind_of(host) == "Submodule" for host in scopes.routine.hosts
+        ):
             continue
-        for site in list_call_sites(facts, routine):
+        calls = (
+            list_call_sites(facts, routine)
+            if routine is not None
+            else list_direct_sites(facts, name)
+        )
+        for site in calls:
             possible = site.call.callees.outside
             if not possible:
                 continue
             sites[id(site.node)] = all(code.described for code in possible)
             for outside in possible:
-                code = read_outside_call(
-                    outside, facts.get_call_model().modules
-                )
+                code = read_outside_call(outside, model.modules)
                 pool = described if code.described else other
                 for value, dummy in pair_actuals(
                     code.dummies, site.call.actuals
                 ):
-                    targets = _read_callback(facts, routine, value, components)
+                    targets = _read_callback(facts, scopes, value, components)
                     if not targets and dummy in code.c_funptrs:
                         # An expression can choose among several addresses.
                         targets.add(REENTRANT)
                         for node in walk(value):
-                            targets.update(_read_funloc(facts, routine, node))
+                            targets.update(_read_funloc(facts, scopes, node))
                     pool.update(targets)
 
     if not (described or other):

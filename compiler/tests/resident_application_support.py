@@ -7,7 +7,7 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, NamedTuple
@@ -146,6 +146,21 @@ def prepare_sources(
     paths = (Path(source["resident"]) for source in prepared["sources"])
     return PreparedSources(
         prepared, {path.name: path.read_text() for path in paths}
+    )
+
+
+def check_prepared_fortran(tmp_path, prepared, *, preprocess=False):
+    """Compile the prepared host source with its runtime and interfaces."""
+    subprocess.run(
+        [
+            require_fortran(),
+            *(["-cpp"] if preprocess else []),
+            "-fsyntax-only",
+            "-ffree-line-length-none",
+            *list_prepared_fortran(prepared),
+        ],
+        cwd=tmp_path,
+        check=True,
     )
 
 
@@ -415,7 +430,12 @@ def count_launches(trace: Sequence[str]) -> int:
 
 
 def check_queue_modes(
-    binaries, name, directory, *arguments, launches: int
+    binaries,
+    name,
+    directory,
+    *arguments,
+    launches: int,
+    check_trace: Callable[[Sequence[str]], None] | None = None,
 ) -> str:
     """Compare native output with both queue modes and verify launches."""
     native = run_program(binaries[name + "-native"], *arguments, cwd=directory)
@@ -432,6 +452,8 @@ def check_queue_modes(
             queue,
             device.trace[-40:],
         )
+        if check_trace is not None:
+            check_trace(device.trace)
     return native.output
 
 
@@ -459,6 +481,16 @@ _NAMED_SOURCE = dedent("""\
       end subroutine
     end module
     """)
+
+
+def write_if_action(action: str, *, block: bool) -> str:
+    """Write what follows an IF condition for a logical or block IF."""
+    if not block:
+        return action
+    return dedent(f"""\
+        then
+          {action}
+        end if""")
 
 
 def write_named_source(body: str) -> str:

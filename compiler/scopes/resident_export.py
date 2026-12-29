@@ -25,14 +25,21 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from fparser.two.Fortran2003 import Data_Ref, Name
 from fparser.two.utils import Base, walk
 
-from compiler.frontend.component_bindings import ComponentAccess
+from compiler.frontend.component_bindings import (
+    ComponentAccess,
+    find_source_scope,
+)
 from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
+    get_condition,
+    get_conditional_statement,
     get_first_line,
     get_label,
+    get_parent,
     kind_of,
     list_children,
     list_source_lines,
+    walk_ancestors,
     walk_nodes,
 )
 from compiler.ir import CompilationError
@@ -47,7 +54,11 @@ from compiler.scopes.regions import (
     extract_entry_nests,
     list_do_line_comments,
 )
-from compiler.scopes.resident_calls import find_testable_callback, list_callees
+from compiler.scopes.resident_calls import (
+    find_testable_callback,
+    list_call_sites,
+    list_callees,
+)
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_finalization import list_host_nodes
 from compiler.scopes.resident_followed import HostRecord
@@ -97,17 +108,20 @@ from compiler.scopes.resident_uses import (
     ArrayUses,
     ListChosenInside,
     build_statement_form,
+    can_name_resource,
     check_lists_as_bound,
     collect_array_uses,
     collect_structure_fields,
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
+    list_entry_expressions,
     list_fields_inside,
     list_fields_reached,
     list_same_fields,
     list_touched_arrays,
     rename_binding_as_written,
+    write_field_origin,
 )
 from compiler.scopes.resident_values import (
     BRANCH_TRIALS,
@@ -145,12 +159,21 @@ _OPENED_CONSTRUCTS = frozenset(
         "Block_Construct",
         "Case_Construct",
         "Select_Rank_Construct",
+        "Select_Type_Construct",
     }
 )
 
 # The spans of the loops that exported code stands in for, outermost first (see
 # ``mark_as_alternative``).
 Outer = tuple[tuple[int, int], ...]
+
+
+def _find_access_label(node: Base) -> int | None:
+    """Read the label of a statement or the opening of a construct."""
+    for item in walk_nodes(node):
+        if get_first_line(item) is not None:
+            return get_label(item)
+    return None
 
 
 def group_entry_nests(
@@ -203,6 +226,10 @@ def group_entry_nests(
                 if kind_of(node) == "Comment"
             )
         ):
+            # A jump to this Nest must skip the preceding ones.
+            if pending and _find_access_label(group) is not None:
+                yield mark(tuple(pending))
+                pending = []
             pending.append(group)
             continue
 
@@ -403,20 +430,13 @@ class _RoutineScan:
         self.scan(list_host_nodes(self.facts, self.routine))
         return self.found
 
-    def record_nests(
-        self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
-    ) -> None:
-        """
-        Record what becomes of nests that stand next to each other among
-        the statements ``sequence``.
-        """
-        raise NotImplementedError
-
     def _collect_array_uses(self, nodes: Sequence[Base]) -> ArrayUses:
         return self._answers(
             "array uses",
             nodes,
-            lambda: collect_array_uses(self.facts, self.routine, nodes),
+            lambda: collect_array_uses(
+                self.facts, self.routine, nodes, asking=self.asking
+            ),
         )
 
     def _write_runs_condition(self, nodes: Sequence[Base]) -> str | None:
@@ -570,6 +590,12 @@ class _RoutineScan:
                 ),
             }
 
+        block = bool(nodes) and kind_of(nodes[0]) == "Block_Stmt"
+        if block:
+            # A declaration names the object it introduces.
+            # Only bounds and lengths can read arrays on BLOCK entry.
+            nodes = (nodes[0], *list_entry_expressions(get_parent(nodes[0])))
+
         uses = self._collect_array_uses(nodes)
         records = [
             record
@@ -589,14 +615,27 @@ class _RoutineScan:
             self.analysis, self.routine, nodes, uses.changed
         )
         inside = list_fields_inside(
-            self.analysis, self.routine, nodes, through.references
+            self.analysis,
+            self.routine,
+            nodes,
+            through.references,
+            named=uses.arrays,
+            copied=uses.copied_fields,
         )
 
         # A guard or loop bound may itself need the latest device values.
         # Keep even inquiries in their original scope, where a rank
         # associate may have the same name as a runtime import.
-        needs_rank_publication = uses.needs_rank_publication or any(
-            record.get("captures_assumed_rank") for record in records
+        # Storage association can expose a kept field as numeric data.
+        # Publish at the call even when the callee checks its dummy by name.
+        needs_publication = (
+            uses.needs_rank_publication
+            or uses.uses_shared_storage
+            or any(
+                record.get("captures_assumed_rank")
+                or record.get("uses_shared_storage")
+                for record in records
+            )
         )
         found: HostCode = {
             "arrays": list_touched_arrays(
@@ -607,23 +646,47 @@ class _RoutineScan:
                 self.facts,
                 self.routine,
                 nodes,
-                conditional_access=not needs_rank_publication,
+                conditional_access=True,
             ),
         }
 
-        # A jump to the first statement must enter before Host access.
-        # A DO construct carries its label on the opening statement.
-        if needs_rank_publication or not self.facts.rank_dependent.isdisjoint(
-            uses.calls
-        ):
-            first = self.spans(nodes[0])[0]
-            for item in walk_nodes(nodes[0]):
-                if get_first_line(item) == first:
-                    if (label := get_label(item)) is not None:
-                        found["access_label"] = label
-                    break
+        for item in found["arrays"]:
+            root = item["resource"]
+            if root in uses.declaration_arguments or root in uses.declarations:
+                item["on_entry"] = True
+        for root, binding in sorted(uses.declarations.items()):
+            if root in uses.arrays:
+                continue
+            item = self._build_reached_item(root, binding, uses.arrays)
+            if item.get("unnameable"):
+                found["opaque"] = True
+            else:
+                item["access"] = "read"
+                found["arrays"].append(item)
 
-        if not needs_rank_publication and (
+        # A local declaration or USE can hide a different array
+        # outside a BLOCK, also when a loop gets one Host access.
+        if block or any(
+            kind_of(item) == "Block_Construct"
+            for node in nodes
+            if kind_of(node).endswith("_Construct")
+            for item in walk_nodes(node)
+        ):
+            scope = find_source_scope(
+                self.analysis, nodes[0], self.routine.scope
+            )
+            for item in (*found["arrays"], *reached):
+                if item.get("use"):
+                    continue
+                if not can_name_resource(
+                    self.analysis, scope, item["name"], item["resource"]
+                ):
+                    item["unnameable"] = True
+
+        if nodes and (label := _find_access_label(nodes[0])) is not None:
+            found["access_label"] = label
+
+        if not needs_publication and (
             runs := self._write_runs_condition(nodes)
         ):
             found["runs"] = runs
@@ -634,16 +697,32 @@ class _RoutineScan:
             found["through"] = through.fields
         if inside:
             found["inside"] = inside
+        if uses.indirect_allocation or any(
+            record.get("indirect_allocation") for record in records
+        ):
+            found["indirect_allocation"] = True
 
         # A standalone CALL can launch an Entry and publish at the next
         # host statement.
         # An unsplit loop may read the result in the same span, before
         # another publication is possible.
         may_read_after_launch = (
-            needs_rank_publication
+            needs_publication
             and not (len(nodes) == 1 and kind_of(nodes[0]) == "Call_Stmt")
             and any(name in self.launching for name in uses.calls)
         )
+        # A Routine evaluates its bounds before its own Entries, but
+        # another call in this statement may already have launched one.
+        if uses.declaration_sites and any(
+            uses.declaration_sites - {id(site.node)}
+            and any(
+                name in self.launching for name in site.list_source_targets()
+            )
+            for node in nodes
+            for site in list_call_sites(self.facts, self.routine, node)
+        ):
+            may_read_after_launch = True
+
         if (
             may_read_after_launch
             or REENTRANT in uses.calls
@@ -652,10 +731,9 @@ class _RoutineScan:
             found["reentrant"] = True
 
         # A rank associate can return from a fixed-rank Entry.
-        # Publish before host access here, where the array cannot be
-        # requested by rank, even if the caller took it before the call.
+        # Publish even if the caller took the array before the call.
         if (
-            needs_rank_publication
+            needs_publication
             or OPAQUE in uses.calls
             or through.changed
             or any(record["opaque"] for record in records)
@@ -692,6 +770,7 @@ class _RoutineScan:
             or used.get("reentrant")
             or used.get("through")
             or used.get("inside")
+            or used.get("indirect_allocation")
         ):
             first = min(self.spans(node)[0] for node in nodes)
             last = max(self.spans(node)[1] for node in nodes)
@@ -721,6 +800,22 @@ class _RoutineScan:
                 "acknowledged": acknowledged,
             }
 
+            dispatch = nodes[0]
+            if "condition" in used:
+                statement["condition_uses"] = self.collect_uses(
+                    (get_condition(nodes[0]),)
+                )
+                # Only the taken branch may evaluate an indexed owner,
+                # publish for a call or end the stay before re-entry.
+                action = get_conditional_statement(nodes[0])
+                if (
+                    used.get("reentrant")
+                    or (kind_of(action) == "Call_Stmt" and used["calls"])
+                    or any("owner_checks" in item for item in used["arrays"])
+                ) and not shares_lines(list_source_lines(nodes[0])):
+                    statement["action_uses"] = self.collect_uses((action,))
+                    dispatch = action
+
             # The test goes around the statement's lines: no other statement
             # may share them.
             if (
@@ -728,7 +823,7 @@ class _RoutineScan:
                 and len(nodes) == 1
                 and (
                     callback := find_testable_callback(
-                        self.facts, self.routine, nodes[0]
+                        self.facts, self.routine, dispatch
                     )
                 )
                 and not shares_lines(list_source_lines(nodes[0]))
@@ -792,6 +887,7 @@ class _RoutineScan:
             elif len(nodes) == 1 and kind_of(nodes[0]) in {
                 "Select_Rank_Stmt",
                 "Select_Rank_Case_Stmt",
+                "Type_Guard_Stmt",
             }:
                 # The selector needs only its descriptor and the guards
                 # are evaluated at compile time.
@@ -807,13 +903,6 @@ class _RoutineScan:
                 self.record_host_statements(
                     nodes, id(nodes[0]) in follows or carries, outer
                 )
-
-
-class _FollowedRoutine(_RoutineScan):
-    """
-    A routine that is followed, not selected: its nests are host code, no
-    entries.
-    """
 
     def record_nests(
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
@@ -898,6 +987,15 @@ class _SelectedRoutine(_RoutineScan):
         host's, and what stands in it binds the part of each iteration: the
         nests beside it are entries without it.
         """
+        # Open SELECT TYPE for Host access, but keep its Nests on the host.
+        # Entry extraction lacks the type guard's local bindings.
+        if any(
+            kind_of(node) == "Select_Type_Construct"
+            for node in walk_ancestors(nodes[0])
+        ):
+            super().record_nests(nodes, sequence, outer)
+            return
+
         subgroups = (
             self._split_into_subgroups(nodes) if len(nodes) > 1 else None
         )
@@ -910,7 +1008,9 @@ class _SelectedRoutine(_RoutineScan):
         if self.caller_handles_access:
             self._record_rejection(
                 group,
-                "PURE Routine with assumed-rank data requires host execution",
+                "PURE Routine with assumed-rank data requires host execution"
+                if self.routine.qualified in self.facts.rank_dependent
+                else "PURE Routine cannot call the resident runtime",
             )
             return
 
@@ -1105,6 +1205,40 @@ class _SelectedRoutine(_RoutineScan):
             ):
                 del entry["descends"]
 
+    def _check_storage(
+        self,
+        group: _Group,
+        sections: Mapping[str, PartRecord],
+        used: Mapping[str, Binding],
+        written: set[str],
+    ) -> None:
+        """Check storage before distinct names can become independent inputs."""
+        bindings = dict(used)
+        # Recover arrays replaced by scalar values or sections at the call.
+        if group.fixed or sections:
+            arrays = self._collect_array_uses(group.selected).arrays
+            for root in group.fixed or ():
+                bindings[root] = arrays[root]
+            for part, section in sections.items():
+                root = section["resource"]
+                bindings[root] = arrays[root]
+                if part in written:
+                    written.add(root)
+
+        shared = {
+            root.split("%", 1)[0]: storage
+            for root, binding in bindings.items()
+            if (storage := self.facts.find_storage_association(binding))
+            is not None
+        }
+        owners = {root.split("%", 1)[0] for root in written}
+        for root in sorted(owners & shared.keys()):
+            for other in sorted(shared.keys() - {root}):
+                if shared[root].may_overlap(shared[other]):
+                    raise CompilationError(
+                        f"write to {root} may overlap {other}"
+                    )
+
     def _extract(
         self,
         group: _Group,
@@ -1130,6 +1264,9 @@ class _SelectedRoutine(_RoutineScan):
             following=surroundings.following,
             cyclic_following=surroundings.cyclic_following,
             spans=self.spans,
+            check_storage=lambda used, written: self._check_storage(
+                group, sections, used, written
+            ),
             readable=lambda parameter: is_readable_scalar(
                 self.analysis, self.routine, parameter
             ),
@@ -1214,9 +1351,8 @@ class _SelectedRoutine(_RoutineScan):
                 typename[1],
             )
             if schema is not None:
-                records[resource]["field_origin"] = (
-                    f"{schema.scope.module}::{schema.name}%"
-                    + "%".join(access.path)
+                records[resource]["field_origin"] = write_field_origin(
+                    schema, "%".join(access.path)
                 )
 
             if "list" in access.root_binding.attributes:
@@ -1580,7 +1716,7 @@ def export_followed(setting: ExportSetting, qualified: str) -> Exported:
     Export a routine that selected code calls: its host statements, its nests
     among them.
     """
-    return _FollowedRoutine(setting, qualified).run()
+    return _RoutineScan(setting, qualified).run()
 
 
 def export_split(

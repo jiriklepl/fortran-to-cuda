@@ -34,6 +34,8 @@ elements it also assigns, so a statement is rewritten only when
 * the right-hand side combines scalars, whole arrays, array sections and array
   elements by operators and by intrinsic functions that apply element by
   element;
+* the target is not a whole allocatable polymorphic array. Its elements
+  cannot receive intrinsic assignment even when the shape stays the same;
 * an allocatable array that is assigned as a whole keeps its shape: it also
   appears on the right as a whole, or the right-hand side is a scalar, or the
   source declares it with its bounds and the preparation made it allocatable
@@ -469,6 +471,13 @@ def write_nest(
     if name is None:
         return None
 
+    allocatable = kind_of(target) == "Name" and names.is_allocatable(name)
+    declared = names.find(name) if allocatable else None
+    if declared is not None and normalize(declared.dtype).startswith("class("):
+        raise Unchanged(
+            f"{name} is polymorphic and only the whole array is allocatable"
+        )
+
     _collect_operands(target, names, [])
     operands: list[Base] = []
     scalar_arrays: set[str] = set()
@@ -478,8 +487,6 @@ def write_nest(
     masking: list[Base] = []
     if mask is not None:
         _collect_operands(mask, names, masking, scalar_arrays)
-
-    whole = kind_of(target) == "Name"
 
     # An element of the target, read anywhere in the value or the mask, a
     # subscript included, would be read after the nest has changed it.
@@ -520,8 +527,7 @@ def write_nest(
     # An assignment under a mask keeps the shape of what it assigns.
     reshaping = (
         mask is None
-        and whole
-        and names.is_allocatable(name)
+        and allocatable
         and name not in shaped
         and bool(operands)
         and not any(normalize(item) == name for item in operands)

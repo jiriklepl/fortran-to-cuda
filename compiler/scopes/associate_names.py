@@ -1,5 +1,5 @@
 """
-What the associate names of ASSOCIATE constructs stand for where host code
+What the associate names of ASSOCIATE and SELECT TYPE stand for where host code
 names them.
 
 An associate name stands for what its selector names. Host code that changes
@@ -73,9 +73,9 @@ def _find_selector(
     """
     Find the selector that the name ``wanted`` is associated with at ``place``.
 
-    None where no ASSOCIATE construct around ``place`` associates the name. The
+    None where no construct around ``place`` associates the name. The
     innermost construct that associates it is the one it means there; the
-    construct's own ASSOCIATE statement is outside it.
+    construct's own opening statement is outside it.
     """
     inner = place
     for construct in walk_ancestors(place):
@@ -86,7 +86,10 @@ def _find_selector(
         ):
             return None
 
-        if kind_of(construct) == "Associate_Construct":
+        if kind_of(construct) in {
+            "Associate_Construct",
+            "Select_Type_Construct",
+        }:
             header = get_association_header(construct)
             if inner is not header:
                 for name, selector in list_associations(header):

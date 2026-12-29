@@ -381,7 +381,7 @@ TARGETS = WALLS.replace(
 
 # Host statements that set ``xis(5)`` to ``xis(4)``, or ``points(5)%left`` to
 # 8, through a pointer.
-POINTERS = {
+POINTER_VARIABLES = {
     "element of an index array": HostStatement(
         dedent("""\
             ip => xis(5)
@@ -473,21 +473,8 @@ POINTING = TARGETS.replace(
         end module"""),
 )
 
-# Writes through pointers that host code cannot name, or cannot ask where they
-# point: every value comes back.
-UNASKED_POINTERS = {
-    "of a called routine": HostStatement(
-        "call tweak()", "call tweak()", "add_a", module=POINTING
-    ),
-    "handed to a called routine": HostStatement(
-        dedent("""\
-            hp%a => xis
-            call nudge(hp)"""),
-        "call nudge(hp)",
-        "add_a",
-        "type(holder) :: hp",
-        POINTING,
-    ),
+POINTERS = {
+    **POINTER_VARIABLES,
     "component": HostStatement(
         dedent("""\
             hp%a => xis
@@ -506,6 +493,23 @@ UNASKED_POINTERS = {
         dedent("""\
             type(holder) :: hp
             character :: text = '8'"""),
+        POINTING,
+    ),
+}
+
+# Writes through pointers that host code cannot name, or cannot ask where they
+# point: every value comes back.
+UNASKED_POINTERS = {
+    "of a called routine": HostStatement(
+        "call tweak()", "call tweak()", "add_a", module=POINTING
+    ),
+    "handed to a called routine": HostStatement(
+        dedent("""\
+            hp%a => xis
+            call nudge(hp)"""),
+        "call nudge(hp)",
+        "add_a",
+        "type(holder) :: hp",
         POINTING,
     ),
     "field of list handed to a called routine": HostStatement(

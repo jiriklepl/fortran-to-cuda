@@ -629,8 +629,10 @@ def test_where_no_temporary_can_stand_in_stay_ends_where_test_fails(
         < either.index(ending)
         < either.index("      s = total_of(v)")
         < either.index("    end if\n")
+        < either.lower().index("if (present(o)) then")
         < either.rindex(ending)
-        < either.index("if (present(o)) call scale(o)")
+        < either.lower().index("call scale(o)")
+        < either.rindex("end if")
     )
     assert [
         (row["text"], row["access"], row.get("unless"))
