@@ -313,3 +313,101 @@ def test_associate_in_callee_hides_name_in_local_value(tmp_path):
     assert (
         record.get("reason") == "an ASSOCIATE construct in the callee names g"
     )
+
+
+def test_associate_around_call_hides_host_variable(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(g, h)
+            integer :: g, h
+            associate (g => h)
+              call add(5)
+            end associate
+          contains
+            subroutine add(n)
+              integer, intent(in) :: n
+              g = g + n
+            end subroutine
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          integer :: g = 0, h = 0
+          call step(g, h)
+          print *, g, h
+        end program
+        """)
+    _, (record,) = check_inlining(
+        tmp_path, source, main, "5 0", inline=("m::step::add",)
+    )
+    assert (
+        record.get("reason") == "an ASSOCIATE construct around the call names g"
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "caller", "reason"),
+    [
+        (
+            dedent("""\
+                associate (lo => h)
+                  x(1) = x(1) + 5
+                end associate
+                """),
+            "call add(a)",
+            "an ASSOCIATE construct in the callee names lo",
+        ),
+        (
+            "x(1) = x(1) + 5",
+            dedent("""\
+                associate (lo => h)
+                  call add(a)
+                end associate
+                """),
+            "an ASSOCIATE construct around the call names lo",
+        ),
+        (
+            "x(1) = x(1) + 5",
+            dedent("""\
+                block
+                  integer, parameter :: lo = 1
+                  call add(a)
+                end block
+                """),
+            "a BLOCK construct around the call names lo",
+        ),
+    ],
+)
+def test_construct_hides_lower_bound_of_actual_argument(
+    tmp_path, body, caller, reason
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer :: h = 1
+          integer, parameter :: lo = 0
+        contains
+          subroutine add(x)
+            integer, intent(inout) :: x(:)
+            {body}
+          end subroutine
+          subroutine step(a)
+            integer, intent(inout) :: a(lo:)
+            {caller}
+          end subroutine
+        end module
+        """)
+    main = dedent("""\
+        program main
+          use m
+          integer :: a(2) = 0
+          call step(a)
+          print *, a
+        end program
+        """)
+    _, (record,) = check_inlining(tmp_path, source, main, "5 0")
+    assert record.get("reason") == reason
