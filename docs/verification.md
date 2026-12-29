@@ -271,6 +271,26 @@ If source text is missing for a Routine, they use its line ranges.
 An unresolved removal keeps the Routine’s full sequential loop count in the comparison.
 Otherwise, loops in added Entries appear as costs beside those Entries.
 
+### Compare both precisions
+
+Look up both commits once so that `dp` and `sp` compare the same code even if a branch moves.
+
+```bash
+base=$(git merge-base origin/main HEAD)
+head=$(git rev-parse HEAD)
+for variant in dp sp; do
+    status=0
+    python scripts/check_elmm.py --base "$base" --head "$head" --variant "$variant" \
+        --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
+        --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver || status=$?
+    echo "$variant exited $status"
+done
+```
+
+The loop goes on to `sp` whatever `dp` returns. Exits `1` and `2` are results, not failures to compare.
+Between runs, keep the checkouts in place and `XDG_CACHE_HOME` unchanged to [reuse preparations](#shared-runs-and-cache).
+The command does its own locking.
+
 ### Check source Nests
 
 For ELMM `ddb426f`, the [diffusion expectations](elmm-diffusion.toml) cover both colours in each precision.
@@ -370,9 +390,10 @@ If only the comparison process is killed, its compiler holds the lock until it e
 - **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
   Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
   Changing output paths can change Entry hashes through `__FILE__`.
-- **Reuse** — `Reusing` requires matching compiler, description, variant, preprocessor and input contents,
-  including local edits. Inputs are rechecked on cache hits. Extra search paths from `CPATH`,
-  `GCC_EXEC_PREFIX` or `COMPILER_PATH` can force `Preparing`.
+- **Reuse** — `Reusing` requires matching compiler, description, variant, preprocessor and inputs,
+  including their paths and local edits. Moving a checkout forces `Preparing`.
+  Inputs are rechecked on cache hits. Extra search paths from `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH`
+  can force it too.
 
 ### GPU builds
 
