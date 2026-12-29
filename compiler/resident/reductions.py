@@ -5205,7 +5205,7 @@ def _split_accumulations(
     routines: Selected,
     sources: Sequence[str],
     split_sources: SplitSources,
-) -> tuple[str, list[SplitNest]]:
+) -> tuple[str, list[SplitNest | Kept]]:
     """
     Split each nest of the selected routines that accumulates the scalars of its
     ``!$fort reduction`` line beside other assignments in two.
@@ -5264,14 +5264,16 @@ def _split_accumulations(
 
     ``sources`` are the texts of the project's other sources, for what the names
     of a module stand for.
-    Returns the new text and a record for each nest split.
+    Returns the new text and a record for each nest split. For one that a split
+    would not help, the record says why the rewrite would not take its
+    accumulations.
     """
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
     lines = rewrite.lines
-    records: list[SplitNest] = []
+    records: list[SplitNest | Kept] = []
     for routine in _list_routines(
         rewrite, sources, split_sources=split_sources
     ):
@@ -5296,9 +5298,9 @@ def _split_accumulations(
                 # A split must help one of the two nests to leave the host.
                 # The rest gains nothing where it writes no elements, or where
                 # an entry would lose a scalar that is read afterwards.
-                reduced = reductions.analyse(
+                _, nest, reduced = reductions.analyse(
                     candidate, division.list_left_out()
-                ).info
+                )
                 if not isinstance(reduced, _Nest) and (
                     not division.writes_elements
                     or routine.later_reads.reads_certainly(
@@ -5306,6 +5308,9 @@ def _split_accumulations(
                         division.list_computed() - candidate.private,
                     )
                 ):
+                    if reduced is not None:
+                        place = routine.read_place(read_line_span(nest)[0])
+                        records.append({**place, "reason": reduced})
                     continue
 
                 rewrite.edits.append(
@@ -5374,6 +5379,7 @@ def lower_reductions(
 
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ReductionRecord] = [*split]
+    explained = {record["line"] for record in split if "reason" in record}
     kept_values: dict[str, dict[str, _Cell]] = {}
     numbers = Numbered(Prefix.REDUCTION)
     for routine in _list_routines(
@@ -5394,7 +5400,11 @@ def lower_reductions(
             kept_values[scope.qualified] = cells
 
         reductions.rewrite(cells, numbers)
-        records += map(given.write_given_line, reductions.records)
+        records += [
+            record
+            for record in map(given.write_given_line, reductions.records)
+            if "reason" not in record or record["line"] not in explained
+        ]
 
     # A stated order is used or not; either way the line has done its work.
     # A marker line inside a replaced nest cannot occur: nests with directives

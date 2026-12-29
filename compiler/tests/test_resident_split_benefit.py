@@ -100,11 +100,20 @@ class Outcome(NamedTuple):
 
 
 def _prepare(directory, case):
-    """Prepare a case, and check that its values stay as they were."""
-    module = case.write_module()
-    project, _ = prepare_sources(
-        directory, {"m.f90": module}, ("sweep::step",), minimum_nests=0
-    )
+    return prepare_sources(
+        directory,
+        {"m.f90": case.write_module()},
+        ("sweep::step",),
+        minimum_nests=0,
+    ).project
+
+
+def _check(directory, case):
+    """
+    Check that a prepared program prints what the original does, and return what
+    became of its **Nest**.
+    """
+    project = _prepare(directory, case)
     (rewritten,) = (directory / "prepared/rewritten").glob("*m.f90")
     text = rewritten.read_text()
 
@@ -113,7 +122,10 @@ def _prepare(directory, case):
         r"!\$fort active\((fort_red\d+_now)\)", r"\1 = .true.", text
     )
     main = _MAIN.format(result=case.result)
-    for name, source in [("original", module), ("rewritten", active)]:
+    for name, source in [
+        ("original", case.write_module()),
+        ("rewritten", active),
+    ]:
         printed = run_fortran_program(
             directory / name, [source], ["-fopenmp"], main=main
         )
@@ -190,7 +202,15 @@ _WHOLE = {
 def test_nest_stays_whole_where_split_would_leave_both_halves_on_host(
     tmp_path, name
 ):
-    assert _prepare(tmp_path, _WHOLE[name]) == Outcome(1, [], [], 0)
+    assert _check(tmp_path, _WHOLE[name]) == Outcome(1, [], [], 0)
+
+
+def test_report_says_why_reduction_would_stay_without_update(tmp_path):
+    project = _prepare(tmp_path, _WHOLE["read after nest"])
+    (record,) = project["reductions"]
+    assert record["reason"] == (
+        "p is read after the nest and no private clause names it"
+    )
 
 
 _SPLIT = {
@@ -258,7 +278,7 @@ _SPLIT = {
 @pytest.mark.parametrize("name", _SPLIT)
 def test_nest_is_split_where_one_half_can_leave_host(tmp_path, name):
     case, outcome = _SPLIT[name]
-    assert _prepare(tmp_path, case) == outcome
+    assert _check(tmp_path, case) == outcome
 
 
 # Nothing shows that a later statement needs the value of ``p``.
@@ -290,5 +310,5 @@ _UNKNOWN = {
 
 @pytest.mark.parametrize("name", _UNKNOWN)
 def test_nest_is_split_where_later_read_is_unknown(tmp_path, name):
-    outcome = _prepare(tmp_path, _UNKNOWN[name])
+    outcome = _check(tmp_path, _UNKNOWN[name])
     assert (outcome.loops, outcome.splits) == (2, [["s"]])
