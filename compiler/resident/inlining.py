@@ -83,6 +83,7 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
 )
+from compiler.ir.intrinsics import ARRAY_INQUIRIES
 from compiler.resident.editing import (
     INTEGER_LITERAL,
     NAME_NUMBER_OR_OPERATOR,
@@ -118,7 +119,10 @@ from compiler.resident.routines import (
     read_declarations,
     read_line_span,
 )
-from compiler.scopes.resident_syntax import is_whole_axis
+from compiler.scopes.resident_syntax import (
+    collect_inquired_arguments,
+    is_whole_axis,
+)
 from compiler.scopes.segments import read_private_names
 
 from .associations import (
@@ -145,6 +149,9 @@ from .specialize import Conditions, Folder
 # A name in the bounds of an array or in the selector of a type spec: a
 # variable, an inquiry, a named constant or a derived type.
 _BOUND_NAME = re.compile(r"(?i)(?<![\w%.])[a-z]\w*")
+
+# Reallocation or pointer association can change an array's bounds.
+_DEFERRED_SHAPE = re.compile(r"\b(allocatable|pointer)\b")
 
 
 class _CallPlace(TypedDict):
@@ -488,7 +495,7 @@ def _read_lower_bounds(
         if (
             not lower
             and not assumed
-            and re.search(r"\b(allocatable|pointer)\b", declaration.attributes)
+            and _DEFERRED_SHAPE.search(declaration.attributes)
         ):
             lower = f"lbound({name},{axis})"
         lowers.append(lower or "1")
@@ -1215,18 +1222,13 @@ def _reads_elements(bound: str, array: str, names: Names) -> bool:
 
     # A change of idx(1) cannot affect size(idx) or lbound(idx, 1).
     inquiries = {
-        id(get_actual_value(argument))
-        for item in walk(expression)
-        if kind_of(item) == "Intrinsic_Function_Reference"
-        and (function := get_reference_name(item))
-        in {"size", "lbound", "ubound"}
-        and names.find_meaning(function) is None
-        for argument in list_actual_arguments(item)
+        name for name in ARRAY_INQUIRIES if names.find_meaning(name) is None
     }
+    inquired = collect_inquired_arguments(expression, inquiries)
     return any(
         kind_of(item) in {"Name", "Intrinsic_Name"}
         and str(item).lower() == array
-        and id(item) not in inquiries
+        and id(item) not in inquired
         for item in walk(expression)
     )
 
@@ -1280,6 +1282,7 @@ def _check_section_bounds(
             )
             and (
                 declared.bounds is None
+                or _DEFERRED_SHAPE.search(declared.attributes)
                 or any(_reads_elements(bound, name, names) for bound in offsets)
             )
         ):

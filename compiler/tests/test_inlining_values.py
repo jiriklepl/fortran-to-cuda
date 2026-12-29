@@ -353,3 +353,41 @@ def test_call_keeps_lower_bound_value(tmp_path, bound, changed):
         )
     else:
         assert record.get("inlined")
+
+
+@pytest.mark.parametrize(
+    ("attribute", "assignment"), [("allocatable", "="), ("pointer", "=>")]
+)
+def test_call_keeps_lower_bound_when_array_shape_changes(
+    tmp_path, attribute, assignment
+):
+    source = dedent(f"""\
+        module m
+          implicit none
+          integer, {attribute} :: idx(:)
+          integer, target :: first(1) = 1, second(2) = 1
+          integer :: h(2) = 0
+        contains
+          subroutine add(x)
+            integer, intent(inout) :: x(:)
+            idx {assignment} second
+            x(1) = 5
+          end subroutine
+          subroutine step(a)
+            integer :: a(size(idx):)
+            call add(a)
+          end subroutine
+        end module
+        """)
+    main = dedent(f"""\
+        program main
+          use m
+          idx {assignment} first
+          call step(h)
+          print *, h
+        end program
+        """)
+    _, (record,) = check_inlining(tmp_path, source, main, "5 0")
+    assert record.get("reason") == (
+        "the statements may change idx in a lower bound"
+    )
