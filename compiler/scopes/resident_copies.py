@@ -193,8 +193,7 @@ class CopiedCall(TypedDict):
 
     arguments: list[CopiedArgument]
 
-    # INTEGER components Host access cannot track under an array Dummy
-    # argument.
+    # Components Host access cannot track under an array Dummy argument.
     # If an Entry runs in the call, the stay must end before it.
     untracked: NotRequired[list[str]]
 
@@ -277,9 +276,10 @@ def _find_array(
     An associate name stands for the array it is associated with. None for a
     name that stands for no array.
     """
-    binding = analysis._find_binding(scope, name)
+    # A type associate can hide a contiguous array of the same name.
+    binding = find_associated_array(analysis, routine, name)
     if binding is None:
-        binding = find_associated_array(analysis, routine, name)
+        binding = analysis._find_binding(scope, name)
     return binding if binding is not None and binding.rank else None
 
 
@@ -593,6 +593,36 @@ def _may_take_integer_array(
     return has_separate_shape(routine.scope, name)
 
 
+def _is_polymorphic_field(
+    analysis: SourceEffects, routine: Routine, scope: Scope, value: Base
+) -> bool:
+    """An Element field can be strided even for an allocatable owner."""
+    if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
+        return False
+
+    alias = follow_selectors(analysis, routine, value)
+    if alias is not None:
+        scope, value = alias.scope, alias.reference
+
+    if kind_of(value) != "Data_Ref":
+        return False
+
+    first = list_reference_parts(value)[0]
+    owner = analysis._find_binding(scope, find_leading_name(first))
+    return (
+        owner is not None
+        and bool(owner.rank)
+        and owner.dtype.startswith("class(")
+        and (
+            kind_of(first) == "Name"
+            or any(
+                not is_one_index(analysis, scope, index)
+                for index in list_subscripts_of(first)
+            )
+        )
+    )
+
+
 def _find_handing_calls(
     facts: ExportFacts,
     callers: Iterable[str],
@@ -672,6 +702,13 @@ def _find_handing_calls(
                         or callee not in wanted
                         or not _takes_copies(dummy)
                     ):
+                        continue
+
+                    # A copy of poly%x can expire before an Entry gives
+                    # its values back, even when poly itself is contiguous.
+                    if _is_polymorphic_field(analysis, routine, scope, value):
+                        untracked.append(write_text_of(value))
+                        reached[callee] = None
                         continue
 
                     actual = _find_actual(analysis, routine, scope, value)

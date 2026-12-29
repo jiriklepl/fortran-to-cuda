@@ -648,13 +648,13 @@ class HostAudit:
             ):
                 return Need(arrays, LEAVE, kept)
 
-            return Need(_list_host_names(rest), ARRAYS, rest)
+            return _need_arrays(rest)
 
         # No entry runs in the calls.
         # The routines they come to may ask for arrays where their statements
         # stand: the code takes the arrays before it and holds none across it
         # (see ``write_host_access_block``).
-        return Need(arrays, ARRAYS, kept)
+        return _need_arrays(kept)
 
     def list_findings(
         self, statements: Iterable[Mapping[str, Any]]
@@ -2283,6 +2283,14 @@ class _HostAccess(NamedTuple):
 
     # The arrays that entries may keep on the device (see ``HostAudit``).
     kept: set[str]
+
+
+def _need_arrays(items: list[dict[str, Any]]) -> Need:
+    """Publish numeric values hidden behind unlimited polymorphic arrays."""
+    # Object access covers fields alone, and passing a CLASS(*) pointer
+    # to the runtime can give it the address of a temporary.
+    publish = any(item["type"] == "class(*)" for item in items)
+    return Need(_list_host_names(items), PUBLISH if publish else ARRAYS, items)
 
 
 def _list_host_names(items: Iterable[Mapping[str, Any]]) -> list[str]:

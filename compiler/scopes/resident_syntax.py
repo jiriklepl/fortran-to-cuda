@@ -87,6 +87,7 @@ CONSTRUCT_HEADERS = frozenset(
         "Else_If_Stmt",
         "Associate_Stmt",
         "Select_Case_Stmt",
+        "Select_Type_Stmt",
         "Block_Stmt",
         "Specification_Part",
     }

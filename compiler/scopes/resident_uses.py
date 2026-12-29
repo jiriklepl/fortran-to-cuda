@@ -67,6 +67,7 @@ from compiler.frontend.syntax import (
     is_variable_name,
     kind_of,
     list_actual_arguments,
+    list_associations,
     list_children,
     list_names_given_values,
     list_operands,
@@ -1493,6 +1494,12 @@ class _ArrayUses:
             | collect_allocation_shapes(node)
             | collect_pointer_objects(node)
         )
+        if kind_of(node) == "Select_Type_Stmt":
+            # The selector supplies only its type. Count reads and writes
+            # through the associate name where they occur.
+            inquired.update(
+                id(item.selector) for item in list_associations(node)
+            )
         self.note_components_in(node, inquired)
         self.note_names_in(node, inquired)
 

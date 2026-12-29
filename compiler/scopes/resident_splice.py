@@ -1537,6 +1537,9 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
     return (
         may_be_kept(item["resource"], bound)
         or item.get("pointer", False)
+        # A CLASS(*) pointer can alias a kept numeric array even where
+        # we cannot ask for its address.
+        or (item.get("type") == "class(*)" and bool(bound))
         or ("owner_checks" in item and bool(bound))
     )
 

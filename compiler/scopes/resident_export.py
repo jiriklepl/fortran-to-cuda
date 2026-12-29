@@ -149,6 +149,7 @@ _OPENED_CONSTRUCTS = frozenset(
         "Block_Construct",
         "Case_Construct",
         "Select_Rank_Construct",
+        "Select_Type_Construct",
     }
 )
 
@@ -832,6 +833,7 @@ class _RoutineScan:
             elif len(nodes) == 1 and kind_of(nodes[0]) in {
                 "Select_Rank_Stmt",
                 "Select_Rank_Case_Stmt",
+                "Type_Guard_Stmt",
             }:
                 # The selector needs only its descriptor and the guards
                 # are evaluated at compile time.
