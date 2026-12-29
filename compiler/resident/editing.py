@@ -543,7 +543,7 @@ def restore_openmp_lines(
     Give the lines that only OpenMP compiles their sentinels back.
 
     ``written`` has one line for each of the ``given``, as a rewrite left it
-    after ``uncomment_openmp_line`` read it: ``  tid = 1`` for ``!$ tid = 0``
+    after ``uncomment_openmp_line`` read it: ``   tid = 1`` for ``!$ tid = 0``
     becomes ``!$ tid = 1``.
     A line that did not change is the given one, and a line left without code
     gets no sentinel.
@@ -556,7 +556,7 @@ def restore_openmp_lines(
         elif plain == line or not read_code(text).strip():
             restored.append(text)
         else:
-            restored.append(f"!$ {text.lstrip()}")
+            restored.append(f"{read_indent(line)}!$ {text.lstrip()}")
     return restored
 
 
@@ -988,6 +988,7 @@ class Code:
         """
         Put ``text`` in place of what stands from ``first`` to ``last`` (see
         ``_Change`` for ``order``).
+        Changes do not overlap; several may stand at one place.
         """
         self.edits.append(_Change(first, last, order, text))
 

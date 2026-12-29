@@ -2913,7 +2913,7 @@ def test_pruned_copy_names_itself_on_lines_that_only_openmp_compiles(
     text = _write_scaled_module("    a(i) = scaled(a(i))\n", scaled)
     prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("version") for record in records] == ["scaled_fort_1"]
-    assert "!$ scaled_fort_1 = scaled_fort_1 + 1  ! scaled\n" in prepared
+    assert "\n  !$ scaled_fort_1 = scaled_fort_1 + 1  ! scaled\n" in prepared
 
     before, after = run_before_and_after(
         tmp_path, text, SCALED_MAIN, prepared, options
