@@ -3,6 +3,14 @@ module frames
   type frame
     real(8), allocatable :: s(:,:)
   end type
+  type, extends(frame) :: ext
+  end type
+  type container
+    type(frame) :: d, g(2)
+    type(frame), allocatable :: al
+  end type
+  type(container), target :: b(2), c
+  type(ext), target :: e(2)
   type(frame), target :: g(2), d, other
   type(frame), allocatable :: al
   type(frame), pointer :: p => null()

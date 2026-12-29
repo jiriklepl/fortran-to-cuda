@@ -180,12 +180,19 @@ def test_changed_owner_index(tmp_path, resident_builder):
 
 
 @pytest.mark.parametrize(
-    ("selector", "array"), [("g(k)", "a%s"), ("g(k)%s", "a")]
+    ("owner", "selector", "array"),
+    [
+        ("g", "g(k)", "a%s"),
+        ("g", "g(k)%s", "a"),
+        ("e", "e(k)%frame", "a%s"),
+        ("c%g", "c%g(k)", "a%s"),
+        ("c%g", "c%g(k)%s", "a"),
+    ],
 )
-def test_associate_preserves_selected_owner(tmp_path, selector, array):
+def test_associate_preserves_selected_owner(tmp_path, owner, selector, array):
     source = write_run(
         dedent(f"""\
-        call fill_plain(g(2)%s, 64)
+        call fill_plain({owner}(2)%s, 64)
         k = 2
         associate (a => {selector})
           k = 1
@@ -194,10 +201,10 @@ def test_associate_preserves_selected_owner(tmp_path, selector, array):
     )
     run = prepare_run(tmp_path, source).split("k = 1")[1].split("print")[0]
     assert "resident%publish()" in run
-    assert "resident%held(g(" not in run
+    assert "resident%held(" not in run
 
 
-def write_input(first):
+def write_input(first, owner="g"):
     initial = 2 if first == "other_index" else 0
     source = write_run(
         dedent(f"""\
@@ -206,11 +213,11 @@ def write_input(first):
         integer :: other_index
         pindex => k
         k = {initial}
-        call fill_plain(g(2)%s, 64)
+        call fill_plain({owner}(2)%s, 64)
         associate (alias => k)
-          read(buf,*) {first},g(k)%s(1,1)
+          read(buf,*) {first},{owner}(k)%s(1,1)
         end associate
-        print *, int(g(2)%s(1,1))""")
+        print *, int({owner}(2)%s(1,1))""")
     )
     return dedent("""\
         module idx
@@ -220,15 +227,18 @@ def write_input(first):
 
 
 @pytest.mark.parametrize("first", ["k", "j", "alias", "pindex", "other_index"])
-def test_read_may_change_owner_index(tmp_path, first):
-    run = prepare_run(tmp_path, write_input(first))
-    before = run.split("call fill_plain(g(2)%s, 64)")[1].split("read(buf")[0]
+@pytest.mark.parametrize("owner", ["g", "c%g"])
+def test_read_may_change_owner_index(tmp_path, first, owner):
+    run = prepare_run(tmp_path, write_input(first, owner))
+    before = run.split(f"call fill_plain({owner}(2)%s, 64)")[1].split(
+        "read(buf"
+    )[0]
     if first == "other_index":
-        assert "resident%held(g(k)%s)" in before
+        assert f"resident%held({owner}(k)%s)" in before
         assert "resident%publish()" not in before
     else:
         assert "resident%publish()" in before
-        assert "allocated(g(k)%s)" not in before
+        assert f"allocated({owner}(k)%s)" not in before
 
 
 @pytest.mark.cuda
@@ -243,3 +253,70 @@ def test_renamed_input_sets_owner_index(tmp_path, resident_builder):
     )
     output = check_queue_modes(binaries, "owners", tmp_path, launches=1)
     assert output.split() == ["7"]
+
+
+@pytest.mark.parametrize(
+    ("array", "read"),
+    [
+        ("e(2)%s", "e(2)%frame%s"),
+        ("b(2)%d%s", "b(2)%d%s"),
+        ("c%g(k)%s", "c%g(k)%s"),
+        ("b(2)%g(k)%s", "b(2)%g(k)%s"),
+    ],
+)
+def test_precise_access_through_nested_owner(tmp_path, array, read):
+    source = write_run(
+        dedent(f"""\
+        k = 2
+        call fill_plain({array}, 64)
+        print *, int({read}(1,1))
+        {read}(1,1) = 7
+        call increment({array}, 64)""")
+    )
+    run = prepare_run(tmp_path, source)
+    assert "resident%publish" not in run
+    assert "resident%end_epoch" not in run
+    assert "resident%observe(" in run
+    assert "resident%host_takes(" in run
+    assert run.count(f"resident%held({read})") == 2
+
+
+@pytest.mark.parametrize("array", ["c%g(k+1)%s", "b(k)%g(k+1)%s", "c%al%s"])
+def test_publish_for_unknown_nested_owner(tmp_path, array):
+    source = write_run(
+        dedent(f"""\
+        k = 1
+        call fill_plain({array}, 64)
+        print *, int({array}(1,1))""")
+    )
+    run = prepare_run(tmp_path, source)
+    before = run.split("64)")[1].split("print")[0]
+    assert "resident%publish()" in before
+    assert "resident%held(" not in before
+
+
+@pytest.mark.cuda
+def test_nested_owner_read_and_write(tmp_path, resident_builder):
+    body = ["k = 2"]
+    for array in ("e(k)%frame%s", "b(k)%d%s", "c%g(k)%s", "b(k)%g(k)%s"):
+        direct = array.replace("%frame", "")
+        body.extend(
+            [
+                f"allocate({direct}(64,1), source=-5d0)",
+                f"call fill_plain({direct}, 64)",
+                f"print *, int({array}(1,1))",
+                f"{array}(1,1) = 7",
+                f"call increment({direct}, 64)",
+                f"print *, int({array}(1,1))",
+            ]
+        )
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"frames.f90": write_run("\n".join(body))},
+        {"owners": MAIN},
+        ROUTINES,
+        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
+    )
+    output = check_queue_modes(binaries, "owners", tmp_path, launches=8)
+    assert output.split() == ["2", "8"] * 4

@@ -56,6 +56,7 @@ __all__ = [
     "ComponentAccess",
     "ComponentSchema",
     "Member",
+    "bind_component",
     "find_assumed_rank_reference",
     "find_assumed_rank_scope",
     "find_component_access",
@@ -386,7 +387,7 @@ def list_array_components(
         ):
             for member in current.members:
                 try:
-                    binding, inner = _bind_field(
+                    binding, inner = bind_component(
                         analysis,
                         defining,
                         parent,
@@ -548,7 +549,7 @@ def find_member(
     )
 
 
-def _bind_field(
+def bind_component(
     analysis: SourceEffects,
     scope: Scope,
     parent: Binding,
@@ -907,7 +908,7 @@ def _read_element_field(
             + root.root
         )
 
-    field_binding, field_scope = _bind_field(
+    field_binding, field_scope = bind_component(
         analysis,
         root.declaring_scope or scope,
         root,
@@ -1079,7 +1080,7 @@ def _read_component_access(
 
         # The last component may be an allocatable array, bound as an array of
         # its own.
-        current, defining_scope = _bind_field(
+        current, defining_scope = bind_component(
             analysis,
             defining_scope,
             current,
@@ -1163,7 +1164,7 @@ def _read_native_element(
         element.lower_bound_nodes,
     ) = 0, (), (), ()
     member = str(parts[1]).lower()
-    binding, _ = _bind_field(
+    binding, _ = bind_component(
         analysis,
         root.declaring_scope or scope,
         element,

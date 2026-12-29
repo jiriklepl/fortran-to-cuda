@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
+from itertools import pairwise
 from typing import Literal, NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -38,6 +39,7 @@ from compiler.frontend.changed_references import (
 from compiler.frontend.component_bindings import (
     ComponentAccess,
     Member,
+    bind_component,
     find_assumed_rank_scope,
     find_component_access,
     find_declaring_type,
@@ -522,26 +524,20 @@ class _ArrayUses:
 
     def _loses_array_owner(self, stand_in: StandIn) -> bool:
         """Does an array component belong to one selected element?"""
-        if stand_in.whole or kind_of(stand_in.reference) != "Data_Ref":
+        if kind_of(stand_in.reference) != "Data_Ref":
             return False
-
+        use = find_host_component(
+            self.analysis, stand_in.scope, stand_in.reference
+        )
         # A Stand-in represents the whole array even for g(k).
         # That suffices for an Element field, but each g(k)%s can have
         # its own allocation and k may have changed since ASSOCIATE.
-        owner, field, *_ = list_reference_parts(stand_in.reference)
-        binding = self.analysis._find_binding(
-            stand_in.scope, find_leading_name(owner)
+        return use.unsafe or (
+            not stand_in.whole
+            and use.access is not None
+            and "dynamic_owner" in use.access.binding.attributes
+            and bool(_list_owner_indices(stand_in.reference))
         )
-        if binding is None or not binding.rank:
-            return False
-
-        member = find_member(
-            self.analysis,
-            binding.declaring_scope or stand_in.scope,
-            binding.dtype,
-            str(find_leading_name(field)).lower(),
-        )
-        return member is not None and member.rank > 0
 
     def note_hidden_names(self, node: Base) -> None:
         """
@@ -1368,10 +1364,7 @@ class _ArrayUses:
 
         # An array constructor has a local index.
         # An I/O list can read a new index or change it in an implied DO.
-        owner = list_reference_parts(target)[0]
-        if kind_of(owner) != "Part_Ref":
-            return False
-        indices = list_subscripts_of(owner)
+        indices = _list_owner_indices(target)
         if any(id(index) in self.others for index in indices):
             return True
         roots = set()
@@ -1424,16 +1417,18 @@ class _ArrayUses:
             # A List has its own Host access.
             # An unnameable target or read before replacement can alias
             # any array.
-            if use.unsafe or (
-                (self.checking_reads or use.access is None)
-                and self.is_through_pointer_component(target)
-                and (
-                    self.checking_reads
-                    or id(ref)
-                    not in find_table_uses(
-                        self.analysis, self.routine, [ref], self.changed
-                    ).references
+            if (
+                use.unsafe
+                or (
+                    (self.checking_reads or use.access is None)
+                    and self.is_through_pointer_component(target)
                 )
+            ) and (
+                self.checking_reads
+                or id(ref)
+                not in find_table_uses(
+                    self.analysis, self.routine, [ref], self.changed
+                ).references
             ):
                 self.calls.add(OPAQUE)
             if use.whole_field:
@@ -2217,12 +2212,7 @@ def _find_component_use(
 ) -> _ComponentUse:
     """Resolve a component in its own scope, including a BLOCK import."""
     scope = find_source_scope(analysis, reference, routine.scope)
-    use = find_host_component(analysis, scope, reference)
-    if use.access is not None or use.unsafe:
-        return use
-
-    field = _find_whole_field(analysis, scope, reference)
-    return _ComponentUse(field, whole_field=field is not None)
+    return find_host_component(analysis, scope, reference)
 
 
 def _is_repeatable_index(
@@ -2264,47 +2254,90 @@ def find_host_component(
         return _ComponentUse(access, whole_field=False)
 
     missing = _ComponentUse(None, whole_field=False)
+    unsafe = _ComponentUse(None, whole_field=False, unsafe=True)
     parts = list_reference_parts(reference)
-    if len(parts) != 2 or kind_of(parts[0]) not in {"Part_Ref", "Name"}:
-        return missing
-
-    element, field = parts
-    base = find_leading_name(element)
+    base = find_leading_name(parts[0])
     owner = analysis._find_binding(scope, base)
-    if owner is None or not (owner.rank or owner.attributes & ABSENT):
+    if owner is None:
+        return unsafe
+    if not (owner.rank or owner.attributes & ABSENT or len(parts) > 2):
         return missing
 
-    indices = (
-        list_subscripts_of(element) if kind_of(element) == "Part_Ref" else ()
-    )
-    if len(indices) != owner.rank:
-        return missing
-
-    member = str(find_leading_name(field)).lower()
-    name = str(element).lower()
-    scalar = replace(
-        owner,
-        name=name,
-        root=owner.root + name[len(str(base)) :],
-        rank=0,
-        attributes=owner.attributes - ABSENT,
-    )
-    for binding in list_array_components(analysis, scope, scalar, scope):
-        if binding.name != f"{name}%{member}":
-            continue
-
-        if owner.attributes & {"volatile", "asynchronous"} or any(
-            not _is_repeatable_index(analysis, scope, i) for i in indices
-        ):
-            return _ComponentUse(None, whole_field=False, unsafe=True)
-
-        binding.attributes |= {"dynamic_owner"}
-        binding.component_object = replace(owner, name=str(base).lower())
-        return _ComponentUse(
-            ComponentAccess(binding, scalar, reference, (member,)),
-            whole_field=False,
+    # Resolve each owner before selecting its component.
+    # Keep subscripts on the resource and omit implicit parents,
+    # just as for fixed objects.
+    current = owner
+    defining = owner.declaring_scope or scope
+    path = []
+    for part, field in pairwise(parts):
+        indices = (
+            list_subscripts_of(part) if kind_of(part) == "Part_Ref" else ()
         )
-    return missing
+        if current.rank != len(indices):
+            # A field of all elements needs no individual subscript.
+            whole = _find_whole_field(analysis, scope, reference)
+            return _ComponentUse(whole, whole_field=True) if whole else unsafe
+        name = str(part).lower()
+        scalar = replace(
+            current,
+            name=name,
+            root=current.root + name[len(str(find_leading_name(part))) :],
+            rank=0,
+            attributes=current.attributes - ABSENT,
+        )
+        member = str(find_leading_name(field)).lower()
+        path.append(member)
+        try:
+            current, defining = bind_component(
+                analysis,
+                defining,
+                scalar,
+                member,
+                reference,
+                consumer_scope=scope,
+                allocated=field is parts[-1],
+            )
+        except CompilationError:
+            # The Table covers a change to an element of its List.
+            if field is parts[-1]:
+                declared = find_member(analysis, defining, scalar.dtype, member)
+                if (
+                    declared
+                    and declared.rank
+                    and DERIVED_TYPE.fullmatch(declared.dtype)
+                ):
+                    return missing
+            return unsafe
+
+    if not current.rank or DERIVED_TYPE.fullmatch(current.dtype):
+        return missing
+    if owner.attributes & {"volatile", "asynchronous"} or any(
+        not _is_repeatable_index(analysis, scope, i)
+        for i in _list_owner_indices(reference)
+    ):
+        return unsafe
+
+    current.name = "%".join(
+        [str(part).lower() for part in parts[:-1]] + [path[-1]]
+    )
+    current.attributes |= {"dynamic_owner"}
+    current.component_object = replace(owner, name=str(base).lower())
+    return _ComponentUse(
+        ComponentAccess(
+            current, replace(owner, rank=0), reference, tuple(path)
+        ),
+        whole_field=False,
+    )
+
+
+def _list_owner_indices(reference: Base) -> list[Base]:
+    """List each subscript selecting an owner in b(i)%g(j)%s."""
+    return [
+        index
+        for part in list_reference_parts(reference)[:-1]
+        if kind_of(part) == "Part_Ref"
+        for index in list_subscripts_of(part)
+    ]
 
 
 def _find_whole_field(
