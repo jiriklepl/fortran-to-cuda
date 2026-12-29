@@ -265,3 +265,35 @@ def test_sweep_inside_grid_selection(tmp_path, guard):
     assert [
         r["variables"] for r in report["reductions"] if r.get("compiled")
     ] == [["s"]]
+
+
+def test_iteration_with_boundary_call_keeps_both_colours(tmp_path):
+    opening = dedent("""\
+        do l = 1, 2
+          if (n > 1) then
+            call boundary(x(0,1,1))
+            !$omp parallel private""")
+    closing = dedent("""\
+            end if
+          end do
+        end subroutine
+        subroutine boundary(point)
+          real(8) :: point
+          point = 0
+        end subroutine""")
+    source = (
+        write_colours()
+        .replace("integer :: n,", "integer :: l, n,")
+        .replace("!$omp parallel private", opening)
+        .replace("end subroutine", closing)
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"m.f90": source}, ROUTINES, minimum_nests=0
+    )
+    assert [
+        r["variables"] for r in report["reductions"] if r.get("compiled")
+    ] == [["s"], ["s"]]
+    assert (
+        "".join(read_execution_plans(report)).count("fastest-first [i,j,k]")
+        == 2
+    )
