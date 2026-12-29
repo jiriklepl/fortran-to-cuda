@@ -180,6 +180,45 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
   a condition or loop, the host takes any array that might survive. For example, before
   `if (allocated(a)) deallocate(a, b)`, FTC releases `a` and the host takes `b`.
 
+### Objects passed by C address
+
+`call save(c_loc(d))` counts as passing `d` itself, and so does handing C a routine with its object,
+as in `call start_thread(c_funloc(save), c_loc(d))`. Before the call, FTC refreshes the arrays of `d`
+on the host and marks their device copies outdated. No other array comes back.
+
+```fortran
+subroutine save(p) bind(c)
+  type(c_ptr), value :: p
+  type(frame), pointer :: d
+  call c_f_pointer(p, d)
+  write (unit) d%u
+end subroutine
+```
+
+| Part | Requirement |
+| --- | --- |
+| Argument | A `type(c_ptr), value` used only in one `c_f_pointer` call without `shape` |
+| Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
+| Every call | `c_loc(object)` for that argument, in the whole project |
+| Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
+| Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
+
+An array element, a `CLASS` object outside `type is` and an address kept in a variable do not count.
+Nests that fill such an object's arrays then stay on the host. The reason in `rejected` starts with
+`host code that the selection calls reaches fields`.
+
+**For a routine handed to C, FTC trusts the program in two ways.**
+
+- **Address** — C runs the routine only with the address in the same call. FTC cannot notice C code that
+  later passes another one.
+- **Join** — The program joins the thread before it uses the object's arrays again, on the host or in a Nest.
+  Host access happens only at the call that hands the routine over, and the thread asks for nothing itself.
+  If C keeps the routine for later calls instead, put `!$fort publish` before each of them.
+
+FTC publishes all values at a call where it cannot name every array of the object, such as a `PRIVATE`
+component of another module. It also does so before a call of a routine without its own Host access
+that passes such an address on.
+
 ### Dummy arrays and `TARGET`
 
 FTC follows each Entry binding and explicit registration back to the Dummy arguments that can supply
