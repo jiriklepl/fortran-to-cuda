@@ -362,3 +362,30 @@ def test_keyword_inquiry_keeps_dummy_bounds(tmp_path, inquiry, expected):
         """)
     _, (record,) = check_inlining(tmp_path, source, SCALAR_MAIN, expected)
     assert record.get("reason") == "the bounds of x are asked for"
+
+
+def test_named_block_keeps_type_name_after_end_type(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          integer :: total
+        contains
+          subroutine add(n)
+            integer, intent(in) :: n
+            work: block
+              type box
+                integer :: value
+              end type box
+              type(box) :: item
+              item%value = n
+              total = item%value
+            end block work
+          end subroutine
+          subroutine step(k, n)
+            integer, intent(in) :: k, n
+            call add(k)
+          end subroutine
+        end module
+        """)
+    _, (record,) = check_inlining(tmp_path, source, SCALAR_MAIN, "1")
+    assert record.get("inlined")

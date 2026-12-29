@@ -71,6 +71,7 @@ from compiler.frontend.syntax import (
     get_assignment_target,
     get_assignment_value,
     get_construct_name,
+    get_parent,
     get_reference_name,
     kind_of,
     list_actual_arguments,
@@ -193,8 +194,8 @@ class _Callee:
     # The type spec of each local, such as ``INTEGER``, by the local's name.
     locals: dict[str, str]
 
-    # Construct names, such as rows in rows: do i = 1, n.
-    constructs: dict[int, re.Match[str]]
+    # Column of each construct name by line, such as rows in rows: do i = 1, n.
+    construct_positions: dict[int, int]
 
     # The names that its statements, the bounds of its array dummies and the
     # type specs of its locals take from where the callee stands: its
@@ -222,7 +223,7 @@ class _Callee:
             {},
         )
         self.free: set[str] = set()
-        self.constructs = {}
+        self.construct_positions = {}
 
         # Arrays whose own bounds the statements need.
         self.inquiries: set[str] = set()
@@ -281,11 +282,18 @@ class _Callee:
 
         assigned: set[str] = set()
         passed: set[str] = set()
+        constructs: dict[int, str] = {}
         for item in walk(self.execution):
             kind = kind_of(item)
             opening = get_construct_name(item)
+            if opening:
+                constructs[id(get_parent(item))] = opening.lower()
+
+            # END TYPE in a BLOCK can also have a trailing name.
             trailing = find_trailing_construct_name(item)
-            if opening or trailing is not None:
+            if opening or (
+                trailing is not None and id(get_parent(item)) in constructs
+            ):
                 first, last = read_line_span(item)
                 index = (first if opening else last) - 1
                 name = opening or str(trailing)
@@ -296,7 +304,7 @@ class _Callee:
                 if match is None or shares_lines(lines[first - 1 : last]):
                     self.reason = f"cannot locate the construct name {name}"
                 else:
-                    self.constructs[index] = match
+                    self.construct_positions[index] = match.start()
 
             if kind in {
                 "Intrinsic_Function_Reference",
@@ -401,7 +409,7 @@ class _Callee:
             }
             - set(self.dummies)
             - set(self.locals)
-            - {match.group().lower() for match in self.constructs.values()}
+            - set(constructs.values())
         )
 
 
@@ -1001,11 +1009,10 @@ def _write_statements(
 
     # A construct named do also has DO as a keyword on the same line.
     # Rename only the construct before folding can move or drop its lines.
-    if callee.constructs:
+    if callee.construct_positions:
         renamed = list(lines)
-        for index, match in callee.constructs.items():
+        for index, place in callee.construct_positions.items():
             line = lines[index]
-            place = match.start()
             renamed[index] = (
                 line[:place] + f"{Prefix.INLINED}{number}_" + line[place:]
             )
