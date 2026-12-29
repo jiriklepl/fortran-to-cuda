@@ -34,7 +34,7 @@ Use these steps if the [selection table](#push-checks) calls for the full suite 
 Other changes need only their selected tests.
 
 1. **Edit** — Run affected tests and [type checks](#types) until the change is ready.
-2. **Push** — Commit, push and wait for the hook. Don't start your own full run meanwhile.
+2. **Push** — Commit, push and wait for the hook instead of starting your own full run. It ignores uncommitted edits.
 3. **Read the log** — The `testing` line in the [push log](#push-checks) names any subset. Test counts don't show it.
    Note the commit, which should match `git rev-parse HEAD`. The next push clears the log.
 4. **Fill any gap** — If the table asks for your own run, commit everything and run the [full suite](#local-verification).
@@ -47,9 +47,9 @@ Other changes need only their selected tests.
 | Full run failed or was interrupted | Fix any failure, then push or run it again. |
 | Push ran a subset (`testing <commit> with … only.`) or nothing (`skipping its tests`) | Do your own run unless an earlier one still counts. |
 | No push planned | Do your own run unless an earlier one still counts. |
-| Edited, rebased or merged after a full run | If it no longer counts, do your own run or push if that selects the full suite. |
+| Edited, rebased or merged after a full run | If it no longer counts, use a full push check or your own run. |
 
-A full run still counts if `git diff --name-status <tested-commit> HEAD` lists no [tested path](#push-checks).
+A passing full run still counts if `git diff --name-status <tested-commit> HEAD` lists no [tested path](#push-checks).
 
 ## Pairwise tests
 
