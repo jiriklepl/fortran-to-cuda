@@ -408,6 +408,12 @@ _NOT_READ = {
         end if blk
         y(1) = {p}
         """,
+    "critical below": """\
+        NEST
+        critical
+          y(1) = 1
+        end critical
+        """,
     "variable of block": """\
         NEST
         block
