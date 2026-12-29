@@ -11,7 +11,10 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.helpers import prepare_helpers
+from compiler.resident.helpers import (
+    prepare_helpers,
+    prepare_helpers_across,
+)
 from compiler.resident.named_constants import collect_integer_constants
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.pairwise_support import PairwiseCases
@@ -1187,6 +1190,123 @@ def test_pruned_copy_has_kept_array_of_its_own(tmp_path, declared, place):
     assert "advance_fort_1" in text
     before, after = run_before_and_after(tmp_path, source, STEPPING, text)
     assert before == after
+
+
+# `step` hands its automatic array `w` to an optional argument of `add`, which
+# another source or the same module holds.
+ADD = dedent("""\
+    subroutine add(u, n, source, factor)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: u(n)
+    real(8), intent(in), optional :: source(n), factor
+    integer :: k
+    do k = 1, n
+      if (present(source)) u(k) = u(k) + source(k)
+      if (present(factor)) u(k) = u(k)*factor
+    end do
+    end subroutine
+    """)
+ADDING = f"""\
+module adding
+implicit none
+contains
+{ADD}
+end module
+"""
+HANDED = dedent("""\
+    module steps
+    {use}
+    implicit none
+    contains
+    subroutine step(u, n)
+    integer, intent(in) :: n
+    real(8), intent(inout) :: u(n)
+    real(8) :: w(n)
+    integer :: k
+    do k = 1, n
+      w(k) = 0.5d0*u(k)
+    end do
+    {call}
+    end subroutine
+    {add}
+    end module
+    """)
+HANDED_MAIN = dedent("""\
+    program main
+    use steps
+    implicit none
+    integer, parameter :: sizes(4) = [9, 9, 5, 7]
+    real(8) :: u(9)
+    integer :: call
+    u = 1
+    do call = 1, size(sizes)
+      call step(u, sizes(call))
+      print '(es24.16)', u
+    end do
+    end program
+    """)
+CALL_ADD = "call add(u, n, source=w)"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        CALL_ADD,
+        dedent(f"""\
+            call inner()
+            contains
+            subroutine inner()
+            {CALL_ADD}
+            end subroutine"""),
+        f"block; {CALL_ADD}; end block",
+    ],
+    ids=["routine", "internal", "block"],
+)
+@pytest.mark.parametrize("sources", ["one", "two"])
+def test_kept_array_that_call_gives_is_present(tmp_path, call, sources):
+    files = (
+        {"steps.f90": HANDED.format(use="", call=call, add=ADD)}
+        if sources == "one"
+        else {
+            "adding.f90": ADDING,
+            "steps.f90": HANDED.format(use="use adding", call=call, add=""),
+        }
+    )
+    prepared, _ = prepare_sources(
+        tmp_path / "project", files, ("steps::step*",), minimum_nests=1
+    )
+    (record,) = [item for item in prepared["helpers"] if "callee" in item]
+    assert record["version"] == "add_fort_1"
+    assert "undecided" not in record
+
+    kept_texts = {}
+    kept = set()
+    for name, text in files.items():
+        kept_texts[name], records = keep_automatic_arrays(text, ["steps::*"])
+        kept |= {(record["routine"], record["array"]) for record in records}
+    assert kept == {("steps::step", "w")}
+    copied, _ = prepare_helpers_across(kept_texts, ["steps::step*"], kept)
+    before, after = run_before_and_after(
+        tmp_path,
+        "".join(files.values()),
+        HANDED_MAIN,
+        "".join(copied.values()),
+    )
+    assert before == after
+
+
+def test_allocatable_that_hides_kept_array_may_be_absent():
+    call = dedent(f"""\
+        block
+          real(8), allocatable :: w(:)
+          {CALL_ADD}
+        end block""")
+    source = HANDED.format(use="", call=call, add=ADD)
+    text, records = keep_automatic_arrays(source, ["steps::*"])
+    kept = {(record["routine"], record["array"]) for record in records}
+    assert kept == {("steps::step", "w")}
+    _, copies = prepare_helpers(text, ["steps::step"], kept=kept)
+    assert [record.get("undecided") for record in copies] == [["source"]]
 
 
 # A profile that the routine fills and only a loop of its internal routine

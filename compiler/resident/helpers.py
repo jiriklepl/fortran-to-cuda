@@ -24,7 +24,7 @@ source and only there:
   computes (see ``versions``). It leaves the BIND clause to the original.
   A dummy that the call gives may be absent all the same: ``b`` is in
   ``call s(b=w)`` where the caller's ``w`` is. The copy keeps it optional, with
-  its ``present`` (see ``_may_be_absent``).
+  its ``present`` (see ``_Giving.may_be_absent``).
 * A RETURN that leaves before the end becomes the end of a branch whose ELSE
   holds the statements that follow. That is done where it is exact: each
   RETURN is the last statement of an IF branch, or a one-line IF, outside
@@ -198,6 +198,7 @@ from .names import (
     Modules,
     Names,
     Unchanged,
+    VisibleNames,
     list_path_parts,
     list_subscripts,
     read_path,
@@ -1702,114 +1703,131 @@ class _Given(NamedTuple):
     is_optional: bool = False
 
 
-def _read_given(
-    path: Sequence[str], call: Base, scopes: Scopes
-) -> _Given | None:
-    """
-    Read what a path of names selects at a call (see ``names.read_path``).
+class _Giving(NamedTuple):
+    """A call that gives arguments, with what its names mean."""
 
-    Returns None where the sources do not show it, for a routine without a type
-    declaration here, and where an INCLUDE line may give a variable other
-    attributes.
-    """
-    if len(path) > 1:
-        declared = scopes.find_component(path, call)
-        return (
-            None
-            if declared is None
-            else _Given(
-                may_be_unset=any(
-                    attribute in declared.attributes
-                    for attribute in ("allocatable", "pointer")
+    call: Base
+    scopes: Scopes
+
+    # The kept automatic arrays (see ``_Versioning``).
+    # They are allocatable, but always allocated.
+    kept: Collection[tuple[str, str]]
+
+    def may_be_absent(self, actual: Base, takes_unset: bool) -> bool:
+        """
+        Tell whether the dummy argument that gets ``actual`` may be absent.
+
+        It may where ``actual`` is an optional dummy argument itself, of the
+        caller or its host, unless the IFs around the call ask for that one.
+        It may also where ``actual`` is not allocated or points at nothing,
+        unless the dummy argument is an allocatable or a pointer too, as
+        ``takes_unset`` tells.
+        Where the sources do not show what ``actual`` is, it may.
+        An operator such as ``+`` counts as intrinsic: one that an interface
+        extends to give a null pointer is not found.
+        """
+        # With the keyword of a function, as in f(a=d%x), fparser reads d%x so.
+        if kind_of(actual) == "Proc_Component_Ref":
+            actual = parse_alone(Fortran2003.Data_Ref, str(actual))
+
+        if kind_of(actual) not in {"Name", "Part_Ref", "Data_Ref"}:
+            # NULL() and the result of a function may point at nothing.
+            return not takes_unset and (
+                kind_of(actual) in ALWAYS_CALLING
+                or (
+                    kind_of(actual) == "Intrinsic_Function_Reference"
+                    and get_reference_name(actual) == "null"
                 )
             )
-        )
 
-    # ASSOCIATE and SELECT TYPE give a name to what is there.
-    # What SELECT RANK names may be an allocatable or a pointer, as its selector
-    # may be one.
-    if scopes.is_associate_name(path[0], call):
-        return _Given(
-            may_be_unset=scopes.find_rank_guard(path[0], call) is not None
-        )
+        path = read_path(actual)
+        given = None if path is None else self._read_given(path)
 
-    names = scopes.names
-    found = names.look_at(call).find_meaning(path[0])
+        # An element, a section or a substring is there.
+        # The result of a function may point at nothing, but not where the
+        # function has a type declaration here.
+        if kind_of(list_path_parts(actual)[-1]) == "Part_Ref":
+            return given is None and not takes_unset
 
-    # An implicitly typed variable that no statement declares.
-    if found is None:
-        return _Given()
+        if path is None or given is None:
+            return True
 
-    if not isinstance(found, Declared):
-        return None
+        if given.is_optional and not any(
+            _Without(path[0]).decide(condition) is (not value)
+            for condition, value in _list_conditions_at(self.call)
+        ):
+            return True
+        return given.may_be_unset and not takes_unset
 
-    scope = names.modules.read_declaring(found)
-    untyped = scope.not_variables - scope.type_specs.keys()
-    if found.name in untyped or scope.include is not None:
-        # Named constants, of which enumerators have no type declaration, are
-        # there all the same.
-        declaring = names.modules.resolver.find_declaring_node(found)
-        constants = collect_constant_names(declaring)
-        return _Given() if found.name in constants else None
+    def _read_given(self, path: Sequence[str]) -> _Given | None:
+        """
+        Read what a path of names selects at the call (see
+        ``names.read_path``).
 
-    return _Given(
-        may_be_unset=found.name in scope.allocatables | scope.pointers,
-        is_optional=found.node is not None
-        and found.name in _list_optional_names(found.node),
-    )
-
-
-def _may_be_absent(
-    actual: Base, call: Base, scopes: Scopes, takes_unset: bool
-) -> bool:
-    """
-    Tell whether the dummy argument that gets ``actual`` may be absent.
-
-    It may where ``actual`` is an optional dummy argument itself, of the caller
-    or its host, unless the IFs around the call ask for that one.
-    It may also where ``actual`` is not allocated or points at nothing, unless
-    the dummy argument is an allocatable or a pointer too, as ``takes_unset``
-    tells.
-    Where the sources do not show what ``actual`` is, it may.
-    An operator such as ``+`` counts as intrinsic: one that an interface extends
-    to give a null pointer is not found.
-    """
-    # With the keyword of a function, as in f(a=d%x), fparser reads d%x so.
-    if kind_of(actual) == "Proc_Component_Ref":
-        actual = parse_alone(Fortran2003.Data_Ref, str(actual))
-
-    if kind_of(actual) not in {"Name", "Part_Ref", "Data_Ref"}:
-        # NULL() and the result of a function may point at nothing.
-        return not takes_unset and (
-            kind_of(actual) in ALWAYS_CALLING
-            or (
-                kind_of(actual) == "Intrinsic_Function_Reference"
-                and get_reference_name(actual) == "null"
+        Returns None where the sources do not show it, for a routine without a
+        type declaration here, and where an INCLUDE line may give a variable
+        other attributes.
+        """
+        if len(path) > 1:
+            declared = self.scopes.find_component(path, self.call)
+            return (
+                None
+                if declared is None
+                else _Given(
+                    may_be_unset=any(
+                        attribute in declared.attributes
+                        for attribute in ("allocatable", "pointer")
+                    )
+                )
             )
+
+        # ASSOCIATE and SELECT TYPE give a name to what is there.
+        # What SELECT RANK names may be an allocatable or a pointer, as its
+        # selector may be one.
+        (name,) = path
+        if self.scopes.is_associate_name(name, self.call):
+            guard = self.scopes.find_rank_guard(name, self.call)
+            return _Given(may_be_unset=guard is not None)
+
+        lookup = self.scopes.names.look_at(self.call)
+        found = lookup.find_meaning(name)
+
+        # An implicitly typed variable that no statement declares.
+        if found is None:
+            return _Given()
+
+        if not isinstance(found, Declared):
+            return None
+
+        modules = self.scopes.names.modules
+        scope = modules.read_declaring(found)
+        untyped = scope.not_variables - scope.type_specs.keys()
+        if found.name in untyped or scope.include is not None:
+            # Named constants, of which enumerators have no type declaration,
+            # are there all the same.
+            declaring = modules.resolver.find_declaring_node(found)
+            constants = collect_constant_names(declaring)
+            return _Given() if found.name in constants else None
+
+        return _Given(
+            may_be_unset=found.name in scope.allocatables | scope.pointers
+            and not self._is_kept(found, lookup),
+            is_optional=found.node is not None
+            and found.name in _list_optional_names(found.node),
         )
 
-    path = read_path(actual)
-    given = None if path is None else _read_given(path, call, scopes)
-
-    # An element, a section or a substring is there.
-    # The result of a function may point at nothing, but not where the function
-    # has a type declaration here.
-    if kind_of(list_path_parts(actual)[-1]) == "Part_Ref":
-        return given is None and not takes_unset
-
-    if path is None or given is None:
-        return True
-
-    if given.is_optional and not any(
-        _Without(path[0]).decide(condition) is (not value)
-        for condition, value in _list_conditions_at(call)
-    ):
-        return True
-    return given.may_be_unset and not takes_unset
+    def _is_kept(self, found: Declared, lookup: VisibleNames) -> bool:
+        """Tell whether a name is one of the kept automatic arrays."""
+        if found.node is None or kind_of(found.node) == "Block_Construct":
+            return False
+        return (lookup.read_scope_name(found), found.name) in self.kept
 
 
 def _read_optional_reference(
-    call: Base, callee: Routine, read_names: Callable[[], Names]
+    call: Base,
+    callee: Routine,
+    read_names: Callable[[], Names],
+    kept: Collection[tuple[str, str]],
 ) -> _Reference | None:
     """
     Find which optional dummies a call leaves out, and which others may be
@@ -1817,9 +1835,10 @@ def _read_optional_reference(
 
     For ``call s(x, c=z)`` of ``subroutine s(a, b, c)`` with ``b`` and ``c``
     OPTIONAL, ``b`` is absent, and ``c`` may be where the caller's ``z`` is
-    optional too (see ``_may_be_absent``).
+    optional too (see ``_Giving.may_be_absent``).
     The others are read only where one is absent: another call needs no copy.
-    ``read_names`` reads the names of the caller.
+    ``read_names`` reads the names of the caller, and ``kept`` are the kept
+    automatic arrays (see ``_Versioning``).
     Return None if the arguments do not fit or the routine has no optional
     dummy.
     """
@@ -1837,7 +1856,7 @@ def _read_optional_reference(
         return _Reference(call, callee, absent, frozenset())
 
     names = read_names()
-    scopes = Scopes(names.scope, names)
+    giving = _Giving(call, Scopes(names.scope, names), kept)
     declared = names.modules.read_scope(callee.node)
     taking_unset = declared.allocatables | declared.pointers
     return _Reference(
@@ -1847,7 +1866,7 @@ def _read_optional_reference(
         frozenset(
             name
             for name in optional - absent
-            if _may_be_absent(given[name], call, scopes, name in taking_unset)
+            if giving.may_be_absent(given[name], name in taking_unset)
         ),
     )
 
@@ -1909,7 +1928,7 @@ def _make_optional_versions(
                 continue
 
             reference = _read_optional_reference(
-                call, callee, lambda scope=scope: read_names(scope)
+                call, callee, lambda scope=scope: read_names(scope), kept
             )
             if reference is None:
                 continue
@@ -3151,6 +3170,7 @@ def prepare_helpers_across[Source: Hashable](
                         lambda scope=scope, resolver=resolver: Names(
                             scope, Modules(resolver)
                         ),
+                        kept or (),
                     )
                     if reference is None or not reference.absent:
                         continue
