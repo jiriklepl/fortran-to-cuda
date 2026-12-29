@@ -633,10 +633,14 @@ class HostAudit:
 
         # A required leave takes precedence over publication. Even
         # after publishing, a call can launch and then change the array.
-        launches = any(self.reaches(call) for call in code["calls"])
-        rest = [
-            item for item in kept if not self._is_theirs(item, code["calls"])
-        ]
+        calls = code["calls"]
+        launches = any(self.reaches(call) for call in calls)
+        if opaque and launches and code["kind"] == "Call_Stmt":
+            # Re-entry was ruled out above. Publication covers an unknown
+            # callback. The known targets that can launch must still
+            # handle the arrays they receive.
+            calls = [name for name in calls if name != UNRESOLVED]
+        rest = [item for item in kept if not self._is_theirs(item, calls)]
         if (
             launches
             and arrays
