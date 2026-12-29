@@ -2200,13 +2200,14 @@ def find_table_uses(
             if kind_of(listed) != "Name":
                 continue
 
-            table = analysis._find_binding(routine.scope, parts[0].items[0])
+            scope = find_source_scope(analysis, reference, routine.scope)
+            table = analysis._find_binding(scope, find_leading_name(reference))
             if table is None or not table.rank:
                 continue
 
             component = find_member(
                 analysis,
-                table.declaring_scope or routine.scope,
+                table.declaring_scope or scope,
                 table.dtype,
                 str(listed).lower(),
             )
@@ -2337,8 +2338,9 @@ def list_fields_reached(
         part.items[0] if kind_of(part) == "Part_Ref" else part
         for part in reference.items
     ]
+    scope = find_source_scope(analysis, reference, routine.scope)
     owner = (
-        analysis._find_binding(routine.scope, parts[0])
+        analysis._find_binding(scope, parts[0])
         if kind_of(parts[0]) == "Name"
         else None
     )
@@ -2348,7 +2350,7 @@ def list_fields_reached(
     dtype, rank, scope = (
         str(owner.dtype),
         owner.rank,
-        owner.declaring_scope or routine.scope,
+        owner.declaring_scope or scope,
     )
     for part in parts[1:]:
         member = (

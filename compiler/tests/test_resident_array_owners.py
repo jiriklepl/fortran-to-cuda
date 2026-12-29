@@ -521,28 +521,50 @@ def test_passing_whole_list_and_reading_field_need_no_publication(tmp_path):
     assert "resident%publish" not in explicit
 
 
-def test_renamed_vector_field_in_list_needs_host_access(tmp_path):
+@pytest.mark.parametrize("vector", [False, True])
+def test_block_import_hiding_integer_reaches_list_field(tmp_path, vector):
     source = TABLE.read_text().split("    copy = b(1)")[0]
-    source = (
-        source.replace("real(8) :: v", "real(8) :: v(2)")
-        .replace(
-            "integer :: n, i",
-            "use kinds, only: vertex => point\n    integer :: n, i",
+    if vector:
+        declaration = dedent("""\
+            use kinds, only: vertex => point
+            integer :: n, i""")
+        source = (
+            source.replace("real(8) :: v", "real(8) :: v(2)")
+            .replace("    integer :: n, i", indent(declaration, "    "))
+            .replace("type(joint), target", "type(vertex), target")
+            .replace("%v =", "%v(1) =")
         )
-        .replace("type(joint), target", "type(vertex), target")
-        .replace("%v =", "%v(1) =")
-    )
+    field = "v(1)" if vector else "v"
     source += indent(
-        dedent("""\
-        print *, int(b(1)%items(1)%v(1))
+        dedent(f"""\
+        block
+          use tables, only: k => b
+          print *, int(k(1)%items(1)%{field})
+          call fill_plain(b(1)%items, 64)
+          k(1)%items(1)%{field} = 3
+        end block
         call fill_plain(b(1)%items, 64)
-        b(1)%items(1)%v(1) = 3
+        print *, int(b(1)%items(1)%{field})
+        call fill_plain(b(1)%items, 64)
+        b(1)%items(1)%{field} = 3
         end subroutine
         end module
         """),
         "    ",
     )
     run = prepare_run(tmp_path, source)
-    _, read, write = run.split("call fill_plain(b(1)%items, 64)")
-    assert "resident%publish()" in read.split("print")[0]
-    assert "resident%publish()" in write.split(" = 3")[0]
+    _, imported, change, direct, write = run.split(
+        "call fill_plain(b(1)%items, 64)"
+    )
+    before, read = imported.split("use tables, only: k => b")
+    assert "resident%" not in before
+    for access, table in ((read, "k"), (direct, "b")):
+        observe = access.split("print")[0]
+        if vector:
+            assert "resident%publish()" in observe
+        else:
+            assert f"lbound({table}," in observe
+            assert "resident%observe_field" in observe
+            assert "resident%publish()" not in observe
+    for access in (change, write):
+        assert "resident%publish()" in access.split(" = 3")[0]
