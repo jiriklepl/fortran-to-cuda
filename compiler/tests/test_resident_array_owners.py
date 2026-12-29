@@ -25,6 +25,18 @@ def prepare_run(tmp_path, source):
     return read_routine_text(text, "run")
 
 
+def check_owners(tmp_path, resident_builder, source, *, launches):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"frames.f90": source},
+        {"owners": MAIN},
+        ROUTINES,
+        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
+    )
+    return check_queue_modes(binaries, "owners", tmp_path, launches=launches)
+
+
 @pytest.mark.parametrize("dtype", ["real(8)", "integer"])
 def test_element_array_read_after_plain_argument(tmp_path, dtype):
     source = SOURCE.read_text().replace("real(8)", dtype)
@@ -49,14 +61,7 @@ def test_element_array_read_after_plain_argument(tmp_path, dtype):
 def test_host_changes_element_array_before_next_entry(
     tmp_path, resident_builder
 ):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"frames.f90": SOURCE},
-        {"owners": MAIN},
-        ROUTINES,
-    )
-    output = check_queue_modes(binaries, "owners", tmp_path, launches=6)
+    output = check_owners(tmp_path, resident_builder, SOURCE, launches=6)
     assert output.split() == ["2", "2", "2", "-5", "2", "2", "8"]
 
 
@@ -126,15 +131,7 @@ def test_condition_skips_invalid_owner(tmp_path, resident_builder):
           print *, int(g(k)%s(1,1))
         end if""")
     )
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"frames.f90": source},
-        {"owners": MAIN},
-        ROUTINES,
-        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
-    )
-    output = check_queue_modes(binaries, "owners", tmp_path, launches=2)
+    output = check_owners(tmp_path, resident_builder, source, launches=2)
     assert output.split() == ["2", "2"]
 
 
@@ -168,14 +165,7 @@ def test_changed_owner_index(tmp_path, resident_builder):
           print *, int(a%s(1,1))
         end associate""")
     )
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"frames.f90": source},
-        {"owners": MAIN},
-        ROUTINES,
-    )
-    output = check_queue_modes(binaries, "owners", tmp_path, launches=2)
+    output = check_owners(tmp_path, resident_builder, source, launches=2)
     assert output.split() == ["-5", "2", "2"]
 
 
@@ -243,15 +233,9 @@ def test_read_may_change_owner_index(tmp_path, first, owner):
 
 @pytest.mark.cuda
 def test_renamed_input_sets_owner_index(tmp_path, resident_builder):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"frames.f90": write_input("j")},
-        {"owners": MAIN},
-        ROUTINES,
-        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
+    output = check_owners(
+        tmp_path, resident_builder, write_input("j"), launches=1
     )
-    output = check_queue_modes(binaries, "owners", tmp_path, launches=1)
     assert output.split() == ["7"]
 
 
@@ -310,13 +294,7 @@ def test_nested_owner_read_and_write(tmp_path, resident_builder):
                 f"print *, int({array}(1,1))",
             ]
         )
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"frames.f90": write_run("\n".join(body))},
-        {"owners": MAIN},
-        ROUTINES,
-        fortran_options=(*FORTRAN_OPTIONS, "-fcheck=bounds"),
+    output = check_owners(
+        tmp_path, resident_builder, write_run("\n".join(body)), launches=8
     )
-    output = check_queue_modes(binaries, "owners", tmp_path, launches=8)
     assert output.split() == ["2", "8"] * 4
