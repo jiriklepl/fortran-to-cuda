@@ -448,6 +448,9 @@ def _check_directives(
         if index + 1 in removed or not line.lstrip().startswith("!$"):
             index += 1
             continue
+        if re.match(r"\s*!\$\s*&", line):
+            raise Unchanged("an OpenMP conditional line may split a name")
+
         directive = _read_openmp(lines, index)
         index = directive.lines[-1] + 1 if directive else index + 1
         text = directive.text if directive else line

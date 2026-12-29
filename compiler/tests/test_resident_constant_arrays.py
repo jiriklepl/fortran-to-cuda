@@ -400,6 +400,20 @@ def add_second_array(source):
     ).replace("  use(last) = 1", "  use(last) = 1\n  other(last) = 2")
 
 
+@pytest.mark.parametrize("reference", ["la&\n!$&st", "u&\n!$ &se(1)"])
+def test_split_name_in_conditional_line_keeps_array(reference):
+    source = FILL.format(
+        header="subroutine step(a)\ninteger :: last",
+        end=f"!$ print *, {reference}\nend subroutine",
+    )
+    text, records = fold(source, "m::step")
+    assert text == source
+    assert (
+        records[0].get("reason")
+        == "an OpenMP conditional line may split a name"
+    )
+
+
 @pytest.mark.parametrize("second_array", [False, True])
 @pytest.mark.parametrize(
     ("directive", "reads"),
