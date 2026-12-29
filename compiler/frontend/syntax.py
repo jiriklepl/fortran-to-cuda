@@ -1582,12 +1582,12 @@ def requires_explicit_external(spec: Base | None) -> bool:
     )
 
 
-def read_implicit_types(statement: Base) -> dict[str, str] | None:
+def read_implicit_types(statement: Base) -> dict[str, Base] | None:
     """
     Read the type that an IMPLICIT statement gives each lower-case letter.
 
-    ``{"a": "REAL", "b": "REAL", "i": "INTEGER"}`` for
-    ``implicit real (a-b), integer (i)``. None when implicit typing is
+    Keep each Type spec for kind resolution where it is written, as for
+    ``implicit real(wp) (a-b), integer (i)``. None when implicit typing is
     forbidden, an empty mapping when only EXTERNAL is required.
     """
     if isinstance(statement, Implicit_Stmt):
@@ -1597,14 +1597,12 @@ def read_implicit_types(statement: Base) -> dict[str, str] | None:
     if isinstance(specs, str):
         return None
 
-    types: dict[str, str] = {}
+    types: dict[str, Base] = {}
     for spec in list_children(specs):
         dtype, ranges = spec.items
         for first, last in (item.items for item in list_children(ranges)):
             begin, end = ord(first.lower()), ord((last or first).lower())
-            types.update(
-                (chr(code), str(dtype)) for code in range(begin, end + 1)
-            )
+            types.update((chr(code), dtype) for code in range(begin, end + 1))
     return types
 
 
@@ -1993,6 +1991,16 @@ class AttributeStatements:
 
     names_by_kind: dict[str, set[str]] = field(default_factory=dict)
     assumed_rank: dict[str, Base] = field(default_factory=dict)
+    shapes: dict[str, Base] = field(default_factory=dict)
+    intents: dict[str, str] = field(default_factory=dict)
+
+    def get_flags(self, name: str) -> frozenset[str]:
+        """Read attributes of one variable, such as POINTER and INTENT."""
+        return frozenset(
+            kind.removesuffix("_Stmt").lower()
+            for kind, names in self.names_by_kind.items()
+            if name in names and kind != "Common_Stmt"
+        )
 
     def get_contiguous_names(self) -> set[str]:
         """Get the names given CONTIGUOUS in this scope."""
@@ -2012,17 +2020,27 @@ def read_attribute_entities(statement: Base) -> dict[str, Base | None]:
 def read_attribute_statements(
     spec: NodeOrSequence | None,
 ) -> AttributeStatements:
-    """Collect names and assumed ranks given by separate attributes."""
+    """Collect attributes and shapes given separately from type declarations."""
     attributes = AttributeStatements()
     for statement in list_children(spec):
-        if specs := read_attribute_entities(statement):
-            kind = kind_of(statement)
+        kind = kind_of(statement)
+        specs = (
+            get_array_specs(statement)
+            if kind == "Common_Stmt"
+            else read_attribute_entities(statement)
+        )
+        if specs:
             attributes.names_by_kind.setdefault(kind, set()).update(specs)
-            attributes.assumed_rank.update(
-                (name, shape)
-                for name, shape in specs.items()
-                if isinstance(shape, Assumed_Rank_Spec)
-            )
+            if kind == "Intent_Stmt":
+                intent, _ = statement.items
+                attributes.intents.update(
+                    dict.fromkeys(specs, str(intent).lower())
+                )
+            for name, shape in specs.items():
+                if shape is not None:
+                    attributes.shapes[name] = shape
+                if isinstance(shape, Assumed_Rank_Spec):
+                    attributes.assumed_rank[name] = shape
     return attributes
 
 

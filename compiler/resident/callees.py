@@ -36,6 +36,7 @@ from compiler.frontend.openmp import list_directives
 from compiler.frontend.resolver import (
     Declared,
     Resolver,
+    find_implicit_types,
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
@@ -147,7 +148,6 @@ from compiler.resident.source_types import (
     TypeBinding,
     read_source_types,
 )
-from compiler.resident.storage import find_implicit_types
 
 if TYPE_CHECKING:
     from compiler.frontend.call_bindings import OriginalActualType

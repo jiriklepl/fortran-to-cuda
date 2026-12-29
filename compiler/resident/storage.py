@@ -21,7 +21,6 @@ from collections.abc import (
 )
 from hashlib import sha256
 from itertools import groupby, takewhile
-from string import ascii_lowercase
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -31,9 +30,11 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.resolver import (
     Declared,
     Resolver,
+    find_implicit_types,
     list_entries,
     list_scope_statements,
     list_specification_statements,
+    list_typing_scopes,
 )
 from compiler.frontend.syntax import (
     Separate_Module_Subprogram,
@@ -55,7 +56,6 @@ from compiler.frontend.syntax import (
     list_prefix_specs,
     list_written_in,
     parse_fortran,
-    read_implicit_types,
     walk_ancestors,
     walk_nodes,
 )
@@ -957,19 +957,6 @@ _OWNERS = {
 }
 
 
-class ImplicitType(NamedTuple):
-    """The type of undeclared names and where its kind names are resolved."""
-
-    dtype: str
-    scope: Base | None = None
-
-
-# The types that names have by their first letter without IMPLICIT statements.
-_DEFAULT_IMPLICIT_TYPES = {
-    letter: ImplicitType("INTEGER" if letter in "ijklmn" else "REAL")
-    for letter in ascii_lowercase
-}
-
 # What each kind of separate statement gives the names it lists: an attribute,
 # a place in an EQUIVALENCE or the storage of a Cray pointer.
 _ATTRIBUTE_STATEMENTS = {
@@ -1027,41 +1014,6 @@ def _read_storage_attributes(scope: Base) -> dict[str, set[str]]:
             attributes.add("dimension")
         found[name] = attributes
     return found
-
-
-def _list_typing_scopes(scope: Base) -> list[Base]:
-    """
-    List the scopes whose IMPLICIT statements hold in a scope: itself and its
-    hosts, from the inside out.
-
-    An interface body takes nothing from its host.
-    """
-    found: list[Base] = []
-    for node in (scope, *walk_ancestors(scope)):
-        found.append(node)
-        if kind_of(node) in _BODIES:
-            break
-    return found
-
-
-def find_implicit_types(scope: Base) -> dict[str, ImplicitType]:
-    """
-    Find the type that a scope gives names without a type declaration, by
-    their first letter.
-    """
-    types = dict(_DEFAULT_IMPLICIT_TYPES)
-    for host in reversed(_list_typing_scopes(scope)):
-        for statement in list_scope_statements(host):
-            if kind_of(statement) != "Implicit_Stmt":
-                continue
-
-            given = read_implicit_types(statement)
-            if given is None:
-                types.clear()
-            else:
-                for letter, dtype in given.items():
-                    types[letter] = ImplicitType(dtype, host)
-    return types
 
 
 def collect_dummy_names(scope: Base) -> set[str]:
@@ -1134,7 +1086,7 @@ def _read_variables(
         # One of unknown type counts as REAL, since a domain binds most types.
         if any(
             kind_of(statement) == "Include_Stmt"
-            for host in _list_typing_scopes(scope)
+            for host in list_typing_scopes(scope)
             for statement in list_scope_statements(host)
         ):
             types = {

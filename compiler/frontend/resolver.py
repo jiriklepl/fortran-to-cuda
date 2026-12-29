@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import copy
 from enum import Enum
 from fnmatch import fnmatchcase
+from string import ascii_lowercase
 from typing import NamedTuple, Protocol
 
 from fparser.two.utils import Base, walk
@@ -63,7 +64,9 @@ from compiler.frontend.syntax import (
     list_namelist_groups,
     list_written_in,
     parse_fortran,
+    read_implicit_types,
     require_part,
+    walk_ancestors,
 )
 from compiler.frontend.uses import (
     is_intrinsic_module,
@@ -455,6 +458,60 @@ def list_scope_statements(
 def list_specification_statements(node: Base) -> Iterator[Base]:
     """List statements in every specification part of this scope."""
     return list_scope_statements(node, specification_only=True)
+
+
+class ImplicitType(NamedTuple):
+    """The type of undeclared names and where its kind names are resolved."""
+
+    spec: str | Base
+    scope: Base | None = None
+
+    @property
+    def dtype(self) -> str:
+        """Read the Type spec as written, or the default REAL or INTEGER."""
+        return str(self.spec)
+
+
+# The types that names have by their first letter without IMPLICIT statements.
+_DEFAULT_IMPLICIT_TYPES = {
+    letter: ImplicitType("INTEGER" if letter in "ijklmn" else "REAL")
+    for letter in ascii_lowercase
+}
+
+
+def list_typing_scopes(scope: Base) -> list[Base]:
+    """
+    List the scopes whose IMPLICIT statements hold in a scope: itself and its
+    hosts, from the inside out.
+
+    An interface body takes nothing from its host.
+    """
+    found: list[Base] = []
+    for node in (scope, *walk_ancestors(scope)):
+        found.append(node)
+        if kind_of(node) in {"Subroutine_Body", "Function_Body"}:
+            break
+    return found
+
+
+def find_implicit_types(scope: Base) -> dict[str, ImplicitType]:
+    """
+    Find the type that a scope gives names without a type declaration, by
+    their first letter.
+    """
+    types = dict(_DEFAULT_IMPLICIT_TYPES)
+    for host in reversed(list_typing_scopes(scope)):
+        for statement in list_scope_statements(host):
+            if kind_of(statement) != "Implicit_Stmt":
+                continue
+
+            given = read_implicit_types(statement)
+            if given is None:
+                types.clear()
+            else:
+                for letter, dtype in given.items():
+                    types[letter] = ImplicitType(dtype, host)
+    return types
 
 
 class ScopeNames(NamedTuple):
