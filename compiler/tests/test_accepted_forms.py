@@ -7,7 +7,10 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
+from fparser.two.utils import Base
 
+from compiler.frontend.accepted_forms import ACCEPTED, REFUSED
+from compiler.frontend.syntax import load_parser
 from compiler.ir import CompilationError
 from compiler.tests.resident_application_support import (
     build_programs,
@@ -17,8 +20,8 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.source_paths import RESIDENT
 
-REFUSED = RESIDENT / "refused_routines"
-WORK = REFUSED / "work.f90"
+PROGRAM = RESIDENT / "refused_routines"
+WORK = PROGRAM / "work.f90"
 
 # `flow::advance` runs an **Entry**.
 # `{module}`, `{declaration}` and `{statement}` add a form to the module or to
@@ -92,15 +95,18 @@ SOURCE_FORMS = {
         "equivalence",
         module="integer :: c, d\nequivalence (c, d)",
     ),
-    "include in type": Form(
-        "an INCLUDE line in a derived type",
-        "type :: t",
-        module="type :: t\ninclude 'parts.inc'\nend type",
-    ),
     "component coarray": Form(
         "a coarray",
         "codimension",
         module="type :: t\nreal, allocatable, codimension[:] :: a\nend type",
+    ),
+    "include in type": Form(
+        "an INCLUDE line",
+        "include",
+        module="type :: t\ninclude 'parts.inc'\nend type",
+    ),
+    "include in routine": Form(
+        "an INCLUDE line", "include", statement="include 'body.inc'"
     ),
 }
 
@@ -179,20 +185,37 @@ HIDDEN_FORMS = {
     "entry": Form(
         "an ENTRY statement", "!$ entry", statement="!$ entry second(x)"
     ),
-    "goto": Form(
+    "continued goto": Form(
         "a branch to a label",
         "!$ if",
-        statement="!$ if (n > 1) go to 10\n10 continue",
+        statement="!$ if (n > 1 .and. &\n!$   n < 9) go to 10\n10 continue",
+    ),
+    "arithmetic if": Form(
+        "a branch to a label",
+        "!$ if",
+        statement="!$ if (n) 10, 20, 20\n10 x(1) = 1\n20 continue",
+    ),
+    "alternate return": Form(
+        "a branch to a label",
+        "!$ call",
+        statement="!$ call check(n, *10)\n10 continue",
+    ),
+    "equivalence in module": Form(
+        "EQUIVALENCE outside a routine",
+        "!$ equivalence",
+        module="integer :: c, d\n!$ equivalence (c, d)",
     ),
 }
 
 
 @pytest.mark.parametrize("form", HIDDEN_FORMS.values(), ids=HIDDEN_FORMS)
-def test_form_on_line_for_openmp_alone_stops_preparation(tmp_path, form):
+def test_form_that_only_openmp_compiles_stops_preparation(tmp_path, form):
     place = re.escape(f"flow.f90:{form.find_line()}: ")
-    with pytest.raises(ValueError, match=f"{place}.*{re.escape(form.message)}"):
+    with pytest.raises(
+        ValueError, match=f"{place}.*{re.escape(form.message)}.*OpenMP"
+    ):
         prepare_sources(
-            tmp_path, {"flow.f90": form.write_source()}, ("flow::other",)
+            tmp_path, {"flow.f90": form.write_source()}, ("flow::*",)
         )
 
 
@@ -234,7 +257,70 @@ def test_pattern_leaves_out_and_reports_routine_with_refused_form(
         assert line in texts["flow.f90"]
 
 
-def test_whole_program_units_stop_preparation(tmp_path):
+def test_unusual_accepted_forms_are_prepared(tmp_path):
+    source = dedent("""\
+        module flow
+          implicit none
+          real(8) :: scale = 2
+          protected :: scale
+          interface operator(.plus.)
+            module procedure plus
+          end interface
+        contains
+          pure real(8) function plus(x, y)
+            real(8), intent(in) :: x, y
+            plus = x + y
+          end function
+          subroutine other(x)
+            real(8), intent(inout) :: x(:)
+            x(1) = x(1) .plus. scale
+            write (6, 10) x(1)
+        10  format (bn, bz, dc, dp, f8.3)
+          end subroutine
+        end module
+        """)
+    report, _ = prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
+    assert report["refused"] == []
+
+
+def test_every_form_of_parser_is_accepted_or_refused_by_name():
+    load_parser()
+    pending: list[type] = [Base]
+    kinds: set[str] = set()
+    while pending:
+        for kind in pending.pop().__subclasses__():
+            pending.append(kind)
+
+            # Any other class only says which kinds may stand in its place.
+            if "match" in kind.__dict__:
+                kinds.add(kind.__name__.removesuffix("_List"))
+
+    unknown = {
+        kind
+        for kind in kinds - ACCEPTED - REFUSED.keys()
+        # Classes that others extend, and parts of refused statements.
+        if not kind.endswith("Base")
+        and not kind.startswith(("Type_Param_", "Submodule", "End_Submodule"))
+    }
+    assert unknown == {
+        "Common_Block_Object",
+        "Coshape_Spec",
+        "Critical_Stmt",
+        "Deferred_Coshape_Spec",
+        "End_Critical_Stmt",
+        "End_Routine_Stmt",
+        "Explicit_Coshape_Spec",
+        "Final_Subroutine_Name",
+        "Implicit_Part_C1112",
+        "Module_Routine_Stmt",
+        "Parent_Identifier",
+        "Select_Rank_Case_Stmt",
+        "Select_Rank_Stmt",
+        "Specification_Part_C1112",
+    }
+
+
+def test_refused_program_units_stop_preparation(tmp_path):
     accepted = FLOW.format(module="", declaration="", statement="")
     units = {
         "a submodule": "submodule (flow) impl\nend submodule\n",
@@ -271,8 +357,8 @@ def test_separate_module_procedure_stops_preparation(tmp_path):
         prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
 
 
-def test_accepted_forms_beside_refused_ones_are_prepared(tmp_path):
-    # Labels that nothing branches to, and forms that only resemble others.
+def test_forms_that_resemble_refused_ones_are_accepted(tmp_path):
+    # Labels that nothing branches to, and names of refused statements.
     report, _ = prepare_sources(
         tmp_path,
         {
@@ -329,7 +415,7 @@ def test_refused_routines_between_entries_match_native(
         tmp_path,
         resident_builder,
         (WORK,),
-        {"main": REFUSED / "main.f90"},
+        {"main": PROGRAM / "main.f90"},
         ("work::*", "fields::*"),
     )
     # Each call ends the stay, so only the Entries before it launch.
@@ -423,3 +509,129 @@ def test_command_names_source_that_does_not_parse(tmp_path):
 
     assert result.returncode == 2
     assert "broken.f90" in result.stderr
+
+
+def test_pattern_that_matches_only_refused_routine_reports_it(tmp_path):
+    legacy = dedent("""\
+        module legacy
+        contains
+          subroutine old(x)
+            real(8), intent(inout) :: x(:)
+            if (x(1) < 0) goto 10
+            x(1) = 1
+        10  continue
+          end subroutine
+        end module
+        """)
+    accepted = FLOW.format(module="", declaration="", statement="")
+    report, _ = prepare_sources(
+        tmp_path,
+        {"flow.f90": accepted, "legacy.f90": legacy},
+        ("flow::advance", "legacy::*"),
+    )
+    assert report["selection"]["entries"] == 1
+    assert [item["routine"] for item in report["refused"]] == ["legacy::old"]
+
+
+def write_printing_step(nest, printed, via="show"):
+    """Write a routine whose refused internal routine prints ``printed``."""
+    return dedent("""\
+        module m
+          implicit none
+        contains
+          subroutine step(a, n)
+            real(8), intent(inout) :: a(:)
+            integer, intent(in) :: n
+            real(8) :: t, w(2)
+            integer :: i
+            do i = 1, n
+              {nest}
+            end do
+            call {via}(n)
+          contains
+            subroutine outer(k)
+              integer, intent(in) :: k
+              call show(k)
+            end subroutine
+            subroutine show(k)
+              integer, intent(in) :: k
+              if (k < 0) goto 10
+              print *, {printed}
+        10    continue
+            end subroutine
+          end subroutine
+        end module
+        """).format(nest=nest, printed=printed, via=via)
+
+
+@pytest.mark.parametrize(
+    ("nest", "printed", "via"),
+    [
+        ("t = a(i)\na(i) = 2*t", "t", "show"),
+        ("t = a(i)\na(i) = 2*t", "t", "outer"),
+        ("w(1) = a(i)\nw(2) = i\na(i) = w(1) + w(2)", "w", "show"),
+    ],
+    ids=["scalar", "through accepted routine", "array"],
+)
+def test_nest_whose_value_refused_routine_reads_stays_on_host(
+    tmp_path, nest, printed, via
+):
+    source = write_printing_step(nest, printed, via)
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+    assert report["selection"]["entries"] == 0
+    (rejected,) = report["selection"]["rejected"]
+    assert "live after" in rejected["reason"]
+
+
+def test_loop_variable_that_refused_routine_reads_keeps_its_value(tmp_path):
+    source = write_printing_step("a(i) = 2*a(i)", "i")
+    report, text = prepare_sources(
+        tmp_path, {"m.f90": source}, ("m::step",)
+    ).select_source("m.f90")
+    assert report["selection"]["entries"] == 1
+
+    # The host counts the variable up after the **Entry** has run.
+    launch = text.index("fort_device_run(")
+    assert re.match(
+        r"do i = 1, n\s+end do", text[text.index("do i = 1, n", launch) :]
+    )
+
+
+def test_entry_statement_as_actual_argument_is_refused(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+          abstract interface
+            subroutine op(y)
+              real(8), intent(inout) :: y(:)
+            end subroutine
+          end interface
+        contains
+          subroutine step(y)
+            real(8), intent(inout) :: y(:)
+            integer :: i
+            do i = 1, size(y)
+              y(i) = 2*y(i)
+            end do
+          end subroutine
+          subroutine first(x)
+            real(8), intent(inout) :: x(:), y(:)
+            x(1) = 1
+            return
+            entry second(y)
+            y(1) = 2
+          end subroutine
+          subroutine apply(f, y)
+            procedure(op) :: f
+            real(8), intent(inout) :: y(:)
+            call f(y)
+          end subroutine
+          subroutine run(a)
+            real(8), intent(inout) :: a(:)
+            call apply(step, a)
+            call apply(second, a)
+          end subroutine
+        end module
+        """)
+    with pytest.raises(ValueError, match="second"):
+        prepare_sources(tmp_path, {"m.f90": source}, ("m::step", "m::apply"))

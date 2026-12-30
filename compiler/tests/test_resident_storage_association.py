@@ -62,6 +62,19 @@ def test_statement_that_uses_equivalence_publishes(tmp_path):
     assert accesses["fifth = 10"] == "publish"
 
 
+def test_other_attribute_leaves_equivalence_known(tmp_path):
+    source = SOLVER.read_text().replace(
+        "    integer :: i\n    shared = -5\n",
+        "    asynchronous :: shared, same\n    integer :: i\n    shared = -5\n",
+    )
+    assert "asynchronous" in source
+    prepared, _ = prepare_sources(tmp_path, {"work.f90": source}, ROUTINES)
+
+    accesses = {item["text"]: item["access"] for item in prepared["audit"]}
+    assert accesses["CALL fill(shared, 64)"] == "publish"
+    assert accesses["fifth = 10"] == "publish"
+
+
 @pytest.mark.parametrize("action", ["same(1) = 7", "call fill(same, 64)"])
 @pytest.mark.parametrize("block", [False, True])
 def test_array_free_condition_guards_shared_action(tmp_path, action, block):
@@ -94,4 +107,5 @@ def test_entries_and_host_share_equivalence_storage(tmp_path, resident_builder):
         ROUTINES,
     )
     output = check_queue_modes(binaries, "example", tmp_path, launches=2)
-    assert output.split() == ["7", "7", "20", "132", "133", "7"]
+    # The loop reads `same(1)` after it has changed `shared(1)`.
+    assert output.split() == ["7", "7", "20", "132", "133", "134"]

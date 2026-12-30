@@ -26,11 +26,15 @@ from typing import NamedTuple
 
 from fparser.two.utils import FortranSyntaxError
 
-from compiler.frontend.accepted_forms import find_refusals
+from compiler.frontend.accepted_forms import Refusal, find_refusals
 from compiler.frontend.syntax import parse_fortran
 from compiler.ir import FileLine
 from compiler.resident.configure import preprocess
-from compiler.resident.editing import normalize_line_ends
+from compiler.resident.editing import (
+    OPENMP_ONLY_LINE,
+    normalize_line_ends,
+    uncomment_openmp_lines,
+)
 from compiler.resident.routines import list_routines
 from compiler.scopes.line_maps import LineMap
 
@@ -51,18 +55,55 @@ class RefusedForm(NamedTuple):
 
 
 def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
-    """List the forms of a preprocessed source that are not accepted."""
-    tree = parse_fortran(text)
-    refusals = find_refusals(tree)
-    for form, line in refusals.source:
-        yield RefusedForm(form, line_map[line - 1], None)
+    """
+    List the forms of a preprocessed source that are not accepted.
 
-    for routine in list_routines(tree) if refusals.routines else ():
-        refusal = refusals.routines.get(id(routine.node))
-        if refusal is not None:
+    The passes read a line that only OpenMP compiles, such as ``!$ goto 10``,
+    as a comment, so a form on such a line stops the preparation.
+    """
+    found = _read_forms(text)
+    for refusal, routine in found:
+        yield RefusedForm(refusal.form, line_map[refusal.line - 1], routine)
+
+    built = uncomment_openmp_lines(text)
+    if built == text:
+        return
+
+    try:
+        hidden = [refusal for refusal, _ in _read_forms(built)]
+    except FortranSyntaxError:
+        line = next(
+            number
+            for number, line in enumerate(text.splitlines(), 1)
+            if OPENMP_ONLY_LINE.match(line)
+        )
+        hidden = [Refusal("source code that it cannot read", line)]
+
+    shown = {refusal for refusal, _ in found}
+    for form, line in dict.fromkeys(hidden):
+        if (form, line) not in shown:
             yield RefusedForm(
-                refusal.form, line_map[refusal.line - 1], routine.qualified
+                f"{form} in a build with OpenMP", line_map[line - 1], None
             )
+
+
+def _read_forms(text: str) -> list[tuple[Refusal, str | None]]:
+    """
+    Read the forms of a text that are not accepted, each with the qualified
+    name of the **Routine** it concerns, or None for the whole source.
+    """
+    tree = parse_fortran(text)
+    source, routines = find_refusals(tree)
+    found: list[tuple[Refusal, str | None]] = [
+        (refusal, None) for refusal in source
+    ]
+    if routines:
+        found.extend(
+            (routines[id(routine.node)], routine.qualified)
+            for routine in list_routines(tree)
+            if id(routine.node) in routines
+        )
+    return found
 
 
 def _check_source(

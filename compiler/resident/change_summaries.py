@@ -114,7 +114,7 @@ from compiler.resident.callees import (
     takes_arguments,
 )
 from compiler.resident.directives import read_active_variable
-from compiler.resident.editing import OPENMP_ONLY_LINE, uncomment_openmp_line
+from compiler.resident.editing import OPENMP_ONLY_LINE, uncomment_openmp_lines
 from compiler.resident.names import (
     DEFINED_OPERATIONS,
     Modules,
@@ -1179,13 +1179,13 @@ def summarize_changes(
 
 def write_openmp_source(text: str) -> str | None:
     """
-    Write a source as a compiler with OpenMP reads it, each of its lines as
-    ``uncomment_openmp_line`` writes it.
+    Write a source as a compiler with OpenMP reads it (see
+    ``editing.uncomment_openmp_lines``).
 
     Returns the text itself where it has no line that only OpenMP compiles,
     and None where it does not parse so.
     """
-    source = "".join(map(uncomment_openmp_line, text.splitlines(keepends=True)))
+    source = uncomment_openmp_lines(text)
     if source == text:
         return text
 
@@ -1278,19 +1278,6 @@ def _collect_own_changes(
                 " accepted",
             )
         )
-
-    # The file of an INCLUDE line in the specification part may hold
-    # executable statements, which then start the execution part.
-    for line in walk(find_part(routine.node, "Specification_Part")):
-        if kind_of(line) == "Include_Stmt":
-            direct.reasons.add(
-                Reason(
-                    routine.qualified,
-                    ReasonKind.UNRECOGNIZED_STATEMENT,
-                    "has an INCLUDE line in its specification part: "
-                    + collapse_blanks(line),
-                )
-            )
     return direct
 
 

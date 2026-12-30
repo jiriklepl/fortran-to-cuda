@@ -55,11 +55,10 @@ def find_helper_of(
     """
     Find the helper that a name of a routine calls, where it can call only one.
 
-    Returns None for any other name, and for a routine with a form that is not
-    accepted (see ``SourceEffects.refused``).
+    Returns None for any other name.
     """
     candidates = analysis._list_candidates(routine.scope, name)
-    if len(candidates) != 1 or candidates[0] in analysis.refused:
+    if len(candidates) != 1:
         return None
     return analysis.numerical_helpers.get(candidates[0])
 
@@ -169,8 +168,12 @@ def is_pure(
     as in a PURE routine. Such a helper can be inlined like one declared PURE.
 
     ``visiting`` are the helpers whose calls led here: one that comes to
-    itself again, or that is reached too deep, is not taken for pure.
+    itself again, or that is reached too deep, is not taken for pure. Neither
+    is one with a form that is not accepted (see ``SourceEffects.refused``).
     """
+    if helper.qualified in analysis.refused:
+        return False
+
     if is_declared_pure(helper.scope.node):
         return True
 
@@ -483,8 +486,9 @@ def collect_helper_closure(
     Returns them by qualified name.
 
     Raises ``CompilationError`` for a CALL statement that names no helper,
-    for a helper that comes to call itself, for one that is not pure (see
-    ``is_pure``), and where the helpers are too many or call too deep.
+    for a helper with a form that is not accepted, for one that comes to call
+    itself, for one that is not pure (see ``is_pure``), and where the helpers
+    are too many or call too deep.
     """
     result: dict[str, Routine] = {}
 
@@ -509,6 +513,13 @@ def collect_helper_closure(
                         "unsupported inline numerical statement: unresolved source helper"
                     )
                 continue
+
+            refusal = analysis.refused.get(helper.qualified)
+            if refusal is not None:
+                raise CompilationError(
+                    f"{helper.qualified} has {refusal.form}, which FTC does"
+                    " not accept"
+                )
 
             if helper.qualified in active:
                 raise CompilationError(

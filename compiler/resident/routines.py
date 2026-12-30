@@ -538,6 +538,19 @@ class Selected:
     def __bool__(self) -> bool:
         return bool(self.patterns)
 
+    def keep_names(self) -> Selected:
+        """
+        Keep the patterns that name a routine: ``flow::step``, and
+        ``*::step`` for a ``step`` in whichever module, but not ``flow::*``.
+        """
+        return Selected(
+            tuple(
+                pattern
+                for pattern in self.patterns
+                if not set(_GLOB).intersection(pattern.partition("::")[2])
+            )
+        )
+
     @cached_property
     def _parts(self) -> tuple[tuple[str, str | None], ...]:
         """

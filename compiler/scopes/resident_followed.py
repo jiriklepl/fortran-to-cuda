@@ -767,7 +767,9 @@ def find_held_routines(
     )
 
     held -= set(looked_at)
-    for name in sorted(held & facts.analysis.refused.keys()):
+    refused = held & facts.analysis.refused.keys()
+    if refused:
+        name = min(refused)
         path = facts.analysis.routines[name].scope.path
         refusal = facts.analysis.refused[name]
         raise CompilationError(

@@ -24,7 +24,7 @@ Call these in order.
 | Through which Dummy arguments can a call change its Actual arguments? | `resident.callees.list_changed_dummies` | A Routine or interface body. A Dummy argument with attributes in a separate statement counts. |
 
 - **Reach** — `Names.find_reach` may return `CALLS` or `ANYTHING` without following calls.
-- **Exposure and aliasing** — `find_exposure`, `find_include`, `read_aliasing` and `may_redefine`.
+- **Exposure and aliasing** — `find_exposure`, `read_aliasing` and `may_redefine`.
 - **Specialization** — `associations.calls_function` and `list_given_names`.
 
 ## Decisions during preparation
@@ -141,8 +141,7 @@ A call keeps every binding of the name, plus Outside code where a missing module
 
 - no declaration in the sources gives the Receiver a derived type, as for `class(*)`;
 - its type extends, at some step, a type that no source defines;
-- any source has an `INCLUDE` line, whose file could declare an extension or other bindings;
-- a line that only OpenMP compiles, such as `!$ include 'types.inc'`, may declare or rename a type or binding;
+- a line that only OpenMP compiles, such as `!$ use shapes`, may declare or rename a type or binding;
 - `ASSOCIATE` or `SELECT TYPE` binds the name that the Receiver starts from;
 - any type has a procedure pointer component of the name;
 - the sources show no routine for the binding in the types above.
@@ -160,4 +159,4 @@ A call keeps every binding of the name, plus Outside code where a missing module
 
 **Unknown summaries include a reason.** Check for missing bodies, dummy Routines, procedure pointers,
 [refused forms](../compiler/README.md#refused-forms), unsupported intrinsics, unknown or call-capable OpenMP directives,
-unmatched constructs and `INCLUDE` lines in a Routine's specification part.
+and unmatched constructs.

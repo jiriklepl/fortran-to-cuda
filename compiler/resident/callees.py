@@ -48,6 +48,7 @@ from compiler.frontend.syntax import (
     find_entity_length,
     find_header,
     find_part,
+    find_result_type_spec,
     get_actual_value,
     get_argument_list,
     get_assignment_target,
@@ -183,14 +184,11 @@ _INTRINSIC_TYPE = re.compile(
 # type: ``implicittype(grid)(g)``.
 _IMPLICIT_DERIVED = re.compile(r"(?:type|class)\(")
 
-# A line that includes a file: ``include 'grid.inc'``.
-_INCLUDE = re.compile(r"""(?im)^[ \t]*include[ \t]*['"]""")
-
 # A line that only OpenMP compiles, a comment here, and that may declare or
 # rename a type, a binding or a **Receiver**: ``!$ procedure :: fill``.
 # ``!$ use omp_lib`` is common and does not.
 _OPENMP_DECLARATION = re.compile(
-    r"(?im)^[ \t]*!\$[ \t]+(?:(?:include|type|class|procedure|generic|private"
+    r"(?im)^[ \t]*!\$[ \t]+(?:(?:type|class|procedure|generic|private"
     r"|associate|select|block)\b|use\b(?![^\n]*\bomp_lib\b))"
 )
 
@@ -887,7 +885,8 @@ class SourceRoutines(NamedTuple):
     # reduction clause may run (see ``_declares_reduction``).
     declares_reductions: bool = False
 
-    # The routines with BIND(C), which **Outside code** may call.
+    # The routines with BIND(C), which **Outside code** may call, and those
+    # with a form that is not accepted, which may have it.
     bound_to_c: frozenset[str] = frozenset()
 
     # The variables of modules with BIND(C), which **Outside code** may
@@ -924,9 +923,6 @@ class SourceRoutines(NamedTuple):
     # the type extends one that no source defines: **Outside code** may call
     # them on such an object.
     outside_overrides: frozenset[str] = frozenset()
-
-    # Whether a source includes a file, which may define derived types.
-    includes: bool = False
 
     # Whether OpenMP may compile declarations that these texts do not show
     # (see ``_OPENMP_DECLARATION``).
@@ -1023,7 +1019,6 @@ def read_source_routines(
             for statement in walk(tree)
             if kind_of(statement) == "Use_Stmt"
         ),
-        includes=any(_INCLUDE.search(text) for text in texts),
         hides_declarations=any(map(_OPENMP_DECLARATION.search, texts)),
         outside_code=tuple(pattern.lower() for pattern in outside_code),
     )
@@ -1499,8 +1494,8 @@ class Call(NamedTuple):
     receiver: Base | None = None
     binding: str | None = None
 
-    # An operation or assignment may run a binding without identifying its
-    # receiver.
+    # An operation, assignment or finalization may run a binding
+    # without identifying its receiver.
     implicit_binding: bool = False
 
     # For copy protection the exporter needs each operation's own operands.
@@ -1719,14 +1714,30 @@ def resolve_end(scopes: Scopes) -> Call:
     finalizing = [
         block
         for block in blocks
-        if implicit or _may_finalize(block, scopes.names.modules)
+        if implicit or any(_list_finalized(block, scopes.names.modules))
     ]
-    outside = (
+    objects = list(_list_finalized(routine.node, scopes.names.modules))
+    outside = (implicit or finalizing or objects) and read_redefinitions(
+        scopes, finalizing
+    ).outside
+
+    # Repeating the call also requires ruling out finalizers of extensions
+    # that the sources do not hold.
+    # A BLOCK can give a type name a different meaning.
+    # A function result declared in the header may be finalized by the caller.
+    uncertain = (
         implicit
         or bool(finalizing)
-        or _may_finalize(routine.node, scopes.names.modules)
-    ) and read_redefinitions(scopes, finalizing).outside
-    return Call(Callees(outside=(OutsideCode(),) if outside else ()), [])
+        or _has_derived_result(routine.node)
+        or any(
+            not scopes.names.has_trivial_finalization(item) for item in objects
+        )
+    )
+    return Call(
+        Callees(outside=(OutsideCode(),) if outside else ()),
+        [],
+        implicit_binding=uncertain,
+    )
 
 
 def _may_have_implicit_objects(chain: Iterable[Base]) -> bool:
@@ -1739,9 +1750,16 @@ def _may_have_implicit_objects(chain: Iterable[Base]) -> bool:
     )
 
 
-def _may_finalize(scope: Base, modules: Modules) -> bool:
+def _has_derived_result(node: Base) -> bool:
+    """Tell whether a function's **Header** gives its result a derived type."""
+    header = find_part(node, "Function_Stmt")
+    spec = None if header is None else find_result_type_spec(header)
+    return kind_of(spec) == "Declaration_Type_Spec"
+
+
+def _list_finalized(scope: Base, modules: Modules) -> Iterator[Declaration]:
     """
-    Tell whether leaving a scope may finalize what it declares.
+    List the declarations of what leaving a scope may finalize.
 
     A variable that a statement besides its type declaration gives
     attributes, such as ``intent(out) :: h``, may be one.
@@ -1759,15 +1777,15 @@ def _may_finalize(scope: Base, modules: Modules) -> bool:
         ):
             continue
         if name in own.attributed:
-            return True
+            yield declared
+            continue
 
         intent = _INTENT.search(attributes)
         if name in dummies:
             if intent is not None and intent[1] == "out":
-                return True
+                yield declared
         elif not declaration_keeps_value(declared, query="finalization"):
-            return True
-    return False
+            yield declared
 
 
 def list_defined_io_sites(
@@ -3251,8 +3269,6 @@ def _resolve_binding(
     if (
         receiver is not None
         and declared is not None
-        # An included file could declare an extension, or other bindings.
-        and not routines.includes
         and not routines.hides_declarations
         and name not in routines.pointer_components
         # Only a component of an associate name has a type here.
@@ -3278,10 +3294,6 @@ def _resolve_binding(
         # A type of the sources without the binding has a component of the
         # name, or defers the binding to extensions that no source defines.
         return found or Callees()
-    if found is None and routines.includes:
-        return Callees(
-            unresolved=f"calls the binding {name}, which no source shows"
-        )
     if found is None or routines.outside_types:
         return join_callees(
             [found or Callees(), Callees(outside=(OutsideCode(),))]

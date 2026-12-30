@@ -19,7 +19,20 @@ def write_move(arguments="box, other", *, dtype="type(token)"):
     )
 
 
-@pytest.mark.parametrize("dtype", ["integer", "type(token)", "class(*)"])
+def test_move_alloc_of_class_object_ends_epoch(tmp_path):
+    # A source that the description leaves out may extend the type, and give
+    # the extension a finalizer that runs an **Entry**.
+    report, _ = prepare_sources(
+        tmp_path,
+        {WORK.name: write_move(dtype="class(token)")},
+        ("work::step",),
+        minimum_nests=1,
+    )
+    (finding,) = report["audit"]
+    assert finding["access"] == "leave"
+
+
+@pytest.mark.parametrize("dtype", ["integer", "type(token)"])
 def test_move_alloc_leaves_unrelated_arrays_on_device(dtype, tmp_path):
     report, text = prepare_sources(
         tmp_path,

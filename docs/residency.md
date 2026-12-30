@@ -41,6 +41,7 @@ call report()
 | `reduction(<op>: <scalars>) [private(<scalars>)]` | Before a Nest, permit [reordered accumulation](resident-rewrites.md#reductions). |
 
 A directive between Nests ends their shared Entry. A directive inside a Nest keeps it on the host.
+
 - `FORT_RESIDENT_HOST_THREADS=N` narrows the team during epochs started with `enter`.
   The original size returns at epoch end. Initialization can depend on the starting thread count.
 - `domain%begin_epoch(device, keep_team=.true.)` preserves a parallel host team.
@@ -108,7 +109,8 @@ and invalidate the corresponding device values.
 FTC releases an array before deallocation only when the host cannot read the old values first
 or keep using the allocation. If one object in a multi-object `DEALLOCATE` with `STAT=` fails,
 another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target and keeps the
-source allocation's registration under the new name.
+source allocation's registration under the new name. FTC ends the epoch before it if the old target
+may have a type that the sources don't hold, as a `class(*)` object may, since such a type can have a finalizer.
 
 ### Callbacks
 

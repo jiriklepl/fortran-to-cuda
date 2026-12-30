@@ -9,6 +9,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import find_sole_actual, pair_actuals
 from compiler.frontend.resolver import (
     Resolver,
+    list_scope_statements,
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
@@ -23,6 +24,7 @@ from compiler.frontend.syntax import (
     get_assignment_target,
     get_declared_binding,
     get_designator,
+    get_entry_name,
     get_header_binding,
     get_initial_target,
     get_item_span,
@@ -190,6 +192,9 @@ class _Targets:
         self.implicit_interfaces: dict[ScopedName, str | None] = {}
         self.types = model.routines.types
         self.unavailable_interfaces: set[ScopedName] = set()
+
+        # The names that ENTRY statements give refused routines of a module.
+        self.entries: set[ScopedName] = set()
         self.conflicts: dict[ScopedName, _Conflict] = {}
         self.edges: dict[ScopedName, set[ScopedName]] = defaultdict(set)
         self.matches: deque[_Match] = deque()
@@ -309,7 +314,17 @@ class _Targets:
 
     def index_routines(self) -> None:
         for scopes in self.model.scopes.values():
-            self.index_routine(scopes.routine)
+            routine = scopes.routine
+            self.index_routine(routine)
+            if (
+                routine.hosts
+                and routine.qualified in self.model.routines.refused
+            ):
+                self.entries.update(
+                    ScopedName(id(routine.hosts[0]), get_entry_name(statement))
+                    for statement in list_scope_statements(routine.node)
+                    if kind_of(statement) == "Entry_Stmt"
+                )
 
     def index_routine(self, routine: Routine) -> None:
         """Link separate implementations to their declared interfaces."""
@@ -788,6 +803,19 @@ class _Targets:
     ) -> None:
         """A missing pointer interface here means a known implicit one."""
         target = self.resolve_designator(lookup, value, node, scopes)
+        if (
+            target is None
+            and pointer is not None
+            and kind_of(value) == "Name"
+            and self.resolve(lookup, str(value).lower()) in self.entries
+        ):
+            self.record_target_conflict(
+                pointer,
+                node,
+                f"{node} names an ENTRY statement, which FTC does not accept",
+            )
+            return
+
         if target is None:
             # CALL can establish an external target without EXTERNAL.
             if kind_of(value) != "Name" or not self.is_implicit(

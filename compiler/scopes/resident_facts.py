@@ -36,7 +36,6 @@ from compiler.resident.callees import (
     DummyRoutine,
     list_specific_names,
 )
-from compiler.resident.names import EQUIVALENCE
 from compiler.scopes.resident_syntax import DERIVED_TYPE, read_resource_owner
 
 if TYPE_CHECKING:
@@ -187,8 +186,7 @@ class ExportFacts:
             return False
 
         declared = self.get_call_model().modules.read_scope(scope.node)
-        name = read_resource_owner(owner.root)
-        return declared.exposures.get(name) == EQUIVALENCE
+        return read_resource_owner(owner.root) in declared.equivalenced
 
     @cached_property
     def may_assign_integer(self) -> bool:

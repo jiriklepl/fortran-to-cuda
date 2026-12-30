@@ -303,21 +303,15 @@ class Selection:
     outside_code: tuple[str, ...] = ()
 
     def collect_named(self) -> Selected:
-        """
-        Collect the patterns that name a routine: ``flow::step``, and
-        ``*::step`` for a ``step`` in whichever module, but not ``flow::*``.
-        """
-        names = (
-            *self.selected.patterns,
-            *self.inline,
-            *self.reach,
-            *self.reorder_sums,
-        )
+        """Collect the patterns of every option that name a routine."""
         return Selected.make(
-            name
-            for name in names
-            if not set("*?[").intersection(name.partition("::")[2])
-        )
+            (
+                *self.selected.patterns,
+                *self.inline,
+                *self.reach,
+                *self.reorder_sums,
+            )
+        ).keep_names()
 
     @property
     def selected(self) -> Selected:

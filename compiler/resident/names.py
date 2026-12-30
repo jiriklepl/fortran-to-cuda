@@ -189,15 +189,11 @@ _EXPOSING_ATTRIBUTES = {
 # One of those attributes in the attributes of a type declaration.
 _EXPOSING_ATTRIBUTE = re.compile(rf"\b({'|'.join(_EXPOSING_ATTRIBUTES)})\b")
 
-# What the storage of a variable is that an EQUIVALENCE statement lists.
-EQUIVALENCE = "in EQUIVALENCE"
-
-# The statements that give those attributes, or that give the storage of the
-# variables they name other names, and what each makes the variables.
+# The statements that give those attributes, and what each makes the variables
+# it names.
 _EXPOSING_STATEMENTS = {
     "Asynchronous_Stmt": "ASYNCHRONOUS",
     "Bind_Stmt": "BIND(C)",
-    "Equivalence_Stmt": EQUIVALENCE,
 }
 
 # The type of an object of a derived type, as a normalized declaration writes
@@ -262,7 +258,7 @@ class Named(NamedTuple):
     type_spec: str | None = None
 
     # Whether the declaring scope's specifications show all attributes of this
-    # variable (False for UNKNOWN, non-variables, or a scope with INCLUDE).
+    # variable (False for UNKNOWN and non-variables).
     attributes_known: bool = False
 
     is_pointer: bool = False
@@ -485,9 +481,8 @@ class _Scope(NamedTuple):
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
 
-    # The first INCLUDE line of the scope's own, whose file may add attributes
-    # (see ``resolver.ScopeNames``).
-    include: str | None
+    # The variables that an EQUIVALENCE statement lists.
+    equivalenced: frozenset[str]
 
     # A main program or a scope with a SAVE statement.
     saves_all: bool
@@ -666,7 +661,9 @@ def _collect_procedure_pointers(node: Base) -> frozenset[str]:
 
 
 def _read_exposures(
-    node: Base, declared: Mapping[str, Declaration]
+    node: Base,
+    declared: Mapping[str, Declaration],
+    equivalenced: Collection[str],
 ) -> dict[str, str]:
     """
     Read the variables of a scope that code may reach without naming them,
@@ -679,9 +676,10 @@ def _read_exposures(
     one thread does not show for the others.
     ``{"mode": "ASYNCHRONOUS", "k": "in EQUIVALENCE"}`` for
     ``integer, asynchronous :: mode`` and ``equivalence (k, l)``.
-    ``declared`` are the scope's type declarations.
+    ``declared`` are the scope's type declarations, and ``equivalenced`` the
+    variables in EQUIVALENCE.
     """
-    found = {
+    found = dict.fromkeys(equivalenced, "in EQUIVALENCE") | {
         name: _EXPOSING_ATTRIBUTES[match[1]]
         for name, declaration in declared.items()
         if (match := _EXPOSING_ATTRIBUTE.search(declaration.attributes))
@@ -692,18 +690,9 @@ def _read_exposures(
             dict.fromkeys(list_threadprivate_names(part), "THREADPRIVATE")
         )
     for statement in list_specification_statements(node):
-        kind = kind_of(statement)
-        if kind == "Equivalence_Stmt":
-            names = [
-                _read_object_name(item)
-                for item in list_equivalence_objects(statement)
-            ]
-        elif kind in _EXPOSING_STATEMENTS:
-            names = list_entity_names(statement)
-        else:
-            continue
-
-        found.update(dict.fromkeys(names, _EXPOSING_STATEMENTS[kind]))
+        exposure = _EXPOSING_STATEMENTS.get(kind_of(statement))
+        if exposure is not None:
+            found.update(dict.fromkeys(list_entity_names(statement), exposure))
     return found
 
 
@@ -715,6 +704,12 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     declared = read_declarations(node)
     elsewhere = read_separate_attributes(
         list_specification_statements(node), ELSEWHERE
+    )
+    equivalenced = frozenset(
+        _read_object_name(item)
+        for statement in list_specification_statements(node)
+        if kind_of(statement) == "Equivalence_Stmt"
+        for item in list_equivalence_objects(statement)
     )
     separate_bounds = {
         name: bounds
@@ -765,8 +760,8 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
             declared, elsewhere, "target", "Target_Stmt"
         ),
         not_variables=names.not_variables,
-        exposures=_read_exposures(node, declared),
-        include=names.include,
+        exposures=_read_exposures(node, declared, equivalenced),
+        equivalenced=equivalenced,
     )
 
 
@@ -1894,8 +1889,7 @@ class Names(VisibleNames):
             None if declared is None else Located(found.module, declared),
             found.name in scope.arrays,
             scope.type_specs.get(found.name),
-            attributes_known=scope.include is None
-            and found.name not in scope.not_variables,
+            attributes_known=found.name not in scope.not_variables,
             is_pointer=found.name in scope.pointers,
             is_target=found.name in scope.targets,
         )
@@ -1912,20 +1906,6 @@ class Names(VisibleNames):
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
-
-    def find_include(self, name: str) -> str | None:
-        """
-        Find the INCLUDE line of the scope that declares a variable.
-
-        ``name`` is the variable's lower-case name in the routine.
-        The included file may give the variable any attribute.
-        Returns None where the scope has no INCLUDE line, and where the
-        sources do not show where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).include
 
     def find_entity(self, name: str) -> Entity | None:
         """
@@ -2112,6 +2092,29 @@ class Names(VisibleNames):
                 return None
             found = Located(selected.owner.module, selected.declaration)
         return found
+
+    def has_trivial_finalization(self, declared: Declaration) -> bool:
+        """
+        Prove that finalizing a local of derived type runs no routine.
+
+        Require a fixed type with only intrinsic components. A parent or a
+        component can be of a type that the sources do not hold, and so can an
+        extension that a CLASS object has.
+        """
+        if normalize(declared.dtype).startswith("class("):
+            return False
+        name = read_derived_type_name(declared.dtype)
+        if name is None:
+            return False
+
+        found = self._find_derived_type(None, name)
+        if found is None:
+            return is_interoperable_pointer(self.find_origins(name))
+
+        return found.value.parent is None and all(
+            _INTRINSIC_TYPE.match(normalize(component.dtype))
+            for component in found.value.components.values()
+        )
 
     def has_fixed_binding(self, receiver: Located, name: str) -> bool:
         """

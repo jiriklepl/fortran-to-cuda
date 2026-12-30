@@ -294,7 +294,7 @@ def _resolve_routines(
 
     The routines come in the order of the selection, each once, and all of them
     without ``routines``. Raises ``CompilationError`` for a name that is no
-    routine, and for a pattern that matches none.
+    accepted routine, and for a pattern that matches no routine at all.
     """
     available = sorted(analysis.routines.keys() - analysis.refused.keys())
     if routines is None:
@@ -305,7 +305,9 @@ def _resolve_routines(
         pattern = spec.lower()
         if any(character in pattern for character in _GLOB):
             matches = [name for name in available if fnmatchcase(name, pattern)]
-            if not matches:
+            if not matches and not any(
+                fnmatchcase(name, pattern) for name in analysis.refused
+            ):
                 raise CompilationError(
                     "Resident routine pattern matched no routines: " + spec
                 )

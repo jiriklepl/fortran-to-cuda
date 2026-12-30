@@ -2150,6 +2150,35 @@ def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
     )
 
 
+@pytest.mark.parametrize("release", ["", "deallocate(local)"])
+def test_split_requires_known_finalization_of_local(release):
+    # A source that the description leaves out may extend the type, and give
+    # the extension a finalizer that counts calls.
+    text = _edit(
+        _write_polymorphic_call(),
+        [
+            ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
+            (
+                "half = x / 2",
+                dedent(f"""\
+                    class(scaler), allocatable :: local
+                    allocate(local, source=o)
+                    half = local%f * x + calls
+                    {release}"""),
+            ),
+        ],
+    )
+    assert not _is_split(text)
+    fixed = _edit(
+        text,
+        [
+            ("class(scaler), intent(in) :: o", "type(scaler), intent(in) :: o"),
+            ("class(scaler), allocatable", "type(scaler), allocatable"),
+        ],
+    )
+    assert _is_split(fixed)
+
+
 @pytest.mark.parametrize(
     ("binding", "value", "split"),
     [
