@@ -1,0 +1,141 @@
+"""
+List the forms of Fortran sources that a resident preparation refuses.
+
+    python -m compiler.resident.refusals FOLDER --fortran gfortran
+
+It checks every free-form source below the folder without preparing it, and
+prints one line per form:
+
+    FOLDER/flow.f90:12: a branch to a label in flow::advance
+
+A **Routine** that has several refused forms is listed with the first.
+It exits with 0 when it found none, 1 when it found some, and 2 when it could
+not read a source.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from pathlib import Path
+from typing import NamedTuple
+
+from fparser.two.utils import FortranSyntaxError
+
+from compiler.frontend.accepted_forms import find_refusals
+from compiler.frontend.syntax import parse_fortran
+from compiler.ir import FileLine
+from compiler.resident.configure import preprocess
+from compiler.resident.editing import normalize_line_ends
+from compiler.resident.routines import list_routines
+from compiler.scopes.line_maps import LineMap
+
+SUFFIXES = frozenset({".f90", ".f95", ".f03", ".f08", ".f18"})
+
+
+class RefusedForm(NamedTuple):
+    """A form that is not accepted, where the user's sources have it."""
+
+    # As a message names it: ``a branch to a label``.
+    form: str
+
+    place: FileLine
+
+    # The **Routine** it keeps from being selected or followed.
+    # None where it stops the preparation.
+    routine: str | None
+
+
+def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
+    """List the forms of a preprocessed source that are not accepted."""
+    tree = parse_fortran(text)
+    refusals = find_refusals(tree)
+    for form, line in refusals.source:
+        yield RefusedForm(form, line_map[line - 1], None)
+
+    for routine in list_routines(tree) if refusals.routines else ():
+        refusal = refusals.routines.get(id(routine.node))
+        if refusal is not None:
+            yield RefusedForm(
+                refusal.form, line_map[refusal.line - 1], routine.qualified
+            )
+
+
+def _check_source(
+    path: Path, fortran: str, defines: Sequence[str], include: Sequence[Path]
+) -> list[RefusedForm] | str:
+    """List the refused forms of a source, or say why it cannot be read."""
+    try:
+        output = preprocess(path, fortran, defines, include)
+        return list(
+            list_refused_forms(
+                normalize_line_ends(output.text), output.line_map
+            )
+        )
+    except (
+        FortranSyntaxError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        return f"{path}: {error}"
+
+
+def _write_count(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m compiler.resident.refusals",
+        description=(__doc__ or "").strip().split("\n\n")[0],
+    )
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--fortran", required=True, help="The preprocessor")
+    parser.add_argument("--define", action="append", default=[], metavar="NAME")
+    parser.add_argument("--include", action="append", default=[], type=Path)
+    parser.add_argument(
+        "--jobs", type=int, default=2, help="Sources read at a time"
+    )
+    args = parser.parse_args(argv)
+
+    paths = sorted(
+        path
+        for path in args.folder.rglob("*")
+        if path.suffix.lower() in SUFFIXES
+    )
+    check = partial(
+        _check_source,
+        fortran=args.fortran,
+        defines=args.define,
+        include=args.include,
+    )
+    count = 0
+    unread = False
+    with ProcessPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for found in pool.map(check, paths):
+            if isinstance(found, str):
+                unread = True
+                print(found, file=sys.stderr)
+                continue
+
+            count += len(found)
+            for form, place, routine in found:
+                print(
+                    f"{place.path}:{place.line}: {form}"
+                    + (f" in {routine}" if routine is not None else "")
+                )
+    print(
+        f"{_write_count(count, 'refused form')} in"
+        f" {_write_count(len(paths), 'source')}"
+    )
+    return 2 if unread else int(count > 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

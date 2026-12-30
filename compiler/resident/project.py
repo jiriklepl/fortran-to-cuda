@@ -22,7 +22,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
-from compiler.frontend.accepted_forms import find_refusals
 from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
 from compiler.ir import FileLine
@@ -60,10 +59,10 @@ from compiler.resident.reductions import (
     lower_scattered_sums,
     write_original_marker,
 )
+from compiler.resident.refusals import list_refused_forms
 from compiler.resident.routines import (
     Selected,
     collect_unit_names,
-    list_routines,
 )
 from compiler.resident.specialize import specialize
 from compiler.resident.storage import (
@@ -859,32 +858,26 @@ class _Sources:
         problems: list[str] = []
         named = selection.collect_named()
         for original, text in self.texts.items():
-            tree = parse_fortran(text)
-            refusals = find_refusals(tree)
-            for refusal in refusals.source:
-                place = self.line_maps[original][refusal.line - 1]
-                problems.append(
-                    f"{place.path}:{place.line}: FTC does not accept {refusal.form}"
-                )
-
-            for routine in list_routines(tree) if refusals.routines else ():
-                refusal = refusals.routines.get(id(routine.node))
-                if refusal is None:
+            for form, place, routine in list_refused_forms(
+                text, self.line_maps[original]
+            ):
+                where = f"{place.path}:{place.line}"
+                if routine is None:
+                    problems.append(f"{where}: FTC does not accept {form}")
                     continue
 
-                place = self.line_maps[original][refusal.line - 1]
                 self.refused.append(
                     {
-                        "routine": routine.qualified,
+                        "routine": routine,
                         "source": place.path,
                         "line": place.line,
-                        "form": refusal.form,
+                        "form": form,
                     }
                 )
-                if routine.qualified in named:
+                if routine in named:
                     problems.append(
-                        f"{place.path}:{place.line}: {routine.qualified} has"
-                        f" {refusal.form}, which FTC does not accept"
+                        f"{where}: {routine} has {form}, which FTC does not"
+                        " accept"
                     )
         if problems:
             raise ValueError("\n".join(problems))

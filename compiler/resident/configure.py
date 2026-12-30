@@ -85,7 +85,7 @@ class Configured(TypedDict):
     sources: list[ConfiguredSource]
 
 
-class _Preprocessed(NamedTuple):
+class Preprocessed(NamedTuple):
     """A source and what the preprocessor made of it."""
 
     source: Path
@@ -156,6 +156,56 @@ _LINE_MARKER = re.compile(
 PREPROCESSOR_TIMEOUT = 120
 
 
+def preprocess(
+    path: Path, fortran: str, defines: Iterable[str], include: Iterable[Path]
+) -> Preprocessed:
+    """
+    Run the preprocessor of the compiler ``fortran`` on one source.
+
+    Included files are searched for in the source's own directory, then in the
+    ``include`` directories.
+    """
+    source = path.resolve(strict=True)
+    before = read_identity(source)
+    command = [
+        fortran,
+        *PREPROCESSOR_OPTIONS,
+        *("-D" + value for value in defines),
+        "-I" + str(source.parent),
+        *("-I" + str(item.resolve()) for item in include),
+        str(source),
+    ]
+
+    def run_preprocessor(arguments: list[str]) -> str:
+        result = subprocess.run(
+            arguments,
+            text=True,
+            capture_output=True,
+            timeout=PREPROCESSOR_TIMEOUT,
+        )
+        if result.returncode:
+            raise RuntimeError(
+                "Preprocessing failed: " + str(source) + "\n" + result.stderr
+            )
+        return result.stdout
+
+    # The copy is what ``command`` prints; the same run without ``-P`` says
+    # where its lines come from, counted by their line feeds.
+    text = run_preprocessor(command)
+    marked, line_map = read_line_markers(
+        normalize_line_ends(
+            run_preprocessor([item for item in command if item != "-P"])
+        )
+    )
+    return Preprocessed(
+        source,
+        before,
+        command,
+        text,
+        carry_line_map(marked, line_map, normalize_line_ends(text)),
+    )
+
+
 def configure_sources(
     paths: Iterable[Path],
     routines: RoutinePatterns,
@@ -190,56 +240,14 @@ def configure_sources(
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     selected = Selected.make(routines)
-    included = ["-I" + str(item.resolve()) for item in include]
-
-    def preprocess(filename: Path) -> _Preprocessed:
-        """Run the preprocessor on one source."""
-        source = filename.resolve(strict=True)
-        before = read_identity(source)
-        command = [
-            fortran,
-            *PREPROCESSOR_OPTIONS,
-            *("-D" + value for value in defines),
-            "-I" + str(source.parent),
-            *included,
-            str(source),
-        ]
-
-        def run_preprocessor(arguments: list[str]) -> str:
-            result = subprocess.run(
-                arguments,
-                text=True,
-                capture_output=True,
-                timeout=PREPROCESSOR_TIMEOUT,
-            )
-            if result.returncode:
-                raise RuntimeError(
-                    "Preprocessing failed: "
-                    + str(source)
-                    + "\n"
-                    + result.stderr
-                )
-            return result.stdout
-
-        # The copy is what ``command`` prints; the same run without ``-P``
-        # says where its lines come from, counted by their line feeds.
-        text = run_preprocessor(command)
-        marked, line_map = read_line_markers(
-            normalize_line_ends(
-                run_preprocessor([item for item in command if item != "-P"])
-            )
-        )
-        return _Preprocessed(
-            source,
-            before,
-            command,
-            text,
-            carry_line_map(marked, line_map, normalize_line_ends(text)),
-        )
-
+    include = tuple(include)
     records: list[ConfiguredSource] = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as threads:
-        outputs = list(threads.map(preprocess, paths))
+        outputs = list(
+            threads.map(
+                lambda path: preprocess(path, fortran, defines, include), paths
+            )
+        )
 
     # A THREADPRIVATE variable is a copy for each thread, which no promise of a
     # loop's directive speaks of: where a source declares one, no directive

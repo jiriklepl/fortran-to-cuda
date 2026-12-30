@@ -1,6 +1,8 @@
 """Preparation refuses Fortran outside the accepted forms before any rewrite."""
 
 import re
+import subprocess
+import sys
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -11,6 +13,7 @@ from compiler.tests.resident_application_support import (
     build_programs,
     check_queue_modes,
     prepare_sources,
+    require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -307,3 +310,75 @@ def test_stay_in_refused_routine_stops_preparation(tmp_path):
         prepare_sources(
             tmp_path, {"flow.f90": form.write_source()}, ("flow::advance",)
         )
+
+
+def run_check(folder, *options):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "compiler.resident.refusals",
+            str(folder),
+            "--fortran",
+            require_fortran(),
+            *options,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_command_lists_refused_forms_of_folder(tmp_path):
+    goto = ROUTINE_FORMS["goto"]
+    final = SOURCE_FORMS["final"]
+    (tmp_path / "deep").mkdir()
+    (tmp_path / "jump.f90").write_text(
+        "#ifdef PAR\n#endif\n" + goto.write_source()
+    )
+    (tmp_path / "deep/final.F90").write_text(final.write_source())
+    (tmp_path / "notes.txt").write_text("goto 10\n")
+
+    result = run_check(tmp_path, "--jobs", "2")
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines() == [
+        f"{tmp_path}/deep/final.F90:{final.find_line()}: a FINAL binding",
+        f"{tmp_path}/jump.f90:{goto.find_line() + 2}:"
+        " a branch to a label in flow::other",
+        "2 refused forms in 2 sources",
+    ]
+
+
+def test_command_accepts_names_that_resemble_forms(tmp_path):
+    (tmp_path / "cells.f90").write_text(
+        dedent("""\
+            module cells
+              implicit none
+              integer :: entry_count, common_size
+            contains
+              subroutine FinalizeCutCellData(final)
+                logical, intent(in) :: final
+                integer :: goto_label
+                goto_label = 1
+                if (final) entry_count = goto_label
+              end subroutine
+            end module
+            """)
+    )
+
+    result = run_check(tmp_path)
+
+    assert (result.returncode, result.stdout) == (
+        0,
+        "0 refused forms in 1 source\n",
+    )
+
+
+def test_command_names_source_that_does_not_parse(tmp_path):
+    (tmp_path / "broken.f90").write_text("module m\nx = = 1\nend module\n")
+
+    result = run_check(tmp_path)
+
+    assert result.returncode == 2
+    assert "broken.f90" in result.stderr

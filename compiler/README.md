@@ -57,10 +57,6 @@ routines = ["Tiny::*"]
 | `$program::box` or `$program::box::inner` | Main program or its internal Routine, by exact name |
 | `diffuse` or `outer::inner` | Match across modules, including matching names in the main program |
 
-FTC names a main program without a `PROGRAM` statement `fort_main_1`, or the next free number.
-If the program begins with an `INCLUDE` line, add the statement yourself to select it.
-The included file could hold whole units, so FTC cannot tell where the program begins.
-
 In the TOML description, use these keys to control coverage.
 
 | Key | Effect |
@@ -70,6 +66,23 @@ In the TOML description, use these keys to control coverage.
 | `inline` | [Substitute eligible calls](../docs/resident-rewrites.md#inlining-before-export) |
 | `[[assume]]` | [Specialize for a configuration](../docs/resident-rewrites.md#specialization) |
 | `minimum_nests` | Fail preparation below the required Nest count |
+
+### Refused forms
+
+FTC refuses Fortran that is not on [its list](frontend/accepted_forms.py) before it rewrites anything.
+See [why](../docs/adr/0001-supported-fortran.md).
+
+| Form | Result |
+| --- | --- |
+| `FINAL` binding, submodule, separate module procedure or main program without a `PROGRAM` statement | Preparation stops and names the line. |
+| `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
+| `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray or assumed rank in a Routine | FTC doesn't select or follow the Routine and ends the epoch before a call to it. `refused` in `prepared.json` lists it. Preparation stops if the description names the Routine or if a stay may be open in it. |
+
+List the refused forms of a folder of sources without preparing them.
+
+```bash
+python -m compiler.resident.refusals path/to/src --fortran gfortran
+```
 
 ### Migrate an existing description
 
