@@ -478,6 +478,48 @@ def test_caller_sees_to_arrays_of_routine_that_threads_run(tmp_path, selection):
     assert "resident" not in after
 
 
+@pytest.mark.parametrize(
+    ("construct", "entries"), [("parallel", 2), ("parallel sections", 1)]
+)
+def test_reach_selects_nothing_through_combined_construct(
+    tmp_path, construct, entries
+):
+    # `ask` stays with its team for the thread number.
+    work = (
+        WORK.read_text()
+        .replace("call column(q(:,1), n)", "call ask(q, n)")
+        .replace(
+            "end module",
+            dedent("""\
+            subroutine ask(q, n)
+            use omp_lib, only: omp_get_thread_num
+            integer, intent(in) :: n
+            real(8), contiguous, intent(inout) :: q(:,:)
+            !$omp {construct}
+            print *, omp_get_thread_num()
+            !$omp end {construct}
+            call plain(q(:,1), n)
+            end subroutine
+            subroutine plain(q, n)
+            integer, intent(in) :: n
+            real(8), contiguous, intent(inout) :: q(:)
+            integer :: k
+            do k = 1, n
+              q(k) = 3*q(k)
+            end do
+            end subroutine
+            end module""").format(construct=construct),
+        )
+    )
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"columns.f90": COLUMNS, "work.f90": work},
+        (),
+        reach=("work::driver",),
+    )
+    assert prepared["selection"]["entries"] == entries
+
+
 # `driver` calls `column` in a nest, and so do the threads of `share`.
 HELPED = dedent("""\
     module work
