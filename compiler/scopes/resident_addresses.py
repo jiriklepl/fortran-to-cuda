@@ -58,7 +58,6 @@ from compiler.frontend.syntax import (
     is_separate_module_procedure,
     kind_of,
     list_associations,
-    list_children,
     list_declared_names,
     list_operands,
     require_header,
@@ -120,7 +119,6 @@ _SHOWN_IN_PART = re.compile(r"(?i)&|\binclude\b")
 
 # What of such a line may stand in the middle of a name that goes on.
 _BETWEEN_PARTS = re.compile(r"!\$\w*|&|\s")
-
 
 # What designates a part of the variable it begins with.
 _DESIGNATORS = frozenset(
@@ -570,7 +568,7 @@ def follow_use(
     for above in walk_ancestors(use):
         if (
             kind_of(above) not in _DESIGNATORS
-            or list_children(above)[0] is not reference
+            or get_designator(above) is not reference
         ):
             break
         reference = above
