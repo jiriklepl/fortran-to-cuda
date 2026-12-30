@@ -485,8 +485,16 @@ def identify_input(path: Path) -> tuple[str, str]:
 
     Sources read in place can include files beside that folder.
     """
-    top = run_git(path, "rev-parse", "--show-toplevel").strip()
-    return hash_tree(Path(top)), os.path.relpath(path, top)
+    top = Path(
+        run_git(
+            path, "rev-parse", "--show-toplevel", errors="surrogateescape"
+        ).removesuffix("\n")
+    )
+
+    # Git variables such as GIT_WORK_TREE can name another checkout.
+    if not path.is_relative_to(top):
+        raise OSError(f"Cannot identify {path}")
+    return hash_tree(top), str(path.relative_to(top))
 
 
 def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:

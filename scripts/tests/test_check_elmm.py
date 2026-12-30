@@ -2551,6 +2551,24 @@ def test_description_in_skipped_folder_counts(repository, tmp_path, prefix):
 
 
 @needs_fortran
+@pytest.mark.parametrize(
+    "name", ["input ", "m\udcfcller"], ids=["trailing space", "not UTF-8"]
+)
+def test_unusual_input_path_names_right_checkout(repository, tmp_path, name):
+    checkout = add_input(repository, TINY, tmp_path / name)
+    repository.commit_all("Take the sources from a checkout")
+    shutil.copytree(checkout.folder, tmp_path / "input")
+    options = ("--input", f"input={checkout.folder}")
+    check_application(repository, tmp_path / "first", *options)
+    again = check_application(repository, tmp_path / "again", *options)
+    assert "Reusing base" in again
+
+    checkout.replace("src/tiny.f90", "\n", "\n! Local edit.\n")
+    edited = check_application(repository, tmp_path / "edited", *options)
+    assert "Preparing base" in edited
+
+
+@needs_fortran
 def test_file_beside_input_folder_counts(repository, tmp_path):
     checkout = add_input(repository, TINY, tmp_path / "input", use="in place")
     checkout.replace("src/tiny.f90", "\n", '\n#include "../values.inc"\n')
