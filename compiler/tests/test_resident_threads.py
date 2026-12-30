@@ -4,6 +4,7 @@ serve one thread.
 """
 
 import re
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -16,6 +17,7 @@ from compiler.tests.resident_application_support import (
     check_prepared_fortran,
     prepare_sources,
     read_routine_text,
+    require_fortran,
     run_before_and_after,
 )
 from compiler.tests.source_paths import RESIDENT
@@ -298,6 +300,12 @@ CALL_FORMS = {
 }
 
 
+def list_keeping(source: str) -> set[str]:
+    """List the routines of `columns` whose arrays live from call to call."""
+    _, records = keep_automatic_arrays(source, ("columns::*",))
+    return {record["routine"].removeprefix("columns::") for record in records}
+
+
 @pytest.mark.parametrize("name", CALL_FORMS)
 def test_call_of_any_form_keeps_routine_from_sharing_arrays(name):
     form = CALL_FORMS[name]
@@ -306,9 +314,60 @@ def test_call_of_any_form_keeps_routine_from_sharing_arrays(name):
         declared=form.declared,
         contains=form.contains,
     )
-    _, records = keep_automatic_arrays(source, ("columns::*",))
-    kept = {record["routine"].removeprefix("columns::") for record in records}
-    assert kept == FORM_ROUTINES - form.reached
+    assert list_keeping(source) == FORM_ROUTINES - form.reached
+
+
+# Routines that share a name, an operator or assignment.
+OVERLOADS = (RESIDENT / "threads/overloads.f90").read_text()
+
+# What one iteration does, and the routines of `OVERLOADS` that it runs.
+SELECTING_STATEMENTS = {
+    # The rank of an argument selects the routine.
+    "q(1,j) = norm(q(:,j))": {"norm"},
+    "q(1,j) = .largest. q(:,j)": {"largest_row"},
+    "call one%fill(q(:,j))": {"fill_row"},
+    # The parser and the standard see a function here before any operation.
+    "q(1,j) = sqrt(q(1,j))": set(),
+    "q(1,j) = sqrt(q(1,j)) + norm(q(:,j))": {"norm"},
+    "q(1,j) = 2*norm(one) + n": {"norm_pair"},
+    "print *, norm(sqrt(one))": {"norm_pair", "root_pair"},
+    # An operand of derived type has no intrinsic operation.
+    "other = one + one": {"add_pairs"},
+    "other = one": set(),
+    "one = q(1:2,j)": {"set_row"},
+    "one = norm(q(:,j))": {"norm", "set_scalar"},
+    # The constructor of the type takes no integer alone.
+    "one = pair(q(1:2,j))": set(),
+    "one = pair(n)": {"make_pair"},
+    # Assignment of a whole object runs that of its component.
+    "boxed(1) = boxed(2)": {"copy_held"},
+    # The type that an object has as the program runs selects a binding.
+    "q(1,j) = one - 1d0": {"shift_pair"},
+    "q(1,j) = any - 1d0": {"shift_pair", "shift_wide"},
+    "call run(norm, q(:,j))": {"norm"},
+    # Without the type of an argument, each of them may run.
+    "associate (z => q(:,j))\nq(1,j) = norm(z)\nend associate": {
+        "norm",
+        "norm_table",
+        "norm_pair",
+    },
+}
+
+
+@pytest.mark.parametrize("statement", SELECTING_STATEMENTS)
+def test_arguments_select_routine_that_threads_run(tmp_path, statement):
+    source = OVERLOADS + write_sweep(
+        f"!$omp parallel do\ndo j = 1, m\n{statement}\nend do",
+        declared="type(pair) :: one, other\ntype(box) :: boxed(2)\nclass(pair), allocatable :: any",
+    )
+    (tmp_path / "sweeps.f90").write_text(source)
+    subprocess.run(
+        [require_fortran(), "-fsyntax-only", "sweeps.f90"],
+        cwd=tmp_path,
+        check=True,
+    )
+    reached = list_keeping(OVERLOADS) - list_keeping(source)
+    assert reached == SELECTING_STATEMENTS[statement]
 
 
 # `column` with the `!$omp do` of a construct in its caller.
@@ -987,6 +1046,32 @@ def test_construct_outside_known_routines_may_call_any(tmp_path):
         tmp_path, {"columns.f90": COLUMNS, "main.f90": main}, COLUMN
     )
     assert CHECK in texts["columns.f90"]
+
+
+@pytest.mark.parametrize("known", ["(:)", "(:,:)"])
+def test_generic_routine_without_source_may_call_any(tmp_path, known):
+    # Threads give `near` a vector, which `clear` or `far` takes.
+    unknown = "(:,:)" if known == "(:)" else "(:)"
+    sweep = write_sweep(
+        CONSTRUCTS["parallel do"].replace("column(q(:,j), n)", "near(q(:,j))"),
+        declared=dedent(f"""\
+            interface near
+            procedure clear
+            subroutine far(q)
+            real(8), intent(inout) :: q{unknown}
+            end subroutine
+            end interface"""),
+        contains=dedent(f"""\
+            contains
+            subroutine clear(q)
+            real(8), intent(inout) :: q{known}
+            q = 0
+            end subroutine"""),
+    )
+    _, texts = prepare_sources(
+        tmp_path, {"columns.f90": COLUMNS, "sweeps.f90": sweep}, COLUMN
+    )
+    assert (CHECK in texts["columns.f90"]) == (unknown == "(:)")
 
 
 def test_openmp_lines_that_do_not_parse_may_call_any(tmp_path):

@@ -41,13 +41,9 @@ from compiler.resident.callees import (
 from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.resident_calls import (
-    find_routine,
-    list_call_sites,
-    list_direct_sites,
-    list_given_routines,
-)
+from compiler.scopes.resident_calls import list_given_routines
 from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_overloads import Overloads
 
 # A construct with one of these words in its name hands its statements to a
 # team, or to whichever of its threads runs a task.
@@ -198,12 +194,26 @@ def _find_construct(
     return None
 
 
+def _pick_named(handed: Callees, name: Base) -> Callees:
+    """
+    Pick the routine that a generic name hands on: its specific routine of the
+    same name, or any where a USE statement gives the generic name another.
+    """
+    same = tuple(
+        target
+        for target in handed.routines
+        if target.routine.rpartition("::")[2] == str(name).lower()
+    )
+    return handed._replace(routines=same or handed.routines)
+
+
 class _ThreadedCalls:
     """The calls that the threads of the constructs of the sources make."""
 
     def __init__(self, facts: ExportFacts) -> None:
         self.facts = facts
         self.model = facts.get_call_model()
+        self.overloads = Overloads(facts)
 
         # Where each routine stands.
         self.sources: dict[str, _Source] = {}
@@ -308,7 +318,7 @@ class _ThreadedCalls:
         """Read what the statements of a routine in these lines call."""
         calls = _Calls()
         source, scopes = self.sources[name], self.model.scopes[name]
-        for site, callees in self._list_sites(name):
+        for site, callees in self.overloads.list_calls(name):
             line = get_first_line(find_statement_of(site.node))
             if line is None or any(span.holds(line) for span in spans):
                 self._add_callees(callees, calls)
@@ -347,26 +357,6 @@ class _ThreadedCalls:
             for node in walk(routine)
         )
 
-    def _list_sites(self, name: str) -> Iterator[tuple[CallSite, Callees]]:
-        """
-        List the calls of a routine, each with what it may run.
-
-        Of a generic name, those are the specific routines that take the
-        arguments. A call of a **Dummy argument** has no target of its own:
-        ``list_call_sites`` gives it all that any call in the sources
-        supplies, with reasons that matter to an export alone.
-        """
-        direct = list_direct_sites(self.facts, name)
-        routine = find_routine(self.facts.analysis, name)
-        resolved = (
-            direct if routine is None else list_call_sites(self.facts, routine)
-        )
-        for site, specific in zip(direct, resolved, strict=True):
-            found = site.call.callees
-            if not found.dummies:
-                found = found._replace(routines=specific.call.callees.routines)
-            yield site, found
-
     def _add_callees(self, callees: Callees, calls: _Calls) -> None:
         """Add the routines that a call may run."""
         calls.targets.update(
@@ -397,7 +387,7 @@ class _ThreadedCalls:
                     str(value).lower(), value, scopes, self.model.routines
                 )
                 if handed is not None:
-                    self._add_callees(handed, calls)
+                    self._add_callees(_pick_named(handed, value), calls)
             elif kind_of(value) in {"Data_Ref", "Proc_Component_Ref"}:
                 component = str(list_reference_parts(value)[-1]).lower()
                 if component in self.model.routines.pointer_components:
