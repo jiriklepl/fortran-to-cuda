@@ -252,7 +252,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
     handed: set[str] = set()
     passed: dict[int, PassedObject] = {}
     for caller, scopes in model.scopes.items():
-        for site in _list_sites(facts, caller):
+        for site in list_sites(facts, caller):
             for target in site.call.callees.routines:
                 if target.routine not in pointers:
                     continue
@@ -290,7 +290,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
     )
 
 
-def _list_sites(facts: ExportFacts, caller: str) -> Iterable[CallSite]:
+def list_sites(facts: ExportFacts, caller: str) -> Iterable[CallSite]:
     """List the calls of a Routine, also of one without array analysis."""
     routine = facts.analysis.routines.get(caller)
     return (
@@ -544,7 +544,7 @@ def _may_keep_address(facts: ExportFacts, reached: _Reached) -> bool:
         ):
             return [None]
 
-        sites = list(_list_sites(facts, reached.routine))
+        sites = list(list_sites(facts, reached.routine))
         return [
             following
             for use in _list_later_uses(scopes, reached.name)

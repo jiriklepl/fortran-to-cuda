@@ -103,6 +103,10 @@ from compiler.scopes.resident_syntax import (
     read_do_statement,
     write_text_of,
 )
+from compiler.scopes.resident_threads import (
+    find_used_arrays,
+    get_thread_arrays,
+)
 from compiler.scopes.resident_tree_edits import TreeEdits
 from compiler.scopes.resident_uses import (
     ArrayUses,
@@ -1289,10 +1293,35 @@ class _SelectedRoutine(_RoutineScan):
         )
         check_lists_as_bound(fields, selected, public["written_resources"])
         self._annotate_resources(public["resources"], group, sections, fields)
+        self._check_threads(public["resources"], selected, sections)
         imports = self.list_unnamed_imports(public["resources"])
         return _Extract(
             extracted, path, public, imports, dict(extracted.evaluated)
         )
+
+    def _check_threads(
+        self,
+        resources: Iterable[ResourceRecord],
+        nodes: Sequence[Base],
+        sections: Mapping[str, PartRecord],
+    ) -> None:
+        """Check that Nests use each array that a thread may use beside them."""
+        arrays = get_thread_arrays(self.facts)
+        shared = {
+            item["resource"]
+            for item in resources
+            if arrays.may_hold(self.routine, item)
+        }
+        if not shared:
+            return
+
+        used = find_used_arrays(self.analysis, self.routine, nodes)
+        for resource in sorted(shared - used):
+            section = sections.get(resource)
+            if section is None or section["resource"] not in used:
+                raise CompilationError(
+                    f"a thread may still use {resource}, which an iteration may leave alone"
+                )
 
     def _annotate_resources(
         self,

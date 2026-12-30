@@ -582,6 +582,185 @@ def test_callee_may_point_at_array_during_call(tmp_path, declaration, entries):
     assert prepared["selection"]["entries"] == entries
 
 
+# Routines whose Nest uses an array under a condition.
+USERS = dedent("""\
+    subroutine use_object(a, d, n)
+      integer, intent(in) :: n
+      real(8), contiguous, intent(inout) :: a(:)
+      type(frame), intent(in) :: d
+      integer :: i
+      do i = 1, n
+        if (a(i) > 0) a(i) = d%u(i)
+      end do
+    end subroutine
+    subroutine use_array(a, x, n)
+      integer, intent(in) :: n
+      real(8), contiguous, intent(inout) :: a(:)
+      real(8), intent(in) :: x(:)
+      integer :: i
+      do i = 1, n
+        if (a(i) > 0) a(i) = x(i)
+      end do
+    end subroutine
+    subroutine pass_array(a, x, n)
+      integer, intent(in) :: n
+      real(8), contiguous, intent(inout) :: a(:)
+      real(8), intent(in) :: x(:)
+      call use_array(a, x, n)
+    end subroutine
+    real(8) function pick(x, y)
+      real(8), intent(in) :: x, y
+      pick = y
+      if (y > 0) pick = x
+    end function
+    """)
+
+
+LEFT_ALONE = "a thread may still use "
+
+
+def prepare_nest_beside(tmp_path, call, statements, *routines):
+    """Prepare Nests that run after a call without joining its thread."""
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            f"{call}\n{statements}",
+            locals="real(8), pointer :: last(:)",
+            declarations=dedent("""\
+                type other
+                  real(8), allocatable :: v(:)
+                end type
+                type(other) :: other_grid
+                real(8), allocatable :: plain(:)
+                """),
+            routines=USERS if routines else "",
+            edits=add_component("type(grid) :: g"),
+        ),
+        *routines,
+    )
+    return prepared["selection"]
+
+
+@pytest.mark.parametrize(
+    ("body", "array"),
+    [
+        # An iteration may leave the array alone.
+        ("if (a(i) > 0) a(i) = d%u(i)", "d%u"),
+        ("if (a(i) > 0) d%u(i) = a(i)", "d%u"),
+        ("if (a(i) > 0) a(i) = d%g%v(i)", "d%g%v"),
+        (
+            dedent("""\
+                if (a(i) > 2) then
+                  a(i) = d%u(i)
+                else if (a(i) > 1) then
+                  a(i) = 2 * d%u(i)
+                end if"""),
+            "d%u",
+        ),
+        (
+            dedent("""\
+                if (a(i) > 2) then
+                  a(i) = d%u(i)
+                else
+                  a(i) = 0
+                end if"""),
+            "d%u",
+        ),
+        ("if (a(i) > 0) cycle\na(i) = d%u(i)", "d%u"),
+        ("a(i) = merge(d%u(i), 0.0_8, a(i) > 0)", "d%u"),
+        ("if (a(i) > 0 .and. d%u(i) > 0) a(i) = 1", "d%u"),
+        ("a(i) = pick(d%u(i), a(i))", "d%u"),
+        # Every iteration uses it.
+        ("a(i) = d%u(i)", None),
+        ("d%u(i) = a(i)", None),
+        ("if (d%u(i) > 0) a(i) = 0", None),
+        ("a(i) = a(i) + d%u(i)\nif (a(i) > 9) d%u(i) = 0", None),
+        (
+            dedent("""\
+                if (a(i) > 2) then
+                  a(i) = d%u(i)
+                else if (d%u(i) > 1) then
+                  a(i) = 1
+                else
+                  a(i) = 0
+                end if"""),
+            None,
+        ),
+        # The thread gets no such array.
+        ("if (a(i) > 0) a(i) = other_grid%v(i)", None),
+        ("if (a(i) > 0) a(i) = plain(i)", None),
+    ],
+)
+def test_nest_beside_thread_uses_array_in_each_iteration(tmp_path, body, array):
+    nest = f"do i = 1, n\n{body}\nend do"
+    selection = prepare_nest_beside(
+        tmp_path, THREAD, nest, *(["m::pass_array"] if "pick" in body else [])
+    )
+    reasons = [record["reason"] for record in selection["rejected"]]
+    if array is None:
+        assert (selection["entries"], reasons) == (2, [])
+    else:
+        assert selection["entries"] == 1
+        (reason,) = reasons
+        assert reason.startswith(LEFT_ALONE)
+        assert array in reason
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call use_object(a, d, n)",
+        "call use_array(a, d%u, n)",
+        "call use_array(a, d%u(2:), n)",
+        "call use_array(x=d%g%v, a=a, n=n)",
+        "last => d%u\ncall use_array(a, last, n)",
+        "call pass_array(a, d%u, n)",
+    ],
+)
+def test_called_nest_beside_thread_uses_array_in_each_iteration(tmp_path, call):
+    routine = "m::use_object" if "object" in call else "m::use_array"
+    selection = prepare_nest_beside(tmp_path, THREAD, call, routine)
+    assert selection["entries"] == 1
+    assert [
+        (record["routine"], record["reason"].startswith(LEFT_ALONE))
+        for record in selection["rejected"]
+    ] == [(routine, True)]
+
+
+@pytest.mark.parametrize(
+    ("call", "statements"),
+    [
+        (DIRECT, "call use_object(a, d, n)\ncall use_array(a, d%u, n)"),
+        (THREAD, "call use_array(a, plain, n)\ncall use_array(a, a, n)"),
+    ],
+    ids=["no thread", "other arrays"],
+)
+def test_called_nest_may_leave_other_array_alone(tmp_path, call, statements):
+    routines = ["m::use_array"]
+    if call == DIRECT:
+        routines.append("m::use_object")
+    selection = prepare_nest_beside(tmp_path, call, statements, *routines)
+    assert selection["entries"] == 1 + len(routines)
+    assert selection["rejected"] == []
+
+
+def test_branch_of_scalar_condition_stays_on_host_beside_thread(tmp_path):
+    # Without the branch, the Entry binds no array of the object.
+    selection = prepare_nest_beside(
+        tmp_path,
+        THREAD,
+        dedent("""\
+            do i = 1, n
+              if (n > 100) then
+                a(i) = d%u(i)
+              else
+                a(i) = 0
+              end if
+            end do"""),
+    )
+    assert selection["entries"] == 2
+
+
 # A module that knows `save_p` under another name.
 ELSEWHERE = dedent("""\
     module elsewhere
