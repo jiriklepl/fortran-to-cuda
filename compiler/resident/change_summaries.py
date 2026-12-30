@@ -1289,6 +1289,16 @@ def _collect_own_changes(
             _read_statement(statement, scopes, routines, compiles_openmp)
         )
 
+    if routine.qualified in routines.refused:
+        direct.reasons.add(
+            Reason(
+                routine.qualified,
+                ReasonKind.UNRECOGNIZED_STATEMENT,
+                f"has {routines.refused[routine.qualified]}, which is not"
+                " accepted",
+            )
+        )
+
     # The file of an INCLUDE line in the specification part may hold
     # executable statements, which then start the execution part.
     for line in walk(find_part(routine.node, "Specification_Part")):

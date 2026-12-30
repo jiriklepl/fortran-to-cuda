@@ -564,6 +564,9 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
     """Follow untracked components through known routines to Opaque calls."""
 
     def visit(name: str) -> Iterable[str]:
+        if name in facts.analysis.refused:
+            return (OPAQUE,)
+
         routine = find_routine(facts.analysis, name)
         if routine is None or routine.execution is None:
             return ()

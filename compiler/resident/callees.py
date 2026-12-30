@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from fparser.two.Fortran2003 import Data_Ref, Expr, Intrinsic_Type_Spec
 from fparser.two.utils import Base, NoMatchError, walk
 
+from compiler.frontend.accepted_forms import Refusal, find_refusals
 from compiler.frontend.arguments import (
     Actual,
     AssignmentReceiver,
@@ -881,6 +882,11 @@ class SourceRoutines(NamedTuple):
     # its name.
     dummy_types: Mapping[str, Mapping[str, DummyType]] = {}
 
+    # The routines with a form that is not accepted, each with that form (see
+    # ``accepted_forms``).
+    # What their bodies do is unknown.
+    refused: Mapping[str, str] = {}
+
     # Whether a source may declare a reduction for OpenMP, whose combiner a
     # reduction clause may run (see ``_declares_reduction``).
     declares_reductions: bool = False
@@ -974,7 +980,16 @@ def read_source_routines(
     ``outside_code`` names routines that are **Outside code** (see
     ``SourceRoutines.outside_code``).
     """
+    refusals: dict[int, Refusal] = {}
+    for tree in trees:
+        refusals.update(find_refusals(tree).routines)
+    refused = {
+        scopes.routine.qualified: refusals[id(scopes.routine.node)].form
+        for scopes in routines
+        if id(scopes.routine.node) in refusals
+    }
     known = SourceRoutines(
+        refused=refused,
         dummy_names={
             **{
                 INTRINSIC + name: routine.dummies
@@ -999,10 +1014,13 @@ def read_source_routines(
         },
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
         declares_reductions=any(_declares_reduction(text) for text in texts),
+        # An ENTRY statement of a refused routine may give a binding label.
+        # Without that label here, a label that is not found stays unknown.
         bound_to_c=frozenset(
             scopes.routine.qualified
             for scopes in routines
-            if _binds_to_c(read_header(scopes.routine.node))
+            if scopes.routine.qualified in refused
+            or _binds_to_c(read_header(scopes.routine.node))
         ),
         labels=_collect_labels(routines),
         bound_variables=frozenset(

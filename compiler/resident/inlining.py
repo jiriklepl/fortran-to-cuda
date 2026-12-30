@@ -112,10 +112,10 @@ from compiler.resident.routines import (
     find_do_variable,
     find_local_candidate,
     join_split_words,
+    list_accepted_routines,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
-    list_routines,
     normalize,
     read_called_name,
     read_constant_bounds,
@@ -1511,7 +1511,9 @@ def inline_calls(
     if summaries.compiles_openmp:
         constants = IntegerConstants(modules.resolver)
 
-    routines = {scope.qualified: scope for scope in list_routines(reading.tree)}
+    routines = {
+        scope.qualified: scope for scope in list_accepted_routines(reading.tree)
+    }
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)

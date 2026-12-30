@@ -762,6 +762,13 @@ def find_held_routines(
     )
 
     held -= set(looked_at)
+    for name in sorted(held & facts.analysis.refused.keys()):
+        path = facts.analysis.routines[name].scope.path
+        refusal = facts.analysis.refused[name]
+        raise CompilationError(
+            f"{path}:{refusal.line}: a stay may be open in {name}, which has"
+            f" {refusal.form}: FTC does not accept that"
+        )
     return sorted(held), sorted(held & reaching)
 
 
@@ -806,7 +813,8 @@ def build_host_routine_records(
 
     The function answers None for a selected routine, which sees to its own
     arrays, and for one that is no routine of the sources: a library routine
-    sees only what it is handed. A record has the arrays the routine ``used``
+    sees only what it is handed. A routine with a form that is not accepted
+    may do anything. A record has the arrays the routine ``used``
     other than by passing them whole, by resource; the routines it ``calls``;
     ``opaque`` where a call of it may reach a routine of the sources that is not
     known; and under ``outside`` the arrays it touches that are not its own
@@ -833,6 +841,18 @@ def build_host_routine_records(
 
     def scan(name: str) -> HostRecord | None:
         if name in records:
+            return records[name]
+
+        if name in analysis.refused:
+            # It may do anything, such as run an **Entry** or free storage.
+            records[name] = {
+                "used": [],
+                "calls": [],
+                "opaque": True,
+                "reentrant": True,
+                "outside": {},
+                "inside": [],
+            }
             return records[name]
 
         routine = find_routine(analysis, name)

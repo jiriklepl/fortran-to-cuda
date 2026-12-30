@@ -55,10 +55,11 @@ def find_helper_of(
     """
     Find the helper that a name of a routine calls, where it can call only one.
 
-    Returns None for any other name.
+    Returns None for any other name, and for a routine with a form that is not
+    accepted (see ``SourceEffects.refused``).
     """
     candidates = analysis._list_candidates(routine.scope, name)
-    if len(candidates) != 1:
+    if len(candidates) != 1 or candidates[0] in analysis.refused:
         return None
     return analysis.numerical_helpers.get(candidates[0])
 

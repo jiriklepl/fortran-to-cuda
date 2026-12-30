@@ -167,6 +167,7 @@ from compiler.resident.routines import (
     find_entity_bounds,
     find_local_candidate,
     has_entry_statement,
+    list_accepted_routines,
     list_dummy_names,
     list_routines,
     list_type_declarations,
@@ -1445,7 +1446,7 @@ def _find_reached(
     ones and those of ``also`` among them.
     """
     tree = parse_fortran(text)
-    scopes = {scope.qualified: scope for scope in list_routines(tree)}
+    scopes = {scope.qualified: scope for scope in list_accepted_routines(tree)}
 
     def list_called(qualified: str) -> Iterable[str]:
         scope = scopes[qualified]

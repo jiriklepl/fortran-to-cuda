@@ -822,8 +822,8 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
     Tell whether the statements of a routine that selected code calls can be
     looked at where they stand.
 
-    They can in a routine of a module or inside one, with statements, that may
-    call the residency domain, including IMPURE ELEMENTAL Routines.
+    They can in an accepted routine of a module or inside one, with statements,
+    that may call the residency domain, including IMPURE ELEMENTAL Routines.
     """
     routine = analysis.routines.get(name)
     if (
@@ -831,6 +831,7 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
         or routine.execution is None
         or routine.source_kind == "external"
         or name.startswith("$")
+        or name in analysis.refused
     ):
         return False
 

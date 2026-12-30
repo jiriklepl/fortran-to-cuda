@@ -22,6 +22,7 @@ from pathlib import Path
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.accepted_forms import Refusal, find_refusals
 from compiler.frontend.component_bindings import (
     register_associates,
     register_types,
@@ -416,6 +417,12 @@ class SourceEffects:
         self.functions: set[str] = set()
         self.numerical_helpers: dict[str, Routine] = {}
 
+        # The first form of each routine that is not accepted (see
+        # ``accepted_forms``).
+        # Nothing but the declarations of such a routine is relied on.
+        self.refused: dict[str, Refusal] = {}
+        self._refusals: dict[int, Refusal] = {}
+
         # Generic specs of defined assignment, including imports and bindings.
         self.assignment_specs: list[Base] = []
 
@@ -528,6 +535,7 @@ class SourceEffects:
         for filename in inputs.paths:
             tree = inputs.parse(filename)
             self.trees.append(tree)
+            self._refusals.update(find_refusals(tree).routines)
             for node in list_children(tree):
                 if (
                     kind_of(node) == "Main_Program"
@@ -550,6 +558,7 @@ class SourceEffects:
                         )
 
                     self.functions.add(name)
+                    self._note_refusal(name, node)
 
             for node in walk(tree):
                 source_nodes += isinstance(node, Base)
@@ -580,6 +589,12 @@ class SourceEffects:
         # size of the sources.
         self.routine_limit = max(1, source_nodes)
         return external_nodes, program_nodes
+
+    def _note_refusal(self, qualified: str, node: Base) -> None:
+        """Note a routine that has a form that is not accepted."""
+        refusal = self._refusals.get(id(node))
+        if refusal is not None:
+            self.refused[qualified] = refusal
 
     def _resolve_kinds(self) -> None:
         """
@@ -622,6 +637,7 @@ class SourceEffects:
         )
         child.qualified = qualified
         parent.routines[name] = qualified
+        self._note_refusal(qualified, node)
         arguments = tuple(list_dummy_argument_names(stmt))
         issues = parent.issues + self._read_specification(
             child, arguments, qualified
@@ -705,6 +721,7 @@ class SourceEffects:
 
         scope = Scope(_PROGRAM, filename, node)
         scope.qualified = qualified
+        self._note_refusal(qualified, node)
         issues = self._read_specification(scope, (), qualified)
         scope.issues = list(issues)
 

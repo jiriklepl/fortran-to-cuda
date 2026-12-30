@@ -18,6 +18,7 @@ from typing import Any, NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.accepted_forms import find_refusals
 from compiler.frontend.resolver import list_specification_statements
 from compiler.frontend.syntax import (
     DoCounter,
@@ -605,9 +606,11 @@ class Selected:
         )
 
     def select_from(self, tree: Base) -> Iterator[Routine]:
-        """List the selected routines of a parsed source."""
+        """List the selected routines of a parsed source that are accepted."""
         return (
-            scope for scope in list_routines(tree) if scope.qualified in self
+            scope
+            for scope in list_accepted_routines(tree)
+            if scope.qualified in self
         )
 
     def extend_with(self, patterns: Iterable[str]) -> Selected:
@@ -713,6 +716,19 @@ def list_routines(
             )
             yield scope
             yield from list_internal(scope)
+
+
+def list_accepted_routines(tree: Base) -> Iterator[Routine]:
+    """
+    List the routines of a parsed source that a pass may rewrite or follow.
+
+    It leaves out those with a form that is not accepted (see
+    ``accepted_forms.find_refusals``).
+    """
+    refused = find_refusals(tree).routines
+    return (
+        scope for scope in list_routines(tree) if id(scope.node) not in refused
+    )
 
 
 def find_unnamed_program(text: str) -> Base | None:
