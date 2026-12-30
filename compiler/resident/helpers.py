@@ -2396,9 +2396,14 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
                 start, stop = read_line_span(item)
 
                 # The parser puts the comments above a loop into the loop.
-                comment = find_part(item, "Comment")
-                if comment is not None:
-                    start = min(start, get_item_span(comment)[0])
+                # Those that are directives belong to it.
+                directives = [
+                    get_item_span(child)[0]
+                    for child in list_children(item)
+                    if kind_of(child) == "Comment"
+                    and str(child).startswith("!$")
+                ]
+                start = min([start, *directives])
                 for number in range(max(start, written + 1), stop + 1):
                     emitted.append((number, lines[number - 1]))
                     written = number
