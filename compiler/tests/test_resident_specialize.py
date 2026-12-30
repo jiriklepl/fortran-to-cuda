@@ -3803,43 +3803,6 @@ OPENMP_ONLY_LINES = [
         openmp=True,
         serial=True,
     ),
-    # fparser cannot read `kinds` with its lines that only OpenMP compiles,
-    # whose USE gives `fast` the value 2 (#219).
-    list_program(
-        "source that does not parse with OpenMP",
-        dedent("""\
-            module other
-              integer, parameter :: fast = 2
-            end module
-            module kinds
-              !$ use other, only: fast
-            contains
-              subroutine stop()
-                !$ error stop 'x', quiet=.true.
-              end subroutine
-            end module
-            """),
-        dedent("""\
-            module config
-              implicit none
-              integer :: mode = 1
-              integer, parameter :: fast = 1
-            contains
-              subroutine step(v)
-                use kinds
-                integer, intent(out) :: v
-                if (mode == fast) then
-                  v = 1
-                else
-                  v = 2
-                end if
-              end subroutine
-            end module
-            """),
-        prints="2",
-        main=CALL_STEP_OF_SETTINGS,
-        openmp=True,
-    ),
     # A tested dummy argument keeps its meaning under `omp_lib` (#210).
     list_program(
         "USE of omp_lib before directive that opens body",

@@ -33,7 +33,7 @@ reason and is unknown.
 The summaries read the sources as a compiler without OpenMP does, a line that
 only OpenMP compiles a comment: ``!$ mode = 2`` changes nothing.
 ``ChangeSummaries.with_openmp`` reads them as a compiler with OpenMP does,
-each such line the statement it holds (see ``write_openmp_source``).
+each such line the statement it holds (see ``editing.uncomment_openmp_lines``).
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from functools import partial
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, FortranSyntaxError, walk
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import (
     map_actual_arguments,
@@ -932,7 +932,7 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
     ``Routine.qualified`` writes it: ``config::step``, ``$external::f``.
 
     With ``compiles_openmp``, the summaries read each source as
-    ``write_openmp_source`` writes it.
+    ``uncomment_openmp_lines`` writes it.
     """
 
     def __init__(
@@ -944,27 +944,9 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         texts = list(texts)
         outside_code = tuple(outside_code)
 
-        # The first line that only OpenMP compiles of each source that does
-        # not parse with these lines as statements.
-        # Its lines stay comments, which give reasons, but what its modules
-        # bring with them is not seen.
-        self.unreadable_lines: list[str] = []
-
-        openmp_texts = [write_openmp_source(text) for text in texts]
+        openmp_texts = [uncomment_openmp_lines(text) for text in texts]
         if compiles_openmp:
-            for text, source in zip(texts, openmp_texts, strict=True):
-                if source is None:
-                    self.unreadable_lines.append(
-                        next(
-                            line.strip()
-                            for line in text.splitlines()
-                            if OPENMP_ONLY_LINE.match(line)
-                        )
-                    )
-            texts = [
-                text if source is None else source
-                for text, source in zip(texts, openmp_texts, strict=True)
-            ]
+            texts = openmp_texts
 
         super().__init__(texts, outside_code, compiles_openmp)
         routines = [self._read_body(name) for name in self._scopes]
@@ -1175,25 +1157,6 @@ def summarize_changes(
     a module, calls a routine that no source defines.
     """
     return ChangeSummaries(texts, outside_code)
-
-
-def write_openmp_source(text: str) -> str | None:
-    """
-    Write a source as a compiler with OpenMP reads it (see
-    ``editing.uncomment_openmp_lines``).
-
-    Returns the text itself where it has no line that only OpenMP compiles,
-    and None where it does not parse so.
-    """
-    source = uncomment_openmp_lines(text)
-    if source == text:
-        return text
-
-    try:
-        parse_fortran(source)
-    except FortranSyntaxError:
-        return None
-    return source
 
 
 def _read_routine(

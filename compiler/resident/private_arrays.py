@@ -112,6 +112,7 @@ from compiler.resident.editing import (
     read_comment,
     read_indent,
     shares_lines,
+    uncomment_openmp_lines,
     wrap_statement,
 )
 from compiler.resident.routines import (
@@ -147,7 +148,6 @@ from .change_summaries import (
     list_explicit_calls,
     list_referenced_variables,
     summarize_changes,
-    write_openmp_source,
 )
 from .forms import counts_by_one
 from .names import (
@@ -435,17 +435,13 @@ def _read_openmp_loops(
     Read marked loops by source span, keeping lines that only OpenMP compiles.
 
     Use the current source, which may have changed since specialization.
-    Leave the table empty where either reading suffices or parsing failed.
+    Leave the table empty where both readings are the same.
     """
     openmp = summaries.with_openmp
-    if openmp is summaries or openmp.unreadable_lines:
+    if openmp is summaries:
         return {}
 
-    source = write_openmp_source(text)
-    if source is None:
-        return {}
-
-    rewrite = Rewrite(source, selected)
+    rewrite = Rewrite(uncomment_openmp_lines(text), selected)
     found: dict[tuple[int, int], _OpenMPLoop] = {}
     for routine, _, marked in _list_selected_loops(rewrite):
         scopes = Scopes(routine, Names(routine, openmp.modules))

@@ -317,12 +317,10 @@ def read_access(node: Base) -> Access:
     return Access(public=public, named=named)
 
 
-def _read_include_line(node: Base) -> str | None:
+def _includes_file(node: Base) -> bool:
     """
-    Read the first INCLUDE line of a scope's own, as written:
-    ``INCLUDE 'shared.inc'``.
+    Tell whether a scope has an INCLUDE line of its own.
 
-    Returns None where it has none.
     In its specification part, the file may declare any name, give any
     attribute and, in a module, make any name public or private.
     After its CONTAINS, the file may write a routine of any name.
@@ -332,13 +330,9 @@ def _read_include_line(node: Base) -> str | None:
         for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part")
         for item in list_children(find_part(node, part))
     )
-    return next(
-        (
-            str(item)
-            for item in (*walk(find_part(node, "Specification_Part")), *written)
-            if kind_of(item) == "Include_Stmt"
-        ),
-        None,
+    return any(
+        kind_of(item) == "Include_Stmt"
+        for item in (*walk(find_part(node, "Specification_Part")), *written)
     )
 
 
@@ -552,14 +546,8 @@ class ScopeNames(NamedTuple):
 
     imports: list[Import]
 
-    # The first INCLUDE line of its own (see ``_read_include_line``).
-    # None where it has none.
-    include: str | None
-
-    @property
-    def includes(self) -> bool:
-        """Tell whether the scope includes a file."""
-        return self.include is not None
+    # Whether it has an INCLUDE line of its own (see ``_includes_file``).
+    includes: bool
 
     def mentions(self, name: str) -> bool:
         """
@@ -652,7 +640,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         listed=frozenset(listed - named - undecided),
         namelists=namelists,
         imports=read_imports(node),
-        include=_read_include_line(node),
+        includes=_includes_file(node),
     )
 
 

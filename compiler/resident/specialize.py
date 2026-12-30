@@ -53,7 +53,6 @@ from compiler.resident.change_summaries import (
     ChangeSummaries,
     FollowedChanges,
     list_own_statements,
-    write_openmp_source,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -63,6 +62,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
     uncomment_openmp_line,
+    uncomment_openmp_lines,
 )
 from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.names import (
@@ -675,9 +675,8 @@ def specialize(
     a condition calls a function other than an intrinsic one, or when a
     tested variable is one that the routine's statements cannot speak for:
     the sources do not show its declaration, or it is ASYNCHRONOUS, BIND(C),
-    THREADPRIVATE or in EQUIVALENCE, or the scope that declares it includes a
-    file (see ``_find_tested_variables``), or **Outside code** may keep it
-    (see ``change_summaries.Handed``).
+    THREADPRIVATE or in EQUIVALENCE (see ``_find_tested_variables``), or
+    **Outside code** may keep it (see ``change_summaries.Handed``).
     Raises it too when a statement of a routine, or a routine that it may
     run, may change a tested variable, or where the summaries cannot name
     all that it may change (see ``ChangeSummaries.list_statement_changes``):
@@ -694,27 +693,15 @@ def specialize(
     and where the conditions fold its body otherwise so, such as where a
     ``!$ use`` gives a named constant another value or a line ``!$ else``
     opens a branch.
-    Raises it too where a source does not parse with such lines as
-    statements.
     """
     reading = _Reading.read(text, summaries, constants)
     with_openmp = None
     if summaries.with_openmp is not summaries:
         openmp = summaries.with_openmp
-        source = write_openmp_source(text)
-        if openmp.unreadable_lines:
-            raise ValueError(
-                "A source does not parse with its lines that only OpenMP "
-                "compiles as statements, the first of which is: "
-                + openmp.unreadable_lines[0]
-            )
-        if source is None:
-            raise ValueError(
-                "The source to specialize does not parse with its lines that"
-                " only OpenMP compiles as statements"
-            )
         with_openmp = _Reading.read(
-            source, openmp, IntegerConstants(openmp.modules.resolver)
+            uncomment_openmp_lines(text),
+            openmp,
+            IntegerConstants(openmp.modules.resolver),
         )
 
     edits = [
