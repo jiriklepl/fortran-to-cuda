@@ -45,12 +45,13 @@ FAILURE = 2
 
 # The rules, in the order the summary lists them.
 LENGTH = "comment and docstring length"
+SENTENCES = "sentences per comment line"
 READS = "positional fparser reads"
 DEDENT = "Fortran built without dedent"
 GLOSSARY = "glossary terms"
 ARTICLES = "articles in test names"
 LISTING = "directory listing order"
-RULES = (LENGTH, READS, DEDENT, GLOSSARY, ARTICLES, LISTING)
+RULES = (LENGTH, SENTENCES, READS, DEDENT, GLOSSARY, ARTICLES, LISTING)
 
 
 @cache
@@ -106,6 +107,29 @@ def find_long_lines(source: str, tree: ast.Module) -> set[int]:
     for doc in iter_docstrings(tree):
         prose.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
     return reported & prose
+
+
+# Periods that end no sentence: abbreviations, Fortran operators such as
+# `.and.` and the number of a list item.
+OTHER_PERIODS = re.compile(
+    r"\b(?:e\.g|i\.e|cf|vs)\.|(?<!\w)\.[A-Za-z]+\.|^#\s*\d+\."
+)
+
+# The end of a sentence and the start of the next.
+# A single capital before the period can be an initial.
+# A sentence that starts in lower case, as with a name, is missed.
+SENTENCE_BREAK = re.compile(
+    r"""(?:[a-z0-9`)\]"'*]|[A-Z]{2})[.!?]["')`]*\ +(?=["'`(]?[A-Z`])"""
+)
+
+
+def find_joined_sentences(source: str) -> Iterator[int]:
+    """Give each comment line on which a second sentence starts."""
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT and SENTENCE_BREAK.search(
+            OTHER_PERIODS.sub("", token.string)
+        ):
+            yield token.start[0]
 
 
 def iter_docstrings(tree: ast.Module) -> Iterator[ast.expr]:
@@ -477,6 +501,10 @@ def check_source(
     if path.startswith(PROSE_DIRS):
         for line in find_long_lines(source, tree):
             yield Finding(line, f"wrap at {read_limit()} columns", LENGTH)
+        for line in find_joined_sentences(source):
+            yield Finding(
+                line, "start each sentence on its own comment line", SENTENCES
+            )
 
     if not path.startswith("compiler/"):
         return

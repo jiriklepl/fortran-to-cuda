@@ -19,7 +19,7 @@ For changes affecting GPU execution, run the affected CUDA tests on a device and
 | `python -m pytest compiler/tests/test_language.py` | One compiler module |
 | `python -m pytest scripts/tests` | Script tests |
 | `python -m pytest containers/tests` | Node runner |
-| `python -m pytest -n auto -p scripts.ftc_pre_push_report` | Full suite with live failure reports |
+| `python -m pytest -n auto -p scripts.ftc_pre_push_report` | Full suite with live failure reports. [Limit its workers](#worker-limits) on a busy machine. |
 | `python -m pyright` | [Compiler and test types](#types) |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
 | `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
@@ -38,7 +38,7 @@ Other changes need only their selected tests.
 3. **Read the log** — The `testing` line in the [push log](#push-checks) names any subset. Test counts don't show it.
    Note the commit, which should match `git rev-parse HEAD`. The next push clears the log.
 4. **Fill any gap** — If the table asks for your own run, commit everything and run the [full suite](#local-verification).
-   It tests your working files, so don't edit meanwhile. Set a [worker limit](#push-checks) if memory is short.
+   It tests your working files, so don't edit meanwhile. [Limit its workers](#worker-limits) on a busy machine.
 5. **Compare ELMM** — To see the effect on ELMM, [compare both precisions](#compare-both-precisions).
 
 | Situation | Next step |
@@ -50,6 +50,25 @@ Other changes need only their selected tests.
 | Edited, rebased or merged after a full run | If it no longer counts, use a full push check or your own run. |
 
 A passing full run still counts if `git diff --name-status <tested-commit> HEAD` lists no [tested path](#push-checks).
+
+### Worker limits
+
+Other sessions and push hooks often test on the same machine.
+Run one pytest at a time per session, subagents included, and limit its workers.
+
+```bash
+python -m pytest -n auto --maxprocesses=3 compiler/tests
+```
+
+`-n auto` alone starts one worker per CPU, however busy the machine is.
+The [push hook](#push-checks) works out a limit for its own runs. For a direct run, use the lower of the same two numbers.
+
+| Limit | Workers |
+| --- | --- |
+| CPU | `nproc` minus the higher of the 1- and 5-minute load averages in `uptime`, but at least a quarter of the CPUs |
+| Memory | Available MB in `free -m` divided by 1,500, but at least one |
+
+For example, 12 CPUs at load 49 with 7,000 MB available allow 3 workers by CPU and 4 by memory, so use 3.
 
 ## Pairwise tests
 
@@ -154,8 +173,9 @@ Every push clears it first, even when everything is up to date.
 including on lines you did not change. The options below check other files instead.
 When the glossary's terms or _Avoid_ words change, it also checks glossary terms in all other compiler modules.
 
-- `compiler/` — Comment and docstring length, positional fparser reads, multiline Fortran and glossary terms.
-- `scripts/` — Comment and docstring length.
+- `compiler/` — Comment and docstring length, one sentence per comment line, positional fparser reads,
+  multiline Fortran and glossary terms.
+- `scripts/` — Comment and docstring length, one sentence per comment line.
 - Tests in both trees and `containers/tests/` — No articles (`a`, `an` or `the`) in test names.
 - `compiler/tests/` and `containers/tests/` — No `next(...)` or `[0]` on a
   [directory listing](../CODING_STANDARDS.md#directory-listing-order), including through `list(...)`.
@@ -324,8 +344,7 @@ for variant in dp sp; do
 done
 ```
 
-Between runs, keep the input checkouts in place and `XDG_CACHE_HOME` unchanged
-to [reuse preparations](#shared-runs-and-cache).
+Between runs, keep `XDG_CACHE_HOME` unchanged to [reuse preparations](#shared-runs-and-cache).
 
 ### Check source Nests
 
@@ -416,10 +435,29 @@ If only the comparison process is killed, its compiler holds the lock until it e
 - **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
   Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
   Changing output paths can change Entry hashes through `__FILE__`.
-- **Reuse** — `Reusing` requires the same compiler commit, description, variant, preprocessor and inputs,
-  including input paths, commits and local edits. Moving an input checkout or amending a commit message
-  forces `Preparing`. So does setting `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH`.
-  Inputs are rechecked on cache hits.
+- **Reuse** — `Reusing` names the requested commit and the one that was prepared. They can differ
+  if [everything a preparation reads](#what-reuse-requires) is the same.
+
+#### What reuse requires
+
+| Same in both | Details |
+| --- | --- |
+| Committed files | All except `.github/`, `compiler/tests/`, `containers/`, `docs/`, `scripts/` and Markdown. The description's folder always counts in full. |
+| Settings | Path of the description, variant and `--fortran` compiler |
+| Inputs | All files in each checkout, including local edits and build products. The commit does not count. The path counts only for inputs that the compiler reads in place, without a `copy` list in the description. |
+| Versions | Python, fparser and islpy |
+
+These always force `Preparing`:
+
+- `CPATH`, `C_INCLUDE_PATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` is set.
+- An input is an archive or lies outside a Git checkout.
+- An input's checkout contains a symbolic link.
+
+The preparation of a commit that contains a symbolic link is never reused.
+If a file in the description's folder contains `..` as a folder, as in `../shared/flow.f90`,
+only the same commit can be reused.
+Inputs are checked against the description's revisions on every reuse.
+After reuse, `preparation/application/source-inputs.json` names the checkouts that were prepared first.
 
 ### GPU builds
 

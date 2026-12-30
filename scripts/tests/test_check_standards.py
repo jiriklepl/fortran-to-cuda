@@ -39,6 +39,11 @@ FORTRAN = """\
 SOURCE = "\\n".join(["subroutine f(a)", "end subroutine f"])
 """
 FIRST_LISTED = 'next(path.glob("*.f90"))\n'
+TWO_SENTENCES = "# It is local. It hides another.\n"
+
+# What the checker says about a comment line with two sentences.
+SPLIT_MESSAGE = "start each sentence on its own comment line"
+
 SUMMARY_HEADER = "rule                          violations  files\n"
 
 
@@ -139,7 +144,7 @@ def test_summary_counts_violations_and_files(
     repository.stage(
         "compiler/two_rules.py", POSITIONAL_READ + LONG_COMMENT + LONG_COMMENT
     )
-    repository.stage("compiler/fortran.py", FORTRAN)
+    repository.stage("compiler/fortran.py", FORTRAN + TWO_SENTENCES)
     repository.stage("compiler/tests/long.py", LONG_COMMENT + FIRST_LISTED)
     repository.stage("containers/tests/support.py", FIRST_LISTED * 2)
     repository.stage("compiler/clean.py", FIRST_LISTED)
@@ -150,12 +155,13 @@ def test_summary_counts_violations_and_files(
     assert result.returncode == 1, result.stderr
     assert result.stdout == (
         SUMMARY_HEADER + "comment and docstring length           3      2\n"
+        "sentences per comment line             1      1\n"
         "positional fparser reads               1      1\n"
         "Fortran built without dedent           1      1\n"
         "glossary terms                         0      0\n"
         "articles in test names                 0      0\n"
         "directory listing order                3      2\n"
-        "total                                  8      4\n"
+        "total                                  9      4\n"
         "files scanned: 6\n"
     )
 
@@ -177,6 +183,7 @@ def test_clean_scan_passes(
     if "--summary" in arguments:
         assert result.stdout == (
             SUMMARY_HEADER + "comment and docstring length           0      0\n"
+            "sentences per comment line             0      0\n"
             "positional fparser reads               0      0\n"
             "Fortran built without dedent           0      0\n"
             "glossary terms                         0      0\n"
@@ -404,6 +411,7 @@ def test_commit_summarizes_and_skips_links(repository: Repository):
     assert result.returncode == 1, result.stderr
     assert result.stdout == (
         SUMMARY_HEADER + "comment and docstring length           1      1\n"
+        "sentences per comment line             0      0\n"
         "positional fparser reads               0      0\n"
         "Fortran built without dedent           0      0\n"
         "glossary terms                         0      0\n"
@@ -735,13 +743,16 @@ def test_reports_articles_in_test_names(
     ]
 
 
-def test_scripts_follow_only_width_rule(repository: Repository):
+def test_scripts_follow_only_comment_rules(repository: Repository):
     path = "scripts/tools/run.py"
     repository.stage(path, "answer = 42\n")
     base = repository.commit()
 
     docstring = '"""'.ljust(COMMENT_WIDTH - 2, "x") + '"""\n'
-    repository.stage(path, docstring + LONG_COMMENT + POSITIONAL_READ + FORTRAN)
+    repository.stage(
+        path,
+        docstring + LONG_COMMENT + TWO_SENTENCES + POSITIONAL_READ + FORTRAN,
+    )
     staged = repository.run_check()
     topic = repository.commit()
     repository.write(path, "answer = 42\n")
@@ -752,7 +763,53 @@ def test_scripts_follow_only_width_rule(repository: Repository):
         assert result.stdout.splitlines() == [
             f"{path}:1: {WRAP_MESSAGE}",
             f"{path}:2: {WRAP_MESSAGE}",
+            f"{path}:3: {SPLIT_MESSAGE}",
         ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "# It is local. It hides another.",
+        "# of the module. Another sentence goes on in the next line,",
+        "# Is it local? Then skip it.",
+        "# It reads `a`. `b` stays.",
+        "# It holds a REAL. Others stay.",
+        "# It calls f(x). The result is local.",
+        "answer = 42  # It is local. It hides another.",
+    ],
+)
+def test_reports_second_sentence_on_comment_line(
+    repository: Repository, line: str
+):
+    repository.stage("compiler/code.py", f"# One.\n{line}\n")
+
+    result = repository.run_check()
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == f"compiler/code.py:2: {SPLIT_MESSAGE}\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "# It is local.\n# It hides another.",
+        "# Some attributes, e.g. POINTER, or none.",
+        "# The case where a .and. B holds.",
+        "# 1. Read the name.",
+        "# The rest... Nothing follows.",
+        '"""It is local. It hides another."""',
+        'TEXT = "# It is local. It hides another."',
+    ],
+)
+def test_allows_one_sentence_per_comment_line(
+    repository: Repository, text: str
+):
+    repository.stage("compiler/code.py", f"{text}\n")
+
+    result = repository.run_check()
+
+    assert (result.returncode, result.stdout) == (0, ""), result.stderr
 
 
 def test_summary_counts_test_names_with_articles(repository: Repository):
