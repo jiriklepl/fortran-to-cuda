@@ -1,0 +1,24 @@
+# FTC states the Fortran it accepts and refuses the rest
+
+Without a stated scope, any legal program could turn out to be a bug. In December 2026, about 47% of
+329 issues came from work on or review of other issues, often with Fortran that no application uses.
+About 6% came from a real application failing. FTC therefore accepts a list of forms and refuses
+everything else with a reason and a line, before it rewrites anything.
+
+| Form | What happens |
+| --- | --- |
+| `FINAL` binding, submodule or main program without a `PROGRAM` statement | Preparation stops. |
+| `ENTRY`, `GOTO` or another branch to a label, `COMMON`, `VOLATILE`, coarray or assumed rank | The Routine can't be selected, followed or used as a Helper. A call to it is an Opaque call. |
+| `EQUIVALENCE` among a Routine's own local variables | Accepted, since ELMM's byte swapping needs it. A Nest that uses such storage stays on the host. |
+
+No ELMM description, nor PoisFFT or CDU, uses a form of the first two rows.
+
+**Growing the scope.** A form comes back only when a real application needs it. Refusing one is a
+complete answer to a [finding](../agents/review-rounds.md#handle-each-finding) that depends on it.
+
+## Considered options
+
+- **Support each form when a review finds a fault in it.** We did this and dropped it. Each form needed
+  code in several passes, and tests for its combinations with every other form.
+- **List the forms to exclude.** A form that nobody thought of would still pass silently. Specialization
+  stopped producing issues once it listed what it accepts (#153).

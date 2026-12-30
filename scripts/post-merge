@@ -1,0 +1,47 @@
+#!/bin/sh
+# Names the worktrees whose commits a merge has just brought in.
+#
+# After `git merge topic`, a clean worktree on `topic` holds nothing
+# that this branch lacks.
+# The hook removes none of them, since another session may still use the folder.
+# Git does not run it when a merge stops on conflicts and `git commit` ends it.
+
+root=$(git rev-parse --show-toplevel) || exit 0
+cd "$root" || exit 0
+
+# Git may set GIT_DIR and similar variables for a hook.
+# With GIT_DIR set, `git -C` would read this worktree instead of the other one.
+unset $(git rev-parse --local-env-vars)
+
+# Prints the commit and folder of each worktree that Git could remove.
+# Git lists the main worktree first, and never removes it.
+list_worktrees() {
+    git worktree list --porcelain | awk '
+        BEGIN { RS = ""; FS = "\n" }
+        NR > 1 && !/\n(locked|prunable)/ {
+            sub(/^worktree /, "", $1)
+            sub(/^HEAD /, "", $2)
+            print $2, $1
+        }
+    '
+}
+
+list_worktrees | while read -r commit folder; do
+    [ "$folder" != "$root" ] || continue
+
+    # A new worktree without commits of its own was there before the merge.
+    git merge-base --is-ancestor "$commit" ORIG_HEAD && continue
+    git merge-base --is-ancestor "$commit" HEAD || continue
+
+    changes=$(git -C "$folder" status --porcelain) || continue
+    [ -z "$changes" ] || continue
+
+    if [ -z "$named" ]; then
+        echo "post-merge: this branch now has all commits of these worktrees."
+        echo "Remove those that no session still uses:"
+        named=yes
+    fi
+    echo "  git worktree remove '$folder'"
+done
+
+exit 0
