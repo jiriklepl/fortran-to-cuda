@@ -210,8 +210,8 @@ def configure_sources(
     accumulation order, and a PARALLEL DO that promises independent iterations
     leaves ``!$fort independent`` at the end of its DO statement (see
     ``serialize_openmp``). Every statement, branch and expression stays.
-    An internal routine that ``routines`` leaves out keeps its directives, also
-    where they name its host.
+    A routine that ``routines`` excludes keeps its directives, even inside a
+    host that loses its own.
 
     Returns the record of originals, prepared copies and removed directives.
     """
@@ -306,12 +306,11 @@ def configure_sources(
         removed: list[dict[str, int | str]] = []
         if selected.may_hold(text):
             tree = parse_fortran(text)
-            left_out = [
-                _read_scope_span(scope.node)
-                for scope in list_routines(tree)
-                if scope.qualified in selected.excluded
-            ]
             for scope in selected.select_from(tree):
+                first, last = (
+                    get_item_span(read_header(scope.node))[0],
+                    get_item_span(scope.node.content[-1])[1],
+                )
                 ends = _find_loop_ends(scope.node) if promising else None
                 removed += [
                     {
@@ -319,13 +318,21 @@ def configure_sources(
                         "directive": directive,
                         "routine": scope.qualified,
                     }
-                    for first, last in _cut_spans(
-                        _read_scope_span(scope.node), left_out
-                    )
                     for index, directive in serialize_openmp(
                         lines, first - 1, last, ends=ends, free=free
                     )
                 ]
+
+            written = text.splitlines(keepends=True)
+            for scope in list_routines(tree):
+                if scope.qualified in selected.excluded:
+                    first, last = read_line_span(scope.node)
+                    lines[first - 1 : last] = written[first - 1 : last]
+            removed = [
+                item
+                for item in removed
+                if item["directive"] != lines[int(item["line"]) - 1].rstrip()
+            ]
 
         target = directory / make_distinct_name(source)
         target.write_text("".join(lines))
@@ -351,31 +358,6 @@ def configure_sources(
         "routines": sorted(selected.patterns),
         "sources": records,
     }
-
-
-def _read_scope_span(node: Base) -> tuple[int, int]:
-    """Read the lines from the header of a routine through its END."""
-    return (
-        get_item_span(read_header(node))[0],
-        get_item_span(node.content[-1])[1],
-    )
-
-
-def _cut_spans(
-    span: tuple[int, int], cuts: Iterable[tuple[int, int]]
-) -> list[tuple[int, int]]:
-    """
-    Cut out of a span of lines the spans that begin inside it.
-
-    ``(1, 20)`` without ``(5, 9)`` is ``[(1, 4), (10, 20)]``.
-    """
-    first, last = span
-    kept: list[tuple[int, int]] = []
-    for begin, end in sorted(cuts):
-        if span[0] < begin <= last:
-            kept.append((first, begin - 1))
-            first = end + 1
-    return [*kept, (first, last)]
 
 
 def _name_main_program(
