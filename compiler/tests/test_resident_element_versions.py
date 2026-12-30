@@ -3084,8 +3084,9 @@ def test_caller_supplies_fields_from_own_module(tmp_path, separate):
 
 
 def test_imported_type_hides_different_field_type_in_host():
-    # The host type has a different precision. Its fields cannot be used to
-    # declare arguments for a routine that imports its own type.
+    # The host type has a different precision.
+    # Its fields cannot be used to declare arguments for a routine that
+    # imports its own type.
     source = dedent("""\
         module other
         type point

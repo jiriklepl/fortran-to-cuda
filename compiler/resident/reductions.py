@@ -2197,7 +2197,8 @@ def _list_declaration_parts(scope: Base) -> Iterator[Base]:
 
 # A bare USE of the OpenMP library brings only omp_* and openmp_version.
 # Keep the prefix through host and module association until an ONLY list
-# limits the names. A renamed import or a project module is not this case.
+# limits the names.
+# A renamed import or a project module is not this case.
 _OPENMP_LIBRARY = re.compile(r"\s*!\$\s+use\s+(?:::\s*)?omp_lib\s*", re.I)
 
 
