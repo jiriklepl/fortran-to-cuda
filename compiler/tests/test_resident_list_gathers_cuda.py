@@ -262,8 +262,8 @@ def test_refreshing_one_gather_does_not_invalidate_another(
     assert run.values == run.native_values
     assert count_launches(run.trace) == 12
 
-    # Each gather uploads three copies twice. The entries share u and n,
-    # and the write to points invalidates n once.
+    # Each gather uploads three copies twice.
+    # The entries share u and n, and the write to points invalidates n once.
     assert count_events(run.trace, "upload") == 15
 
 

@@ -181,8 +181,9 @@ FLAGGING = dedent("""\
     """)
 
 
-# Point i writes cell 2i + 2. Half of its left, 2i + 1, is i without the
-# fraction, so it reads cell 2i, the cell of point i - 1.
+# Point i writes cell 2i + 2.
+# Half of its left, 2i + 1, is i without the fraction, so it reads cell 2i,
+# the cell of point i - 1.
 HALVING = RESIDENT / "index_reads/halving/main.f90"
 
 
