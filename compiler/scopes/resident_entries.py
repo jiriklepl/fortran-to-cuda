@@ -198,7 +198,7 @@ def list_threaded_routines(
     (see ``find_threaded_routines``).
 
     The texts are read as a compiler with OpenMP reads them, so a call on a
-    ``!$`` line counts. The routines of the OpenMP library call nothing back.
+    ``!$`` line counts.
     """
     texts = list(map(unify_sentinels, texts))
     if not any("$omp" in text.lower() for text in texts):
@@ -212,9 +212,7 @@ def list_threaded_routines(
             paths.append(path)
 
         analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
-    return find_threaded_routines(
-        ExportFacts(analysis, (*outside_code, "omp_*"))
-    )
+    return find_threaded_routines(ExportFacts(analysis, outside_code))
 
 
 def _find_reentering_callees(

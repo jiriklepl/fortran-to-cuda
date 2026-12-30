@@ -208,6 +208,9 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
 - **Calls** count by any name, including function references, generic names, type-bound names and calls from
   internal Routines. A Routine passed as an argument counts as called. So does one behind a name or an operator
   in a clause.
+- **Callbacks.** If threads call Outside code, every Routine counts as called that the sources hand anywhere to
+  code they do not show or to `C_FUNLOC`. So does every Routine with `BIND(C)`, unless `outside_code` names
+  the code that threads call. The OpenMP library calls nothing back.
 - **Shared names.** A call by a generic name, an operator or assignment counts for every specific routine that
   it may stand for. A Selected routine can lose its Entries because threads call another Routine of the same
   generic name. To avoid this, let the threads call that one by its specific name. An assignment or operation

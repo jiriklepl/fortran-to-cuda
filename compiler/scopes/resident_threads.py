@@ -19,11 +19,17 @@ from compiler.frontend.openmp import NAME, join_directive, read_openmp_line
 from compiler.frontend.syntax import (
     find_statement_of,
     get_actual_value,
+    get_designator,
     get_first_line,
     kind_of,
     list_reference_parts,
 )
-from compiler.resident.callees import resolve_name_at
+from compiler.resident.callees import (
+    INTRINSIC,
+    Callee,
+    Callees,
+    resolve_name_at,
+)
 from compiler.resident.names import read_generic_specs
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
@@ -31,7 +37,7 @@ from compiler.scopes.resident_calls import (
     list_direct_sites,
     list_given_routines,
 )
-from compiler.scopes.resident_facts import ExportFacts
+from compiler.scopes.resident_facts import CallSite, ExportFacts
 
 # How fixed form also starts a line that OpenMP reads.
 # No line of free form starts so.
@@ -47,6 +53,12 @@ _HOLDING_LOOP = re.compile(r"(?i)[a-z\s]*(?:do|simd|loop|distribute)\b")
 
 # An operator, which may run a routine of a source.
 _OPERATOR = re.compile(r"\.[a-z]+\.|\*\*|//|[=/<>]=|[-+*/<>]")
+
+# A routine of the OpenMP library, which calls nothing back, unless a source
+# defines one of such a name.
+_OPENMP_ROUTINE = re.compile(r"(?i)omp_\w+")
+
+_C_FUNLOC = Callee(INTRINSIC + "c_funloc")
 
 # A line that may hold a call that is not read: an INCLUDE line, or one that
 # only OpenMP reads, where the source does not parse with it, or where fixed
@@ -136,6 +148,50 @@ def _find_last_line(opening: int, routine: _Lines, node: Base) -> int:
     return routine.last
 
 
+def _list_handed(
+    facts: ExportFacts, name: str, site: CallSite
+) -> Iterator[tuple[str, Callees | None]]:
+    """List each routine that a call hands on, by name, with what may run."""
+    model = facts.get_call_model()
+    for value in map(get_actual_value, site.call.actuals):
+        if kind_of(value) == "Name":
+            written = str(value).lower()
+            yield (
+                written,
+                resolve_name_at(
+                    written, value, model.scopes[name], model.routines
+                ),
+            )
+        elif kind_of(value) in {"Data_Ref", "Proc_Component_Ref"}:
+            part = str(list_reference_parts(value)[-1]).lower()
+            if part in model.routines.pointer_components:
+                yield part, Callees(unresolved=f"calls the pointer {part}")
+
+
+def _read_callbacks(facts: ExportFacts) -> _Calls:
+    """
+    Read which routines the sources hand to code that they do not show.
+
+    It may keep each and call it later: ``compare`` of
+    ``call register(compare)``, and of ``c_funloc(compare)`` anywhere.
+    """
+    targets: set[str] = set()
+    opaque = False
+    for name in facts.get_call_model().scopes:
+        for site in list_direct_sites(facts, name):
+            taking = site.call.callees
+            if (
+                taking.outside
+                or taking.reason is not None
+                or _C_FUNLOC in taking.routines
+            ):
+                for _, given in _list_handed(facts, name, site):
+                    if given is not None:
+                        targets.update(each.routine for each in given.routines)
+                        opaque |= given.reason is not None
+    return _Calls(targets, opaque)
+
+
 def _read_calls(
     facts: ExportFacts, name: str, lines: _Lines, *, in_construct: bool
 ) -> _Calls:
@@ -153,7 +209,7 @@ def _read_calls(
         if lines.holds(number)
     )
     found = [
-        callees
+        (written, callees)
         for written in NAME.findall(clauses)
         for callees in (
             routines.bindings.get(written),
@@ -161,7 +217,7 @@ def _read_calls(
         )
     ]
     found += [
-        routines.operators.get(spec)
+        (symbol, routines.operators.get(spec))
         for symbol in _OPERATOR.findall(clauses)
         for spec in read_generic_specs(f"operator({symbol})")
     ]
@@ -172,18 +228,14 @@ def _read_calls(
         if line is not None and not lines.holds(line):
             continue
 
-        found.append(site.call.callees)
-        for value in map(get_actual_value, site.call.actuals):
-            if kind_of(value) == "Name":
-                written = str(value).lower()
-                found.append(resolve_name_at(written, value, scopes, routines))
-            elif kind_of(value) in {"Data_Ref", "Proc_Component_Ref"}:
-                part = str(list_reference_parts(value)[-1]).lower()
-                opaque |= part in routines.pointer_components
+        found.append((str(get_designator(site.node)), site.call.callees))
+        found += _list_handed(facts, name, site)
 
     targets: set[str] = set()
-    for callees in found:
-        if callees is None:
+    for written, callees in found:
+        if callees is None or (
+            _OPENMP_ROUTINE.fullmatch(written) and not callees.routines
+        ):
             continue
 
         # Of a **Dummy argument**, ``unresolved`` says only that it is one.
@@ -195,6 +247,16 @@ def _read_calls(
             or (callees.unresolved and not callees.dummies)
             or called & routines.pointer_results
         )
+        if callees.outside:
+            callbacks = facts.answers(
+                "handed callbacks", (), lambda: _read_callbacks(facts)
+            )
+            targets |= callbacks.targets
+            opaque |= callbacks.opaque
+
+            # The description names what runs only the routines it is handed.
+            if not all(code.described for code in callees.outside):
+                targets |= routines.bound_to_c | routines.outside_overrides
         for dummy in callees.dummies:
             # Threads that call a routine hand it its own dummy arguments,
             # which count at that call.

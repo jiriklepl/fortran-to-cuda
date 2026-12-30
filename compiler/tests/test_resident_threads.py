@@ -292,6 +292,16 @@ CALL_FORMS = {
             call column(q(:,k), n)
             end subroutine"""),
     ),
+    "named as the OpenMP library": CallForm(
+        "call omp_inner(j)",
+        {"column"},
+        contains=dedent("""\
+            contains
+            subroutine omp_inner(k)
+            integer, intent(in) :: k
+            call column(q(:,k), n)
+            end subroutine"""),
+    ),
     # The routine called runs what it is handed.
     "handed on": CallForm("call run(column, q(:,j), n)", {"column"}),
     "in clause": CallForm(
@@ -806,6 +816,83 @@ def test_no_check_without_opaque_call_of_threads(tmp_path, sweep):
         tmp_path, {"columns.f90": COLUMNS, "sweeps.f90": sweep}, COLUMN
     )
     assert CHECK not in "".join(texts.values())
+
+
+# Threads of `sweep` call C code.
+# An earlier statement can hand it a routine.
+CALLING_C = dedent("""\
+    module sweeps
+    use columns
+    use iso_c_binding
+    implicit none
+    interface
+    subroutine register(work) bind(c)
+    import
+    type(c_funptr), value :: work
+    end subroutine
+    subroutine keep(work) bind(c)
+    external :: work
+    end subroutine
+    subroutine notify() bind(c)
+    end subroutine
+    end interface
+    type(c_funptr) :: kept
+    contains
+    subroutine sweep(m)
+    integer, intent(in) :: m
+    integer, external :: omp_get_thread_num
+    external :: unknown
+    integer :: j
+    {before}
+    !$omp parallel do
+    do j = 1, m
+      {call}
+    end do
+    end subroutine
+    end module
+    """)
+
+
+# How C code can call `column`: a statement hands it out, or C code uses the
+# routine's binding label.
+HANDED = [
+    "call register(c_funloc(column))",
+    "kept = c_funloc(column)",
+    "call keep(column)",
+    "call unknown(column)",
+]
+LABEL = ""
+
+
+@pytest.mark.parametrize("before", [*HANDED, LABEL])
+@pytest.mark.parametrize(
+    ("call", "outside_code", "running"),
+    [
+        ("call notify()", (), [*HANDED, LABEL]),
+        # What the description names runs only what it is handed.
+        ("call notify()", ("notify",), HANDED),
+        ("print *, omp_get_thread_num()", (), []),
+    ],
+)
+def test_c_code_that_threads_call_may_call_back(
+    tmp_path, before, call, outside_code, running
+):
+    columns = COLUMNS
+    if before == LABEL:
+        columns = columns.replace(
+            "subroutine column(q, n)", "subroutine column(q, n) bind(c)"
+        )
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {
+            "columns.f90": columns,
+            "sweeps.f90": CALLING_C.format(before=before, call=call),
+        },
+        COLUMN,
+        outside_code=outside_code,
+    )
+    assert prepared["selection"]["entries"] == (before not in running)
+    assert CHECK not in texts["columns.f90"]
 
 
 # Sources with threads that may run what FTC does not read or find.
