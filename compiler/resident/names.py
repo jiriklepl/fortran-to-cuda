@@ -16,6 +16,7 @@ import re
 from collections.abc import (
     Callable,
     Collection,
+    Hashable,
     Iterable,
     Iterator,
     Mapping,
@@ -2244,6 +2245,20 @@ class Names(VisibleNames):
             if selected is None or selected.owner.value.parent != name:
                 kept.append(name)
         return tuple(kept)
+
+    def identify(self, path: Sequence[str]) -> tuple[Hashable, ...]:
+        """
+        Identify what a path that ``locate_component`` takes selects.
+
+        All paths to it give the same: two names can mean one variable, after
+        USE statements that rename it, and parent components can be left out.
+        """
+        holder, *selected = self.drop_parent_components(path)
+        variable = self.find_variable(holder)
+        return (
+            variable if isinstance(variable, Variable) else holder,
+            *selected,
+        )
 
     def has_trivial_finalization(self, declared: Declaration) -> bool:
         """

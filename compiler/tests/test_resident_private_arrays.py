@@ -308,6 +308,31 @@ def test_expanded_assignment_keeps_array_name_in_constant(tmp_path):
     assert after == before == ["30", "40", "50", "60"]
 
 
+def test_assignment_stays_that_changes_its_own_subscript(tmp_path):
+    source = write_line_source(
+        """\
+  line = u(:, j) - 2
+  u(:, int(u(0, 2))) = line""",
+        loop="1, 1",
+    )
+    text, records = expand_private_arrays(source, ["lines::smooth"])
+    assert records[0].get("expanded")
+    assert "    line(fort_prv1_1, j) = u(" in text
+    assert "  u(:, int(u(0, 2))) = line(:, j)\n" in text
+    main = dedent("""\
+        program main
+          use lines
+          implicit none
+          real :: u(0:1, 2)
+          u = reshape([3., 4., 2., 6.], [2, 2])
+          call smooth(u, 1, 2)
+          print '(4i4)', int(u)
+        end program
+        """)
+    before, after = run_before_and_after(tmp_path, source, main, text)
+    assert after == before == ["3", "4", "1", "2"]
+
+
 def test_logical_array_is_kept_as_ones_and_zeros():
     body = """  on = u(:, j) > 0
   if (j == 1) on(0:1) = .false.

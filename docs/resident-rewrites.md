@@ -164,6 +164,16 @@ Ordinary local working arrays can stay as written. A self-reference must use the
 provably disjoint sections. For `a(-1:0,:,:) = a(n-1:n,:,:)`, the original assignment runs when
 a runtime bounds test cannot exclude overlap.
 
+Fortran reads subscripts, bounds and scalars once, before it assigns an element. Loops read them again,
+so FTC keeps an assignment, outside and inside loops, that may change one of them.
+
+| Kept | Rewritten |
+| --- | --- |
+| `k(:,k(1,1)) = 2` | `k(:,m) = 2` |
+| `u(:,1) = u(:,1)*s` with a pointer `s` | `u(:,1) = u(:,1)*dt` with an ordinary `dt` |
+| `u(:,1) = u(:,1)*t` if both are `TARGET` Dummy arguments | The same if only `t` is a `TARGET` |
+| `k(1:f(),1:m) = 0` if `f` may read `k` or is not `PURE` | `k(1:f(),1) = 0`, whose loop calls `f` once |
+
 Inside loops, a section adds a dimension. Small fixed extents can snapshot the right side.
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
 `d%u(:,i,j) = 0` becomes a loop over the bounds of the component `u` of a scalar object `d`.

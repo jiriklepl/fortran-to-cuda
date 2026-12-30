@@ -25,6 +25,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import find_sole_actual, pair_actuals
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    NodeOrSequence,
     collect_other_names,
     find_do_counter,
     find_part,
@@ -488,7 +489,7 @@ def find_allocation_test(condition: Base) -> Base | None:
 
 
 def collect_inquired_arguments(
-    node: Base,
+    node: NodeOrSequence,
     inquiries: Collection[str] = INQUIRIES,
     *,
     find_binding: Callable[[Base], Binding | None] | None = None,
