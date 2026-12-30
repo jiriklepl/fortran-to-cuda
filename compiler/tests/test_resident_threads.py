@@ -799,25 +799,11 @@ UNREAD = {
     ),
     # An included file could hold whole units, so the program gets no name.
     "unnamed": "include 'more.inc'\n!$omp parallel\nprint *, 1\n!$omp end parallel\nend\n",
-    "finalized": dedent("""\
-        module held
-        implicit none
-        type :: holder
-          real(8), allocatable :: a(:)
-        contains
-          final :: clear
-        end type
-        contains
-        subroutine clear(self)
-        type(holder), intent(inout) :: self
-        if (allocated(self%a)) deallocate(self%a)
-        end subroutine
-        end module
-        """)
-    + write_sweep(
-        "!$omp parallel do private(one)\ndo j = 1, m\n  one = holder(q(:,j))\nend do",
-        declared="type(holder) :: one",
-    ).replace("use columns", "use columns\nuse held"),
+    # The combiner of a reduction can run any function.
+    "reducing": write_sweep(
+        "!$omp parallel\nprint *, 1\n!$omp end parallel",
+        declared="!$omp declare reduction(join: integer: omp_out = omp_in)",
+    ),
 }
 
 
