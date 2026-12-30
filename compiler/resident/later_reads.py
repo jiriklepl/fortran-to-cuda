@@ -28,12 +28,14 @@ from compiler.frontend.syntax import (
     kind_of,
     list_associations,
     list_children,
+    list_data_objects,
     require_part,
     walk_variable_names,
 )
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import may_run_defined_assignment
 from compiler.resident.names import Names, Reach
+from compiler.resident.routines import list_names_in
 
 
 class LaterReads:
@@ -67,35 +69,35 @@ class LaterReads:
         ]
 
     @cached_property
-    def _aliased(self) -> set[str]:
+    def _shared(self) -> set[str]:
         """
-        The associate names, what they stand for, and the objects of namelist
-        groups: ``p`` and ``q`` for ``associate (p => q)``.
+        What the routine names in DATA and NAMELIST statements, the associate
+        names and what they stand for: ``p`` and ``q`` for ``associate (p =>
+        q)``.
         """
         names = self._names
         groups = names.resolver.find_scope_names(names.node).namelists
-        return set().union(
-            *groups.values(),
-            (
-                str(name).lower()
-                for header in walk(self._statements)
-                if kind_of(header) in ASSOCIATION_HEADERS.values()
-                for association in list_associations(header)
-                for name in association
-            ),
-        )
+        found = set().union(*groups.values())
+        for item in walk(names.node):
+            if kind_of(item) == "Data_Stmt":
+                found.update(list_names_in(list_data_objects(item)))
+            elif kind_of(item) in ASSOCIATION_HEADERS.values():
+                for association in list_associations(item):
+                    found.update(str(name).lower() for name in association)
+        return found
 
     def may_be_hidden(self, name: str) -> bool:
         """
         Tell whether a scalar may be read where no later statement names it, or
         whether its name may stand for another variable in one.
 
-        It may if it is saved, a pointer or a target, in COMMON, EQUIVALENCE or
-        NAMELIST, or if an internal routine, an ASSOCIATE or a BLOCK names it.
+        It may if it is saved, a pointer or a target, in COMMON, DATA,
+        EQUIVALENCE or NAMELIST, or if an internal routine, an ASSOCIATE or a
+        BLOCK names it.
         """
         return (
             self._names.find_reach(name) is not Reach.NOTHING
-            or name in self._aliased
+            or name in self._shared
             or any(
                 self._names.find_named_in(block, name) is not None
                 for block in self._blocks

@@ -211,6 +211,18 @@ READ = {
         declarations="integer, save :: p = 0",
     ),
     "calls_saved": Example("call saved(x, y, s, hist, k)\n"),
+    "set_by_data": Example(
+        """\
+        y(1) = p
+        HISTOGRAM
+        """,
+        y=0,
+        declarations="""\
+        integer :: p
+        data p /0/
+        """,
+    ),
+    "calls_set_by_data": Example("call set_by_data(x, y, s, hist, k)\n"),
     "namelist": Example(
         """\
         p = 0
