@@ -22,7 +22,7 @@ from compiler.resident.names import (
     Variable,
     read_scope_name,
 )
-from compiler.resident.routines import Declaration, list_routines, map_units
+from compiler.resident.routines import Declaration, list_routines
 from compiler.tests.ir_support import narrow
 from compiler.tests.source_paths import RESIDENT
 
@@ -64,11 +64,9 @@ def test_assumed_rank_gives_no_axes():
     source = dedent("""\
         module m
         contains
-        subroutine read_values(x, y, z, t, s, v, w)
+        subroutine read_values(x, y, t, s, v, w)
         real, intent(in) :: x(..)
         real, dimension(..) :: y
-        real :: z
-        dimension z(..)
         type(*) :: t(..)
         real :: s, v(:), w(*)
         end subroutine
@@ -78,7 +76,7 @@ def test_assumed_rank_gives_no_axes():
     assert names.read_rank("s") == 0
     assert names.read_rank("v") == 1
     assert narrow(names.find("w"), Declaration).rank == 1
-    for name in ("x", "y", "z", "t"):
+    for name in ("x", "y", "t"):
         with pytest.raises(Unchanged, match="assumed rank"):
             names.read_rank(name)
         declared = narrow(names.find(name), Declaration)
@@ -310,35 +308,6 @@ def test_name_that_use_statement_renames_comes_by_new_name_alone():
     assert "target" in dx.declaration.attributes
 
 
-SHARED = dedent("""\
-    module host
-    implicit none
-    real(8) :: nx(10)
-    contains
-    subroutine s()
-    real(8) :: t, u, x
-    common /nx/ t
-    common /work/ u
-    x = t + u + nx(1)
-    end subroutine
-    end module
-    """)
-
-
-def test_variable_in_common_block_is_one_its_declaration_does_not_tell():
-    names = _read_names(SHARED, "host::s", [])
-
-    # Another routine may name the storage of t and u through the block.
-    assert names.locate("t") is None
-    assert names.locate("u") is None
-    assert names.locate("x") is not None
-
-    # A block's name names no variable: nx is the host's array.
-    nx = names.locate("nx")
-    assert nx is not None
-    assert nx.declaration.bounds == "10"
-
-
 SHAPED = dedent("""\
     module host
     implicit none
@@ -404,11 +373,11 @@ def test_only_shape_and_storage_statements_change_known_declarations():
         integer :: n, k
         parameter (k = 1)
         intent(in) :: n
-        real :: w, p, q, e, c, block
+        real :: w, p, q, e, c
         dimension w(k:n)
         pointer :: p(:)
         pointer (ip, q)
-        common /block/ c(2)
+        dimension c(2)
         equivalence (c(k), e)
         end subroutine
         end module
@@ -417,7 +386,7 @@ def test_only_shape_and_storage_statements_change_known_declarations():
     assert narrow(names.find("w"), Declaration).bounds == "k:n"
     for name in ("p", "c", "e"):
         assert names.locate(name) is None
-    for name in ("n", "k", "q", "block"):
+    for name in ("n", "k", "q"):
         assert names.locate(name) is not None
 
 
@@ -427,9 +396,10 @@ STORED = dedent("""\
     contains
     subroutine s(n)
     integer, intent(in) :: n
-    real(8) :: t, c, e, u, w, v
+    real(8) :: t, b, c, e, u, w, v
     target :: t(n)
-    common /work/ c(4)
+    dimension c(4)
+    equivalence (c, b)
     allocatable :: e(:)
     dimension w(0:n), v(2)
     target :: v
@@ -448,8 +418,8 @@ STORED = dedent("""\
 def test_variable_that_statement_stores_is_none_of_one_call():
     names = _read_names(STORED, "host::s", [])
 
-    # A pointer may reach t, another routine names the storage of c, and e may
-    # outlive the call: the type declaration shows none of it.
+    # A pointer may reach t, b names the storage of c, and e may outlive the
+    # call: the type declaration shows none of it.
     for name in ("t", "c", "e"):
         assert not names.is_private(name)
         assert not names.is_own_scalar(name)
@@ -538,28 +508,3 @@ def test_block_local_shadows_renamed_module_variable_only_inside_block():
         )
         == "host::s"
     )
-
-
-@pytest.mark.parametrize("attribute", ["volatile", "asynchronous"])
-def test_assumed_rank_exposure_reaches_separate_module_body(attribute):
-    source = dedent(f"""\
-        module m
-        interface
-          module subroutine fill(x, y)
-            real, {attribute} :: x(..)
-            real :: y(..)
-            {attribute} :: y
-          end subroutine
-        end interface
-        end module
-        submodule (m) impl
-        contains
-          module procedure fill
-          end procedure
-        end submodule
-        """)
-    tree = parse_fortran(source)
-    (routine,) = list_routines(tree, map_units([tree]))
-    names = Names(routine, Modules.read(source, []))
-    assert names.find_exposure("x") == attribute.upper()
-    assert names.find_exposure("y") == attribute.upper()

@@ -51,7 +51,7 @@ LASTING = REACHABLE | {"save"}
 
 # An association that may not be there, or may change, while the entry nests
 # run.
-UNCERTAIN = frozenset({"optional", "volatile", "asynchronous"})
+UNCERTAIN = frozenset({"optional", "asynchronous"})
 
 # The inquiries about an array that an entry answers from the bounds and extents
 # it is given.

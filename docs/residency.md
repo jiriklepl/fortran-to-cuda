@@ -41,8 +41,6 @@ call report()
 | `reduction(<op>: <scalars>) [private(<scalars>)]` | Before a Nest, permit [reordered accumulation](resident-rewrites.md#reductions). |
 
 A directive between Nests ends their shared Entry. A directive inside a Nest keeps it on the host.
-If a source has an `enter` or `stay` directive, a main program that begins with an `INCLUDE` line needs
-a `PROGRAM` statement.
 
 - `FORT_RESIDENT_HOST_THREADS=N` narrows the team during epochs started with `enter`.
   The original size returns at epoch end. Initialization can depend on the starting thread count.
@@ -90,7 +88,7 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 | --- | --- | --- |
 | `arrays` | Only affected arrays or fields | Host reads, writes or a fallback Nest |
 | `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
-| `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage |
+| `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage, as in a call to a Routine with a [refused form](../compiler/README.md#refused-forms) |
 
 Host access finishes before the statement, so an early return needs no cleanup.
 Reads refresh host values and keep device copies. Possible writes first refresh the host
@@ -106,23 +104,12 @@ and invalidate the corresponding device values.
   use can cost two transfers per iteration. Point loops and other wholly host loops acquire once for the loop.
   Indexing a fixed stage table or selecting a whole field need not make a loop a point loop.
 
-### Deallocation and finalization
+### Deallocation
 
-**FTC ends the epoch before host code can run a finalizer.** A finalizer can call an Entry
-and then read its result. An object can finalize only when its type, its parent or a
-nonpointer component has a `FINAL` binding. An unrelated INTEGER assignment needs no handover.
-
-- **Deallocation.** FTC releases an array before deallocation only when the host cannot read the
-  old values first or keep using the allocation. If one object in a multi-object `DEALLOCATE` with
-  `STAT=` fails, another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target
-  and keeps the source allocation's registration under the new name. If the old target may
-  run a finalizer, FTC ends the epoch before the call. Fortran runs the finalizer only
-  when the old target was allocated.
-- **Assignments and calls.** Look for an access at assignment and at calls with `INTENT(OUT)`
-  arguments or temporary results.
-- **Scope exits.** Check exits from a Routine or `BLOCK`. A jump can bypass the closing statement
-  and need its own access. A jump whose targets all stay inside the `BLOCK` needs none,
-  as does `EXIT` or `CYCLE` of a construct inside it.
+FTC releases an array before deallocation only when the host cannot read the old values first
+or keep using the allocation. If one object in a multi-object `DEALLOCATE` with `STAT=` fails,
+another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target and keeps the
+source allocation's registration under the new name.
 
 ### Callbacks
 

@@ -166,7 +166,7 @@ from compiler.resident.routines import (
     declare,
     find_entity_bounds,
     find_local_candidate,
-    has_entry_statement,
+    list_accepted_routines,
     list_dummy_names,
     list_routines,
     list_type_declarations,
@@ -916,7 +916,7 @@ def _write_counted_loop(
         body = inside
         trips = _find_trip_bound(statements, statement, body)
         if trips is None or any(
-            kind_of(item) in {"Cycle_Stmt", "Goto_Stmt", "Return_Stmt"}
+            kind_of(item) in {"Cycle_Stmt", "Return_Stmt"}
             for item in walk(statement)
         ):
             return "a loop without control whose iterations are not counted"
@@ -1445,7 +1445,7 @@ def _find_reached(
     ones and those of ``also`` among them.
     """
     tree = parse_fortran(text)
-    scopes = {scope.qualified: scope for scope in list_routines(tree)}
+    scopes = {scope.qualified: scope for scope in list_accepted_routines(tree)}
 
     def list_called(qualified: str) -> Iterable[str]:
         scope = scopes[qualified]
@@ -1756,9 +1756,8 @@ class _GivingCall(NamedTuple):
         Read what a path of names selects at the call (see
         ``names.read_path``).
 
-        Returns None where the sources do not show it, for a routine without a
-        type declaration here, and where an INCLUDE line may give a variable
-        other attributes.
+        Returns None where the sources do not show it, and for a routine
+        without a type declaration here.
         """
         if len(path) > 1:
             declared = self.scopes.find_component(path, self.call)
@@ -1774,12 +1773,9 @@ class _GivingCall(NamedTuple):
             )
 
         # ASSOCIATE and SELECT TYPE give a name to what is there.
-        # What SELECT RANK names may be an allocatable or a pointer, as its
-        # selector may be one.
         (name,) = path
         if self.scopes.is_associate_name(name, self.call):
-            guard = self.scopes.find_rank_guard(name, self.call)
-            return _Given(may_be_unset=guard is not None)
+            return _Given()
 
         lookup = self.scopes.names.look_at(self.call)
         found = lookup.find_meaning(name)
@@ -1794,7 +1790,7 @@ class _GivingCall(NamedTuple):
         modules = self.scopes.names.modules
         scope = modules.read_declaring(found)
         untyped = scope.not_variables - scope.type_specs.keys()
-        if found.name in untyped or scope.include is not None:
+        if found.name in untyped:
             # Named constants, of which enumerators have no type declaration,
             # are there all the same.
             declaring = modules.resolver.find_declaring_node(found)
@@ -2571,17 +2567,6 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
     execution = step.execution
     if execution is None or not _count_returns(execution):
         return None
-
-    # An ENTRY statement may stand in no branch, and the flag would not be set
-    # where a call enters there.
-    if has_entry_statement(step.scope.node):
-        return _Rewrite(
-            [],
-            {
-                "routine": step.scope.qualified,
-                "reason": "an ENTRY statement may stand in no branch",
-            },
-        )
 
     record: RewriteRecord = {"routine": step.scope.qualified, "returns": True}
     found = _take_out_return(list(execution.content), step.lines)

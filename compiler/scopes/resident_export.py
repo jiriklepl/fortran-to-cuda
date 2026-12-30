@@ -33,8 +33,6 @@ from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
     get_condition,
     get_conditional_statement,
-    get_first_line,
-    get_label,
     get_parent,
     kind_of,
     list_children,
@@ -50,7 +48,6 @@ from compiler.scopes.region_context import collect_entry_nests_context
 from compiler.scopes.regions import (
     IncomingScalarReads,
     ListChosenByHelper,
-    check_assumed_rank,
     extract_entry_nests,
     list_do_line_comments,
 )
@@ -60,7 +57,6 @@ from compiler.scopes.resident_calls import (
     list_callees,
 )
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
-from compiler.scopes.resident_finalization import list_host_nodes
 from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_index_writes import list_indirect_writes
 from compiler.scopes.resident_loops import (
@@ -158,7 +154,6 @@ _OPENED_CONSTRUCTS = frozenset(
         "Associate_Construct",
         "Block_Construct",
         "Case_Construct",
-        "Select_Rank_Construct",
         "Select_Type_Construct",
     }
 )
@@ -166,14 +161,6 @@ _OPENED_CONSTRUCTS = frozenset(
 # The spans of the loops that exported code stands in for, outermost first (see
 # ``mark_as_alternative``).
 Outer = tuple[tuple[int, int], ...]
-
-
-def _find_access_label(node: Base) -> int | None:
-    """Read the label of a statement or the opening of a construct."""
-    for item in walk_nodes(node):
-        if get_first_line(item) is not None:
-            return get_label(item)
-    return None
 
 
 def group_entry_nests(
@@ -226,10 +213,6 @@ def group_entry_nests(
                 if kind_of(node) == "Comment"
             )
         ):
-            # A jump to this Nest must skip the preceding ones.
-            if pending and _find_access_label(group) is not None:
-                yield mark(tuple(pending))
-                pending = []
             pending.append(group)
             continue
 
@@ -327,7 +310,7 @@ class ExportSetting:
     launching: Collection[str]
 
     # Selected and followed Routines that handle their own Host access.
-    # A PURE Routine using assumed rank leaves this to its caller.
+    # A PURE Routine leaves this to its caller.
     asking: Collection[str]
 
     # The routines that a selected or followed routine calls inside a DO loop,
@@ -427,7 +410,7 @@ class _RoutineScan:
         self._answers = NodeAnswers()
 
     def run(self) -> Exported:
-        self.scan(list_host_nodes(self.facts, self.routine))
+        self.scan(tuple(list_children(self.routine.execution)))
         return self.found
 
     def _collect_array_uses(self, nodes: Sequence[Base]) -> ArrayUses:
@@ -623,19 +606,10 @@ class _RoutineScan:
             copied=uses.copied_fields,
         )
 
-        # A guard or loop bound may itself need the latest device values.
-        # Keep even inquiries in their original scope, where a rank
-        # associate may have the same name as a runtime import.
         # Storage association can expose a kept field as numeric data.
         # Publish at the call even when the callee checks its dummy by name.
-        needs_publication = (
-            uses.needs_rank_publication
-            or uses.uses_shared_storage
-            or any(
-                record.get("captures_assumed_rank")
-                or record.get("uses_shared_storage")
-                for record in records
-            )
+        needs_publication = uses.uses_shared_storage or any(
+            record.get("uses_shared_storage") for record in records
         )
         found: HostCode = {
             "arrays": list_touched_arrays(
@@ -683,9 +657,6 @@ class _RoutineScan:
                 ):
                     item["unnameable"] = True
 
-        if nodes and (label := _find_access_label(nodes[0])) is not None:
-            found["access_label"] = label
-
         if not needs_publication and (
             runs := self._write_runs_condition(nodes)
         ):
@@ -730,8 +701,6 @@ class _RoutineScan:
         ):
             found["reentrant"] = True
 
-        # A rank associate can return from a fixed-rank Entry.
-        # Publish even if the caller took the array before the call.
         if (
             needs_publication
             or OPAQUE in uses.calls
@@ -775,17 +744,6 @@ class _RoutineScan:
             first = min(self.spans(node)[0] for node in nodes)
             last = max(self.spans(node)[1] for node in nodes)
             text = " ".join(write_text_of(node) for node in nodes)
-
-            # A branch to a label left in place skips Host access.
-            if used.get("reentrant") and any(
-                (label := get_label(node)) is not None
-                and label != used.get("access_label")
-                for node in nodes
-            ):
-                raise ValueError(
-                    f"{self.routine.qualified}:{first}: label can bypass Host access "
-                    f"before re-entry or finalization in {text}"
-                )
 
             statement: HostStatement = {
                 "routine": self.routine.qualified,
@@ -884,14 +842,9 @@ class _RoutineScan:
                 # A loop around nests, with directives between them or around
                 # them: the host runs it.
                 self.scan_within(nodes[0], outer)
-            elif len(nodes) == 1 and kind_of(nodes[0]) in {
-                "Select_Rank_Stmt",
-                "Select_Rank_Case_Stmt",
-                "Type_Guard_Stmt",
-            }:
-                # The selector needs only its descriptor and the guards
-                # are evaluated at compile time.
-                # No Host access can precede a RANK branch.
+            elif len(nodes) == 1 and kind_of(nodes[0]) == "Type_Guard_Stmt":
+                # The guards need only the selector's descriptor.
+                # No Host access can precede a branch.
                 continue
             elif len(nodes) == 1 and kind_of(nodes[0]) in CONSTRUCT_HEADERS:
                 # A statement that opens a part of the construct being looked
@@ -935,47 +888,6 @@ class _SelectedRoutine(_RoutineScan):
         super().__init__(setting, qualified)
         self.handed = find_handed_parts(self.facts, self.routine)
 
-    def _find_rank_reason(self, node: Base) -> str | None:
-        """Explain direct or indirect assumed-rank access in a host loop."""
-        try:
-            check_assumed_rank(self.analysis, self.routine, (node,))
-        except CompilationError as error:
-            return str(error)
-
-        # A fixed-rank caller can pass data to an assumed-rank Helper
-        # or call one that captures it.
-        for callee in list_callees(self.facts, self.routine, node):
-            if callee in self.facts.rank_dependent:
-                return f"assumed-rank data requires host execution in {callee}"
-
-        return None
-
-    def record_host_statements(
-        self, nodes: Sequence[Base], acknowledged: bool, outer: Outer = ()
-    ) -> None:
-        """Report rank dependencies in labeled DO and other host constructs."""
-        if (
-            len(nodes) == 1
-            and kind_of(nodes[0]).endswith("_Construct")
-            and self.routine.qualified in self.facts.rank_dependent
-            and not acknowledged
-        ):
-            # One Host access covers the construct, so keep it as one
-            # span even where its Nests depend on an assumed-rank array.
-            for node in walk(nodes[0]):
-                if not kind_of(node).endswith("_Do_Construct"):
-                    continue
-
-                reason = self._find_rank_reason(node)
-                if reason is None:
-                    continue
-
-                group = self._make_candidate(nodes, nodes, outer)
-                self._record_rejection(group, reason)
-                return
-
-        super().record_host_statements(nodes, acknowledged, outer)
-
     def record_nests(
         self, nodes: Sequence[Base], sequence: Sequence[Base], outer: Outer = ()
     ) -> None:
@@ -1007,10 +919,7 @@ class _SelectedRoutine(_RoutineScan):
         group = self._make_candidate(nodes, sequence, outer)
         if self.caller_handles_access:
             self._record_rejection(
-                group,
-                "PURE Routine with assumed-rank data requires host execution"
-                if self.routine.qualified in self.facts.rank_dependent
-                else "PURE Routine cannot call the resident runtime",
+                group, "PURE Routine cannot call the resident runtime"
             )
             return
 
@@ -1026,14 +935,6 @@ class _SelectedRoutine(_RoutineScan):
             and is_over_parts_of_nests(self.facts, self.routine, nodes[0])
             and self.descend(nodes[0], outer)
         ):
-            return
-
-        # Check the original Nest before an attempt can take out a
-        # branch that names the rank associate.
-        try:
-            check_assumed_rank(self.analysis, self.routine, group.selected)
-        except CompilationError as error:
-            self._split_or_reject(group, error)
             return
 
         self._attempt(group)
@@ -1205,40 +1106,6 @@ class _SelectedRoutine(_RoutineScan):
             ):
                 del entry["descends"]
 
-    def _check_storage(
-        self,
-        group: _Group,
-        sections: Mapping[str, PartRecord],
-        used: Mapping[str, Binding],
-        written: set[str],
-    ) -> None:
-        """Check storage before distinct names can become independent inputs."""
-        bindings = dict(used)
-        # Recover arrays replaced by scalar values or sections at the call.
-        if group.fixed or sections:
-            arrays = self._collect_array_uses(group.selected).arrays
-            for root in group.fixed or ():
-                bindings[root] = arrays[root]
-            for part, section in sections.items():
-                root = section["resource"]
-                bindings[root] = arrays[root]
-                if part in written:
-                    written.add(root)
-
-        shared = {
-            root.split("%", 1)[0]: storage
-            for root, binding in bindings.items()
-            if (storage := self.facts.find_storage_association(binding))
-            is not None
-        }
-        owners = {root.split("%", 1)[0] for root in written}
-        for root in sorted(owners & shared.keys()):
-            for other in sorted(shared.keys() - {root}):
-                if shared[root].may_overlap(shared[other]):
-                    raise CompilationError(
-                        f"write to {root} may overlap {other}"
-                    )
-
     def _extract(
         self,
         group: _Group,
@@ -1264,9 +1131,6 @@ class _SelectedRoutine(_RoutineScan):
             following=surroundings.following,
             cyclic_following=surroundings.cyclic_following,
             spans=self.spans,
-            check_storage=lambda used, written: self._check_storage(
-                group, sections, used, written
-            ),
             readable=lambda parameter: is_readable_scalar(
                 self.analysis, self.routine, parameter
             ),

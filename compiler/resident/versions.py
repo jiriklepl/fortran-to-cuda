@@ -10,11 +10,8 @@ A version is a copy of a **Routine**'s text under a name of its own, which a
 call names in place of the routine's (see ``rename_in_copy``).
 It computes what the routine computes only where:
 
-- the routine has no ENTRY statement, which the copy would define a second
-  time;
 - neither it nor its internal routines have variables that keep values between
   calls, which the original and the copy would keep apart;
-- it has no INCLUDE line, whose file may hold either;
 - a function whose result goes by the function's name names itself as no
   keyword;
 - the name of the call means the routine where the call stands (see
@@ -60,7 +57,6 @@ from compiler.resident.routines import (
     Routine,
     TypeDeclaration,
     find_line_span,
-    has_entry_statement,
     read_header,
     read_line_span,
 )
@@ -71,7 +67,7 @@ def find_reason_against_version(
 ) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
-    ``walls::weighted has an ENTRY statement``.
+    ``walls::weighted keeps values between calls``.
 
     ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
     ``storage.keep_automatic_arrays`` kept.
@@ -81,9 +77,6 @@ def find_reason_against_version(
     routine by its name, such as an edit, may not reach its copy.
     Returns None where the copy would.
     """
-    if has_entry_statement(routine.node):
-        return f"{routine.qualified} has an ENTRY statement"
-
     # The copy has internal routines of its own.
     if keeps_values(routine.node) or any(
         keeps_values(
@@ -93,9 +86,6 @@ def find_reason_against_version(
         for item in map(routine.read_internal, list_written_in(routine.node))
     ):
         return f"{routine.qualified} keeps values between calls"
-
-    if any(kind_of(item) == "Include_Stmt" for item in walk(routine.node)):
-        return f"{routine.qualified} has an INCLUDE line"
     return None
 
 
@@ -180,7 +170,7 @@ def _find_lost_label(
     branch, although the ``lines`` of its statements hold it.
 
     It is ``999`` where ``999 if (.true.) status = 1`` became ``status = 1``
-    beside ``goto 999``.
+    beside ``do 999 i = 1, n``.
     The lines are read as text: any number ``999`` in them counts as the label.
     """
     lost = _collect_labels(original) - _collect_labels(copy)

@@ -24,7 +24,6 @@ from compiler.tests.test_resident_components import (
     write_block_solver,
     write_bound_function_solver,
     write_component_function_solver,
-    write_continued_solver,
     write_external_solver,
     write_forwarding_pointer_solver,
     write_forwarding_solver,
@@ -46,7 +45,6 @@ from compiler.tests.test_resident_components import (
     write_separate_pointer_solver,
     write_shadowed_solver,
     write_shaped_solver,
-    write_shared_solver,
     write_solver,
     write_while_solver,
 )
@@ -340,7 +338,6 @@ def build_solver(tmp_path, resident_builder, solver):
         pytest.param(
             write_indirect_function_solver(block=True), 0, id="block-pointer"
         ),
-        pytest.param(write_continued_solver(loop=False), 0, id="continued"),
         pytest.param(write_forwarding_solver(), 0, id="forwarded"),
         pytest.param(write_polymorphic_solver(), 0, id="polymorphic"),
         pytest.param(
@@ -405,8 +402,6 @@ def test_component_sum_reads_values_written_by_dummy_argument(
     "solver",
     [
         pytest.param(write_labelled_solver(), id="plain"),
-        pytest.param(write_shared_solver(), id="shared"),
-        pytest.param(write_continued_solver(loop=True), id="continued"),
         pytest.param(write_while_solver(), id="while"),
     ],
 )
