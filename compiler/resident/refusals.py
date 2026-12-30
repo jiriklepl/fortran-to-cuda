@@ -41,6 +41,9 @@ from compiler.scopes.line_maps import LineMap
 # Where the parser says that a text is no valid Fortran.
 _ERROR_LINE = re.compile(r"at line (\d+)")
 
+# How only fixed form starts a line that OpenMP reads: ``C$OMP`` or ``C$ 10``.
+_FIXED_SENTINEL = re.compile(r"(?i)[c*]\$(?:omp|[\s\d])")
+
 SUFFIXES = frozenset({".f90", ".f95", ".f03", ".f08", ".f18"})
 
 
@@ -63,10 +66,17 @@ def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
 
     The passes read a line that only OpenMP compiles, such as ``!$ goto 10``,
     as a comment, so a form on such a line stops the preparation.
+    So does any line that OpenMP reads but the passes do not: ``C$OMP DO``.
     """
     found = _read_forms(text)
     for refusal, routine in found:
         yield RefusedForm(refusal.form, line_map[refusal.line - 1], routine)
+
+    for index, line in enumerate(text.splitlines()):
+        if _FIXED_SENTINEL.match(line):
+            form = "an OpenMP line that starts with C$ or *$ in place of !$"
+            yield RefusedForm(form, line_map[index], None)
+            break
 
     built = uncomment_openmp_lines(text)
     if built == text:

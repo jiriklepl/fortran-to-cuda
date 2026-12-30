@@ -78,6 +78,7 @@ See [why](../docs/adr/0001-supported-fortran.md).
 | `FINAL` binding, submodule, separate module procedure, `INCLUDE` line or main program without a `PROGRAM` statement | Preparation stops and names the line. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
 | On a line that only OpenMP compiles, such as `!$ goto 10`, any refused form or code FTC can't parse | The same |
+| A fixed-form line that starts with `C$OMP`, `C$`, `*$OMP` or `*$` | The same |
 | `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray or assumed rank in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
 
 `refused` in `prepared.json` lists each refused Routine. Preparation stops if the description names one
