@@ -41,6 +41,9 @@ addopts = [
     "--import-mode=importlib", "--strict-config",
     "--strict-markers", "-ra"
 ]
+# The files of passing script tests alone take 2.5 GB, and /tmp is often in
+# memory.
+tmp_path_retention_policy = "failed"
 markers = [
     "native: requires native Fortran and C++ compilers",
     "cuda: requires CUDA toolkit or device"
