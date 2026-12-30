@@ -105,16 +105,12 @@ EXISTS = {
 # The attributes of an array that may not be there when it is named.
 ABSENT = frozenset(EXISTS)
 
+# The statements through which control goes on outside the statements around
+# them.
+JUMPING = frozenset({"Return_Stmt", "Exit_Stmt", "Cycle_Stmt"})
+
 # The statements through which control leaves the statements around them.
-LEAVING = frozenset(
-    {
-        "Return_Stmt",
-        "Stop_Stmt",
-        "Error_Stop_Stmt",
-        "Exit_Stmt",
-        "Cycle_Stmt",
-    }
-)
+LEAVING = JUMPING | {"Stop_Stmt", "Error_Stop_Stmt"}
 
 # What names the routine of a function reference: fparser reads one without
 # arguments as a constructor of a type.

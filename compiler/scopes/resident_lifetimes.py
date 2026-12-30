@@ -31,7 +31,7 @@ from compiler.frontend.syntax import (
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
-    LEAVING,
+    JUMPING,
     is_dummy_resource,
     leaves_inner_construct,
 )
@@ -102,10 +102,15 @@ def _list_scopes(
 
 
 def _list_block_exits(block: Base) -> Iterator[Base]:
-    """List the statements of a BLOCK that leave it, and its END BLOCK."""
+    """
+    List the statements of a BLOCK that leave it, and its END BLOCK.
+
+    Nothing gets the storage of an array after a STOP, and ``stop code(1)`` may
+    still read it.
+    """
     for node in walk(block):
         kind = kind_of(node)
-        if kind in LEAVING and not (
+        if kind in JUMPING and not (
             kind in {"Exit_Stmt", "Cycle_Stmt"}
             and leaves_inner_construct(node, block)
         ):
