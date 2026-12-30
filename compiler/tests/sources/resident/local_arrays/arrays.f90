@@ -128,6 +128,17 @@ contains
     if (early) return
     p = p + v
   end subroutine
+  subroutine return_in_branch(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8), allocatable :: v(:)
+    v = 2 * w
+    call divide(p, v)
+    if (early) then
+      return
+    end if
+    p = p + v
+  end subroutine
   subroutine return_after_read(p, w)
     real(8), intent(inout) :: p(:)
     real(8), intent(in) :: w(:)
@@ -150,6 +161,14 @@ contains
     real(8), save :: v(24)
     v = 2 * w
     call divide(p, v)
+  end subroutine
+  subroutine free_array(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8), allocatable :: v(:)
+    v = 2 * w
+    call divide(p, v)
+    deallocate(v)
   end subroutine
   subroutine free_paired(p, w)
     real(8), intent(inout) :: p(:)

@@ -42,11 +42,14 @@ ENDINGS = [
     Ending("end_unless_error", "end block", launches=2),
     Ending("end_object", "end subroutine"),
     Ending("return_early", "return"),
+    Ending("return_in_branch", "return"),
     #
     # The condition reads the array first.
     Ending("return_after_read", "end subroutine"),
     #
-    # Storage that outlasts the call, or ends at its own statement.
+    Ending("free_array", "deallocate"),
+    #
+    # Storage that outlasts the call, or that the domain lends.
     Ending("keep_saved", None, launches=2),
     Ending("free_paired", None, launches=2),
 ]
@@ -90,13 +93,16 @@ def test_domain_forgets_array_before_its_storage_ends(resident_text, row):
 
 
 def test_release_takes_no_arrays_from_device(prepared):
-    ends = [
+    releases = [
         finding
         for finding in prepared.project["audit"]
-        if finding["text"].lower().startswith(("end", "contains"))
+        if finding["access"] == "release"
     ]
-    assert {finding["access"] for finding in ends} == {"release"}
-    assert collect_statements(ends) == {}
+    assert {finding["text"] for finding in releases} == {
+        *("CONTAINS", "DEALLOCATE(other)", "DEALLOCATE(v)", "END BLOCK"),
+        *("END SUBROUTINE", "EXIT", "IF (early) RETURN", "RETURN"),
+    }
+    assert collect_statements(releases) == {}
 
 
 def test_epoch_ends_before_host_routine_hands_on_its_own_array(prepared):

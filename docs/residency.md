@@ -91,7 +91,7 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 | `arrays` | Only affected arrays or fields | Host reads, writes or a fallback Nest |
 | `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
 | `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage |
-| `release` | Nothing | A [local array](#deallocation-and-finalization) ends with its Routine or `BLOCK` |
+| `release` | Nothing | [Storage ends](#deallocation-and-finalization), as at `DEALLOCATE` or where a Routine with a local array returns |
 
 Host access finishes before the statement, so an early return needs no cleanup.
 Reads refresh host values and keep device copies. Possible writes first refresh the host

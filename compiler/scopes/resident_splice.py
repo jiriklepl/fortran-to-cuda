@@ -2022,10 +2022,9 @@ def write_host_access_block(
 
         # The condition can change an index, or the index can be invalid
         # on the path that skips the action.
-        before = write_host_access_block(
-            {**code["before_condition"], "kind": "If_Then_Stmt"}, bound
+        before, action = (
+            write_host_access_block(part, bound) for part in _split_if(code)
         )
-        action = write_host_access_block(code["inside_branch"], bound)
         if not action:
             return before
         body = indent(action, "  ").splitlines()
@@ -2037,39 +2036,7 @@ def write_host_access_block(
             + "\n"
         )
 
-    # Inquiries such as ALLOCATED(a) need no array values.
-    # Keep their replacement checks even when the audit found no other need.
-    inner = None
-    if (
-        condition is not None
-        and code.get("action_only")
-        and not code.get("reentrant")
-    ):
-        replacements = {
-            item["name"].split("%", 1)[0].lower()
-            for item in arrays
-            if item["access"] == "release"
-        }
-        if replacements.isdisjoint(code["condition_names"]):
-            inner = condition
-
-    # A release before a loop or a condition can discard values the host
-    # still needs.
-    # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
-    kind = str(code.get("kind"))
-    closing = CLOSING.fullmatch(kind) is not None
-    if inner is None and kind not in _RELEASING and not closing:
-        tested = (
-            code.get("allocation_test")
-            if code.get("kind") == "If_Stmt"
-            else None
-        )
-        arrays = [
-            {**item, "access": "write"}
-            if item["access"] == "release" and item["resource"] != tested
-            else item
-            for item in arrays
-        ]
+    inner, arrays = _place_access(code, arrays)
     margin = "      " if inner is not None else "    "
 
     # A loop that has no iteration needs nothing.
@@ -2099,7 +2066,8 @@ def write_host_access_block(
 
     # The opening statements of a construct announce their **Host access**
     # before the construct, and no block can hold an END statement.
-    opening = kind in _OPENING or closing
+    kind = str(code.get("kind"))
+    opening = kind in _OPENING or CLOSING.fullmatch(kind) is not None
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
             arrays,
@@ -2119,6 +2087,73 @@ def write_host_access_block(
         )
         + "\n"
     )
+
+
+def only_releases(code: Mapping[str, Any], bound: Collection[str]) -> bool:
+    """
+    Tell whether the block before host statements only forgets arrays.
+
+    Nothing moves then, as before the ``return`` that ends a local array.
+    ``code`` and ``bound`` are as in ``write_host_access_block``.
+    """
+    parts = _split_if(code) if "inside_branch" in code else (code,)
+    placed = [(part, _place_access(part, part["arrays"])[1]) for part in parts]
+    return any(arrays for _part, arrays in placed) and all(
+        all(item["access"] == "release" for item in arrays)
+        and not part.get("through")
+        and _is_precise(part, arrays, bound)
+        for part, arrays in placed
+    )
+
+
+def _split_if(code: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split a one-line IF into its condition and its action."""
+    return (
+        {**code["before_condition"], "kind": "If_Then_Stmt"},
+        code["inside_branch"],
+    )
+
+
+def _place_access(
+    code: Mapping[str, Any], arrays: Sequence[Mapping[str, Any]]
+) -> tuple[str | None, Sequence[Mapping[str, Any]]]:
+    """
+    Find where the access to ``arrays`` goes, and which of them it releases.
+
+    Returns the condition of a one-line IF where the access goes under it, and
+    None where it goes before the statements. The host takes an array that the
+    statements may keep.
+    """
+    # Inquiries such as ALLOCATED(a) need no array values.
+    # Keep their replacement checks even when the audit found no other need.
+    condition = code.get("condition")
+    if (
+        condition is not None
+        and code.get("action_only")
+        and not code.get("reentrant")
+    ):
+        replacements = {
+            item["name"].split("%", 1)[0].lower()
+            for item in arrays
+            if item["access"] == "release"
+        }
+        if replacements.isdisjoint(code["condition_names"]):
+            return condition, arrays
+
+    # A release before a loop or a condition can discard values the host
+    # still needs.
+    # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
+    kind = str(code.get("kind"))
+    if kind in _RELEASING or CLOSING.fullmatch(kind):
+        return None, arrays
+
+    tested = code.get("allocation_test") if kind == "If_Stmt" else None
+    return None, [
+        {**item, "access": "write"}
+        if item["access"] == "release" and item["resource"] != tested
+        else item
+        for item in arrays
+    ]
 
 
 def _write_field_observed(

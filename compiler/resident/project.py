@@ -94,11 +94,11 @@ from compiler.scopes.resident_records import (
     ListChoiceReason,
 )
 from compiler.scopes.resident_splice import (
-    CLOSING,
     collect_bound_fields,
     collect_bound_resources,
     may_be_kept,
     may_hold_kept,
+    only_releases,
     splice_resident_entries,
 )
 from compiler.scopes.resident_syntax import (
@@ -140,7 +140,8 @@ _PLACE = "place"
 # The kinds of access the audit gives host code: to the arrays it touches, to
 # every value (all come back first), or none (the values stop being kept on the
 # device).
-# Where local arrays end, the domain forgets them and moves nothing.
+# Where the storage or the old values of all arrays end, the domain forgets
+# them and moves nothing.
 ARRAYS, PUBLISH, LEAVE = "arrays", "publish", "leave"
 RELEASE = "release"
 
@@ -757,11 +758,7 @@ class HostAudit:
                 "arrays": need.arrays,
                 "calls": statement["calls"],
                 "text": statement["text"],
-                "access": RELEASE
-                if CLOSING.fullmatch(statement["kind"])
-                and need.records
-                and all(item["access"] == RELEASE for item in need.records)
-                else need.access,
+                "access": need.access,
             }
             code = {
                 **statement,
@@ -775,6 +772,9 @@ class HostAudit:
             # Judge it before moving access into the branch.
             if condition and not action:
                 code["action_only"] = self.find_need(condition) is None
+
+            if need.access == ARRAYS and only_releases(code, self.bound):
+                finding["access"] = RELEASE
 
             # Keep the fallback for an unseen caller.
             # Only skip it if ordinary dispatch needs no Host access.

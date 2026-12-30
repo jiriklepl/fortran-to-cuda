@@ -472,7 +472,7 @@ def compute_yield(
     gather_accesses: Counter[str] = Counter()
     for finding in audit:
         routine = _drop_module(finding["routine"])
-        if finding["access"] in {"leave", "publish", "release"}:
+        if finding["access"] != "arrays":
             continue
 
         if (owner := _read_gather_owner(routine)) is not None:
@@ -610,7 +610,7 @@ def _collect_access_statements(
     """
     statements: dict[str, list[str]] = {}
     for finding in audit:
-        if finding["access"] in {"leave", "publish", "release"}:
+        if finding["access"] != "arrays":
             continue
 
         routine = _drop_module(finding["routine"])
