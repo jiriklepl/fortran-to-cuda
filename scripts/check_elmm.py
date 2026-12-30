@@ -482,7 +482,12 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
     # Those search paths can supply headers or tools outside the inputs.
     if any(
         os.getenv(name)
-        for name in ("CPATH", "GCC_EXEC_PREFIX", "COMPILER_PATH")
+        for name in (
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "GCC_EXEC_PREFIX",
+            "COMPILER_PATH",
+        )
     ):
         return None
 

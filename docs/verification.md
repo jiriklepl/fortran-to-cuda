@@ -415,7 +415,7 @@ If only the comparison process is killed, its compiler holds the lock until it e
 
 These always force `Preparing`:
 
-- `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` is set.
+- `CPATH`, `C_INCLUDE_PATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` is set.
 - An input or the commit contains a symbolic link.
 
 If a file in the description's folder contains `..`, only the same commit can be reused.

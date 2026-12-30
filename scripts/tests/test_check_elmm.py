@@ -59,6 +59,9 @@ TINY_DATA = Path(__file__).parent / "tiny"
 # Relative to the temporary directory used by the repository fixture.
 PREPARATION_LOCK = Path("cache/ftc/check-elmm/prepare.lock")
 
+# Variables that name folders where the preprocessor looks for headers.
+HEADER_PATHS = ("CPATH", "C_INCLUDE_PATH")
+
 # Seconds to wait for progress and between checks of a running comparison.
 PROGRESS_TIMEOUT = 60
 POLL_INTERVAL = 0.05
@@ -1855,7 +1858,7 @@ def make_repository(folder: Path) -> Repository:
 
 @pytest.fixture
 def repository(tmp_path: Path, monkeypatch) -> Repository:
-    for name in ("CPATH", "GCC_EXEC_PREFIX", "COMPILER_PATH"):
+    for name in (*HEADER_PATHS, "GCC_EXEC_PREFIX", "COMPILER_PATH"):
         monkeypatch.delenv(name, raising=False)
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -2718,12 +2721,13 @@ def test_unavailable_cache_keeps_output_in_report(repository, tmp_path):
 
 
 @needs_fortran
+@pytest.mark.parametrize("variable", HEADER_PATHS)
 def test_changed_external_header_prevents_reuse(
-    repository, tmp_path, monkeypatch
+    repository, tmp_path, monkeypatch, variable
 ):
     header = tmp_path / "options.h"
     header.touch()
-    monkeypatch.setenv("CPATH", str(tmp_path))
+    monkeypatch.setenv(variable, str(tmp_path))
     repository.replace(TINY_SOURCE, "\n", "\n#include <options.h>\n")
     repository.commit_all("Include an external header")
     check_application(repository, tmp_path / "first")
