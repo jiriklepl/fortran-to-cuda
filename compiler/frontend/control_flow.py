@@ -20,8 +20,9 @@ since ``k`` may be 2:
 
 For ``y(1) = p``, ``describe`` returns ``Effects(reads={"p"})``.
 
-Any other statement, such as one that may go to a label, leads to an unknown
-place: every value that comes there may be read.
+Any other statement leads to an unknown place: every value that comes there may
+be read. None is left in the Fortran that a preparation accepts (see
+``accepted_forms``).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base
 
 from compiler.frontend.syntax import (
     find_loop_condition,
@@ -41,7 +42,6 @@ from compiler.frontend.syntax import (
     get_construct_name,
     get_left_construct_name,
     get_selector,
-    get_specifier,
     kind_of,
     list_children,
 )
@@ -92,7 +92,7 @@ class Reads(NamedTuple):
 type Describe = Callable[[Base], Effects]
 
 
-# What runs and goes on to the next statement, unless it names a label to go to.
+# What runs and goes on to the next statement.
 _PLAIN = frozenset(
     {
         "Allocate_Stmt",
@@ -130,8 +130,8 @@ _LAST = frozenset({"Error_Stop_Stmt", "Return_Stmt", "Stop_Stmt"})
 # The constructs whose statements the flow follows one by one.
 #
 # A Specification_Part here is not the first of its BLOCK.
-# fparser puts comments, FORMAT and INCLUDE lines between the statements into
-# one, most of them within an Implicit_Part.
+# fparser puts comments and FORMAT lines between the statements into one, most
+# of them within an Implicit_Part.
 _CONSTRUCTS = frozenset(
     {
         "Action_Term_Do_Construct",
@@ -140,7 +140,6 @@ _CONSTRUCTS = frozenset(
         "Block_Label_Do_Construct",
         "Block_Nonlabel_Do_Construct",
         "Case_Construct",
-        "Critical_Construct",
         "If_Construct",
         "Implicit_Part",
         "Select_Type_Construct",
@@ -219,7 +218,6 @@ class ControlFlow:
         self._openers = {
             "Associate_Stmt": self._add_block,
             "Block_Stmt": self._add_block,
-            "Critical_Stmt": self._add_block,
             "If_Then_Stmt": self._add_if,
             "Label_Do_Stmt": self._add_loop,
             "Nonlabel_Do_Stmt": self._add_loop,
@@ -372,7 +370,7 @@ class ControlFlow:
             action = get_conditional_statement(node)
             self._connect(self._add_node(action, place), end)
             return end
-        if kind in _PLAIN and not _names_label_to_go_to(node):
+        if kind in _PLAIN:
             return self._add_place(place, node)
 
         target = None
@@ -466,7 +464,7 @@ class ControlFlow:
         return end
 
     def _add_block(self, header: Base, rest: Sequence[Base], place: int) -> int:
-        """Add the statements of an ASSOCIATE, BLOCK or CRITICAL construct."""
+        """Add the statements of an ASSOCIATE or BLOCK construct."""
         end = self._add_place()
         self._enclosing.append(_Enclosing(_read_name(header), end))
 
@@ -475,17 +473,7 @@ class ControlFlow:
             place = self._add_place(place, header)
         elif kind_of(rest[0]) == "Specification_Part":
             declarations, *body = rest
-
-            # fparser counts lines before the first statement as declarations,
-            # though an INCLUDE line may bring statements.
-            place = self._add_place(
-                place,
-                declarations,
-                unknown=any(
-                    kind_of(item) == "Include_Stmt"
-                    for item in walk(declarations)
-                ),
-            )
+            place = self._add_place(place, declarations)
 
         *body, _ = body
         self._connect(self._add_sequence(body, place), end)
@@ -518,22 +506,3 @@ def _is_default(opening: Base) -> bool:
     """Tell CASE DEFAULT or CLASS DEFAULT from other branches."""
     _, choice, *_ = str(opening).upper().split()
     return choice == "DEFAULT"
-
-
-def _names_label_to_go_to(statement: Base) -> bool:
-    """
-    Tell whether a statement may go to a label in place of the next statement.
-
-    It does for ``read (5, 10, end=20) n``, but not for its format 10, and for
-    ``call find(n, *20)``.
-    """
-    for item in walk(statement):
-        if kind_of(item) == "Alt_Return_Spec":
-            return True
-        if (
-            kind_of(item).endswith("_Spec")
-            and find_part(item, "Label") is not None
-            and get_specifier(item).keyword not in {None, "FMT"}
-        ):
-            return True
-    return False

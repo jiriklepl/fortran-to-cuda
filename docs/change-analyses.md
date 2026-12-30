@@ -20,7 +20,7 @@ Call these in order.
 | Which names alias? | `resident.names.Names.find_entity` | A Routine and its hosts. Local and host variables share `module=None`. |
 | Where was a variable declared? | `Names.find_variable` | Preserves the declaring scope |
 | Which references does a statement change? | `frontend.changed_references.list_changed_references` | Syntax only. Each comes with its kind: store, allocate, deallocate or associate. Nothing for what a called Routine changes or the objects of a namelist group. |
-| Which values can later statements read before they set them? | `frontend.control_flow.ControlFlow` | One Routine's statements, along loops, branches, `EXIT` and `CYCLE`. The caller describes each statement. A branch to a label or any other statement gives an unknown answer. |
+| Which values can later statements read before they set them? | `frontend.control_flow.ControlFlow` | One Routine's statements, along loops, branches, `EXIT` and `CYCLE`. The caller describes each statement. Any other statement gives an unknown answer. |
 | Can later statements read what a reduction or scattered sum leaves in a scalar? | `resident.later_reads.LaterReads` | One Routine's own scalars, by name. Ask `may_be_hidden` first for reads that no name shows. |
 | Can later statements read what an Entry keeps to itself? | `scopes.liveness.collect_later_reads` | One Routine's scalars and private arrays. An unknown answer counts as a read. |
 | Can an assignment call a Routine? | `resident.callees.may_run_defined_assignment` | Interfaces of `assignment(=)` that the statement sees. The result of a source function counts as unknown. |

@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.frontend import control_flow
 from compiler.tests.resident_application_support import (
     build_programs,
     check_queue_modes,
@@ -100,6 +101,11 @@ _MODULE = dedent("""\
       integer, intent(out) :: value
       value = 3
     end subroutine
+    subroutine store(value, y)
+      integer, intent(in) :: value
+      integer, intent(inout) :: y(:)
+      y(1) = value
+    end subroutine
     subroutine set_some(n, values)
       integer, intent(in) :: n
       integer, intent(out) :: values(n)
@@ -128,38 +134,8 @@ _SHOW = dedent("""\
     end subroutine
     """)
 
-# The values that a jump, a loop or another name still reads.
+# The values that a loop or another name still reads.
 READ = {
-    "array_after_goto": Example("""\
-        10 continue
-        y(1) = w(2)
-        PRIVATE_ARRAY
-        n = n + 1
-        if (n < 2) goto 10
-        """),
-    "after_goto": Example("""\
-        p = 0
-        10 continue
-        y(1) = p
-        PLAIN
-        n = n + 1
-        if (n < 2) goto 10
-        """),
-    "maximum_after_goto": Example("""\
-        p = 0
-        10 continue
-        y(1) = p
-        MAXIMUM
-        n = n + 1
-        if (n < 2) goto 10
-        """),
-    "histogram_in_loop": Example("""\
-        p = 0
-        do trip = 1, 2
-          y(1) = p
-          HISTOGRAM
-        end do
-        """),
     "case_of_first_trip": Example("""\
         do trip = 1, 2
           select case (trip)
@@ -353,18 +329,6 @@ UNREAD = {
         """,
         y=3,
         launches=2,
-    ),
-    "histogram_below_goto": Example(
-        """\
-        if (k == 1) goto 10
-        y(1) = 1
-        10 p = 3
-        HISTOGRAM
-        p = 3
-        y(1) = p
-        """,
-        y=3,
-        launches=1,
     ),
     "routine_that_sets_scalar": Example(
         """\
@@ -609,8 +573,7 @@ SPLIT = {
     ),
     "unknown_read": Example("""\
         MAXIMUM_AND_UPDATE
-        goto 10
-        10 y(1) = p
+        call store(p, y)
         """),
 }
 
@@ -647,46 +610,63 @@ def test_program_with_entries_gives_original_values(
     } == ({f"m::{name}" for name in examples} if splits else set())
 
 
-@pytest.mark.parametrize(
-    ("name", "place", "reason"),
-    [
-        (
-            "after_goto",
-            "selection",
-            "inline loop-written scalar is live after the entry nests",
-        ),
-        (
-            "array_after_goto",
-            "selection",
-            "inline private array is live after the entry nests",
-        ),
-        (
-            "maximum_after_goto",
-            "reductions",
-            "p may be read after the nest and no private clause names it",
-        ),
-    ],
-)
-def test_report_says_why_nest_stays(tmp_path, name, place, reason):
-    module = _write_module({name: READ[name]})
+def _collect_reasons(tmp_path, example, record):
+    """Prepare one routine and collect the reasons that the report gives."""
     prepared, _ = prepare_sources(
-        tmp_path, {"m.f90": module}, ("m::*",), minimum_nests=0
+        tmp_path,
+        {"m.f90": _write_module({"step": example})},
+        ("m::*",),
+        minimum_nests=0,
     )
-    records = (
-        prepared["selection"]["rejected"]
-        if place == "selection"
-        else prepared["reductions"]
+    records = {
+        "entries": prepared["selection"]["rejected"],
+        "reductions": prepared["reductions"],
+    }
+    return {item.get("reason") for item in records[record]}
+
+
+UNKNOWN_READS = {
+    "PLAIN": (
+        "entries",
+        "inline loop-written scalar is live after the entry nests",
+    ),
+    "PRIVATE_ARRAY": (
+        "entries",
+        "inline private array is live after the entry nests",
+    ),
+    "MAXIMUM": (
+        "reductions",
+        "p may be read after the nest and no private clause names it",
+    ),
+}
+
+
+def test_report_names_scalar_that_call_may_read(tmp_path):
+    record, reason = UNKNOWN_READS["MAXIMUM"]
+    example = SPLIT["unknown_read"]
+    assert reason in _collect_reasons(tmp_path, example, record)
+
+
+@pytest.mark.parametrize("nest", UNKNOWN_READS)
+def test_unlisted_statement_keeps_nest_on_host(tmp_path, monkeypatch, nest):
+    record, reason = UNKNOWN_READS[nest]
+    example = Example(f"{nest}\nflush (6)\n")
+    assert reason not in _collect_reasons(tmp_path / "listed", example, record)
+
+    # FLUSH stands for a statement that nobody thought of.
+    monkeypatch.setattr(
+        control_flow, "_PLAIN", control_flow._PLAIN - {"Flush_Stmt"}
     )
-    assert reason in [record.get("reason") for record in records]
+    assert reason in _collect_reasons(tmp_path / "unlisted", example, record)
 
 
 @pytest.mark.cuda
 def test_device_run_gives_original_values(tmp_path, resident_builder):
     examples = {
-        "after_goto": READ["after_goto"],
-        "array_after_goto": READ["array_after_goto"],
-        "histogram_in_loop": READ["histogram_in_loop"],
+        "case_of_first_trip": READ["case_of_first_trip"],
+        "part_of_array": READ["part_of_array"],
         "variable_of_loop": UNREAD["variable_of_loop"],
+        "whole_array": UNREAD["whole_array"],
     }
     calls = "\n".join(
         "x = [-4, 1, 2, -3, 5]; hist = 0; "
@@ -709,7 +689,7 @@ def test_device_run_gives_original_values(tmp_path, resident_builder):
         resident_builder,
         {"m.f90": _write_module(examples)},
         {"main": program},
-        ("m::*",),
+        tuple(f"m::{name}" for name in examples),
         minimum_nests=0,
     )
     output = check_queue_modes(

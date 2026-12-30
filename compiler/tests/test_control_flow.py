@@ -408,7 +408,6 @@ def test_control_leaves_loop_or_routine(statements, answer):
         ("blk: if (k > 0) then", "end if blk"),
         ("blk: block", "end block blk"),
         ("blk: associate (z => k)", "end associate blk"),
-        ("blk: critical", "end critical blk"),
         ("blk: select case (k); case default", "end select blk"),
         ("blk: select type (y); class default", "end select blk"),
     ],
@@ -427,53 +426,20 @@ def test_named_exit_leaves_construct(opening, ending):
     _check(statements.replace("exit blk", "y = 1"), NOT_READ)
 
 
-@pytest.mark.parametrize(
-    "statement",
-    [
-        "goto 10",
-        "goto (10, 20), k",
-        "if (k) 10, 20, 10",
-        "read (5, *, end=10) n",
-        "open (7, err=10)",
-        "call leave(*10)",
-        "entry other(x)",
-        "include 'more.inc'",
-    ],
-)
-def test_other_ways_of_control_are_unknown(statement):
-    ending = "10 continue\n20 continue\ny = p"
-    _check(f"NEST\n{statement}\np = 3\n{ending}", UNKNOWN)
-    _check(f"NEST\np = 3\n{statement}\n{ending}", NOT_READ)
+def test_statement_or_construct_that_is_not_listed_is_unknown():
+    # The Fortran that a preparation accepts has none of these.
+    ending = "10 y = p"
+    _check(f"NEST\ngoto 10\np = 3\n{ending}", UNKNOWN)
+    _check(f"NEST\np = 3\ngoto 10\n{ending}", NOT_READ)
+    _check(f"do i = 1, 5\n  p = x(i)\n  goto 10\nend do\n{ending}", UNKNOWN)
+    _check("critical\nNEST\nend critical", UNKNOWN)
 
-    # Neither the statement nor its label matters where control does not come
-    # from the Nest.
-    _check(f"{statement}\n{ending}\nNEST", NOT_READ)
-
-    nested = f"do i = 1, 5\n  p = x(i)\n  {statement}\nend do"
-    _check(f"{nested}\n{ending}", UNKNOWN)
+    # The statement does not matter where control does not come from the Nest.
+    _check(f"goto 10\n{ending}\nNEST", NOT_READ)
 
 
-@pytest.mark.parametrize(
-    "statement", ["write (*, 10) k", "write (*, fmt=10) k", "print 10, k"]
-)
-def test_label_of_format_leads_nowhere(statement):
-    _check(f"NEST\n{statement}\np = 3\n10 format (i0)\ny = p", NOT_READ)
-
-
-def test_include_line_that_begins_block_is_unknown():
-    _check("NEST\nblock\n  include 'more.inc'\nend block", UNKNOWN)
-
-
-def test_nest_in_construct_that_is_not_followed_is_unknown():
-    _check(
-        """\
-        select rank (x)
-        rank (1)
-          NEST
-        end select
-        """,
-        UNKNOWN,
-    )
+def test_format_leads_to_next_statement():
+    _check("NEST\nwrite (*, 10) k\np = 3\n10 format (i0)\ny = p", NOT_READ)
 
 
 def test_certain_read_counts_before_unknown_one():

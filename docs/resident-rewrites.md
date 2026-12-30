@@ -28,7 +28,6 @@ If that fails, FTC tries inner Nests. It also retries Nests separately when a gr
   its arrays once. Calls to Selected or Followed routines can need their own accesses.
 - A later read of a `DO` variable can require replaying the loop controls without their bodies
   to restore its final value. Other escaping private scalars prevent offload.
-  A branch to a label below the Nest, such as `goto 10`, counts as a read of all its scalars.
 
 ### Branches and scalar guards
 
@@ -123,7 +122,6 @@ too many iterations for a default INTEGER or a rejected generated Nest can keep 
 **Temporaries** such as `p` must be named in a `private` clause, or local and set again before any later read.
 Later trips of outer loops count as well. Without the clause, the Nest also stays on the host if:
 
-- a branch to a label follows it, such as `goto 10` or `read (5, *, end=10) n`;
 - `p` is saved, a `TARGET` or in a `NAMELIST`, or an internal routine, `ASSOCIATE` or `BLOCK` names it;
 - only a `CALL` sets `p` again, or an assignment that may call a Routine for `assignment(=)`.
 

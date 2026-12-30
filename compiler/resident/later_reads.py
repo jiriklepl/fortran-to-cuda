@@ -91,9 +91,8 @@ class LaterReads:
         Tell whether a scalar may be read where no later statement names it, or
         whether its name may stand for another variable in one.
 
-        It may if it is saved, a pointer or a target, in COMMON, DATA,
-        EQUIVALENCE or NAMELIST, or if an internal routine, an ASSOCIATE or a
-        BLOCK names it.
+        It may if it is saved, a pointer or a target, in DATA, EQUIVALENCE or
+        NAMELIST, or if an internal routine, an ASSOCIATE or a BLOCK names it.
         """
         return (
             self._names.find_reach(name) is not Reach.NOTHING
