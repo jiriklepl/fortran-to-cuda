@@ -38,9 +38,9 @@ from compiler.scopes.resident_export import (
     Exported,
     ExportSetting,
     export_followed,
-    export_refused,
     export_selected,
     export_split,
+    export_unchanged,
     make_host_statement_id,
 )
 from compiler.scopes.resident_facts import ExportFacts
@@ -515,7 +515,7 @@ def export_resident_entries(
         called_in_loops=_find_called_in_loops(facts, asking),
     )
     exports = [
-        export_refused(analysis.routines[routine], threaded[routine])
+        export_unchanged(analysis.routines[routine], threaded[routine])
         if routine in threaded
         else export_selected(setting, routine)
         for routine in requested

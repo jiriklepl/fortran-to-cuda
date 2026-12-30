@@ -1576,7 +1576,7 @@ def export_selected(setting: ExportSetting, qualified: str) -> Exported:
     return _SelectedRoutine(setting, qualified).run()
 
 
-def export_refused(routine: Routine, reason: str) -> Exported:
+def export_unchanged(routine: Routine, reason: str) -> Exported:
     """
     Export a selected routine that stays as written: its nests, each rejected
     for the ``reason``.
