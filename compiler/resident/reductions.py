@@ -5196,7 +5196,7 @@ def _split_accumulations(
     routines: Selected,
     sources: Sequence[str],
     split_sources: SplitSources,
-) -> tuple[str, list[SplitNest]]:
+) -> tuple[str, list[SplitNest | Kept]]:
     """
     Split each nest of the selected routines that accumulates the scalars of its
     ``!$fort reduction`` line beside other assignments in two.
@@ -5255,14 +5255,15 @@ def _split_accumulations(
 
     ``sources`` are the texts of the project's other sources, for what the names
     of a module stand for.
-    Returns the new text and a record for each nest split.
+    Returns the new text and a record for each nest split, or left whole for a
+    scalar that is read afterwards.
     """
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
     lines = rewrite.lines
-    records: list[SplitNest] = []
+    records: list[SplitNest | Kept] = []
     for routine in _list_routines(
         rewrite, sources, split_sources=split_sources
     ):
@@ -5290,14 +5291,17 @@ def _split_accumulations(
                 reduced = reductions.analyse(
                     candidate, division.list_left_out()
                 ).info
-                if not isinstance(reduced, _Nest) and (
-                    not division.writes_elements
-                    or routine.later_reads.reads_certainly(
+                if not isinstance(reduced, _Nest):
+                    if not division.writes_elements:
+                        continue
+                    if routine.later_reads.reads_certainly(
                         candidate.nest,
                         division.list_computed() - candidate.private,
-                    )
-                ):
-                    continue
+                    ):
+                        if reduced is not None:
+                            place = routine.read_place(candidate.first)
+                            records.append({**place, "reason": reduced})
+                        continue
 
                 rewrite.edits.append(
                     Edit(

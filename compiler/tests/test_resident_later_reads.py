@@ -597,10 +597,19 @@ UNKNOWN_READS = {
 }
 
 
-def test_report_names_scalar_that_call_may_read(tmp_path):
-    record, reason = UNKNOWN_READS["MAXIMUM"]
-    example = SPLIT["unknown_read"]
-    assert reason in _collect_reasons(tmp_path, example, record)
+@pytest.mark.parametrize(
+    ("example", "reason"),
+    [
+        (
+            WHOLE["read_below"],
+            "p is read after the nest and no private clause names it",
+        ),
+        (SPLIT["unknown_read"], UNKNOWN_READS["MAXIMUM"][1]),
+    ],
+    ids=["read", "call that may read"],
+)
+def test_report_names_scalar_of_reduction_that_stays(tmp_path, example, reason):
+    assert reason in _collect_reasons(tmp_path, example, "reductions")
 
 
 @pytest.mark.parametrize("nest", UNKNOWN_READS)
