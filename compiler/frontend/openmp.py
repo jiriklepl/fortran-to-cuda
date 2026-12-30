@@ -36,20 +36,6 @@ _TOKEN = re.compile(
 # A name: ``num_threads`` of ``num_threads(4)``.
 NAME = re.compile(r"(?i)[a-z_]\w*")
 
-# The words in the names of the constructs that hold statements.
-_CONSTRUCT_WORDS = (
-    "end|parallel|target|teams|distribute|taskloop|task|do|simd|loop"
-    "|sections|section|single|workshare|masked|master"
-)
-
-# Such a name at the start of a directive: ``parallel do`` of
-# ``parallel do simdlen(8)``.
-_CONSTRUCT_NAME = re.compile(rf"\s*((?:(?:{_CONSTRUCT_WORDS})\s*)+)(?!\w)")
-
-# The last words of the names of constructs that hold one DO loop, and may go
-# without an end directive.
-_LOOP_WORDS = frozenset({"do", "simd", "loop", "taskloop", "distribute"})
-
 
 class DirectivePart(NamedTuple):
     """
@@ -146,24 +132,6 @@ class Directive(NamedTuple):
                 break
             words.append(part.word)
         return " ".join(words)
-
-
-def read_construct_name(directive: str) -> str:
-    """
-    Read the words that name the construct a directive opens or ends, in
-    lower case and with the blanks that Fortran makes optional.
-
-    ``paralleldo private(i)`` gives ``parallel do``, ``end parallel do nowait``
-    gives ``end parallel do``.
-    Returns an empty text for a directive of another kind, such as BARRIER.
-    """
-    name = _CONSTRUCT_NAME.match(directive.lower())
-    return " ".join(re.findall(_CONSTRUCT_WORDS, name[1])) if name else ""
-
-
-def takes_loop(construct: str) -> bool:
-    """Tell whether a construct of this name holds one DO loop alone."""
-    return construct.rpartition(" ")[2] in _LOOP_WORDS
 
 
 def skip_comments(lines: Sequence[str | None], first: int, last: int) -> int:
