@@ -94,7 +94,6 @@ from compiler.resident.names import (
     is_interoperable_pointer,
     list_entry_specifications,
 )
-from compiler.resident.routines import normalize
 from compiler.scopes.associate_names import (
     StandIn,
     find_leading_name,
@@ -102,16 +101,13 @@ from compiler.scopes.associate_names import (
 )
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_calls import (
-    DeclaredType,
     bind_actuals,
     calls_pure_scalar_function,
-    find_declared_type,
     find_expression_call,
     find_routine,
     list_call_sites,
     list_scope_nodes,
     may_change_actual,
-    read_declared_type,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_parts import is_one_index, is_whole_part
@@ -986,10 +982,6 @@ class _ArrayUses:
             )
             if name is not None
         }
-        if "to" in given and self._may_finalize_unseen(given["to"]):
-            # The finalizer may launch an Entry and then read its result.
-            self.calls.add(REENTRANT)
-
         if not (
             self._is_whole_array(given.get("from"))
             and self._is_whole_array(given.get("to"))
@@ -1007,17 +999,6 @@ class _ArrayUses:
             | self.find_component_array(given["to"])
         )
         return True
-
-    def _may_finalize_unseen(self, reference: Base) -> bool:
-        """
-        Tell whether deallocating what a reference names may run a finalizer
-        of a type that the sources do not hold.
-
-        Such a type may extend that of a CLASS object, or be that of a
-        component.
-        """
-        declared = find_declared_type(self.analysis, self.routine, reference)
-        return declared is None or _may_hold_unseen(self.analysis, declared)
 
     def _is_whole_array(self, node: Base | None) -> bool:
         """
@@ -2035,51 +2016,6 @@ def find_arrays_to_preserve(
     return needed
 
 
-def _may_hold_unseen(
-    analysis: SourceEffects,
-    declared: DeclaredType,
-    seen: frozenset[int] = frozenset(),
-) -> bool:
-    """
-    Tell whether an object of a declared type may be, or have a part, of a type
-    that the sources do not hold.
-
-    A pointer's target is no part of the object, and neither ``c_ptr`` nor
-    ``c_funptr`` counts. ``seen`` holds the types this check is already inside,
-    by identity.
-    """
-    if declared.dtype.startswith("class"):
-        return True
-    if declared.name is None:
-        return declared.dtype.startswith("type")
-
-    schema = analysis.derived_types.resolve(declared.scope, declared.name)
-    if schema is None:
-        origins = analysis.resolver.find_origins(
-            list_scope_nodes(declared.scope), declared.name
-        )
-        return not is_interoperable_pointer(origins)
-
-    if id(schema.node) in seen:
-        # What a cycle reaches is checked where it starts.
-        return False
-
-    parts = [f"type({schema.parent})"] if schema.parent else []
-    parts += [
-        normalize(member.dtype)
-        for member in schema.members.values()
-        if "pointer" not in member.flags
-    ]
-    return schema.reason is not None or any(
-        _may_hold_unseen(
-            analysis,
-            read_declared_type(schema.scope, part),
-            seen | {id(schema.node)},
-        )
-        for part in parts
-    )
-
-
 def collect_array_uses(
     facts: ExportFacts,
     routine: Routine,
@@ -2120,8 +2056,7 @@ def collect_array_uses(
     - those of an object that they assign whole by intrinsic assignment.
 
     ``MOVE_ALLOC(from, to)`` transfers the allocation of ``from`` without
-    reading its values. What ``to`` held before is deallocated, which can run a
-    finalizer of a type that the sources do not hold.
+    reading its values. What ``to`` held before is deallocated.
     """
     uses = _ArrayUses(
         facts, routine, checking_reads=checking_reads, asking=asking

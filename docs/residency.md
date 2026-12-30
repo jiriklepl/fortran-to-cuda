@@ -109,8 +109,7 @@ and invalidate the corresponding device values.
 FTC releases an array before deallocation only when the host cannot read the old values first
 or keep using the allocation. If one object in a multi-object `DEALLOCATE` with `STAT=` fails,
 another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target and keeps the
-source allocation's registration under the new name. FTC ends the epoch before it if the old target
-may have a type that the sources don't hold, as a `class(*)` object may, since such a type can have a finalizer.
+source allocation's registration under the new name.
 
 ### Callbacks
 
