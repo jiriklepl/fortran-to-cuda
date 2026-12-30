@@ -180,6 +180,22 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
   a condition or loop, the host takes any array that might survive. For example, before
   `if (allocated(a)) deallocate(a, b)`, FTC releases `a` and the host takes `b`.
 
+### Routines handed to C
+
+C may run a Routine on a thread of its own. FTC therefore neither follows nor reaches a Routine that a call hands
+to C, nor what this Routine calls. They ask for no Host access, and their effects are handled at the calls of
+other Routines.
+
+| Handed to C | Example |
+| --- | --- |
+| Its address, under any names | `kept = address(note)` after `use iso_c_binding, only: address => c_funloc` |
+| The Routine itself, to Outside code with `BIND(C)` | `call register(save)` |
+| The same in a line that only OpenMP compiles | `!$ call register(c_funloc(save))` |
+
+Where FTC cannot tell which Routine a procedure pointer or Dummy argument stands for, each Routine that one may
+stand for counts. It does not look into files of `INCLUDE` lines. Any other library is taken to run the
+[callbacks](#callbacks) it gets only while it is called.
+
 ### Objects passed by C address
 
 `call save(c_loc(d))` counts as passing `d` itself, and so does handing C a routine with its object,

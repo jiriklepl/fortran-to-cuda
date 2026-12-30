@@ -486,7 +486,7 @@ def list_writable_actuals(
             yield actual.value
 
 
-def _list_calls(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
+def list_sites_at(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
     """Resolve this node in its own lexical scope, including implicit calls."""
     model = facts.get_call_model()
     scopes = model.scopes[name]
@@ -517,7 +517,7 @@ def list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
             [
                 site
                 for node in walk_nodes(execution)
-                for site in _list_calls(facts, name, node)
+                for site in list_sites_at(facts, name, node)
             ]
             if execution is not None
             else []
@@ -744,7 +744,7 @@ def list_call_sites(
     # The cached sites cover executable statements only.
     if part is not None and kind_of(part) in SPECIFICATION_EXPRESSIONS:
         for node in walk_nodes(part):
-            for site in _list_calls(facts, name, node):
+            for site in list_sites_at(facts, name, node):
                 yield _resolve_site_arguments(facts, routine, site)
         return
 
@@ -759,6 +759,16 @@ def list_call_sites(
     elif sites:
         nodes = {id(node) for node in walk_nodes(part)}
         yield from (site for site in sites if id(site.node) in nodes)
+
+
+def list_sites(facts: ExportFacts, name: str) -> Iterable[CallSite]:
+    """List the calls of a routine, also of one without array analysis."""
+    routine = facts.analysis.routines.get(name)
+    return (
+        list_call_sites(facts, routine)
+        if routine is not None
+        else list_direct_sites(facts, name)
+    )
 
 
 def find_expression_call(
