@@ -152,6 +152,80 @@ def write_host_sources(prepared: PreparedProject) -> str:
     )
 
 
+# The last iteration of each **Nest** leaves 5 in ``{p}``, and in ``i`` the
+# value 6.
+_NESTS = {
+    "PLAIN": """\
+        do i = 1, size(x)
+          {p} = abs(x(i))
+          x(i) = {p} + 1
+        end do
+        """,
+    "MAXIMUM": """\
+        !$fort reduction(max: s) private(i)
+        do i = 1, size(x)
+          {p} = abs(x(i))
+          s = max(s, {p})
+        end do
+        """,
+    "HISTOGRAM": """\
+        !$fort reduction(+: hist) private(i)
+        do i = 1, size(x)
+          {p} = abs(x(i))
+          hist({p}) = hist({p}) + 1
+        end do
+        """,
+    # Both halves of a split need ``{p}``.
+    "MAXIMUM_AND_UPDATE": """\
+        !$fort reduction(max: s) private(i)
+        do i = 1, size(x)
+          {p} = abs(x(i))
+          s = max(s, {p})
+          x(i) = x(i) + 1
+        end do
+        """,
+}
+
+
+def write_nest(kind: str, variable: str = "p") -> str:
+    """Write a **Nest** of ``_NESTS`` that computes ``variable``."""
+    return dedent(_NESTS[kind]).format(p=variable)
+
+
+_ROUTINE = dedent("""\
+    subroutine {name}(x, y, s, hist, k)
+      {declarations}
+      integer, intent(inout) :: x(:), y(:), s, hist(:)
+      integer, intent(in) :: k
+      integer :: i, n, trip
+      n = 0
+    {statements}
+    end subroutine
+    """)
+
+
+def write_routine(
+    name: str, statements: str, declarations: str = "integer :: p"
+) -> str:
+    """Write a routine that ``run_routines`` can call."""
+    return _ROUTINE.format(
+        name=name,
+        declarations=dedent(declarations),
+        statements=dedent(statements),
+    )
+
+
+def write_module(routines: str) -> str:
+    """Write the module ``m`` that holds ``routines``."""
+    return dedent("""\
+        module m
+        implicit none
+        contains
+        {}
+        end module
+        """).format(routines)
+
+
 class Run(NamedTuple):
     """What a call of a routine leaves."""
 
@@ -209,8 +283,8 @@ def run_routines(
     """
     Run the routines ``names`` of the module ``m`` as written and as prepared.
 
-    Each takes the arrays ``x``, ``y`` and ``hist`` around the scalar ``s``, and
-    the number 1.
+    ``write_routine`` writes such a routine. Each call hands it
+    ``x = [-4, 1, 2, -3, 5]``, zeros and ``k = 1``.
     """
     calls = "".join(_CALL.format(name=name) for name in names)
     main = _MAIN.format(calls=calls)

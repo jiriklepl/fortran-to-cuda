@@ -15,45 +15,20 @@ from compiler.tests.resident_application_support import (
     check_queue_modes,
     prepare_sources,
 )
-from compiler.tests.resident_host_entries_support import run_routines
+from compiler.tests.resident_host_entries_support import (
+    run_routines,
+    write_module,
+    write_nest,
+    write_routine,
+)
 from compiler.tests.source_paths import RESIDENT
 
-# The last iteration of each leaves 5 in ``p``, and in ``i`` the value 6.
 NESTS = {
-    "PLAIN": """\
-        do i = 1, size(x)
-          p = abs(x(i))
-          x(i) = p + 1
-        end do
-        """,
-    "PRIVATE_ARRAY": """\
-        do i = 1, 5
-          w(2) = abs(x(i))
-          x(i) = w(2) + 1
-        end do
-        """,
-    "MAXIMUM": """\
-        !$fort reduction(max: s) private(i)
-        do i = 1, size(x)
-          p = abs(x(i))
-          s = max(s, p)
-        end do
-        """,
-    "HISTOGRAM": """\
-        !$fort reduction(+: hist) private(i)
-        do i = 1, size(x)
-          p = abs(x(i))
-          hist(p) = hist(p) + 1
-        end do
-        """,
-    "MAXIMUM_AND_UPDATE": """\
-        !$fort reduction(max: s) private(i)
-        do i = 1, size(x)
-          p = abs(x(i))
-          s = max(s, p)
-          x(i) = x(i) + 1
-        end do
-        """,
+    kind: write_nest(kind)
+    for kind in ("PLAIN", "MAXIMUM", "HISTOGRAM", "MAXIMUM_AND_UPDATE")
+} | {
+    # From these bounds, the host can restore ``i``.
+    "PRIVATE_ARRAY": write_nest("PLAIN", "w(2)").replace("size(x)", "5"),
 }
 
 
@@ -62,7 +37,7 @@ class Example(NamedTuple):
     A routine of ``statements``, where the keys of ``NESTS`` stand for a
     **Nest**.
 
-    At first, ``k`` is 1, and ``n``, ``p`` and ``w`` are 0.
+    At first, ``k`` is 1, and ``n`` and ``w`` are 0.
     """
 
     statements: str
@@ -71,7 +46,7 @@ class Example(NamedTuple):
     y: int = 5
     launches: int = 0
 
-    declarations: str = ""
+    declarations: str = "integer :: p"
     internal: str = ""
 
     def write(self, name: str) -> str:
@@ -79,20 +54,16 @@ class Example(NamedTuple):
         statements = dedent(self.statements)
         for nest, text in NESTS.items():
             pattern = rf"\b{nest}\n"
-            statements = re.sub(pattern, dedent(text), statements)
-        return _ROUTINE.format(
-            name=name,
-            declarations=dedent(self.declarations) or "integer :: p",
-            statements=statements,
-            internal=self.internal,
+            statements = re.sub(pattern, text, statements)
+        return write_routine(
+            name,
+            f"w = 0\n{statements}{self.internal}",
+            dedent(self.declarations) + "\ninteger :: w(2)",
         )
 
 
 _ASSIGNMENTS = RESIDENT / "later_reads/assignments.f90"
-_MODULE = dedent("""\
-    module m
-    implicit none
-    contains
+_CALLED = dedent("""\
     subroutine set_all(values)
       integer, intent(out) :: values(:)
       values = 3
@@ -111,22 +82,7 @@ _MODULE = dedent("""\
       integer, intent(out) :: values(n)
       values = 3
     end subroutine
-    {}
-    end module
     """)
-_ROUTINE = dedent("""\
-    subroutine {name}(x, y, s, hist, k)
-      {declarations}
-      integer, intent(inout) :: x(:), y(:), s, hist(:)
-      integer, intent(in) :: k
-      integer :: i, n, trip, w(2)
-      n = 0
-      w = 0
-    {statements}
-    {internal}
-    end subroutine
-    """)
-
 _SHOW = dedent("""\
     contains
     subroutine show()
@@ -582,7 +538,7 @@ def _write_module(examples):
     routines = "".join(
         example.write(name) for name, example in examples.items()
     )
-    return _ASSIGNMENTS.read_text() + _MODULE.format(routines)
+    return _ASSIGNMENTS.read_text() + write_module(_CALLED + routines)
 
 
 @pytest.mark.native

@@ -1,6 +1,10 @@
 """
 Later statements read what a **Nest** leaves in a scalar or a private array,
 whichever path leads there and however the compiler changes the Nest.
+
+Each path is one program that runs every kind of Nest with every way to assign
+the variable before the read. All combinations therefore cost no more builds
+than ``PairwiseCases`` would.
 """
 
 from collections.abc import Mapping
@@ -10,53 +14,32 @@ from typing import NamedTuple
 
 import pytest
 
-from compiler.tests.resident_host_entries_support import run_routines
+from compiler.tests.resident_host_entries_support import (
+    run_routines,
+    write_module,
+    write_nest,
+    write_routine,
+)
 
 pytestmark = pytest.mark.native
 
 
 class Nest(NamedTuple):
-    """A **Nest** whose last iteration sets ``{p}`` to 5."""
+    """A **Nest** of ``write_nest`` that sets ``{p}`` to 5."""
 
-    statements: str
+    kind: str
     declaration: str = "integer :: p"
 
     # What stands for ``{p}``.
     reference: str = "p"
 
 
-_PLAIN = """\
-    do i = 1, size(x)
-      {p} = abs(x(i))
-      x(i) = {p} + 1
-    end do
-    """
 NESTS = {
-    "plain": Nest(_PLAIN),
-    "private array": Nest(_PLAIN, "integer :: p(2)", "p(1)"),
-    "reduction": Nest("""\
-        !$fort reduction(max: s) private(i)
-        do i = 1, size(x)
-          {p} = abs(x(i))
-          s = max(s, {p})
-        end do
-        """),
-    "scattered sum": Nest("""\
-        !$fort reduction(+: hist) private(i)
-        do i = 1, size(x)
-          {p} = abs(x(i))
-          hist({p}) = hist({p}) + 1
-        end do
-        """),
-    # Both halves of the split Nest compute the value.
-    "reduction and update": Nest("""\
-        !$fort reduction(max: s) private(i)
-        do i = 1, size(x)
-          {p} = abs(x(i))
-          s = max(s, {p})
-          x(i) = x(i) + 1
-        end do
-        """),
+    "plain": Nest("PLAIN"),
+    "private array": Nest("PLAIN", "integer :: p(2)", "p(1)"),
+    "reduction": Nest("MAXIMUM"),
+    "scattered sum": Nest("HISTOGRAM"),
+    "reduction and update": Nest("MAXIMUM_AND_UPDATE"),
 }
 
 # How many Entries a visit of each Nest runs if nothing reads ``{p}`` later.
@@ -225,25 +208,6 @@ PATHS = {
         """),
 }
 
-MODULE = dedent("""\
-    module m
-    implicit none
-    contains
-    {}
-    end module
-    """)
-ROUTINE = dedent("""\
-    subroutine {name}(x, y, s, hist, k)
-      integer, intent(inout) :: x(:), y(:), s, hist(:)
-      integer, intent(in) :: k
-      {declaration}
-      integer :: i, n, trip
-      p = 0
-      n = 0
-    {statements}
-    end subroutine
-    """)
-
 
 def _write_routine(name: str, path: str, assigned: str, nest: Nest) -> str:
     """Write a routine that follows the path around ``nest``."""
@@ -251,12 +215,13 @@ def _write_routine(name: str, path: str, assigned: str, nest: Nest) -> str:
     for place in ("ASSIGN_ON_SOME_PATHS", "ASSIGN_ON_EVERY_PATH"):
         assigns = place == ASSIGNMENTS[assigned]
         statements = statements.replace(place, "p = 3" if assigns else "")
-    return ROUTINE.format(
-        name=name,
-        declaration=nest.declaration,
-        statements=dedent(statements)
-        .replace("NEST\n", dedent(nest.statements))
-        .format(p=nest.reference),
+    return write_routine(
+        name,
+        "p = 0\n"
+        + dedent(statements)
+        .format(p=nest.reference)
+        .replace("NEST\n", write_nest(nest.kind, nest.reference)),
+        nest.declaration,
     )
 
 
@@ -273,7 +238,7 @@ def test_later_read_finds_value_of_nest(tmp_path, host_runtime, path):
         for name, (assigned, nest) in cases.items()
     )
     original, prepared, _ = run_routines(
-        tmp_path, MODULE.format(routines), [*cases], host_runtime
+        tmp_path, write_module(routines), [*cases], host_runtime
     )
 
     # The original program shows whether the read finds the value of the Nest.

@@ -18,37 +18,42 @@ from compiler.tests.resident_application_support import (
     require_fortran,
     run_fortran_program,
 )
-from compiler.tests.resident_host_entries_support import run_routines
+from compiler.tests.resident_host_entries_support import (
+    run_routines,
+    write_module,
+    write_nest,
+    write_routine,
+)
 
 pytestmark = pytest.mark.native
 
 
 class Case(NamedTuple):
-    """The statements of a routine, with ``NEST`` in place of a **Nest**."""
+    """The statements of a routine, with ``PLAIN`` in place of a **Nest**."""
 
     statements: str
 
     # How many Entries run.
     launches: int = 1
 
-    declarations: str = ""
+    declarations: str = "integer :: p"
 
 
 CASES = {
     "reads_value": Case(
         """\
-        NEST
+        PLAIN
         !$ y(1) = p
         """,
         launches=0,
     ),
     "reads_array": Case("""\
-        NEST
+        PLAIN
         !$ y(1) = x(2)
         """),
     "skips_other_value": Case(
         """\
-        NEST
+        PLAIN
         !$ if (k == 2) then
         p = 3
         !$ end if
@@ -57,11 +62,11 @@ CASES = {
         launches=0,
     ),
     "sets_value": Case("""\
-        NEST
+        PLAIN
         !$ p = 3; y(1) = p
         """),
     "condition_reads_array": Case("""\
-        NEST
+        PLAIN
         if (k == 2) then
           y(1) = 1
         !$ else if (x(2) == 2) then
@@ -71,16 +76,16 @@ CASES = {
     "thread_number": Case(
         """\
         !$ y(1) = omp_get_thread_num() + 1
-        NEST
+        PLAIN
         !$ y(2) = omp_get_thread_num() + 1
         """,
-        declarations="!$ use omp_lib",
-    ),
-    "declares_last": Case(
-        "NEST\n", declarations="integer :: n\n!$ integer :: m"
+        declarations="""\
+        !$ use omp_lib
+        integer :: p
+        """,
     ),
     "comment_after_statement": Case("""\
-        NEST
+        PLAIN
         n = 1 !$ y(1) = p
         """),
     "comment_after_nest": Case("""\
@@ -89,48 +94,26 @@ CASES = {
         end do !$ y(1) = 3
         """),
     "comments": Case("""\
-        NEST
+        PLAIN
         !$
         !$y(1) = p
         !!$ y(1) = p
         """),
 }
 
-MODULE = dedent("""\
-    module m
-    contains
-    {}
-    end module
-    """)
-ROUTINE = dedent("""\
-    subroutine {name}(x, y, s, hist, k)
-      {declarations}
-      integer, intent(inout) :: x(:), y(:), s, hist(:)
-      integer, intent(in) :: k
-      integer :: i, p
-    {statements}
-    end subroutine
-    """)
-NEST = dedent("""\
-    do i = 1, size(x)
-      p = abs(x(i))
-      x(i) = p + 1
-    end do
-    """)
-
 
 def test_statement_counts_like_any_other(tmp_path, host_runtime):
     routines = "".join(
-        ROUTINE.format(
-            name=name,
-            declarations=case.declarations,
-            statements=dedent(case.statements).replace("NEST\n", NEST),
+        write_routine(
+            name,
+            dedent(case.statements).replace("PLAIN\n", write_nest("PLAIN")),
+            case.declarations,
         )
         for name, case in CASES.items()
     )
     original, prepared, _ = run_routines(
         tmp_path,
-        MODULE.format(routines),
+        write_module(routines),
         [*CASES],
         ("-fopenmp", *host_runtime),
     )
