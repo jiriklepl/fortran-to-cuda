@@ -22,7 +22,10 @@ from compiler.scopes.helper_closure import collect_helper_closure
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 from compiler.scopes.resident_syntax import (
     collect_inquired_arguments,
+    is_dummy_resource,
     is_whole_axis,
+    list_subscripts_of,
+    read_storage_family,
 )
 
 # The most index variables the whole-array sections of one entry may need.
@@ -62,7 +65,7 @@ def _reads_in_subscript(
     subscripts = [
         subscript
         for reference in walk(assignment, F.Part_Ref)
-        for subscript in list_children(reference.items[1])
+        for subscript in list_subscripts_of(reference)
     ]
     helpers = collect_helper_closure(analysis, routine, subscripts)
     return any(
@@ -77,6 +80,60 @@ def _reads_in_subscript(
         )
         for inquired in (collect_inquired_arguments(body),)
         for name in walk(body, F.Name)
+    )
+
+
+def _find_shared_read(
+    analysis: SourceEffects, routine: Routine, assignment: Base, output: Binding
+) -> str | None:
+    """
+    Find a variable of an assignment that may share storage with ``output``.
+
+    ``t`` may be an element of ``u`` in ``u(:, j) = u(:, j) * t`` where both
+    are TARGET. The assignment reads it before it changes ``u``, and its loops
+    read it again afterwards. ``repeated_reads`` has the same rule for the
+    loops that preparation writes.
+    """
+    if not _may_have_other_name(routine, output):
+        return None
+
+    inquired = collect_inquired_arguments([assignment])
+    family = read_storage_family(output.dtype)
+    for name in walk(assignment, F.Name):
+        binding = analysis._find_binding(routine.scope, name)
+        if (
+            binding is not None
+            and id(name) not in inquired
+            and binding.root != output.root
+            and _may_have_other_name(routine, binding)
+            # Two variables of modules are apart.
+            # An element that is one value for the Entry has lost its array.
+            and (
+                "fixed_element" in binding.attributes
+                or any(
+                    is_dummy_resource(each.root) for each in (binding, output)
+                )
+            )
+            and read_storage_family(binding.dtype) in {family, None}
+        ):
+            return (
+                "an element of another array"
+                if "fixed_element" in binding.attributes
+                else str(name)
+            )
+    return None
+
+
+def _may_have_other_name(routine: Routine, binding: Binding) -> bool:
+    """
+    Tell whether a **Dummy argument** may stand for a variable, or is one.
+
+    It may for a TARGET that exists before the call of the routine. The scalar
+    that holds an element for the Entry does not tell whose element it is.
+    """
+    return "target" in binding.attributes and (
+        not binding.root.startswith(routine.qualified + "::")
+        or bool(binding.attributes & {"save", "fixed_element"})
     )
 
 
@@ -101,8 +158,9 @@ def expand_full_sections(
     where it holds anything but scalars, sections with as many whole axes as
     the target's and elemental intrinsics, and where the entry would need
     more than ``_SECTION_VARIABLES`` loop variables.
-    Raises too where a subscript reads the target: the assignment reads it
-    before it assigns an element, and the loops would read it again.
+    Raises too where a subscript reads the target, and where the assignment
+    names a variable that may share its storage: the assignment reads both
+    before it assigns an element, and the loops would read them again.
 
     For ``a(:, j) = 2 * a(:, j)``:
 
@@ -149,6 +207,12 @@ def expand_full_sections(
     if _reads_in_subscript(analysis, routine, node, output):
         raise CompilationError(
             f"nested array operation reads {base} in a subscript while assigning to it"
+        )
+
+    shared = _find_shared_read(analysis, routine, node, output)
+    if shared is not None:
+        raise CompilationError(
+            f"nested array operation reads {shared}, which may share storage with {base}"
         )
 
     iterators: list[str] = []

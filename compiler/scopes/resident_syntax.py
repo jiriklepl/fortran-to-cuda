@@ -125,6 +125,21 @@ FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
 # A declared derived type, with its name.
 DERIVED_TYPE = re.compile(r"(?:type|class)\s*\(\s*(\w+)\s*\)")
 
+# The intrinsic types at the start of a **Type spec** without blanks.
+_INTRINSIC = re.compile("(integer|logical|character)|real|double|complex")
+
+
+def read_storage_family(type_spec: str) -> str | None:
+    """
+    Name the types whose variables can have storage in common.
+
+    REAL and COMPLEX are one family, since a pointer may stand for ``z%re``.
+    None for a derived type, whose components have any type.
+    """
+    found = _INTRINSIC.match(re.sub(r"\s", "", type_spec).lower())
+    return None if found is None else found[1] or "real"
+
+
 # The constructs and statements under which a statement runs only where a
 # condition holds.
 CONDITIONAL = frozenset(

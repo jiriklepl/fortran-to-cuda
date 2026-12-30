@@ -172,6 +172,7 @@ so FTC keeps an assignment, outside and inside loops, that may change one of the
 | `k(:,k(1,1)) = 2` | `k(:,m) = 2` |
 | `u(:,1) = u(:,1)*s` with a pointer `s` | `u(:,1) = u(:,1)*dt` with an ordinary `dt` |
 | `u(:,1) = u(:,1)*t` if both are `TARGET` Dummy arguments | The same if only `t` is a `TARGET` |
+| `k(1:size(k,k(1,1)),1:2) = 2`, whose dimension is a read | `k(1:size(k,1),1:2) = 2` |
 | `k(1:f(),1:m) = 0` if `f` may read `k` or is not `PURE` | `k(1:f(),1) = 0`, whose loop calls `f` once |
 
 Inside loops, a section adds a dimension. Small fixed extents can snapshot the right side.
