@@ -38,6 +38,7 @@ FTC extracts Nests from Selected routines and groups adjacent ones into Entries.
 Preparation removes OpenMP directives in Selected routines so one caller dispatches Entries
 during an active epoch. Inactive epochs and rejected Nests use the original loop bodies,
 which can now run serially. Empty iteration spaces need no launch.
+Statements that only OpenMP compiles, such as `!$ y(1) = p`, become ordinary ones. Compile prepared sources with OpenMP.
 [Directives](../docs/residency.md#directives) control when arrays stay on the GPU.
 
 ### Select routines

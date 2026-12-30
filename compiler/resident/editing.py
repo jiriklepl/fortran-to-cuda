@@ -481,6 +481,11 @@ def _scan(line: str, quote: str = "") -> _Scan:
     """
     places: list[int] = []
     index = 0
+
+    # Comments and blank lines may stand between the lines of a constant.
+    if line.lstrip()[:1] in ("", "!"):
+        return _Scan(places, quote, index)
+
     while index < len(line):
         char = line[index]
         if quote:
@@ -534,6 +539,42 @@ def uncomment_openmp_line(line: str) -> str:
     if OPENMP_ONLY_LINE.match(line):
         return line.replace("!$", "  ", 1)
     return line
+
+
+# The sentinel of a line that only OpenMP compiles, on the first line of a
+# statement and on one that continues it.
+_SENTINEL = re.compile(r"[ \t]*!\$\s")
+_CONTINUED_SENTINEL = re.compile(r"(?i)[ \t]*!\$(?!omp\b)")
+
+
+def replace_openmp_sentinels(text: str) -> str:
+    """
+    Write a source as a compiler with OpenMP reads it.
+
+    Blanks replace the sentinel of each line that only OpenMP compiles, so that
+    lines and columns stay: ``!$ n = k &`` and ``!$& + 1`` become
+    ``   n = k &`` and ``  & + 1``. A directive, such as ``!$omp barrier``,
+    stays as it is.
+
+    A comment that only looks like such a line, as in ``n = 1 !$ y = p``,
+    becomes ``!! y = p``, since a pass may write it on a line of its own.
+    """
+    written: list[str] = []
+    quote = ""
+    continued = False
+    for line in text.splitlines(keepends=True):
+        sentinel = _CONTINUED_SENTINEL if continued else _SENTINEL
+        if sentinel.match(line):
+            line = line.replace("!$", "  ", 1)
+
+        _places, quote, start = _scan(line, quote)
+        code, comment = line[:start], line[start:]
+        if OPENMP_ONLY_LINE.match(comment):
+            comment = comment.replace("!$", "!!", 1)
+        written.append(code + comment)
+        if code.strip():
+            continued = code.rstrip().endswith("&")
+    return "".join(written)
 
 
 def restore_openmp_lines(

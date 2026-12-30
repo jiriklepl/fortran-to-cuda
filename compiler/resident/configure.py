@@ -16,8 +16,9 @@ from fparser.common.readfortran import FortranStringReader
 from fparser.two.Fortran2003 import (
     Block_Nonlabel_Do_Construct,
     Nonlabel_Do_Stmt,
+    Program,
 )
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.openmp import (
     Directive,
@@ -32,7 +33,7 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
 )
-from compiler.ir import FileLine
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.editing import (
     Edit,
     apply_edits,
@@ -40,6 +41,7 @@ from compiler.resident.editing import (
     normalize_line_ends,
     read_code,
     read_indent,
+    replace_openmp_sentinels,
     separate_statements,
     split_comment,
 )
@@ -150,13 +152,11 @@ _NAMELESS_END = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-# An INCLUDE line, or a line that only a build with OpenMP reads and that may
-# include a file or belong to a program unit.
-_POSSIBLE_UNIT = re.compile(
-    r"(?i)^[ \t]*(?:include[ \t]*['\"]"
-    r"|!\$[ \t].*\b(?:include|program|module|submodule|subroutine|function"
-    r"|block[ \t]*data)\b)"
-)
+# How a ``FortranSyntaxError`` names the line where the parser gave up.
+_SYNTAX_ERROR = re.compile(r"at line (?P<line>\d+)\n>>>\s*(?P<code>.*)")
+
+# An INCLUDE line, whose file may hold whole program units.
+_INCLUDE_LINE = re.compile(r"(?i)^[ \t]*include[ \t]*['\"]")
 
 # The preprocessor's options: those of an optimized OpenMP build, so that a
 # source sees the macros it is built with.
@@ -195,10 +195,11 @@ def configure_sources(
     Writes one preprocessed copy of every file into ``directory``; the originals
     are untouched. Included files are searched for in each source's own
     directory, then in the ``include`` directories. The preprocessor is the
-    compiler ``fortran``, and it runs on ``jobs`` sources at a time. Statements
-    that share a line are put on lines of their own. A main program without a
-    PROGRAM statement gets one, so that it is found like any other, where its
-    place is known (see ``_name_main_program``).
+    compiler ``fortran``, and it runs on ``jobs`` sources at a time. Lines that
+    only OpenMP compiles, such as ``!$ n = 1``, become ordinary ones.
+    Statements that share a line are put on lines of their own. A main program
+    without a PROGRAM statement gets one, so that it is found like any other,
+    where its place is known (see ``_name_main_program``).
 
     OpenMP directives are blanked only inside the routines named in
     ``routines`` (``module::name``, ``module::host::name`` for an internal
@@ -289,9 +290,11 @@ def configure_sources(
     for output in outputs:
         source, before, command = output.source, output.before, output.command
 
+        # What a build with OpenMP compiles, as every build of the copies is.
         # One statement to a line, so that an edit of the lines of a statement
         # changes no other, and lines that end where the parser's do.
-        normalized = normalize_line_ends(output.text)
+        given = normalize_line_ends(output.text)
+        normalized = replace_openmp_sentinels(given)
         with trace_changes():
             text = _name_main_program(
                 separate_statements(normalized),
@@ -301,8 +304,9 @@ def configure_sources(
             line_map = follow_line_map(normalized, output.line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
-        if selected.may_hold(text):
-            for scope in selected.select_from(parse_fortran(text)):
+        if normalized != given or selected.may_hold(text):
+            tree = _parse_configured(text, line_map)
+            for scope in selected.select_from(tree):
                 first, last = (
                     get_item_span(read_header(scope.node))[0],
                     get_item_span(scope.node.content[-1])[1],
@@ -345,6 +349,24 @@ def configure_sources(
     }
 
 
+def _parse_configured(text: str, line_map: LineMap) -> Program:
+    """
+    Parse a configured text. A line that the parser cannot read, such as
+    ``!$ do concurrent (i = 1:n) shared(n, d)``, raises an error that names its
+    place in the user's source.
+    """
+    try:
+        return parse_fortran(text)
+    except FortranSyntaxError as error:
+        found = _SYNTAX_ERROR.match(str(error))
+        if found is None:
+            raise
+        raise CompilationError(
+            f"invalid Fortran syntax: {found['code']}",
+            SourceLocation(line_map[int(found["line"]) - 1], ()),
+        ) from error
+
+
 def _name_main_program(
     text: str, texts: Collection[str], taken: set[str]
 ) -> str:
@@ -353,14 +375,13 @@ def _name_main_program(
 
     Its name is in none of ``texts``, those of all sources, nor ``taken``,
     which gains it. The statement stands before the comments directly above the
-    program, since a directive or an OpenMP conditional line among them has to
-    follow it.
+    program, since a directive among them has to follow it.
 
-    A program stays as it is where whole units may stand in those lines or in
-    a file that it begins by including: they would end before the program. So
-    does one whose END gives a name, which the written name would not match,
-    and one of an END alone: an included file may hold the program up to its
-    CONTAINS, and the routines before the END are then internal.
+    A program stays as it is where whole units may stand in a file that it
+    begins by including: they would end before the program. So does one whose
+    END gives a name, which the written name would not match, and one of an END
+    alone: an included file may hold the program up to its CONTAINS, and the
+    routines before the END are then internal.
     """
     # Most units end with a name, so few sources are parsed.
     if _NAMELESS_END.search(text) is None:
@@ -381,7 +402,7 @@ def _name_main_program(
             place = line
         elif code:
             break
-    if any(map(_POSSIBLE_UNIT.match, lines[place - 1 : statement])):
+    if _INCLUDE_LINE.match(lines[statement - 1]):
         return text
 
     name = find_free_name(

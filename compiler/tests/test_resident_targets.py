@@ -754,7 +754,7 @@ def test_type_bound_call_excludes_unrelated_binding_with_same_name(tmp_path):
         intent(in) :: input"""),
     ],
 )
-def test_openmp_pointer_conflicts_with_ordinary_binding(tmp_path, declaration):
+def test_dummy_argument_is_pointer_with_openmp(tmp_path, declaration):
     module = dedent("""\
         module m
         contains
@@ -764,10 +764,9 @@ def test_openmp_pointer_conflicts_with_ordinary_binding(tmp_path, declaration):
         end subroutine
         end module
         """).format(declaration=declaration)
-    with pytest.raises(
-        ValueError, match=r"(?i)work\(input\).*TARGET.*OpenMP.*POINTER"
-    ):
-        prepare_sources(tmp_path, {"m.f90": module}, ("m::work",))
+    _, texts = prepare_sources(tmp_path, {"m.f90": module}, ("m::work",))
+    assert "target" not in texts["m.f90"].lower()
+    check_syntax(tmp_path, texts, flags=["-fopenmp"])
 
 
 def test_openmp_target_keeps_module_array_addressable(tmp_path):
@@ -817,16 +816,8 @@ def test_field_registration_keeps_object_array_addressable(tmp_path, attribute):
         """)
     _, texts = prepare_sources(tmp_path, {"m.f90": module}, ("m::work",))
     assert "c_loc(x(" in texts["m.f90"]
-    if attribute:
-        assert "\nTARGET :: x\n" in texts["m.f90"]
-        if "y" in attribute:
-            assert "!$ TARGET :: y" in texts["m.f90"]
-        if ";" in attribute:
-            assert "!$ integer :: n" in texts["m.f90"]
-        check_syntax(tmp_path, texts, flags=["-fopenmp"])
-    else:
-        assert "TARGET :: x(:)" in texts["m.f90"]
-    check_syntax(tmp_path / "ordinary", texts)
+    assert texts["m.f90"].lower().count("target :: x") == 1
+    check_syntax(tmp_path, texts, flags=["-fopenmp"])
 
 
 @pytest.mark.parametrize(
@@ -2053,8 +2044,7 @@ def test_openmp_lines_forward_bindings_and_match_interfaces(
         tmp_path, {"api.f90": API, "m.f90": module}, ("client::work",)
     )
     assert "TARGET :: a(3)" in texts["api.f90"]
-    assert f"{declaration}INTEGER, INTENT(IN), TARGET :: y(3)" in texts["m.f90"]
-    assert f"{conditional}p => work" in texts["m.f90"]
+    assert "INTEGER, INTENT(IN), TARGET :: y(3)" in texts["m.f90"]
     check_syntax(tmp_path, texts, flags=["-fopenmp"])
 
 
@@ -2470,7 +2460,7 @@ def test_openmp_type_keeps_shared_dummy_addressable(tmp_path, conditional):
     check_syntax(tmp_path / "openmp", texts, flags=["-fopenmp"])
 
 
-def test_openmp_block_keeps_outer_pointer_interface(tmp_path):
+def test_openmp_block_hides_outer_pointer_interface(tmp_path):
     module = dedent("""\
         module client
         use api
@@ -2485,7 +2475,11 @@ def test_openmp_block_keeps_outer_pointer_interface(tmp_path):
         end subroutine
         end module
         """).format(work=WORK)
-    check_client(tmp_path, module)
+    _, texts = prepare_sources(
+        tmp_path, {"api.f90": API, "client.f90": module}, ("client::work",)
+    )
+    assert "TARGET :: a(3)" not in texts["api.f90"]
+    check_syntax(tmp_path, texts, flags=["-fopenmp"])
 
 
 @pytest.mark.parametrize("target", ["null(q)", "null(mold=q)", "factory_alt()"])

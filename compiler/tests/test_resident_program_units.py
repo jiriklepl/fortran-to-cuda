@@ -189,6 +189,7 @@ def test_program_statement_stands_before_first_line_of_program(
     tmp_path, opening
 ):
     (text,), _ = _configure_texts(tmp_path, opening + "end\n")
+    opening = opening.replace("!$ ", "   ")
     indent = " " * (len(opening) - len(opening.lstrip()))
     assert text == f"{indent}program fort_main_1\n{opening}end\n"
 
@@ -210,14 +211,21 @@ def test_program_statement_stands_after_split_end_of_unit_before(tmp_path):
     [
         "include 'units.inc'\n",
         "!$ include 'units.inc'\n",
-        "!$ subroutine report\n!$ end subroutine\n",
     ],
-    ids=["INCLUDE", "conditional INCLUDE", "conditional unit"],
+    ids=["INCLUDE", "conditional INCLUDE"],
 )
 def test_program_after_possible_units_stays_unnamed(tmp_path, opening):
-    # Whole units may stand in these lines, and end before the program.
+    # The file may hold whole units, which end before the program.
     text = opening + "print *, 1\nend\n"
-    assert _configure_texts(tmp_path, text)[0] == [text]
+    assert _configure_texts(tmp_path, text)[0] == [text.replace("!$", "  ")]
+
+
+def test_program_after_conditional_unit_gets_name(tmp_path):
+    unit = "!$ subroutine report\n!$ end subroutine\n"
+    program = "print *, 1\nend\n"
+    (text,), _ = _configure_texts(tmp_path, unit + program)
+    unit = unit.replace("!$", "  ")
+    assert text == f"{unit}program fort_main_1\n{program}"
 
 
 @pytest.mark.parametrize("ending", ["end program p", "end"])

@@ -144,7 +144,6 @@ A call keeps every binding of the name, plus Outside code where a missing module
 - no declaration in the sources gives the Receiver a derived type, as for `class(*)`;
 - its type extends, at some step, a type that no source defines;
 - any source has an `INCLUDE` line, whose file could declare an extension or other bindings;
-- a line that only OpenMP compiles, such as `!$ include 'types.inc'`, may declare or rename a type or binding;
 - `ASSOCIATE` or `SELECT TYPE` binds the name that the Receiver starts from;
 - any type has a procedure pointer component of the name;
 - the sources show no routine for the binding in the types above.

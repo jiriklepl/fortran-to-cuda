@@ -30,8 +30,9 @@ change during any later call.
 Where the routine may change what the summary cannot name, the summary gives a
 reason and is unknown.
 
-The summaries read the sources as a compiler without OpenMP does, a line that
-only OpenMP compiles a comment: ``!$ mode = 2`` changes nothing.
+A preparation makes lines that only OpenMP compiles ordinary ones first (see
+``configure.configure_sources``). Of texts that still have such lines, the
+summaries read each as a comment: ``!$ mode = 2`` changes nothing.
 ``ChangeSummaries.with_openmp`` reads them as a compiler with OpenMP does,
 each such line the statement it holds (see ``write_openmp_source``).
 """

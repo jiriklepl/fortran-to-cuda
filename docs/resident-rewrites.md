@@ -306,8 +306,8 @@ When it holds, the specialized body can group newly adjacent Nests. Otherwise th
 
 **The tested values must remain stable throughout the call.** Check diagnostics for the call chain
 leading to a possible modification. Analysis follows variable identity across imports, renames, host
-association and calls. Both OpenMP and non-OpenMP interpretations must agree about the rewrite.
-For instance, `!$ use` might change a constant and `linear(k)` or `reduction(+:s)` can modify a tested value.
+association and calls. OpenMP counts too. For instance, `!$ use` might change a constant
+and `linear(k)` or `reduction(+:s)` can modify a tested value.
 
 Specialization can be refused for any of the following reasons.
 
@@ -320,5 +320,6 @@ Specialization can be refused for any of the following reasons.
 - Supply linked Routine bodies, respect Fortran aliasing and prevent concurrent changes to tested values.
 - Allow for Outside code to access handed arguments and named `COMMON` or `BIND(C)` storage.
 - **List every possible import from missing modules in `outside_code`.** Omitted names are assumed absent.
+  FTC knows the names of intrinsic modules and `omp_lib`.
   A hidden binding can make Specialization unsound. An unlisted MPI Routine without a body can
   yield an unknown summary and block Specialization.
