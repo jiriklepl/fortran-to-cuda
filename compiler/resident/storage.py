@@ -92,7 +92,6 @@ from compiler.resident.routines import (
     read_separate_attributes,
 )
 from compiler.scopes.associate_names import find_leading_name
-from compiler.scopes.resident_entries import list_threaded_routines
 from compiler.scopes.resident_syntax import FUNCTION_NAMES
 from compiler.scopes.segments import read_private_names
 
@@ -490,7 +489,7 @@ def keep_automatic_arrays(
     text: str,
     routines: RoutinePatterns,
     constants: IntegerConstants = NO_CONSTANTS,
-    threaded: Container[str] | None = None,
+    threaded: Container[str] = (),
 ) -> tuple[str, list[KeptArray]]:
     """
     Keep the automatic arrays that the loops of the selected routines use from
@@ -531,11 +530,8 @@ def keep_automatic_arrays(
     ``named_constants.collect_integer_constants``): an array whose bounds they
     give may be left for each iteration to have its own (see
     ``_is_left_private``). Other arrays of constant size count as automatic.
-    ``threaded`` are the routines that several threads may run at once. Without
-    it, they are those that the OpenMP constructs of ``text`` may call (see
-    ``resident_threads.find_threaded_routines``), but not what an
-    **Opaque call** there may run: ``thread_checks`` covers that in a whole
-    preparation.
+    ``threaded`` are the **Threaded routines** (see
+    ``resident_threads.find_threaded_routines``).
     Returns the new text and a record per array.
 
     These arrays stay as they are:
@@ -551,9 +547,6 @@ def keep_automatic_arrays(
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None:
         return text, []
-
-    if threaded is None:
-        threaded = list_threaded_routines([text]).holders
 
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []

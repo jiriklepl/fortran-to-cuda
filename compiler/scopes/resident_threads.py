@@ -1,9 +1,9 @@
 """
-The **Routines** that the threads of OpenMP constructs may run.
+The **Threaded routines** of some sources.
 
 The arrays that live from call to call, the **Entries** and the residency
-domain serve one thread. What the constructs of the prepared sources may call
-therefore stays as it is written (see ``find_threaded_routines``).
+domain serve one thread. A **Threaded routine** therefore stays as it is
+written (see ``find_threaded_routines``).
 """
 
 from __future__ import annotations
@@ -16,7 +16,13 @@ from typing import NamedTuple
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.accepted_forms import find_refusals
-from compiler.frontend.openmp import NAME, join_directive, read_openmp_line
+from compiler.frontend.openmp import (
+    LOOP_CONSTRUCTS,
+    NAME,
+    Directive,
+    find_construct_end,
+    list_directives,
+)
 from compiler.frontend.syntax import (
     find_statement_of,
     get_actual_value,
@@ -31,6 +37,7 @@ from compiler.resident.callees import (
     Callees,
     resolve_name_at,
 )
+from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.names import read_generic_specs
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
@@ -39,47 +46,35 @@ from compiler.scopes.resident_calls import (
     list_given_routines,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_syntax import is_do_construct
 
-# How fixed form also starts a line that OpenMP reads.
-# No line of free form starts so.
-_FIXED_SENTINEL = re.compile(r"(?im)^[c*](?=\$)")
-
-# What opens or ends a construct whose statements a team runs, or whichever of
-# its threads takes up a task.
-# A METADIRECTIVE that may choose such a construct counts.
-_THREADING = re.compile(r"(?i)(?!cancel).*(?:parallel|teams|\btask(?:loop)?\b)")
-
-# The name of a construct that holds one DO loop, and may go without an end.
-_HOLDING_LOOP = re.compile(r"(?i)[a-z\s]*(?:do|simd|loop|distribute)\b")
+# The words of each directive known to start no threads, up to its first
+# clause with arguments.
+# Any other counts as a construct, such as a METADIRECTIVE that may choose one.
+_SERIAL = re.compile(
+    r"""(?x)
+    (?:end|atomic|cancel|cancellation|declare|flush)(?:\ .+)?
+    | (?:barrier|critical|depobj|distribute|do|loop|masked|master|ordered
+        |requires|scan|scope|sections?|simd|single|taskgroup|taskwait|taskyield
+        |threadprivate|workshare)
+      (?:\ (?:nowait|ordered|simd|threads))*
+    """
+)
 
 # An operator, which may run a routine of a source.
 _OPERATOR = re.compile(r"\.[a-z]+\.|\*\*|//|[=/<>]=|[-+*/<>]")
+
+_C_FUNLOC = Callee(INTRINSIC + "c_funloc")
 
 # A routine of the OpenMP library, which calls nothing back, unless a source
 # defines one of such a name.
 _OPENMP_ROUTINE = re.compile(r"(?i)omp_\w+")
 
-_C_FUNLOC = Callee(INTRINSIC + "c_funloc")
-
-# A line that only OpenMP reads and that may hold a call that is not read:
-# where the source does not parse with it, or where fixed form puts a digit
-# after the sentinel.
-_UNREAD = re.compile(r"(?i)\s*!\$(?:[\s&\d]|omp\d|$)")
-
-
-def unify_sentinels(text: str) -> str:
-    """
-    Start each line that OpenMP reads as free form does: ``!$omp`` for
-    ``C$OMP``, and ``!$`` for ``C$``.
-    """
-    return _FIXED_SENTINEL.sub("!", text)
-
 
 class ThreadedRoutines(NamedTuple):
-    """What the threads of the constructs of some sources may run."""
+    """The **Threaded routines** of some sources."""
 
-    # By routine that threads may run: the routines whose constructs may
-    # reach it.
+    # By **Threaded routine**: the routines whose constructs may reach it.
     holders: Mapping[str, Sequence[str]]
 
     # Whether threads make an **Opaque call**, which may run any routine.
@@ -89,10 +84,8 @@ class ThreadedRoutines(NamedTuple):
 class _Lines(NamedTuple):
     """Some lines of a source, counted from one."""
 
-    source: Sequence[str]
-
-    # The OpenMP directives of the whole source, by their first lines.
-    directives: Mapping[int, str]
+    # The OpenMP directives of the routine that holds the lines.
+    directives: Sequence[Directive]
 
     first: int
     last: int
@@ -108,45 +101,50 @@ class _Calls(NamedTuple):
     opaque: bool
 
 
-def _list_directives(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
-    """List the OpenMP directives of a source, each with its first line."""
-    remaining = iter(enumerate(lines, 1))
-    for number, line in remaining:
-        opening = read_openmp_line(line)
-        if opening is not None:
-            whole = join_directive(number, opening, remaining)
-            yield number, (opening if whole is None else whole.text).strip()
+def _get_line(directive: Directive) -> int:
+    """Get the first line of a directive, counted from one."""
+    return directive.lines[0] + 1
 
 
-def _find_last_line(opening: int, routine: _Lines, node: Base) -> int:
+def _starts_threads(directive: Directive) -> bool:
+    """
+    Tell whether a team may run what follows a directive, or whichever of its
+    threads takes up a task.
+    """
+    # ``critical (update)`` has no word without arguments.
+    words = directive.words or directive.text.partition("(")[0].strip().lower()
+    return _SERIAL.fullmatch(words) is None
+
+
+def _find_last_line(opening: Directive, routine: _Lines, node: Base) -> int:
     """
     Find the last line of the construct that a directive of a routine opens.
 
-    That is the end of the DO loop after the directive of a loop. Any other
-    construct goes to its end directive, or, where that is not found, to the
-    end of the routine.
+    That is the end of the DO loop after the directive of a loop, or the end
+    directive of any other construct. Where that is not found, it is the end
+    of the routine.
     """
-    if _HOLDING_LOOP.match(routine.directives[opening]):
+    first = _get_line(opening)
+    words = f" {opening.words} "
+    if any(f" {name} " in words for name in LOOP_CONSTRUCTS):
         spans = [
-            read_line_span(loop)
-            for loop in walk(node)
-            if kind_of(loop).endswith("_Do_Construct")
+            read_line_span(loop) for loop in walk(node) if is_do_construct(loop)
         ]
 
         # Where several loops start on that line, the outermost ends last.
         return min(
-            (span for span in spans if span[0] > opening),
+            (span for span in spans if span[0] > first),
             key=lambda span: (span[0], -span[1]),
-            default=(opening, routine.last),
+            default=(first, routine.last),
         )[1]
 
-    depth = 0
-    for number, directive in routine.directives.items():
-        if number >= opening and _THREADING.match(directive):
-            depth += -1 if directive.lower().startswith("end") else 1
-            if depth == 0:
-                return number
-    return routine.last
+    following = (
+        (_get_line(directive), directive.words)
+        for directive in routine.directives
+        if _get_line(directive) > first
+    )
+    end = find_construct_end(opening.words, following)
+    return routine.last if end is None else end
 
 
 def _list_handed(
@@ -205,9 +203,9 @@ def _read_calls(
     model = facts.get_call_model()
     scopes, routines = model.scopes[name], model.routines
     clauses = " ".join(
-        directive.lower()
-        for number, directive in lines.directives.items()
-        if lines.holds(number)
+        directive.text.lower()
+        for directive in lines.directives
+        if lines.holds(_get_line(directive))
     )
     found = [
         (written, callees)
@@ -223,7 +221,7 @@ def _read_calls(
         for spec in read_generic_specs(f"operator({symbol})")
     ]
 
-    opaque = any(map(_UNREAD.match, lines.source[lines.first - 1 : lines.last]))
+    opaque = False
     for site in list_direct_sites(facts, name):
         line = get_first_line(find_statement_of(site.node))
         if line is not None and not lines.holds(line):
@@ -270,7 +268,7 @@ def _read_calls(
 
 def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     """
-    Find the routines that the threads of the constructs of the sources run.
+    Find the **Threaded routines** of the sources.
 
     Those are the routines that a construct calls, and all that they call in
     turn. A construct is one that makes a team or a task, in a routine or a
@@ -289,28 +287,40 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     model = facts.get_call_model()
     places: dict[str, _Lines] = {}
     constructs: list[tuple[str, _Lines]] = []
+    opaque = False
     for text, tree in zip(
         facts.analysis.texts, facts.analysis.trees, strict=True
     ):
-        source = unify_sentinels(text).splitlines()
-        directives = dict(_list_directives(source))
+        source = text.splitlines()
+
+        # Only an edit of the project can still write a form that is not
+        # accepted, or a line that does not parse in a build with OpenMP.
+        opaque |= bool(find_refusals(tree).source) or any(
+            map(OPENMP_ONLY_LINE.match, source)
+        )
+
+        directives = list(list_directives(source))
         nodes = {
             routine.qualified: routine.node for routine in list_routines(tree)
         }
-        inside = {
-            name: _Lines(source, directives, *read_line_span(node))
-            for name, node in nodes.items()
-        }
+        inside: dict[str, _Lines] = {}
+        for name, node in nodes.items():
+            first, last = read_line_span(node)
+            inside[name] = _Lines(
+                [
+                    each
+                    for each in directives
+                    if first <= _get_line(each) <= last
+                ],
+                first,
+                last,
+            )
         places |= inside
-        for number, directive in directives.items():
-            if not _THREADING.match(directive) or directive.lower().startswith(
-                "end"
-            ):
-                continue
 
+        for directive in filter(_starts_threads, directives):
             # An internal routine stands inside the lines of its host.
-            # Outside every routine stand declarations alone, such as a
-            # DECLARE VARIANT that names a construct.
+            # Outside every routine stand declarations alone.
+            number = _get_line(directive)
             holder = max(
                 (name for name in inside if inside[name].holds(number)),
                 key=lambda name: inside[name].first,
@@ -319,14 +329,10 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
             if holder is None:
                 continue
 
-            last = _find_last_line(number, inside[holder], nodes[holder])
+            last = _find_last_line(directive, inside[holder], nodes[holder])
             constructs.append(
                 (holder, inside[holder]._replace(first=number, last=last))
             )
-
-    # A form that would stop the preparation can still stand on a ``C$`` line
-    # or in what the project's edit writes.
-    opaque = any(find_refusals(tree).source for tree in facts.analysis.trees)
 
     # These run routines that no statement names.
     routines = model.routines

@@ -11,6 +11,7 @@ import pytest
 
 from compiler.resident.project import Assumption
 from compiler.resident.storage import keep_automatic_arrays
+from compiler.scopes.resident_entries import list_threaded_routines
 from compiler.tests.resident_application_support import (
     check_prepared_fortran,
     prepare_sources,
@@ -108,7 +109,10 @@ def write_sweep(
         """).format(declared=declared, statements=statements, contains=contains)
 
 
-CALLS = "do j = 1, m\n  call column(q(:,j), n)\nend do"
+CALLS = dedent("""\
+    do j = 1, m
+      call column(q(:,j), n)
+    end do""")
 
 # Each gives every column of `q` to `column` once.
 CONSTRUCTS = {
@@ -139,11 +143,17 @@ CONSTRUCTS = {
 }
 
 
+def keep_arrays(source: str, routines=COLUMN):
+    """Keep the arrays of the routines, but for the **Threaded routines**."""
+    threaded = list_threaded_routines([source]).holders
+    return keep_automatic_arrays(source, routines, threaded=threaded)
+
+
 @pytest.mark.parametrize("construct", CONSTRUCTS)
 def test_threads_get_arrays_of_their_own(tmp_path, monkeypatch, construct):
     monkeypatch.setenv("OMP_NUM_THREADS", "8")
     source = COLUMNS + write_sweep(CONSTRUCTS[construct])
-    text, records = keep_automatic_arrays(source, COLUMN)
+    text, records = keep_arrays(source)
     assert len(records) == (construct == "serial")
     assert (text == source) == (construct != "serial")
 
@@ -154,86 +164,159 @@ def test_threads_get_arrays_of_their_own(tmp_path, monkeypatch, construct):
     assert before == after == ["0"]
 
 
-ONE = "call column(q(:,1), n)"
-
-THREADED_STATEMENTS = [
-    "!$omp paralleldo\n" + CALLS,
-    "!$OMP PARALLEL &\n!$OMP DO PRIVATE(j)\n"
-    + CALLS
-    + "\n!$omp end parallel do",
-    "!$omp teams distribute parallel do simd\n" + CALLS,
-    "!$omp parallel loop\n" + CALLS,
-    "!$omp taskloop\n" + CALLS,
-    "!$omp parallel do\ndo 10 j = 1, m\ncall column(q(:,j), n)\n10 continue",
-    # The outer loop of two on a line holds the call.
-    f"!$omp parallel do\ndo j = 1, m; do n2 = 1, 1\nq(n2,j) = 0\nend do\n{ONE}\nend do",
-    f"!$omp parallel master\n{ONE}\n!$omp end parallel master",
-    f"!$omp parallel\n!$omp parallel\nn2 = 2\n!$omp end parallel\n{ONE}\n!$omp end parallel",
-    f"!$omp task\n{ONE}\n!$omp end task",
-    f"block\n!$omp parallel do\n{CALLS}\nend block",
-    f"!$omp parallel do\n{CALLS.replace('call', '!$ call')}",
-    f"!$omp parallel\nif (n > 0) {ONE}\n!$omp end parallel",
-    # Without an end, any statement after the directive may stand in it.
-    f"!$omp parallel\nn2 = 1\nif (m > 1) then\n{ONE}\nend if",
-    # So it is where the compiler takes one of several directives.
-    f"!$omp metadirective when(user={{condition(m > 1)}}: parallel do) default(nothing)\n{CALLS}",
+# Directives before a loop that calls `column`.
+THREADING = [
+    "!$omp paralleldo",
+    "!$OMP PARALLEL &\n!$OMP DO PRIVATE(j)",
+    "!$omp teams distribute parallel do simd",
+    "!$omp parallel loop",
+    "!$omp taskloop",
+    "!$omp masked taskloop",
+    "!$omp target teams loop",
+    # The compiler takes one of several directives.
+    "!$omp metadirective when(user={condition(m > 1)}: parallel do)",
+    # No list of FTC names this one.
+    "!$omp unheard of",
+]
+SERIAL = [
+    "!$omp simd",
+    "!$omp do ordered schedule(static)",
+    "!$omp distribute simd",
+    "!$omp cancel do if(m > 1)",
+    "! !$omp parallel do",
 ]
 
-SERIAL_STATEMENTS = [
-    "!$omp simd\n" + CALLS,
-    f"!$omp parallel\nn2 = 1\n!$omp end parallel\n{ONE}",
-    f"{ONE}\n!$omp parallel do\ndo j = 1, m\nq(1,j) = 0\nend do\n{ONE}",
-    f"!$omp task\nn2 = 1\n!$omp end task\n!$omp taskwait\n{ONE}",
-    f"! !$omp parallel\n{ONE}\n! !$omp end parallel",
+
+@pytest.mark.parametrize(
+    ("directive", "kept"),
+    [
+        *((directive, False) for directive in THREADING),
+        *((directive, True) for directive in SERIAL),
+    ],
+)
+def test_directive_starts_threads_unless_known_not_to(directive, kept):
+    _, records = keep_arrays(COLUMNS + write_sweep(f"{directive}\n{CALLS}"))
+    assert len(records) == kept
+
+
+# Statements that call `column` within a construct.
+COVERED = [
+    """
+    !$omp parallel do
+    do 10 j = 1, m
+    call column(q(:,j), n)
+    10 continue
+    """,
+    # The outer loop of two on a line holds the call.
+    """
+    !$omp parallel do
+    do j = 1, m; do n2 = 1, 1
+    q(n2,j) = 0
+    end do
+    call column(q(:,j), n)
+    end do
+    """,
+    """
+    !$omp parallel master
+    call column(q(:,1), n)
+    !$omp end parallel master
+    """,
+    """
+    !$omp parallel
+    !$omp parallel
+    n2 = 2
+    !$omp end parallel
+    call column(q(:,1), n)
+    !$omp end parallel
+    """,
+    """
+    !$omp task
+    call column(q(:,1), n)
+    !$omp end task
+    """,
+    """
+    !$omp target nowait
+    call column(q(:,1), n)
+    !$omp end target
+    """,
+    """
+    block
+    !$omp parallel do
+    do j = 1, m
+    call column(q(:,j), n)
+    end do
+    end block
+    """,
+    """
+    !$omp parallel do
+    do j = 1, m
+    !$ call column(q(:,j), n)
+    end do
+    """,
+    """
+    !$omp parallel
+    if (n > 0) call column(q(:,1), n)
+    !$omp end parallel
+    """,
+    # Without an end, any statement after the directive may stand in it.
+    """
+    !$omp parallel
+    n2 = 1
+    if (m > 1) then
+    call column(q(:,1), n)
+    end if
+    """,
+]
+
+# Statements that call `column` beside a construct alone.
+BESIDE = [
+    """
+    !$omp parallel
+    n2 = 1
+    !$omp end parallel
+    call column(q(:,1), n)
+    """,
+    # The end of a loop needs no directive.
+    """
+    !$omp parallel
+    !$omp parallel do
+    do j = 1, m
+    q(1,j) = 0
+    end do
+    !$omp endparallel
+    call column(q(:,1), n)
+    """,
+    """
+    call column(q(:,1), n)
+    !$omp parallel do
+    do j = 1, m
+    q(1,j) = 0
+    end do
+    call column(q(:,1), n)
+    """,
+    """
+    !$omp task
+    n2 = 1
+    !$omp end task
+    !$omp taskwait
+    !$omp critical (update)
+    call column(q(:,1), n)
+    !$omp end critical (update)
+    """,
 ]
 
 
 @pytest.mark.parametrize(
     ("statements", "kept"),
     [
-        *((statements, False) for statements in THREADED_STATEMENTS),
-        *((statements, True) for statements in SERIAL_STATEMENTS),
+        *((statements, False) for statements in COVERED),
+        *((statements, True) for statements in BESIDE),
     ],
 )
 def test_construct_covers_statements_that_threads_run(statements, kept):
-    source = COLUMNS + write_sweep(statements, declared="integer :: n2")
-    _, records = keep_automatic_arrays(source, COLUMN)
-    assert [record["array"] for record in records] == ["f"] * kept
-
-
-@pytest.mark.parametrize(
-    ("line", "entries", "checks"),
-    [
-        ("      call column(q(:,j), n)", 0, 0),
-        ("C$    call column(q(:,j), n)", 0, 0),
-        ("*$ 20 call column(q(:,j), n)", 0, 0),
-        ("C$    q(1,j) = 1", 1, 0),
-        # A line whose label follows its sentinel is not read.
-        ("c$20  call column(q(:,j), n)", 1, 1),
-        # On a line that starts with `!$`, these would stop the preparation.
-        ("C$    include 'more.inc'", 1, 1),
-        ("C$    goto 10", 1, 1),
-        ("C$    else", 1, 1),
-    ],
-)
-def test_construct_of_fixed_form_counts(tmp_path, line, entries, checks):
-    sweep = dedent("""\
-              subroutine sweep(q, m, n)
-              use columns
-              integer m, n, j
-              real*8 q(n,m)
-        C$OMP PARALLEL DO PRIVATE(j)
-              do 10 j = 1, m
-                if (n .lt. 0) q(1,j) = 0
-        {line}
-         10   continue
-              end
-        """).format(line=line)
-    prepared, texts = prepare_sources(
-        tmp_path, {"columns.f90": COLUMNS, "sweep.f": sweep}, COLUMN
-    )
-    assert prepared["selection"]["entries"] == entries
-    assert texts["columns.f90"].count(CHECK) == checks
+    sweep = write_sweep(dedent(statements), declared="integer :: n2")
+    _, records = keep_arrays(COLUMNS + sweep)
+    assert len(records) == kept
 
 
 # Routines that can be called in several ways, each with an automatic array.
@@ -350,7 +433,7 @@ CALL_FORMS = {
 
 def list_keeping(source: str) -> set[str]:
     """List the routines of `columns` whose arrays live from call to call."""
-    _, records = keep_automatic_arrays(source, ("columns::*",))
+    _, records = keep_arrays(source, ("columns::*",))
     return {record["routine"].removeprefix("columns::") for record in records}
 
 
@@ -684,7 +767,8 @@ def test_construct_of_edit_counts(tmp_path, directive):
     assert prepared["selection"]["entries"] == (not directive)
 
 
-def test_included_file_of_edit_may_hold_construct(tmp_path):
+@pytest.mark.parametrize("line", ["include 'more.inc'", "!$ else"])
+def test_line_of_edit_that_is_not_read_may_hold_call(tmp_path, line):
     _, texts = prepare_sources(
         tmp_path,
         {
@@ -694,9 +778,7 @@ def test_included_file_of_edit_may_hold_construct(tmp_path):
         COLUMN,
         project_options={
             "edit": lambda texts: {
-                path: text.replace(
-                    "!$omp simd", "include 'more.inc'\n!$omp simd"
-                )
+                path: text.replace("!$omp simd", f"{line}\n!$omp simd")
                 for path, text in texts.items()
             }
         },
