@@ -341,8 +341,11 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
             calls.targets & places.keys(),
             lambda name: read_called(name).targets & places.keys(),
         )
-        opaque |= calls.opaque or any(
-            read_called(name).opaque for name in entered
+        opaque |= (
+            calls.opaque
+            # Nothing tells all that the body of a refused routine runs.
+            or not routines.refused.keys().isdisjoint({holder, *entered})
+            or any(read_called(name).opaque for name in entered)
         )
         for name in entered:
             holders.setdefault(name, set()).add(holder)

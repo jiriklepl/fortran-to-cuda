@@ -292,6 +292,19 @@ CALL_FORMS = {
             call column(q(:,k), n)
             end subroutine"""),
     ),
+    # What the statements of a refused routine call counts, too.
+    "refused": CallForm(
+        "call inner(j)",
+        {"column"},
+        contains=dedent("""\
+            contains
+            subroutine inner(k)
+            integer, intent(in) :: k
+            if (k < 0) goto 10
+            call column(q(:,k), n)
+            10 continue
+            end subroutine"""),
+    ),
     "named as the OpenMP library": CallForm(
         "call omp_inner(j)",
         {"column"},
@@ -736,6 +749,9 @@ OPAQUE_CALLS = {
     ),
     "given pointer": ("", "", "call run(choose(), q(:,j), n)"),
     "unknown": ("external :: elsewhere", "", "call elsewhere(q(:,j), n)"),
+    "refused": ("", "", "call jump(q(:,j), n)"),
+    "handed refused": ("", "", "call run(jump, q(:,j), n)"),
+    "ENTRY statement": ("", "", "call second(q(:,j), n)"),
 }
 
 CHECK = "call resident_require_one_thread("
@@ -910,6 +926,10 @@ def test_c_code_that_threads_call_may_call_back(
 
 # Sources with threads that may run what FTC does not read or find.
 UNREAD = {
+    # The construct stands in a refused routine.
+    "refused": write_sweep(
+        "if (n < 0) goto 10\n!$omp parallel\nprint *, 1\n!$omp end parallel\n10 continue"
+    ),
     "included": write_sweep(
         "!$omp parallel\ninclude 'more.inc'\n!$omp end parallel"
     ),

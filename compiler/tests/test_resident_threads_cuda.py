@@ -89,11 +89,18 @@ CASES = {
     ),
 }
 
-# Threads call `column` through a pointer.
+# Threads call `column` through a pointer, or through a routine that they enter
+# at its ENTRY statement.
 # That ends an epoch, so nothing launches there; `serial` has such threads in a
 # routine that it never calls.
 OPAQUE_CASES = {
     "threads": ThreadCase(COLUMNS + write_opaque_sweep("pointer")),
+    "entry": ThreadCase(
+        COLUMNS.replace(
+            "call column(q, n)", "entry second(q, n)\ncall column(q, n)"
+        )
+        + write_opaque_sweep("ENTRY statement")
+    ),
     "serial": ThreadCase(
         COLUMNS
         + write_sweep(CONSTRUCTS["serial"])
@@ -175,16 +182,17 @@ def test_threads_compute_values_of_native_program(threaded, name):
     check_runs(threaded, f"outside_{name}", 0, runs)
 
 
+@pytest.mark.parametrize("name", ["threads", "entry"])
 @pytest.mark.parametrize("place", ["epoch", "outside"])
-def test_check_stops_call_of_several_threads_alone(checked, place):
+def test_check_stops_call_of_several_threads_alone(checked, place, name):
     launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0
     check_runs(checked, f"{place}_serial", launches)
 
     # A team of one thread makes one call at a time.
-    program = checked[f"{place}_threads"]
+    program = checked[f"{place}_{name}"]
     assert run_threads(program, threads=1).output == "0\n"
 
     with pytest.raises(AssertionError) as stopped:
         run_threads(program)
-    message = "columns_threads::column is selected for the device, but"
+    message = f"columns_{name}::column is selected for the device, but"
     assert str(stopped.value).count(message) == 1
