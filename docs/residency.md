@@ -217,8 +217,8 @@ Nests that fill such an object's arrays then stay on the host. The reason in `re
   Host access happens only at the call that hands the routine over, and the thread asks for nothing itself.
   If C keeps the routine for later calls instead, put `!$fort publish` before each of them.
 
-**Join the thread before any Nest that names these arrays.** The Nest takes their values to the device even if none
-of its loops has an iteration, and later Nests would then miss what the thread changes. A Nest that names an array only
+**Join the thread before any Nest that names these arrays**, even one without iterations. FTC may take their values
+to the device there, and later Nests would then miss what the thread changes. A Nest that uses such an array only
 under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. Its reason starts with
 `a thread may still use`.
 
