@@ -14,12 +14,28 @@ from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.resolver import (
+    find_implicit_types,
+    list_listed_names,
+    list_specification_statements,
+    list_typing_scopes,
+    read_imports,
+)
 from compiler.frontend.syntax import (
+    ARRAY_ATTRIBUTES,
+    find_dimension,
+    find_entity_shape,
+    find_part,
     find_statement_of,
+    get_array_specs,
+    get_assignment_target,
     get_item_span,
+    get_reference_name,
     get_specifier,
     kind_of,
+    list_actual_arguments,
     list_children,
+    read_entity_name,
 )
 
 # The kinds of nodes that accepted sources hold.
@@ -87,13 +103,13 @@ Procedure_Stmt Program Program_Stmt Protected_Stmt Read_Stmt
 Real_Literal_Constant Rename Return_Stmt Rewind_Stmt Round_Edit_Desc Save_Stmt
 Saved_Entity Section_Subscript Select_Case_Stmt Select_Type_Construct
 Select_Type_Stmt Sequence_Stmt Sign_Edit_Desc Signed_Int_Literal_Constant
-Signed_Real_Literal_Constant Specific_Binding Specification_Part
-Stmt_Function_Stmt Stop_Code Stop_Stmt Structure_Constructor Subroutine_Body
-Subroutine_Stmt Subroutine_Subprogram Subscript_Triplet Substring
-Substring_Range Suffix Target_Entity_Decl Target_Stmt Type_Attr_Spec
-Type_Bound_Procedure_Part Type_Declaration_Stmt Type_Guard_Stmt Type_Name
-Type_Param_Value Use_Stmt V Value_Stmt Wait_Spec Wait_Stmt Where_Construct
-Where_Construct_Stmt Where_Stmt Write_Stmt
+Signed_Real_Literal_Constant Specific_Binding Specification_Part Stop_Code
+Stop_Stmt Structure_Constructor Subroutine_Body Subroutine_Stmt
+Subroutine_Subprogram Subscript_Triplet Substring Substring_Range Suffix
+Target_Entity_Decl Target_Stmt Type_Attr_Spec Type_Bound_Procedure_Part
+Type_Declaration_Stmt Type_Guard_Stmt Type_Name Type_Param_Value Use_Stmt V
+Value_Stmt Wait_Spec Wait_Stmt Where_Construct Where_Construct_Stmt Where_Stmt
+Write_Stmt
 """
 ACCEPTED = frozenset(_ACCEPTED_KINDS.split())
 
@@ -116,6 +132,7 @@ _COMMON = "COMMON"
 _ENTRY = "an ENTRY statement"
 _FINAL = "a FINAL binding"
 _RANK = "assumed rank"
+_STATEMENT_FUNCTION = "a statement function"
 _VOLATILE = "VOLATILE"
 REFUSED = {
     "Alt_Return_Spec": _BRANCH,
@@ -133,6 +150,7 @@ REFUSED = {
     "Main_Program0": "a main program without a PROGRAM statement",
     "Select_Rank_Construct": _RANK,
     "Separate_Module_Subprogram": _SEPARATE,
+    "Stmt_Function_Stmt": _STATEMENT_FUNCTION,
     "Submodule": "a submodule",
     "Volatile_Stmt": _VOLATILE,
 }
@@ -204,6 +222,12 @@ def _read_refusals(tree: Base) -> Refusals:
     # Each routine after the one it stands in, or None.
     hosts: list[tuple[Base, Base | None]] = []
 
+    def refuse(routine: Base, refusal: Refusal) -> None:
+        """Keep the first refusal of a routine."""
+        known = routines.get(id(routine))
+        if known is None or refusal.line < known.line:
+            routines[id(routine)] = refusal
+
     pending: list[tuple[object, Base | None]] = [(tree, None)]
     while pending:
         node, routine = pending.pop()
@@ -232,6 +256,10 @@ def _read_refusals(tree: Base) -> Refusals:
         if kind in _ROUTINES:
             hosts.append((node, routine))
             routine = node
+            function = _find_statement_function(node)
+            if function is not None:
+                line = _read_first_line(function)
+                refuse(node, Refusal(_STATEMENT_FUNCTION, line))
 
         form = _name_refused_form(node, kind)
         if form is None and kind == "Equivalence_Stmt" and routine is None:
@@ -243,11 +271,8 @@ def _read_refusals(tree: Base) -> Refusals:
         refusal = Refusal(form, _read_first_line(node))
         if routine is None or form in _SOURCE_FORMS:
             source.append(refusal)
-        elif (
-            id(routine) not in routines
-            or refusal.line < routines[id(routine)].line
-        ):
-            routines[id(routine)] = refusal
+        else:
+            refuse(routine, refusal)
 
     for node, host in hosts:
         if host is not None and id(host) in routines:
@@ -272,6 +297,73 @@ def _name_refused_form(node: Base, kind: str) -> str | None:
     if kind.removesuffix("_List") not in ACCEPTED:
         return f"an unknown form ({kind})"
     return None
+
+
+def _find_statement_function(routine: Base) -> Base | None:
+    """
+    Find the first statement function of a routine: ``half(x) = x/2``.
+
+    The parser reads it as an assignment to an array element, so it is one
+    unless the source shows an array.
+    The routine or a host may declare the array, and a USE statement may list
+    it. Under IMPLICIT NONE, any name that the routine does not declare is an
+    array too, since a statement function needs a type.
+    """
+    statement = next(
+        (
+            item
+            for item in list_children(find_part(routine, "Execution_Part"))
+            if kind_of(item) not in _UNREAD
+        ),
+        None,
+    )
+    if statement is None or kind_of(statement) != "Assignment_Stmt":
+        return None
+
+    target = get_assignment_target(statement)
+    if kind_of(target) != "Part_Ref" or any(
+        kind_of(item) != "Name" for item in list_actual_arguments(target)
+    ):
+        return None
+
+    name = get_reference_name(target)
+    is_array = _declares_array(routine, name)
+    if is_array is None:
+        is_array = name[0] not in find_implicit_types(routine) or any(
+            _declares_array(scope, name)
+            or name in list_listed_names(read_imports(scope))
+            for scope in list_typing_scopes(routine)
+        )
+    return None if is_array else statement
+
+
+def _declares_array(scope: Base, name: str) -> bool | None:
+    """
+    Tell whether what a scope declares by a lower-case name is an array.
+
+    Returns None where the scope has no type declaration or shape for it.
+    """
+    declared = None
+    for statement in list_specification_statements(scope):
+        kind = kind_of(statement)
+        if kind == "Type_Declaration_Stmt":
+            _type, attributes, entities = statement.items
+            shapes = {
+                read_entity_name(entity): find_entity_shape(
+                    entity, find_dimension(attributes)
+                )
+                for entity in list_children(entities)
+            }
+        elif kind in ARRAY_ATTRIBUTES or kind == "Cray_Pointer_Stmt":
+            shapes = get_array_specs(statement)
+        else:
+            continue
+
+        if shapes.get(name) is not None:
+            return True
+        if name in shapes:
+            declared = False
+    return declared
 
 
 def _is_module_prefix(node: object) -> bool:

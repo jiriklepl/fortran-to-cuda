@@ -1617,38 +1617,6 @@ end module
             # The routine that the module keeps to itself is not looked for.
             [],
         ),
-        # A statement function of the caller, whose type is implicit.
-        (
-            {
-                "walls": write_walls(
-                    uses=dedent("""\
-                        use spare, only: point
-                        use fields, only: points, u, w
-                        """),
-                    declarations="implicit real(8) (s)",
-                    weighted=dedent("""\
-                        pure function scaled(p, x) result(r)
-                          type(point), intent(in) :: p
-                          real(8), intent(in) :: x
-                          real(8) :: r
-                          r = p%dist * x
-                        end function
-
-                        """),
-                    sample=dedent("""\
-                        subroutine sample()
-                          integer :: i
-                          type(point) :: q
-                          real(8) :: x
-                          scaled(q, x) = -q%dist * x
-                          do i = 1, 3
-                            w(i) = scaled(points(i), 1d0)
-                          end do
-                        end subroutine"""),
-                )
-            },
-            ["walls::sample gives scaled a meaning of its own"],
-        ),
     ],
 )
 def test_call_by_name_that_may_mean_another_routine_stays(sources, reasons):
@@ -2310,15 +2278,6 @@ end function; function unused() result(r)
   r = p%dist * f(p%xi, p%yj, p%zk) + 0 * mine%dist
 #undef points""",
             "walls::weighted has a line of the preprocessor",
-        ),
-        # A statement function whose dummy argument has the dummy's name.
-        (
-            """\
-  real(8) :: doubled
-  doubled(p) = 2 * p%dist
-  r = doubled(p) * f(p%xi, p%yj, p%zk)""",
-            "walls::weighted names p or points as an argument of a statement "
-            "function",
         ),
         # A FORMAT statement, whose scale factor is no name.
         (

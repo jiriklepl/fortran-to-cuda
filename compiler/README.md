@@ -77,13 +77,17 @@ See [why](../docs/adr/0001-supported-fortran.md).
 | `FINAL` binding, submodule, separate module procedure, `INCLUDE` line or main program without a `PROGRAM` statement | Preparation stops and names the line. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
 | On a line that only OpenMP compiles, such as `!$ goto 10`, any refused form or code FTC can't parse | The same |
-| `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray or assumed rank in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
+| `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray, assumed rank or a statement function in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
 
 `refused` in `prepared.json` lists each refused Routine. Preparation stops if the description names one
-or if a stay may be open in it. A branch to a label includes alternate `RETURN` and `ERR=`, `END=` or `EOR=`.
-A labelled `DO` or `FORMAT` without a branch is accepted, and so is `EQUIVALENCE` in a Routine,
-though a Nest that uses such storage stays on the host. A `BLOCK DATA` unit is accepted with its `COMMON`,
-as no accepted Routine can read that. In place of an `INCLUDE` line, use `#include`, which FTC expands.
+or if a stay may be open in it.
+
+- **Branches** — Alternate `RETURN` and `ERR=`, `END=` or `EOR=` count. A labelled `DO` or `FORMAT` without a branch is accepted.
+- **Statement functions** — `f(i) = 2*i` as the first statement could also set an array element. If the source
+  doesn't show which it is, FTC refuses the Routine. `IMPLICIT NONE` settles it.
+- **`EQUIVALENCE`** — It is accepted in a Routine, but a Nest that uses such storage stays on the host.
+- **`BLOCK DATA`** — It is accepted with its `COMMON`, as no accepted Routine can read that.
+- **`INCLUDE`** — Use `#include` instead, which FTC expands.
 
 List the refused forms of a folder of sources without preparing them.
 

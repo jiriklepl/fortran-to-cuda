@@ -61,6 +61,13 @@ contains
 10  continue
   end subroutine
 
+  subroutine halve(n)
+    integer, intent(in) :: n
+    real(8) :: half, x
+    half(x) = x/2
+    a(n) = half(a(n))
+  end subroutine
+
   subroutine label_jump(n) bind(c, name="legacy_jump")
     integer, value :: n
     if (n < 0) goto 10
@@ -111,6 +118,18 @@ contains
     s = total(n)
     do i = 1, size(a)
       a(i) = a(i) + s
+    end do
+  end subroutine
+
+  subroutine by_statement_function(n)
+    integer, intent(in) :: n
+    integer :: i
+    do i = 1, size(a)
+      a(i) = a(i) + 1
+    end do
+    call halve(n)
+    do i = 1, size(a)
+      a(i) = a(i)/2
     end do
   end subroutine
 

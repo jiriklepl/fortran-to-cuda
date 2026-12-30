@@ -32,7 +32,6 @@ from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.syntax import (
     find_part,
     get_argument_list,
-    get_assignment_target,
     get_condition,
     get_construct_name,
     get_item_span,
@@ -1216,10 +1215,8 @@ def _is_executable(statement: str) -> bool | None:
     Tell whether a statement is executable, as the parser reads it in a
     routine of its own: ``tid = 0`` is, ``integer :: tid`` is not.
 
-    None for text that is not one statement, or for one that may stand on
-    either side of the specification statements: ``f(x) = x + 1`` is a
-    statement function where ``f`` is no array, which the parser reads as
-    an assignment.
+    None for text that is not one statement, and for a FORMAT statement, which
+    may stand in either part.
     """
     try:
         unit = parse_fortran_once(
@@ -1247,12 +1244,6 @@ def _is_executable(statement: str) -> bool | None:
     if len(statements) != 1:
         return None
     (found,) = statements
-
-    # A FORMAT statement may stand in either part.
-    if kind_of(found) == "Format_Stmt" or (
-        kind_of(found) == "Assignment_Stmt"
-        and kind_of(get_assignment_target(found)) == "Part_Ref"
-    ):
+    if kind_of(found) == "Format_Stmt":
         return None
-
     return parts == ["Execution_Part"]
