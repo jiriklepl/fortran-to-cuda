@@ -1353,8 +1353,7 @@ def register_associates(analysis: SourceEffects, routine: Routine) -> None:
     """
     Index BLOCK and association scopes of a Routine.
 
-    SELECT TYPE stays on the host and needs a scope only for tracking
-    assumed-rank dependencies.
+    SELECT TYPE stays on the host and needs no scope.
 
     The aliases of an ASSOCIATE with a selector that is not a plain scalar
     variable are bound to nothing.

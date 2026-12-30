@@ -813,8 +813,7 @@ def _use_unknown_module(scope: SymbolTable) -> None:
     know.
 
     fparser then reads a reference in the scope that the intrinsic function
-    of its name cannot take as one to a routine of the module, as it does in
-    a submodule, whose host it cannot see.
+    of its name cannot take as one to a routine of the module.
     """
     scope.add_use_symbols(_ELSEWHERE)
 

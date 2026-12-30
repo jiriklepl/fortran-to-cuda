@@ -434,7 +434,7 @@ def list_scope_statements(
             continue
 
         for statement in list_children(part):
-            # PARAMETER and ENTRY statements can stand among IMPLICIT ones.
+            # PARAMETER statements can stand among IMPLICIT ones.
             if kind_of(statement) == "Implicit_Part":
                 yield from list_children(statement)
             else:

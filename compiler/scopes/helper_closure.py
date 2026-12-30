@@ -531,8 +531,7 @@ def collect_helper_closure(
             visit(helper, helper.execution)
             active.pop()
 
-            # Report a nested assumed-rank dependency before the general
-            # purity check rejects the caller for an unknown argument.
+            # Report what a nested helper does before rejecting its caller.
             if not is_pure(analysis, helper):
                 raise CompilationError(
                     "inline numerical helper changes or keeps more than its own arguments and locals"

@@ -1186,8 +1186,8 @@ def read_scope_name(
     Read the name of the scope where the resolver found a name, asked in the
     scopes ``chain`` of the routine ``qualified``.
 
-    It is the name of a module or a submodule, or the qualified name of the
-    routine or of a host (see ``Variable``).
+    It is the name of a module, or the qualified name of the routine or of a
+    host (see ``Variable``).
 
     ``config::step`` for a local of ``step`` found in its internal routine
     ``config::step::inner``.

@@ -150,7 +150,7 @@ class _Interface(NamedTuple):
 
 
 class _Signature(NamedTuple):
-    """The names and declaring scope of a routine or an alternate ENTRY."""
+    """The names and declaring scope of a routine."""
 
     name: str
     dummies: Sequence[str]
@@ -186,7 +186,6 @@ class _Targets:
         self.required: dict[ScopedName, _Binding] = {}
         self.dummies: dict[int, set[str]] = {}
         self.eligible: dict[int, set[str]] = {}
-        self.entries: dict[int, _Signature] = {}
         self.external_interfaces: dict[str, Base] = {}
         self.implicit_interfaces: dict[ScopedName, str | None] = {}
         self.types = model.routines.types
@@ -202,8 +201,6 @@ class _Targets:
         self.scopes: dict[int, VisibleNames] = {}
 
     def read_signature(self, body: Base) -> _Signature:
-        if signature := self.entries.get(id(body)):
-            return signature
         return _Signature(
             get_routine_name(read_header(body)), list_dummy_names(body), body
         )

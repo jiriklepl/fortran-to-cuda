@@ -4468,7 +4468,7 @@ def _find_kept_values(
         ):
             continue
 
-        # Its declaration is all the specifications say of it (no SAVE, COMMON,
+        # Its declaration is all the specifications say of it (no SAVE,
         # NAMELIST or EQUIVALENCE names it).
         if (
             specification is not None
