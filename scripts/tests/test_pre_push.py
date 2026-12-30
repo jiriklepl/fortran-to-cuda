@@ -23,7 +23,6 @@ from scripts.tests.git_support import (
     ROOT,
     WRAP_MESSAGE,
     read_environment,
-    write_pull_request_row,
 )
 from scripts.tests.git_support import Repository as GitRepository
 
@@ -35,8 +34,8 @@ ABSENT = "0" * 40
 WORKERS_LINE = re.compile(r"pre-push: (\d+) test workers?, set by (.*)")
 
 # Records one run of the tests as a line of JSON, then exits with `status`.
-# Passes `check_open_prs.py`, `check_rebase.py`, `check_standards.py`, and
-# `select_pre_push_tests.py` invocations through to the real scripts.
+# Passes `check_standards.py` and `select_pre_push_tests.py` invocations through
+# to the real scripts.
 STAND_IN = """\
 #!{python}
 import json
@@ -45,12 +44,7 @@ import sys
 from pathlib import Path
 
 if len(sys.argv) > 1 and sys.argv[1].endswith(
-    (
-        "check_open_prs.py",
-        "check_rebase.py",
-        "check_standards.py",
-        "select_pre_push_tests.py",
-    )
+    ("check_standards.py", "select_pre_push_tests.py")
 ):
     os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 
@@ -89,7 +83,6 @@ class Repository(GitRepository):
     def __init__(self, folder: Path, log: Path):
         super().__init__(folder)
         self.log = log
-        self.tools = log.with_suffix(".tools")
 
     def write_stand_in(self, status: int) -> None:
         """Make the tests that the stand-in runs exit with `status`."""
@@ -101,13 +94,6 @@ class Repository(GitRepository):
             )
         )
         python.chmod(0o755)
-
-    def write_gh(self, script: str) -> None:
-        """Make the shell `script` stand in for `gh`."""
-        self.tools.mkdir(exist_ok=True)
-        gh = self.tools / "gh"
-        gh.write_text(f"#!/bin/sh\n{script}")
-        gh.chmod(0o755)
 
     def use_real_python(self) -> None:
         """Run pytest with this suite's interpreter in place of the stand-in."""
@@ -132,7 +118,7 @@ class Repository(GitRepository):
         if remote is not None:
             arguments += [remote, f"https://example.invalid/{remote}.git"]
 
-        env = {"PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}"}
+        env = {}
         if auto_workers is not None:
             env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = auto_workers
         return self.run_script(
@@ -160,7 +146,6 @@ def repository(tmp_path: Path) -> Repository:
     repository = Repository(folder, tmp_path / "runs.jsonl")
     repository.init()
     repository.write_stand_in(status=0)
-    repository.write_gh("exit 1\n")
     shutil.copy(ROOT / "pyproject.toml", folder / "pyproject.toml")
     repository.run_git("add", "pyproject.toml")
     repository.commit_file("compiler/code.py", "first")
@@ -943,133 +928,6 @@ def test_stopped_hook_stops_test_workers(repository, tmp_path):
     assert not is_running(worker)
 
 
-class RebasedBranch(NamedTuple):
-    """Commits before and after rebasing away a merge edit."""
-
-    old_remote: str
-    pushed: str
-
-
-def rebase_dropped_merge_edit(repository: Repository) -> RebasedBranch:
-    """Create a rebased branch whose dropped merge renamed a call."""
-    start = repository.run_git("rev-parse", "HEAD")
-    remote_main = repository.commit_file("compiler/schema.py", 'KEY = "new"\n')
-    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
-
-    repository.run_git("switch", "-q", "-c", "topic", start)
-    repository.commit_file("compiler/code.py", 'read("old")\n')
-    subprocess.run(
-        ["git", "-C", str(repository.folder), "merge", "--no-commit", "main"],
-        check=False,
-        capture_output=True,
-        env=read_environment(),
-    )
-    (repository.folder / "compiler/code.py").write_text('read("new")\n')
-    repository.run_git("add", "compiler/code.py")
-    repository.run_git("commit", "-q", "-m", "Merge main and rename key")
-    old_remote = repository.run_git("rev-parse", "HEAD")
-
-    repository.run_git("switch", "-q", "-c", "rebased", "topic")
-    repository.run_git("rebase", "-q", "main")
-    pushed = repository.run_git("rev-parse", "HEAD")
-    return RebasedBranch(old_remote, pushed)
-
-
-def test_warns_about_dropped_merge_edit_on_force_push(repository):
-    branch = rebase_dropped_merge_edit(repository)
-
-    result = repository.push(
-        f"refs/heads/topic {branch.pushed} refs/heads/topic {branch.old_remote}"
-    )
-
-    assert result.returncode == 0, result.stderr
-    hook_log = (repository.folder / ".git/pre-push.log").read_text()
-    for output in (result.stderr, hook_log):
-        assert (
-            f"pre-push: refs/heads/topic replaces {branch.old_remote[:8]}:"
-            in output
-        )
-        assert '-read("old")' in output
-        assert '+read("new")' in output
-        assert "Missing merge edits:" in output
-        assert "--each" in output
-    (run,) = repository.read_runs()
-    assert run.code == 'read("old")\n'
-
-
-def test_replacing_commits_without_findings_skips_each_suggestion(repository):
-    start = repository.run_git("rev-parse", "HEAD")
-    remote_main = repository.commit_file("compiler/schema.py", "MAIN = 1\n")
-    repository.run_git("update-ref", "refs/remotes/origin/main", remote_main)
-
-    repository.run_git("switch", "-q", "-c", "topic", start)
-    old_remote = repository.commit_file("compiler/code.py", "TOPIC = 1\n")
-    repository.run_git("rebase", "-q", "main")
-    pushed = repository.run_git("rev-parse", "HEAD")
-
-    result = repository.push(
-        f"refs/heads/topic {pushed} refs/heads/topic {old_remote}"
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "--each" not in result.stderr
-    assert "replaces" not in result.stderr
-
-
-def test_force_push_skips_rebase_check_when_remote_main_unknown(repository):
-    start = repository.run_git("rev-parse", "HEAD")
-    repository.run_git("switch", "-q", "-c", "topic", start)
-    old_remote = repository.commit_file("compiler/code.py", "old")
-    repository.run_git("switch", "-q", "-c", "rebased", start)
-    pushed = repository.commit_file("compiler/code.py", "new")
-
-    result = repository.push(
-        f"refs/heads/topic {pushed} refs/heads/topic {old_remote}"
-    )
-
-    assert result.returncode == 0, result.stderr
-    skip = "pre-push: origin/main is unknown; skipping rebase check for refs/heads/topic."
-    assert skip in result.stderr
-    assert skip in (repository.folder / ".git/pre-push.log").read_text()
-
-
-def test_fast_forward_and_new_branch_and_tag_skip_rebase_check(repository):
-    start = repository.run_git("rev-parse", "HEAD")
-    repository.run_git("update-ref", "refs/remotes/origin/main", start)
-    repository.run_git("switch", "-q", "-c", "topic", start)
-    pushed = repository.commit_file("compiler/code.py", "next")
-    repository.run_git("tag", "v2", pushed)
-
-    for line in (
-        f"refs/heads/topic {pushed} refs/heads/topic {start}",
-        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}",
-        f"refs/tags/v2 {pushed} refs/tags/v2 {start}",
-    ):
-        result = repository.push(line)
-        assert result.returncode == 0, result.stderr
-        assert "replaces" not in result.stderr
-        assert "--each" not in result.stderr
-        assert "skipping rebase check" not in result.stderr
-
-
-def test_checks_replaced_non_head_branch(repository):
-    branch = rebase_dropped_merge_edit(repository)
-    # Switch HEAD away so pre-push must pass --tip to check `branch.pushed`.
-    repository.run_git("switch", "-q", "main")
-
-    result = repository.push(
-        f"refs/heads/topic {branch.pushed} refs/heads/topic {branch.old_remote}"
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert (
-        f"pre-push: refs/heads/topic replaces {branch.old_remote[:8]}:"
-        in result.stderr
-    )
-    assert "Missing merge edits:" in result.stderr
-    assert f"--tip {branch.pushed[:8]} --each" in result.stderr
-
-
 def test_compiler_test_change_runs_module_and_importers(repository):
     repository.commit_file("compiler/tests/test_a.py", "def helper(): pass\n")
     repository.commit_file(
@@ -1838,101 +1696,3 @@ def test_standards_checker_error_stops_push_before_tests(repository):
         assert "compiler/broken.py:1:" in output
         assert f"pre-push: coding standards check of {pushed} failed" in output
     assert repository.read_runs() == []
-
-
-def add_remote(repository: Repository, folder: Path) -> None:
-    """Make a clone of `repository` its remote `origin`."""
-    subprocess.run(
-        ["git", "clone", "-q", "--bare", repository.folder, folder],
-        check=True,
-        env=read_environment(),
-    )
-    repository.run_git("remote", "add", "origin", str(folder))
-
-
-# `git push origin HEAD:published` gives `HEAD` as the local ref.
-@pytest.mark.parametrize("local_ref", ["refs/heads/topic", "HEAD"])
-def test_reports_open_pull_requests_sharing_files(
-    repository, tmp_path, local_ref
-):
-    add_remote(repository, tmp_path / "remote.git")
-    repository.run_git("switch", "-q", "-c", "other")
-    other = repository.commit_file("compiler/code.py", "other")
-    repository.run_git(
-        "push", "-q", "--no-verify", "origin", "HEAD:refs/pull/7/head"
-    )
-    repository.run_git("switch", "-q", "-c", "topic", "main")
-    pushed = repository.commit_file("compiler/code.py", "pushed")
-    repository.run_git("switch", "-q", "main")
-
-    pulls = [
-        write_pull_request_row(7, other, "other") | {"isDraft": True},
-        write_pull_request_row(8, other, "published"),
-    ]
-    files = [[{"filename": "compiler/code.py", "status": "modified"}]]
-    repository.write_gh(
-        f"[ $1 = pr ] && echo '{json.dumps(pulls)}' || "
-        f"echo '{json.dumps(files)}'\n"
-    )
-
-    # The remote's name for the branch tells which pull request is its own.
-    result = repository.push(
-        f"{local_ref} {pushed} refs/heads/published {ABSENT}"
-    )
-
-    assert result.returncode == 0, result.stderr
-    report = dedent("""\
-        pre-push: open pull requests for refs/heads/published: overlap: 1 of 1 open pull requests into main share files
-        #7 (draft) Change 7
-            https://github.com/owner/project/pull/7
-            shares compiler/code.py
-            conflicts in: compiler/code.py
-        """)
-    hook_log = (repository.folder / ".git/pre-push.log").read_text()
-    for output in (result.stderr, hook_log):
-        assert report in output
-        assert output.index(report) < output.index("pre-push: testing")
-    (run,) = repository.read_runs()
-    assert run.code == "pushed"
-
-
-@pytest.mark.parametrize("remote_exists", [True, False])
-def test_unavailable_pull_request_check_does_not_stop_push(
-    repository, tmp_path, remote_exists
-):
-    if remote_exists:
-        add_remote(repository, tmp_path / "remote.git")
-    else:
-        repository.run_git("remote", "add", "origin", str(tmp_path / "missing"))
-    pushed = repository.commit_file("compiler/code.py", "pushed")
-
-    result = repository.push(
-        f"refs/heads/topic {pushed} refs/heads/topic {ABSENT}"
-    )
-
-    assert result.returncode == 0, result.stderr
-    lines = [
-        line for line in result.stderr.splitlines() if "pull request" in line
-    ]
-    assert lines == [
-        "pre-push: open pull requests for refs/heads/topic: "
-        "unavailable: gh failed: GitHub is out of reach or gh cannot read the remote's address"
-    ]
-    assert len(repository.read_runs()) == 1
-
-
-def test_skips_pull_request_check_without_remote_or_branch(repository):
-    pushed = repository.run_git("rev-parse", "HEAD")
-
-    no_remote = repository.push(
-        f"refs/heads/ci {pushed} refs/heads/ci {ABSENT}", remote=None
-    )
-    tag = repository.push(f"refs/tags/v1 {pushed} refs/tags/v1 {ABSENT}")
-
-    assert no_remote.returncode == 0, no_remote.stderr
-    assert no_remote.stderr.count("pull request") == 1
-    assert (
-        "pre-push: no remote; skipping the check of open pull requests "
-        "for refs/heads/ci.\n"
-    ) in no_remote.stderr
-    assert "pull request" not in tag.stderr

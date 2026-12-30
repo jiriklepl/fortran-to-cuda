@@ -97,6 +97,8 @@ Open `out/app/resident/prepared.json` before changing the source.
 | Which statements changed? | [Rewrite records](../docs/resident-rewrites.md), including `reductions`, `array_statements` and `helpers` |
 | Where can values move? | `audit`, `followed`, `copies` and `temporaries` |
 | Which files should I inspect? | `sources` maps original files to build inputs. `entries` lists generated Entry directories. |
+| Where did the time go? | `seconds` for each [step](#steps-of-a-preparation) |
+| Which description and variant is this? | `description` and `variant` in `out/app/prepared.json` |
 
 Every location in the report names your files:
 
@@ -434,3 +436,19 @@ Check [skips and prerequisites](../docs/verification.md#passed-or-skipped).
 
 For compiler changes, start with the [driver](driver/pipeline.py), [analysis guide](../docs/change-analyses.md)
 or [Entry generation](emission/driver.py).
+
+### Steps of a preparation
+
+`prepare` in [`resident/project.py`](resident/project.py) runs these steps in order.
+`--jobs` helps only `configure`, `compile` and the preprocessing in `reach`.
+
+| Step | Work | Start with |
+| --- | --- | --- |
+| `reach` | Follow calls from the Routines in `reach`, if the selection has any | `list_reached_routines` in [`scopes/resident_entries.py`](scopes/resident_entries.py) |
+| `configure` | Preprocess the sources and apply `[[rewrite]]` edits | [`resident/configure.py`](resident/configure.py) |
+| `rewrite` | Run each source pass on the Fortran text | `rewrite_sources` in `resident/project.py` |
+| `export` | Choose Nests and write their Entries as Fortran | `export_resident_entries` in `scopes/resident_entries.py` |
+| `compile` | Compile Entries to CUDA and keep Nests that fail on the host | [`scopes/resident_compile.py`](scopes/resident_compile.py) |
+| `host_access` | Decide where host code publishes arrays or ends the stay | `_find_host_access` in `resident/project.py` |
+| `splice` | Insert the Entry calls and apply `[[edit]]` edits | [`scopes/resident_splice.py`](scopes/resident_splice.py) |
+| `write` | Expand directives, add `TARGET` and write the build inputs | `_write_sources` in `resident/project.py` |

@@ -13,6 +13,7 @@ build compiles for each original source and which entry directories to add;
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
@@ -214,6 +215,10 @@ class PreparedProject(_PassReport):
     version: int
     kind: str
     defines: list[str]
+
+    # How long each step took, in order (see ``_StepTimer``).
+    seconds: dict[str, float]
+
     sources: list[ResidentSource]
     entries: list[str]
     selection: SelectionSummary
@@ -1898,6 +1903,25 @@ def _write_place(
     return written
 
 
+class _StepTimer:
+    """
+    Times the steps of a preparation, which follow one another.
+
+    A step lasts from the end of the one before, so no time between them is
+    lost.
+    """
+
+    def __init__(self) -> None:
+        self.seconds: dict[str, float] = {}
+        self._start = time.monotonic()
+
+    def end_step(self, name: str) -> None:
+        """Record the time since the last step ended as that of ``name``."""
+        now = time.monotonic()
+        self.seconds[name] = round(now - self._start, 3)
+        self._start = now
+
+
 def prepare(
     project: ResidentProject,
     directory: Path,
@@ -1910,10 +1934,11 @@ def prepare(
     Write the resident variant of the application's sources into ``directory``.
 
     The directory must not exist. The entries are compiled ``jobs`` at a time,
-    which changes nothing of what is written.
+    which changes nothing of what is written but ``seconds``.
 
     Returns, and writes as ``prepared.json``:
 
+    - ``seconds``: how long each step took, such as ``rewrite``;
     - ``sources``: one record per project source with the ``original`` file and
       the ``resident`` file the resident build compiles in its place (the
       original itself when nothing changed);
@@ -1962,13 +1987,16 @@ def prepare(
     """
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
+    timer = _StepTimer()
 
     project = _qualify_selection(project)
     if project.selection.reach:
         project = _select_reached(
             project, directory, fortran=fortran, jobs=jobs
         )
+        timer.end_step("reach")
     sources = _configure(project, directory, fortran=fortran, jobs=jobs)
+    timer.end_step("configure")
 
     edited: Mapping[Path, str] = {}
     if project.edit is not None:
@@ -1990,6 +2018,7 @@ def prepare(
     gathered = [
         record for record in passes["gathered_lists"].records if "tag" in record
     ]
+    timer.end_step("rewrite")
 
     extracted = export_resident_entries(
         list(sources.files.values()),
@@ -1999,6 +2028,7 @@ def prepare(
         outside_code=selection.outside_code,
     )
     followed: list[str] = extracted["followed"]
+    timer.end_step("export")
 
     # The nests of the array assignments that stay on the host, by the identity
     # of the assignment's record.
@@ -2027,6 +2057,7 @@ def prepare(
             raise ValueError(
                 f"Entries cover {_count_nests(package)} loop nests; at least {selection.minimum_nests} are required"
             )
+        timer.end_step("compile")
 
         # What the selected routines call is host code that is looked at where
         # it stands.
@@ -2038,6 +2069,7 @@ def prepare(
             host_nests,
             gathered=gathered,
         )
+        timer.end_step("host_access")
 
         spliced = splice_resident_entries(
             host.packages,
@@ -2054,6 +2086,7 @@ def prepare(
             [*lowered, *gathered],
             gathered=gathered,
         )
+        timer.end_step("splice")
 
         # What stands in for the copies that calls would hand routines that see
         # to their arrays, written as the sources are written out: whether an
@@ -2067,6 +2100,7 @@ def prepare(
             copies,
             sources.name_lines,
         )
+        timer.end_step("write")
 
     reports = {
         name: _make_report_records(passes[name])
@@ -2083,6 +2117,7 @@ def prepare(
         "version": 2,
         "kind": "resident_application",
         "defines": list(project.defines),
+        "seconds": timer.seconds,
         "sources": records,
         "entries": [
             item["directory"]

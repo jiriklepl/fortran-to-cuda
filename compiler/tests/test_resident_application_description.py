@@ -1046,6 +1046,7 @@ def test_directive_among_edits_of_main_program_becomes_code_in_resident_executab
     prepared: PreparedApplication = {
         "version": 1,
         "application": "",
+        "description": "",
         "variant": "",
         "inputs": {},
         "sources": [
@@ -1770,13 +1771,15 @@ minimum_nests = 1
     # A routine is also named by its name alone, or after the routine it
     # stands in.
     for number, name in enumerate(("twice", "scale::twice")):
+        description = describe(name)
         prepared = prepare(
-            load(describe(name)),
+            load(description),
             {},
             tmp_path / f"named-{number}",
             variant="default",
             fortran=require_fortran(),
         )
+        assert prepared["description"] == str(description)
         assert prepared["yields"]["compiled"] == {"scale::twice": 1}
     with pytest.raises(RuntimeError, match="Preprocessing failed"):
         prepare(
