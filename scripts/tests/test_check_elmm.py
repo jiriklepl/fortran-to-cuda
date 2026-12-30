@@ -2591,7 +2591,8 @@ def test_file_beside_input_folder_counts(repository, tmp_path):
 @pytest.mark.parametrize(
     ("path", "text"),
     [
-        # Python runs this file first. It turns 3.14 into 3.914.
+        # Python runs this file first.
+        # It turns 3.14 into 3.914.
         (
             "sitecustomize.py",
             'import sys\nsys.version = sys.version.replace(".", ".9", 1)\n',

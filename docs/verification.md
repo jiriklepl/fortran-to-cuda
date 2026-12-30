@@ -159,8 +159,9 @@ Every push clears it first, even when everything is up to date.
 including on lines you did not change. The options below check other files instead.
 When the glossary's terms or _Avoid_ words change, it also checks glossary terms in all other compiler modules.
 
-- `compiler/` — Comment and docstring length, positional fparser reads, multiline Fortran and glossary terms.
-- `scripts/` — Comment and docstring length.
+- `compiler/` — Comment and docstring length, one sentence per comment line, positional fparser reads,
+  multiline Fortran and glossary terms.
+- `scripts/` — Comment and docstring length, one sentence per comment line.
 - Tests in both trees and `containers/tests/` — No articles (`a`, `an` or `the`) in test names.
 - `compiler/tests/` and `containers/tests/` — No `next(...)` or `[0]` on a
   [directory listing](../CODING_STANDARDS.md#directory-listing-order), including through `list(...)`.

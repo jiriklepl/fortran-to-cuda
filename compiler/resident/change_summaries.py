@@ -589,7 +589,8 @@ class _Actual(NamedTuple):
     routines: frozenset[str] = frozenset()
 
     # Why handing it to **Outside code** may run what the summary cannot
-    # name. It names a dummy routine or a pointer to a routine.
+    # name.
+    # It names a dummy routine or a pointer to a routine.
     unresolved: Reason | None = None
 
     # Whether it designates what only modules that no source holds bring:
