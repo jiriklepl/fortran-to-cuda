@@ -5,7 +5,7 @@ again.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from importlib.resources import files
@@ -43,7 +43,8 @@ if TYPE_CHECKING:
     from compiler.resident.associations import Scopes
     from compiler.resident.change_summaries import CallModel
     from compiler.resident.names import StorageAssociation
-    from compiler.scopes.resident_addresses import AddressProof, PassedObject
+    from compiler.scopes.resident_addresses import AddressProof
+    from compiler.scopes.resident_threads import ThreadArrays
 
 
 class CallSite(NamedTuple):
@@ -151,6 +152,10 @@ class ExportFacts:
     # See ``resident_addresses.get_address_proof``.
     address_proof: AddressProof | None = None
 
+    # The arrays that a thread may still use after such a call.
+    # See ``resident_threads.get_thread_arrays``.
+    thread_arrays: ThreadArrays | None = None
+
     # What C may run because calls hand it over.
     # See ``resident_followed``.
     run_by_c: set[str] | None = None
@@ -168,11 +173,6 @@ class ExportFacts:
     answers: NodeAnswers = field(default_factory=NodeAnswers)
 
     _model: CallModel | None = field(default=None, init=False)
-
-    def map_passed_objects(self) -> Mapping[int, PassedObject]:
-        """Map the objects that proven calls hand over by their addresses."""
-        proof = self.address_proof
-        return {} if proof is None else proof.objects
 
     def get_call_model(self) -> CallModel:
         """Read the scopes and call targets of the prepared sources once."""

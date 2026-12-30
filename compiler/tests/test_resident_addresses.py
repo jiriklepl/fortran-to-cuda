@@ -24,6 +24,13 @@ ASSOCIATE = "call c_f_pointer(p, d)"
 UNNAMED = "host code that the selection calls reaches fields the entry would"
 
 
+class Edit(NamedTuple):
+    """A text of the source, and what stands there instead."""
+
+    old: str
+    new: str
+
+
 class Case(NamedTuple):
     """A program whose Nest fills `d%u`, and what differs from the others."""
 
@@ -35,7 +42,7 @@ class Case(NamedTuple):
 
     # What `save_p` does with the object, and what its source says instead.
     body: str = "print *, d%u"
-    edits: tuple[tuple[str, str], ...] = ()
+    edits: tuple[Edit, ...] = ()
 
     # Further declarations of `step` and of the module, and Routines.
     locals: str = ""
@@ -263,7 +270,7 @@ START = dedent("""\
     """)
 
 # A second object that only `save_p` knows.
-LOCAL = (POINTER, f"{POINTER}\ntype(frame), target :: t")
+LOCAL = Edit(POINTER, f"{POINTER}\ntype(frame), target :: t")
 
 REFUSED = {
     # A call hands over something else.
@@ -312,7 +319,7 @@ REFUSED = {
     "other address of same name": Case(
         DIRECT,
         edits=(
-            (
+            Edit(
                 ASSOCIATE,
                 f"associate (p => kept)\n{ASSOCIATE}\nend associate",
             ),
@@ -320,20 +327,20 @@ REFUSED = {
         declarations="type(c_ptr) :: kept",
     ),
     "two pointers": Case(
-        DIRECT, edits=((ASSOCIATE, f"{ASSOCIATE}\n{ASSOCIATE}"),)
+        DIRECT, edits=(Edit(ASSOCIATE, f"{ASSOCIATE}\n{ASSOCIATE}"),)
     ),
     "array of objects": Case(
         DIRECT,
         body="print *, d(1)%u",
         edits=(
-            (POINTER, f"{POINTER}(:)"),
-            (ASSOCIATE, "call c_f_pointer(p, d, [2])"),
+            Edit(POINTER, f"{POINTER}(:)"),
+            Edit(ASSOCIATE, "call c_f_pointer(p, d, [2])"),
         ),
     ),
     "address by reference": Case(
         DIRECT,
         edits=(
-            (
+            Edit(
                 "save_p(p) bind(c)\n    type(c_ptr), value",
                 "save_p(p) bind(c)\n    type(c_ptr), intent(in)",
             ),
@@ -355,16 +362,16 @@ REFUSED = {
     ),
     "freed object": Case(DIRECT, body="print *, d%u\ndeallocate(d)"),
     "saved pointer": Case(
-        DIRECT, edits=((POINTER, "type(frame), pointer, save :: d"),)
+        DIRECT, edits=(Edit(POINTER, "type(frame), pointer, save :: d"),)
     ),
     "initialized pointer": Case(
-        DIRECT, edits=((POINTER, f"{POINTER} => null()"),)
+        DIRECT, edits=(Edit(POINTER, f"{POINTER} => null()"),)
     ),
-    "SAVE statement": Case(DIRECT, edits=((POINTER, f"{POINTER}\nsave"),)),
+    "SAVE statement": Case(DIRECT, edits=(Edit(POINTER, f"{POINTER}\nsave"),)),
     "second pointer": Case(
         DIRECT,
         body="e => d\nprint *, e%u",
-        edits=((POINTER, f"{POINTER}, e"),),
+        edits=(Edit(POINTER, f"{POINTER}, e"),),
     ),
     # Something else may run the callee.
     "kept Routine": Case(
@@ -390,7 +397,7 @@ REFUSED = {
     "binding": Case(
         DIRECT,
         edits=(
-            (
+            Edit(
                 "allocatable :: v(:)",
                 dedent("""\
                     allocatable :: v(:)
@@ -413,8 +420,8 @@ REFUSED = {
     "second argument for thread": Case(
         THREAD,
         edits=(
-            ("save_p(p) bind", "save_p(p, k) bind"),
-            (POINTER, f"{POINTER}\ninteger, value :: k"),
+            Edit("save_p(p) bind", "save_p(p, k) bind"),
+            Edit(POINTER, f"{POINTER}\ninteger, value :: k"),
         ),
     ),
     "two addresses for thread": Case(
@@ -457,7 +464,7 @@ def test_unproven_address_keeps_nest_on_host(tmp_path, case):
 
 
 def add_component(component):
-    return (("  type frame\n", f"  type frame\n    {component}\n"),)
+    return (Edit("  type frame\n", f"  type frame\n    {component}\n"),)
 
 
 # What can outlive a call of `save_p`.
@@ -468,10 +475,18 @@ KEPT_PARTS = dedent("""\
     real(8), pointer :: kept(:)
     type(c_ptr) :: address
     type(view) :: views
+    interface assignment(=)
+      module procedure keep_view
+    end interface
     """)
 
 # Routines that take an array or the object, some of which keep an address.
 KEEPERS = dedent("""\
+    subroutine keep_view(v, x)
+      type(view), intent(out) :: v
+      real(8), target, intent(in) :: x(:)
+      v%p => x
+    end subroutine
     subroutine keep(x)
       real(8), target :: x(:)
       kept => x
@@ -525,6 +540,7 @@ PART = "real(8), pointer :: part(:)"
         ("call keep_pointer(d%u)", 0),
         ("print *, d%u\ncall keep_part(d)", 0),
         ("kept => get_part(d%u)", 0),
+        ("views = d%u", 0),
         # Outside code may keep it.
         ("call consume(d%u)", 0),
         ("call pcreate(c_null_funptr, c_loc(d%u))", 0),
@@ -576,10 +592,209 @@ def test_callee_may_point_at_array_during_call(tmp_path, declaration, entries):
         Case(
             DIRECT,
             body="part => d%u\nprint *, part\npart = part / 2",
-            edits=((POINTER, f"{POINTER}\n{declaration}"),),
+            edits=(Edit(POINTER, f"{POINTER}\n{declaration}"),),
         ),
     )
     assert prepared["selection"]["entries"] == entries
+
+
+# Routines whose Nest uses an array under a condition.
+USERS = dedent("""\
+    subroutine use_object(a, d, n)
+      integer, intent(in) :: n
+      real(8), contiguous, intent(inout) :: a(:)
+      type(frame), intent(in) :: d
+      integer :: i
+      do i = 1, n
+        if (a(i) > 0) a(i) = d%u(i)
+      end do
+    end subroutine
+    subroutine use_array(a, x, n)
+      integer, intent(in) :: n
+      real(8), contiguous, intent(inout) :: a(:)
+      real(8), intent(in) :: x(:)
+      integer :: i
+      do i = 1, n
+        if (a(i) > 0) a(i) = x(i)
+      end do
+    end subroutine
+    subroutine pass_array(a, x, n)
+      integer, intent(in) :: n
+      real(8), contiguous, intent(inout) :: a(:)
+      real(8), intent(in) :: x(:)
+      call use_array(a, x, n)
+    end subroutine
+    real(8) function pick_of(cell, y)
+      type(other), intent(in) :: cell
+      real(8), intent(in) :: y
+      pick_of = y
+      if (y > 0) pick_of = cell%x
+    end function
+    real(8) function pick(x, y)
+      real(8), intent(in) :: x, y
+      pick = y
+      if (y > 0) pick = x
+    end function
+    """)
+
+
+LEFT_ALONE = "a thread may still use "
+
+
+def prepare_nest_beside(tmp_path, call, statements, *routines):
+    """Prepare Nests that run after a call without joining its thread."""
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            f"{call}\n{statements}",
+            locals="real(8), pointer :: last(:)",
+            declarations=dedent("""\
+                type other
+                  real(8), allocatable :: v(:)
+                  real(8) :: x
+                end type
+                type(other) :: other_grid, cells(100)
+                real(8), allocatable :: plain(:)
+                real(8), pointer :: any_array(:)
+                """),
+            routines=USERS if routines else "",
+            edits=add_component("type(grid) :: g"),
+        ),
+        *routines,
+    )
+    return prepared["selection"]
+
+
+@pytest.mark.parametrize(
+    ("body", "array"),
+    [
+        # An iteration may leave the array alone.
+        ("if (a(i) > 0) a(i) = d%u(i)", "d%u"),
+        ("if (a(i) > 0) d%u(i) = a(i)", "d%u"),
+        ("if (a(i) > 0) a(i) = d%g%v(i)", "d%g%v"),
+        (
+            dedent("""\
+                if (a(i) > 2) then
+                  a(i) = d%u(i)
+                else if (a(i) > 1) then
+                  a(i) = 2 * d%u(i)
+                end if"""),
+            "d%u",
+        ),
+        (
+            dedent("""\
+                if (a(i) > 2) then
+                  a(i) = d%u(i)
+                else
+                  a(i) = 0
+                end if"""),
+            "d%u",
+        ),
+        ("if (a(i) > 0) cycle\na(i) = d%u(i)", "d%u"),
+        ("a(i) = merge(d%u(i), 0.0_8, a(i) > 0)", "d%u"),
+        ("if (a(i) > 0 .and. d%u(i) > 0) a(i) = 1", "d%u"),
+        ("a(i) = pick(d%u(i), a(i))", "d%u"),
+        # Every iteration uses it.
+        ("a(i) = d%u(i)", None),
+        ("d%u(i) = a(i)", None),
+        ("if (d%u(i) > 0) a(i) = 0", None),
+        ("a(i) = a(i) + d%u(i)\nif (a(i) > 9) d%u(i) = 0", None),
+        (
+            dedent("""\
+                if (a(i) > 2) then
+                  a(i) = d%u(i)
+                else if (d%u(i) > 1) then
+                  a(i) = 1
+                else
+                  a(i) = 0
+                end if"""),
+            None,
+        ),
+        # The thread gets no such array.
+        ("if (a(i) > 0) a(i) = other_grid%v(i)", None),
+        ("if (a(i) > 0) a(i) = plain(i)", None),
+        ("if (a(i) > 0) a(i) = cells(i)%x", None),
+        ("a(i) = pick_of(cells(i), a(i))", None),
+    ],
+)
+def test_nest_beside_thread_uses_array_in_each_iteration(tmp_path, body, array):
+    nest = f"do i = 1, n\n{body}\nend do"
+    selection = prepare_nest_beside(
+        tmp_path, THREAD, nest, *(["m::pass_array"] if "pick" in body else [])
+    )
+    reasons = [record["reason"] for record in selection["rejected"]]
+    if array is None:
+        assert (selection["entries"], reasons) == (2, [])
+    else:
+        assert selection["entries"] == 1
+        (reason,) = reasons
+        assert reason.startswith(LEFT_ALONE)
+        assert array in reason
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call use_object(a, d, n)",
+        "call use_array(a, d%u, n)",
+        "call use_array(a, d%u(2:), n)",
+        "call use_array(x=d%u, a=a, n=n)",
+        "call use_array(x=d%g%v, a=a, n=n)",
+        "last => d%u\ncall use_array(a, last, n)",
+        "associate (x => d%u)\ncall use_array(a, x, n)\nend associate",
+        "any_array => d%u\ncall use_array(a, any_array, n)",
+        "call pass_array(a, d%u, n)",
+        dedent("""\
+            call inner
+            contains
+            subroutine inner
+              call use_array(a, d%u, n)
+            end subroutine"""),
+    ],
+)
+def test_called_nest_beside_thread_uses_array_in_each_iteration(tmp_path, call):
+    routine = "m::use_object" if "object" in call else "m::use_array"
+    selection = prepare_nest_beside(tmp_path, THREAD, call, routine)
+    assert selection["entries"] == 1
+    assert [
+        (record["routine"], record["reason"].startswith(LEFT_ALONE))
+        for record in selection["rejected"]
+    ] == [(routine, True)]
+
+
+@pytest.mark.parametrize(
+    ("call", "statements"),
+    [
+        (DIRECT, "call use_object(a, d, n)\ncall use_array(a, d%u, n)"),
+        (THREAD, "call use_array(a, plain, n)\ncall use_array(a, a, n)"),
+        (THREAD, "any_array => a\ncall use_array(a, any_array, n)"),
+    ],
+    ids=["no thread", "other arrays", "other pointer"],
+)
+def test_called_nest_may_leave_other_array_alone(tmp_path, call, statements):
+    routines = ["m::use_array"]
+    if call == DIRECT:
+        routines.append("m::use_object")
+    selection = prepare_nest_beside(tmp_path, call, statements, *routines)
+    assert selection["entries"] == 1 + len(routines)
+    assert selection["rejected"] == []
+
+
+def test_branch_of_scalar_condition_stays_on_host_beside_thread(tmp_path):
+    # Without the branch, the Entry binds no array of the object.
+    selection = prepare_nest_beside(
+        tmp_path,
+        THREAD,
+        dedent("""\
+            do i = 1, n
+              if (n > 100) then
+                a(i) = d%u(i)
+              else
+                a(i) = 0
+              end if
+            end do"""),
+    )
+    assert selection["entries"] == 2
 
 
 # A module that knows `save_p` under another name.
@@ -705,7 +920,7 @@ SAVE_F = dedent("""\
 PASSED = {
     "keywords": Case(
         "call save_p(p=c_loc(x=d))",
-        edits=((ASSOCIATE, "call c_f_pointer(fptr=d, cptr=p)"),),
+        edits=(Edit(ASSOCIATE, "call c_f_pointer(fptr=d, cptr=p)"),),
     ),
     "generic": Case(
         "call save(c_loc(d))",
@@ -734,6 +949,26 @@ PASSED = {
         d=ANY_FRAME,
     ),
     "tested pointer": Case(DIRECT, body="if (associated(d)) print *, d%u"),
+    "defined assignment": Case(
+        DIRECT,
+        body="total = d%u\nprint *, total%value",
+        declarations=dedent("""\
+            type counter
+              real(8) :: value
+            end type
+            type(counter) :: total
+            interface assignment(=)
+              module procedure add_up
+            end interface
+            """),
+        routines=dedent("""\
+            subroutine add_up(c, x)
+              type(counter), intent(out) :: c
+              real(8), intent(in) :: x(:)
+              c%value = sum(x)
+            end subroutine
+            """),
+    ),
     "unrelated name": Case(
         DIRECT,
         routines=dedent("""\
@@ -834,7 +1069,7 @@ def test_element_of_kept_array_is_published(tmp_path):
             declarations="type(frame), target :: objects(100)",
             edits=(
                 *add_component("real(8) :: w(4)"),
-                ("d%u(i) = a(i)", "objects(i)%w(2) = a(i)"),
+                Edit("d%u(i) = a(i)", "objects(i)%w(2) = a(i)"),
             ),
         ),
     )

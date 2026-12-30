@@ -75,6 +75,7 @@ from compiler.frontend.syntax import (
     find_parent_of_kind,
     find_statement_of,
     get_assignment_target,
+    get_assignment_value,
     get_condition,
     get_conditional_statement,
     get_literal_kind,
@@ -331,11 +332,16 @@ def _list_sections(reference: Base, names: Names) -> list[_Section]:
         ]
 
     name = str(reference.items[0])
-    result: list[_Section] = []
     subscripts = list_subscripts(reference)
     if len(subscripts) != names.read_rank(name):
         raise Unchanged(f"{name} is not given a subscript for each dimension")
 
+    return _read_triplets(name, subscripts)
+
+
+def _read_triplets(name: str, subscripts: Iterable[Base]) -> list[_Section]:
+    """Read the dimensions that the subscripts of an array run over."""
+    result: list[_Section] = []
     for axis, item in enumerate(subscripts, 1):
         if kind_of(item) == "Subscript_Triplet":
             first, last, step = item.items
@@ -1806,29 +1812,14 @@ def _is_fixed_vector(reference: Base, names: Names) -> bool:
         found is not None and "parameter" in found.attributes
     ):
         sections = _read_declared_shape(reference, names)
-        return len(sections) == 1 and _has_constant_extent(sections[0], names)
-
-    triplets = [
-        item.items
-        for item in (
-            list_subscripts(reference) if _is_section(reference) else ()
+    else:
+        # A whole array runs over every dimension, none of constant extent.
+        sections = (
+            _read_triplets(name, list_subscripts(reference))
+            if kind_of(reference) == "Part_Ref"
+            else []
         )
-        if kind_of(item) == "Subscript_Triplet"
-    ]
-    if len(triplets) != 1:
-        return False
-
-    ((first, last, step),) = triplets
-    return (
-        first is not None
-        and last is not None
-        and _has_constant_extent(
-            _Section(
-                str(first), str(last), None if step is None else str(step)
-            ),
-            names,
-        )
-    )
+    return len(sections) == 1 and _has_constant_extent(sections[0], names)
 
 
 def _assigns_array(assignment: Base, names: Names) -> bool:
@@ -1857,7 +1848,8 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
     ``reductions`` names the scalars that replace reductions in the value.
     """
     names = named.names
-    target, _, value = named.assignment.items
+    target = get_assignment_target(named.assignment)
+    value = get_assignment_value(named.assignment)
     sections = [
         reference
         for reference in (target, *walk(value, Fortran2003.Part_Ref))

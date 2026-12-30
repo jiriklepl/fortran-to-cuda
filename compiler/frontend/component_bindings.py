@@ -493,7 +493,7 @@ def holds_unlisted_array(
     )
 
 
-def _find_declaration(
+def find_component_declaration(
     analysis: SourceEffects, scope: Scope, typename: str | None, member: str
 ) -> ComponentDeclaration | None:
     """
@@ -520,7 +520,7 @@ def find_declaring_type(
     has it, such as ``type(t)``, and ``scope`` is where its name is looked up.
     Returns None where the sources do not say.
     """
-    found = _find_declaration(
+    found = find_component_declaration(
         analysis, scope, _read_typename(dtype) or _read_classname(dtype), member
     )
     return found.schema.name if found is not None else None
@@ -540,7 +540,7 @@ def find_member(
     Returns None where the sources do not say. Unlike a binding, this is also
     there for a pointer or an allocatable component.
     """
-    found = _find_declaration(
+    found = find_component_declaration(
         analysis, scope, _read_typename(dtype) or _read_classname(dtype), member
     )
     if found is None:
@@ -806,7 +806,7 @@ def _bind_list(
             + table.root
         )
 
-    found = _find_declaration(
+    found = find_component_declaration(
         analysis,
         table.declaring_scope or scope,
         _read_typename(table.dtype),

@@ -103,6 +103,10 @@ from compiler.scopes.resident_syntax import (
     read_do_statement,
     write_text_of,
 )
+from compiler.scopes.resident_threads import (
+    find_used_arrays,
+    get_thread_arrays,
+)
 from compiler.scopes.resident_tree_edits import TreeEdits
 from compiler.scopes.resident_uses import (
     ArrayUses,
@@ -115,10 +119,10 @@ from compiler.scopes.resident_uses import (
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
+    list_addressed_fields,
     list_entry_expressions,
     list_fields_inside,
     list_fields_reached,
-    list_object_fields,
     list_same_fields,
     list_touched_arrays,
     rename_binding_as_written,
@@ -699,10 +703,8 @@ class _RoutineScan:
         if inside:
             found["inside"] = inside
         if uses.addressed:
-            found["addressed"] = list_object_fields(
-                self.analysis,
-                self.routine.scope,
-                (uses.arrays[root] for root in uses.addressed),
+            found["addressed"] = list_addressed_fields(
+                self.analysis, self.routine.scope, uses
             )
         if uses.indirect_allocation or any(
             record.get("indirect_allocation") for record in records
@@ -1289,10 +1291,35 @@ class _SelectedRoutine(_RoutineScan):
         )
         check_lists_as_bound(fields, selected, public["written_resources"])
         self._annotate_resources(public["resources"], group, sections, fields)
+        self._check_threads(public["resources"], selected, sections)
         imports = self.list_unnamed_imports(public["resources"])
         return _Extract(
             extracted, path, public, imports, dict(extracted.evaluated)
         )
+
+    def _check_threads(
+        self,
+        resources: Iterable[ResourceRecord],
+        nodes: Sequence[Base],
+        sections: Mapping[str, PartRecord],
+    ) -> None:
+        """Check that Nests use each array that a thread may use beside them."""
+        arrays = get_thread_arrays(self.facts)
+        shared = {
+            item["resource"]
+            for item in resources
+            if arrays.may_hold(self.analysis, self.routine, item)
+        }
+        if not shared:
+            return
+
+        used = find_used_arrays(self.analysis, self.routine, nodes)
+        for resource in sorted(shared - used):
+            section = sections.get(resource)
+            if section is None or section["resource"] not in used:
+                raise CompilationError(
+                    f"a thread may still use {resource}, which an iteration may leave alone"
+                )
 
     def _annotate_resources(
         self,

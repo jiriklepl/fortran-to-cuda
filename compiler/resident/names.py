@@ -1641,6 +1641,11 @@ class Names(VisibleNames):
         self.dummies = set(list_dummy_names(scope.node))
         self.node = scope.node
 
+    @property
+    def own_scope(self) -> _Scope:
+        """What the routine itself declares and brings."""
+        return self.scopes[0]
+
     @cached_property
     def statement_functions(self) -> set[str]:
         """Names that may refer to statement functions in this routine."""

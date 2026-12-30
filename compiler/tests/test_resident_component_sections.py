@@ -5,6 +5,7 @@ it stands for.
 
 import sys
 from textwrap import dedent, indent
+from typing import NamedTuple
 
 import pytest
 
@@ -76,25 +77,32 @@ def test_component_sections_become_one_entry_each(tmp_path):
     ] == ["frames::shift", "frames::scale"]
 
 
-# The array that each routine changes, and what then stands in it at
-# `(:, 2, 2)`.
-# Every other element keeps the number that the program gave it.
+class Changed(NamedTuple):
+    """The array that a routine changes."""
+
+    array: str
+
+    # What then stands in it at `(:, 2, 2)`.
+    # Every other element keeps the number that the program gave it.
+    column: list[float]
+
+
 CHANGED = {
-    "fill_whole": ("d%u", [0, 0, 0, 0, 0, 0]),
-    "fill_part": ("d%u", [25, 26, 0, 0, 0, 30]),
-    "fill_fixed": ("d%v", [0, 0, 0]),
-    "double": ("d%u", [50, 52, 54, 56, 58, 60]),
-    "copy_in": ("d%u", [125, 126, 127, 128, 129, 130]),
-    "copy_out": ("u", [25, 26, 27, 28, 29, 30]),
-    "fill_nested": ("d%in%u", [0, 0, 0, 0]),
-    "fill_associate": ("d%u", [0, 0, 0, 0, 0, 0]),
-    "fill_type": ("d%u", [0, 0, 0, 0, 0, 0]),
-    "fill_surface": ("d%surface(1)", [-sys.float_info.max] * 4),
-    "fill_constant": ("d%u", [25, 26, 0, 0, 0, 30]),
-    "fill_plain": ("u", [0, 0, 0, 0, 0, 0]),
-    "fill_plain_part": ("u", [0, 0, 0, 128, 129, 130]),
-    "shift": ("d%u", [25, 26, 27, 27, 28, 30]),
-    "scale": ("d%u", [625, 650, 675, 700, 725, 750]),
+    "fill_whole": Changed("d%u", [0, 0, 0, 0, 0, 0]),
+    "fill_part": Changed("d%u", [25, 26, 0, 0, 0, 30]),
+    "fill_fixed": Changed("d%v", [0, 0, 0]),
+    "double": Changed("d%u", [50, 52, 54, 56, 58, 60]),
+    "copy_in": Changed("d%u", [125, 126, 127, 128, 129, 130]),
+    "copy_out": Changed("u", [25, 26, 27, 28, 29, 30]),
+    "fill_nested": Changed("d%in%u", [0, 0, 0, 0]),
+    "fill_associate": Changed("d%u", [0, 0, 0, 0, 0, 0]),
+    "fill_type": Changed("d%u", [0, 0, 0, 0, 0, 0]),
+    "fill_surface": Changed("d%surface(1)", [-sys.float_info.max] * 4),
+    "fill_constant": Changed("d%u", [25, 26, 0, 0, 0, 30]),
+    "fill_plain": Changed("u", [0, 0, 0, 0, 0, 0]),
+    "fill_plain_part": Changed("u", [0, 0, 0, 128, 129, 130]),
+    "shift": Changed("d%u", [25, 26, 27, 27, 28, 30]),
+    "scale": Changed("d%u", [625, 650, 675, 700, 725, 750]),
 }
 
 
@@ -105,8 +113,8 @@ def check_changed_columns(output):
         routine, array, i, j, *values = line.split()
         columns[routine, array, int(i), int(j)] = list(map(float, values))
     assert {
-        routine: (array, columns[routine, array, 2, 2])
-        for routine, (array, _) in CHANGED.items()
+        routine: changed._replace(column=columns[routine, changed.array, 2, 2])
+        for routine, changed in CHANGED.items()
     } == CHANGED
 
 

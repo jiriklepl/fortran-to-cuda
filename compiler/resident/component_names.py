@@ -20,6 +20,7 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
+    get_argument_list,
     get_designator,
     get_reference_name,
     kind_of,
@@ -153,9 +154,8 @@ def name_components(assignment: Base, names: Names) -> NamedComponents:
             return name
 
         rewritten = copy(last)
-        _, subscripts = last.items
         name.parent = rewritten
-        rewritten.items = (name, rewrite(subscripts, rewritten))
+        rewritten.items = (name, rewrite(get_argument_list(last), rewritten))
         return rewritten
 
     def rewrite(node: object, parent: Base) -> object:

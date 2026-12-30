@@ -1027,7 +1027,7 @@ class Scopes:
         The last one is None where the sources do not show the next component.
         """
         start = self.locate_receiver(path, at)
-        if not isinstance(start, Receiver):
+        if not isinstance(start, TypedPath):
             yield None
             return
 
@@ -1168,13 +1168,13 @@ class Scopes:
 
     def locate_receiver(
         self, path: Sequence[str], at: Base
-    ) -> Receiver | ReceiverExpression | None:
+    ) -> TypedPath | ReceiverExpression | None:
         """Find the type of the receiver where its name gets its meaning."""
         name, *components = path
         while isinstance(found := self.find(name, at), _Associated):
             guard = found.find_guard_type(at)
             if guard is not None:
-                return Receiver(
+                return TypedPath(
                     f"type({guard})",
                     self.names.look_at(found.construct),
                     components,
@@ -1206,9 +1206,9 @@ class Scopes:
         lookup = self.names.look_at(at)
         if origin is not None:
             lookup = lookup.enter_declaration(origin)
-        return Receiver(found.type_spec, lookup, components)
+        return TypedPath(found.type_spec, lookup, components)
 
-    def locate_object(self, reference: Base, at: Base) -> Receiver | None:
+    def locate_object(self, reference: Base, at: Base) -> TypedPath | None:
         """
         Find the type of the one object that a name or a path of components
         stands for: ``type(frame)`` of ``f`` where ``select type (f => d)``
@@ -1217,7 +1217,7 @@ class Scopes:
         Returns None for an array or an element, where an associate name on the
         way stands for one, and where the sources do not show it.
         """
-        guarded: Receiver | None = None
+        guarded: TypedPath | None = None
         components: list[str] = []
         while True:
             path = read_path(reference)
@@ -1235,7 +1235,7 @@ class Scopes:
 
             guard = found.find_exact_guard_type(at)
             if guard is not None and guarded is None:
-                guarded = Receiver(
+                guarded = TypedPath(
                     f"type({guard})",
                     self.names.look_at(found.construct),
                     components,
@@ -1257,7 +1257,7 @@ class Scopes:
         if guarded is not None:
             # The guard gives the type of the variable itself.
             return None if components else guarded
-        return Receiver(
+        return TypedPath(
             type_spec,
             self.names.look_at(at).enter_declaration(origin),
             components,
@@ -1593,7 +1593,7 @@ class _Associated(NamedTuple):
         return guard
 
 
-class Receiver(NamedTuple):
+class TypedPath(NamedTuple):
     """The type spec at the start of a path, its scope and remaining parts."""
 
     type_spec: str

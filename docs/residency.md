@@ -215,7 +215,9 @@ end subroutine
 | --- | --- |
 | Argument | A `type(c_ptr), value` used only in one `c_f_pointer` call without `shape` |
 | Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
+| Arrays | No address that outlives the call, as after `kept => d%u` or `call c_routine(d%u)` |
 | Every call | `c_loc(object)` for that argument, in the whole project |
+| Hidden calls | No `INCLUDE` line in the project, and no `!$` statement that names the routine or goes on in the next line |
 | Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
 | Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
 
@@ -225,11 +227,16 @@ Nests that fill such an object's arrays then stay on the host. The reason in `re
 
 **For a routine handed to C, FTC trusts the program in two ways.**
 
-- **Address** — C runs the routine only with the address in the same call. FTC cannot notice C code that
-  later passes another one.
+- **Address** — C runs the routine only with the address in the same call. FTC cannot notice C code or
+  `extra_sources` that later pass another one.
 - **Join** — The program joins the thread before it uses the object's arrays again, on the host or in a Nest.
   Host access happens only at the call that hands the routine over, and the thread asks for nothing itself.
   If C keeps the routine for later calls instead, put `!$fort publish` before each of them.
+
+**Join the thread before any Nest that names these arrays**, even one without iterations. FTC may take their values
+to the device there, and later Nests would then miss what the thread changes. A Nest that uses such an array only
+under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. Its reason starts with
+`a thread may still use`.
 
 FTC publishes all values at a call where it cannot name every array of the object, such as a `PRIVATE`
 component of another module. It also does so before a call of a routine without its own Host access
