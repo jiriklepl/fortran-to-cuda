@@ -1046,6 +1046,15 @@ def find_declarations_end(node: Base) -> int:
     return max([read_line_span(read_header(node))[1], *ends])
 
 
+def find_execution_start(execution: Base) -> int:
+    """Find the first line of a routine's executable statements."""
+    return min(
+        span[0]
+        for item in list_children(execution)
+        if (span := find_line_span(item)) is not None
+    )
+
+
 def read_header_margin(node: Base, lines: Sequence[str]) -> str:
     """
     Read what the declarations of a routine are indented by.
