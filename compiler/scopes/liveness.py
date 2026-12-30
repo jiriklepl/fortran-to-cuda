@@ -336,9 +336,9 @@ def collect_later_reads(
     ``nests`` run one after another. A variable counts as read where the flow
     of control is unknown. ``scopes`` are those of the routine.
 
-    Two kinds of reads are missed: by the associate name of a section, where the
-    ASSOCIATE stands around ``nests``, and in an internal routine that a generic
-    name or an operator calls.
+    Two kinds of reads are missed: by the associate name of an array or a part
+    of one, where the ASSOCIATE stands around ``nests``, and in an internal
+    routine that a generic name or an operator calls.
     """
 
     def describe(part: Base) -> Effects:
