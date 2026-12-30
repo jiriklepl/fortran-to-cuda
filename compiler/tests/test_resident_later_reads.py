@@ -444,7 +444,7 @@ UNREAD = {
         y=1,
         launches=1,
     ),
-    # A CASE keeps its directive.
+    # The loop keeps its directive, in the branch of an IF.
     "observed_in_case": Example(
         """\
         do i = 1, 5
@@ -454,8 +454,31 @@ UNREAD = {
         do while (trip < 2)
           trip = trip + 1
           select case (k)
-          case (1)
+          case (1) ! One.
             !$fort observe(x)
+            do i = 1, 5
+              !$fort host
+              hist(i) = hist(i) + x(i)
+            end do
+          end select
+        end do
+        y(1) = hist(5)
+        """,
+        y=12,
+        launches=1,
+    ),
+    # An IF has no place for this directive.
+    "observed_above_case": Example(
+        """\
+        do i = 1, 5
+          x(i) = x(i) + 1
+        end do
+        trip = 0
+        do while (trip < 2)
+          trip = trip + 1
+          select case (k)
+          !$fort observe(x)
+          case (1)
             do i = 1, 5
               !$fort host
               hist(i) = hist(i) + x(i)

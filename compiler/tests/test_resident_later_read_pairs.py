@@ -201,9 +201,7 @@ PATHS = {
         ASSIGN_ON_EVERY_PATH
         y(1) = {p}
         """,
-        # The directives keep the construct, in which the compiler rewrites no
-        # reduction and joins no Nests of a scattered sum.
-        launches=WHOLE | {"reduction": 0, "scattered sum": 3},
+        launches=WHOLE,
     ),
     "other branch": PathToRead(
         """\

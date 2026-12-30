@@ -2374,13 +2374,20 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
                     terms.append(f"{selector} == ({value})")
             return " .or. ".join(terms)
 
-        def emit_body(items: Iterable[Base]) -> list[tuple[int, str]]:
+        def emit_body(
+            case: Base, items: Iterable[Base]
+        ) -> list[tuple[int, str]]:
             # Lines are written whole and once: the second statement of a line,
             # or the comment after a statement, is written with it.
             emitted: list[tuple[int, str]] = []
-            written = 0
+            _, written = read_line_span(case)
             for item in items:
                 start, stop = read_line_span(item)
+
+                # The parser puts the comments above a loop into the loop.
+                comment = find_part(item, "Comment")
+                if comment is not None:
+                    start = min(start, get_item_span(comment)[0])
                 for number in range(max(start, written + 1), stop + 1):
                     emitted.append((number, lines[number - 1]))
                     written = number
@@ -2401,20 +2408,19 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
             output.append(
                 (origin, f"{indent}{branch} ({write_condition(case)}) then\n")
             )
-            output += emit_body(body)
+            output += emit_body(case, body)
 
         if default is not None:
             case, body = default
             if cases:
                 output.append((read_line_span(case)[0], f"{indent}else\n"))
-            output += emit_body(body)
+            output += emit_body(case, body)
 
         if cases:
             output.append((last, f"{indent}end if\n"))
 
-        # The parser puts the comments above a loop into the loop, whose lines
-        # begin with its first statement.
-        # Losing a directive there would change what the loop means.
+        # The lines ahead of the first CASE are lost.
+        # Where one is a directive, that would change what the construct means.
         written = {number for number, _ in output}
         if any(
             line.lstrip().startswith("!$") and number not in written
