@@ -761,6 +761,16 @@ def list_call_sites(
         yield from (site for site in sites if id(site.node) in nodes)
 
 
+def list_sites(facts: ExportFacts, name: str) -> Iterable[CallSite]:
+    """List the calls of a routine, also of one without array analysis."""
+    routine = facts.analysis.routines.get(name)
+    return (
+        list_call_sites(facts, routine)
+        if routine is not None
+        else list_direct_sites(facts, name)
+    )
+
+
 def find_expression_call(
     facts: ExportFacts, routine: Routine, expression: Base
 ) -> CallSite | None:

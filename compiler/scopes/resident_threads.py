@@ -40,10 +40,8 @@ from compiler.resident.names import CALL_REFERENCES, DEFINED_OPERATIONS
 from compiler.resident.source_types import SourceType
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.resident_addresses import (
-    get_address_proof,
-    list_sites,
-)
+from compiler.scopes.resident_addresses import get_address_proof
+from compiler.scopes.resident_calls import list_sites
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, INQUIRIES

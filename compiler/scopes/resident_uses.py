@@ -11,14 +11,13 @@ from __future__ import annotations
 import re
 from collections.abc import (
     Collection,
-    Iterable,
     Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import replace
 from itertools import pairwise
-from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import (
     Assignment_Stmt,
@@ -48,7 +47,7 @@ from compiler.frontend.component_bindings import (
     bind_component,
     find_assumed_rank_scope,
     find_component_access,
-    find_declaring_schema,
+    find_component_declaration,
     find_declaring_type,
     find_member,
     find_source_scope,
@@ -108,6 +107,10 @@ from compiler.scopes.associate_names import (
     find_stand_in,
 )
 from compiler.scopes.numerical import find_known_access
+from compiler.scopes.resident_addresses import (
+    AddressedObject,
+    get_address_proof,
+)
 from compiler.scopes.resident_calls import (
     bind_actuals,
     calls_pure_scalar_function,
@@ -149,9 +152,6 @@ from compiler.scopes.resident_syntax import (
     read_resource_owner,
     write_text_of,
 )
-
-if TYPE_CHECKING:
-    from compiler.scopes.resident_addresses import PassedObject
 
 # With a plain USE, fparser can read an imported array element such as
 # all(1) as an intrinsic function reference.
@@ -774,7 +774,7 @@ class _ArrayUses:
             self.analysis, scope, binding, listed, check="pointers"
         ):
             self.calls.add(OPAQUE)
-        elif id(name) not in self.facts.map_passed_objects() and (
+        elif id(name) not in get_address_proof(self.facts).objects and (
             holds_unlisted_array(
                 self.analysis, scope, binding, listed, check="copies"
             )
@@ -1712,8 +1712,8 @@ class _ArrayUses:
             in scopes.names.modules.read_declaring(found).storage_associations
         )
 
-    def _note_passed_object(
-        self, name: Base, passed: PassedObject, arrays: Sequence[Binding]
+    def _note_addressed_object(
+        self, name: Base, addressed: AddressedObject, arrays: Sequence[Binding]
     ) -> None:
         """
         Note the arrays of an object that a proven call hands over by address.
@@ -1738,8 +1738,8 @@ class _ArrayUses:
             )
             if (
                 schema is not None
-                and schema.node is passed.type.derived.definition
-                and not passed.type.extends_unknown()
+                and schema.node is addressed.type.derived.definition
+                and not addressed.type.extends_unknown()
                 and not _leaves_out_array(
                     self.analysis, schema, found.root, roots
                 )
@@ -1817,7 +1817,7 @@ class _ArrayUses:
                 elif id(name) in self.sectioned:
                     self.sections.add(binding.root)
 
-        objects = self.facts.map_passed_objects()
+        objects = get_address_proof(self.facts).objects
         for name in walk_nodes(node, (Name, Data_Ref)):
             if id(name) in skipped:
                 continue
@@ -1827,7 +1827,7 @@ class _ArrayUses:
                 if id(name) not in self.passed:
                     self.elsewhere.add(held.root)
             if id(name) in objects:
-                self._note_passed_object(name, objects[id(name)], arrays)
+                self._note_addressed_object(name, objects[id(name)], arrays)
 
         for statement in walk(node, Assignment_Stmt):
             target = get_assignment_target(statement)
@@ -2239,30 +2239,25 @@ def collect_array_uses(
     return uses.build_uses()
 
 
-def list_object_fields(
-    analysis: SourceEffects, scope: Scope, arrays: Iterable[Binding]
+def list_addressed_fields(
+    analysis: SourceEffects, scope: Scope, uses: ArrayUses
 ) -> list[str]:
     """
-    Name the arrays of objects by the types that declare them.
+    Name the arrays that calls hand over by the types that declare them.
 
-    For ``d%u`` with ``type(frame) :: d``: ``frame%u`` and its defining name,
-    as Entries record what they keep (see ``records.list_field_names``).
+    For ``c_loc(d)`` with ``type(frame) :: d``: ``frame%u`` and its defining
+    name, as Entries record what they keep (see ``records.list_field_names``).
     """
-    resolve = analysis.derived_types.resolve
     found: set[str] = set()
-    for array in arrays:
-        owner = array.component_object
-        member = array.root.rsplit("%", 1)[-1]
+    for root in uses.addressed:
+        owner = uses.arrays[root].component_object
+        member = root.rsplit("%", 1)[-1]
         typename = DERIVED_TYPE.fullmatch(owner.dtype.lower())
-        schema = (
-            resolve(owner.declaring_scope or scope, typename[1])
-            if typename is not None
-            else None
-        )
-        declared = (
-            find_declaring_schema(schema, member, resolve)
-            if schema is not None
-            else None
+        declared = find_component_declaration(
+            analysis,
+            owner.declaring_scope or scope,
+            typename[1] if typename is not None else None,
+            member,
         )
         if declared is not None:
             found.add(f"{declared.schema.name}%{member}")

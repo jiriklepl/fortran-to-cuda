@@ -22,6 +22,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     collect_other_names,
+    get_argument_list,
     get_assignment_target,
     get_association_header,
     get_designator,
@@ -170,9 +171,8 @@ def name_components(assignment: Base, names: Names) -> NamedComponents:
             return name
 
         rewritten = copy(last)
-        _, subscripts = last.items
         name.parent = rewritten
-        rewritten.items = (name, rewrite(subscripts, rewritten))
+        rewritten.items = (name, rewrite(get_argument_list(last), rewritten))
         return rewritten
 
     def rewrite(node: object, parent: Base) -> object:

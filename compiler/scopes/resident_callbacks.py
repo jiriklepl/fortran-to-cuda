@@ -36,11 +36,10 @@ from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     find_declared_type,
     find_routine,
-    list_call_sites,
     list_called,
-    list_direct_sites,
     list_given_routines,
     list_scope_nodes,
+    list_sites,
 )
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_followed import find_epoch_exits
@@ -298,17 +297,11 @@ def collect_callbacks(
     # cannot select or follow their Nests.
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
-        routine = facts.analysis.routines.get(name)
-        if routine is None and not any(
+        if name not in facts.analysis.routines and not any(
             kind_of(host) == "Submodule" for host in scopes.routine.hosts
         ):
             continue
-        calls = (
-            list_call_sites(facts, routine)
-            if routine is not None
-            else list_direct_sites(facts, name)
-        )
-        for site in calls:
+        for site in list_sites(facts, name):
             possible = site.call.callees.outside
             if not possible:
                 continue

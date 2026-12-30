@@ -119,10 +119,10 @@ from compiler.scopes.resident_uses import (
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
+    list_addressed_fields,
     list_entry_expressions,
     list_fields_inside,
     list_fields_reached,
-    list_object_fields,
     list_same_fields,
     list_touched_arrays,
     rename_binding_as_written,
@@ -703,10 +703,8 @@ class _RoutineScan:
         if inside:
             found["inside"] = inside
         if uses.addressed:
-            found["addressed"] = list_object_fields(
-                self.analysis,
-                self.routine.scope,
-                (uses.arrays[root] for root in uses.addressed),
+            found["addressed"] = list_addressed_fields(
+                self.analysis, self.routine.scope, uses
             )
         if uses.indirect_allocation or any(
             record.get("indirect_allocation") for record in records

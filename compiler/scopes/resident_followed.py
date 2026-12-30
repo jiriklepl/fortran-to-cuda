@@ -51,8 +51,8 @@ from compiler.scopes.resident_syntax import (
 from compiler.scopes.resident_uses import (
     ArrayUses,
     collect_array_uses,
+    list_addressed_fields,
     list_fields_inside,
-    list_object_fields,
 )
 from compiler.scopes.segments import (
     group_nodes,
@@ -963,10 +963,8 @@ def build_host_routine_records(
             records[name]["uses_shared_storage"] = True
         # The callers may know such an object by another name, or not at all.
         if uses.addressed:
-            records[name]["addressed"] = list_object_fields(
-                analysis,
-                routine.scope,
-                (uses.arrays[root] for root in uses.addressed),
+            records[name]["addressed"] = list_addressed_fields(
+                analysis, routine.scope, uses
             )
         if indirect or uses.addressed:
             records[name]["indirect_allocation"] = True
