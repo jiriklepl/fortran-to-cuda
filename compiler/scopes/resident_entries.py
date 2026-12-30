@@ -191,8 +191,8 @@ def list_threaded_routines(
     texts: Iterable[str], *, outside_code: Sequence[str] = ()
 ) -> ThreadedRoutines:
     """
-    List the routines that the threads of the constructs of some sources run
-    (see ``find_threaded_routines``).
+    List the **Threaded routines** of some sources (see
+    ``find_threaded_routines``).
 
     The texts are read as a compiler with OpenMP reads them, so a call on a
     ``!$`` line counts.
@@ -412,10 +412,10 @@ def export_resident_entries(
     This includes routines and main programs whose statements may run
     during a stay.
 
-    ``threaded`` gives the reason why each routine that several threads may run
-    stays as it is written. Neither such a routine nor what it calls asks the
-    domain: their callers see to their arrays. The nests of the requested ones
-    are all rejected for that reason.
+    ``threaded`` gives the reason why each **Threaded routine** stays as it is
+    written. Neither it nor what it calls asks the domain: their callers see to
+    their arrays. The nests of the requested ones are all rejected for that
+    reason.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
@@ -469,15 +469,15 @@ def export_resident_entries(
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
     # The preparation can write a call of a new Version where threads run it.
-    run_by_threads = {*threaded, *find_threaded_routines(facts).holders}
+    threaded_routines = {*threaded, *find_threaded_routines(facts).holders}
     followed, reaching, launching = find_followed_routines(
-        facts, selected_routines, excluded=run_by_threads
+        facts, selected_routines, excluded=threaded_routines
     )
     held, held_reaching = find_held_routines(
         facts,
         stays,
         launching,
-        {*selected_routines, *followed, *run_by_threads},
+        {*selected_routines, *followed, *threaded_routines},
     )
     followed, reaching = (
         sorted({*followed, *held}),

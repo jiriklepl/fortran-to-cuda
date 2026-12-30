@@ -295,9 +295,9 @@ class Selection:
     - ``outside_code`` names, by name or pattern, routines without a body in
       the sources that are **Outside code** (see
       ``change_summaries.summarize_changes``).
-    - ``threaded`` is for the preparation to fill in: by routine that the
-      threads of an OpenMP construct may run, the reason why it stays as it is
-      written, selected or not (see ``_configure_beside_threads``).
+    - ``threaded`` is for the preparation to fill in: by **Threaded routine**,
+      the reason why it stays as it is written, selected or not (see
+      ``_configure_beside_threads``).
     """
 
     routines: tuple[str, ...]
@@ -324,7 +324,7 @@ class Selection:
     def selected(self) -> Selected:
         """
         The selected routines, those of the assumptions among them, but for
-        those that threads may run.
+        the **Threaded routines**.
         """
         selected = Selected.make(
             (
@@ -2307,10 +2307,10 @@ def _select_reached(
     )
 
 
-class _Configured(NamedTuple):
-    """What ``_configure_beside_threads`` returns."""
+class _ConfiguredProject(NamedTuple):
+    """A project whose **Threaded routines** are known, and its sources."""
 
-    # With the routines that threads may run in its selection.
+    # With the **Threaded routines** in its selection.
     project: ResidentProject
 
     sources: _Sources
@@ -2324,10 +2324,10 @@ class _Configured(NamedTuple):
 
 def _configure_beside_threads(
     project: ResidentProject, directory: Path, *, fortran: str, jobs: int
-) -> _Configured:
+) -> _ConfiguredProject:
     """
-    Configure a project's sources, with the routines that threads may run as
-    they are written.
+    Configure a project's sources, with the **Threaded routines** as they are
+    written.
 
     Configuring removes the directives of the selected routines, so only the
     constructs that it leaves count. A selected routine that one of them may
@@ -2366,7 +2366,7 @@ def _configure_beside_threads(
             name in chosen or name.rpartition("::")[0] in chosen
             for name in threaded.keys() - before.keys()
         ):
-            return _Configured(project, sources, edited, threads.opaque)
+            return _ConfiguredProject(project, sources, edited, threads.opaque)
 
         for name in (CONFIGURED, REWRITTEN):
             rmtree(directory / name, ignore_errors=True)
@@ -2376,8 +2376,8 @@ def _explain_threads(
     holders: Sequence[str], chosen: Selected, refused: set[str]
 ) -> str:
     """
-    Explain why a routine stays as it is written that threads of constructs in
-    ``holders`` may run.
+    Explain why a **Threaded routine** stays as it is written that constructs
+    in ``holders`` may reach.
 
     A ``chosen`` holder has a construct only because threads run it, too: then
     those that reach it are among the others. One of the ``refused`` routines

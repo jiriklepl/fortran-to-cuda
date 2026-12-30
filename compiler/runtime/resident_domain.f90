@@ -164,14 +164,14 @@ contains
     endif
   end subroutine
 
-  ! Stops the program where a selected routine is called inside an active parallel region.
+  ! Stops the program where a selected routine is called in an active OpenMP parallel construct.
   ! All calls share the arrays the routine keeps and the domain, which take no turns between threads.
   subroutine resident_require_one_thread(routine)
     character(*), intent(in) :: routine
     !$ if (omp_in_parallel()) then
     !$omp critical (fort_resident_one_thread)
-    !$   write(error_unit,'(a)') routine//' is selected for the device, but was called in an OpenMP parallel region. '// &
-    !$     'Select the routine with that region too, or do not select '//routine//'.'
+    !$   write(error_unit,'(a)') routine//' is selected for the device, but was called in an OpenMP parallel construct. '// &
+    !$     'Select the routine with that construct too, or do not select '//routine//'.'
     !$   flush(error_unit)
     !$   error stop 'resident execution failure'
     !$omp end critical (fort_resident_one_thread)

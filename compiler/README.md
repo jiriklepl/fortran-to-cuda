@@ -39,7 +39,7 @@ Preparation removes OpenMP directives in Selected routines so one caller dispatc
 during an active epoch. Inactive epochs and rejected Nests use the original loop bodies,
 which can now run serially. Empty iteration spaces need no launch.
 [Directives](../docs/residency.md#directives) control when arrays stay on the GPU.
-A Selected routine that [OpenMP threads elsewhere may call](../docs/residency.md#threads) stays as written.
+A [Threaded routine](../docs/residency.md#threads), which OpenMP threads elsewhere may call, stays as written.
 
 ### Select routines
 
@@ -467,7 +467,7 @@ or [Entry generation](emission/driver.py).
 | Step | Work | Start with |
 | --- | --- | --- |
 | `reach` | Follow calls from the Routines in `reach`, if the selection has any | `list_reached_routines` in [`scopes/resident_entries.py`](scopes/resident_entries.py) |
-| `configure` | Preprocess the sources, apply `[[rewrite]]` edits and leave out Routines that [threads may call](../docs/residency.md#threads) | [`resident/configure.py`](resident/configure.py) |
+| `configure` | Preprocess the sources, apply `[[rewrite]]` edits and leave out [Threaded routines](../docs/residency.md#threads) | [`resident/configure.py`](resident/configure.py), [`scopes/resident_threads.py`](scopes/resident_threads.py) |
 | `rewrite` | Run each source pass on the Fortran text | `rewrite_sources` in `resident/project.py` |
 | `export` | Choose Nests and write their Entries as Fortran | `export_resident_entries` in `scopes/resident_entries.py` |
 | `compile` | Compile Entries to CUDA and keep Nests that fail on the host | [`scopes/resident_compile.py`](scopes/resident_compile.py) |
