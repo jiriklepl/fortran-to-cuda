@@ -120,8 +120,11 @@ The host can finish without downloading the original arrays. Other array writes,
 too many iterations for a default INTEGER or a rejected generated Nest can keep the original loop on the host.
 
 **Temporaries** such as `p` must be named in a `private` clause, or local and set again before any later read.
-Later trips of outer loops, jumps, calls of internal routines and the next call count as well. So does a read
-by another name, such as that of a pointer.
+Later trips of outer loops count as well. Without the clause, the Nest also stays on the host if:
+
+- a branch to a label follows it, such as `goto 10` or `read (5, *, end=10) n`;
+- `p` is saved, a `TARGET` or in a `NAMELIST`, or an internal routine, `ASSOCIATE` or `BLOCK` names it;
+- only a `CALL` sets `p` again, or an assignment that may call a Routine for `assignment(=)`.
 
 | Report field | Example and behavior |
 | --- | --- |

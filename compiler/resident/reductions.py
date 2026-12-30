@@ -650,7 +650,8 @@ def _analyse(
     scan = _scan(nest, names_only=True, left_out=left_out)
     assigned: dict[str, list[Base]] = {}
     for node in scan.assignments:
-        assigned.setdefault(str(node.items[0]).lower(), []).append(node)
+        name = str(get_assignment_target(node)).lower()
+        assigned.setdefault(name, []).append(node)
 
     counts = Counter(list_names_in(nest))
     reductions: dict[str, str] = {}
@@ -5355,9 +5356,9 @@ def lower_reductions(
     ``tag``, the prefix of the names the rewrite introduced, with
     ``variables``. ``!$fort reduction`` lines are consumed either way.
 
-    A nest that accumulates beside other assignments is split in two first
-    (see ``_split_accumulations``), with a record of its own that names what
-    one of the two accumulates (``split``).
+    A nest that accumulates beside other assignments is split in two first where
+    that helps (see ``_split_accumulations``), with a record of its own that
+    names what one of the two accumulates (``split``).
     ``sources`` are the texts of the project's other sources, which the split
     reads.
     Both passes that split nests share ``split_sources`` during preparation.

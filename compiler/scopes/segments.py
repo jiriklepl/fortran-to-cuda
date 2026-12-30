@@ -36,8 +36,7 @@ _UNBROKEN = 5
 # whole goes into.
 GROUP_CONSTRUCTS = frozenset({"If_Construct", "Associate_Construct"})
 
-# The constructs whose statements the search for what stands beside, before and
-# after a selection goes into.
+# The constructs that ``regions._are_consecutive`` looks into.
 SEQUENCE_CONSTRUCTS = frozenset(
     {
         "If_Construct",

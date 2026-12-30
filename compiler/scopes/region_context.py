@@ -35,7 +35,7 @@ def collect_preceding(
 
     if not selected:
         raise CompilationError(
-            "original numerical context requires a nonempty selection"
+            "statements ahead of entry nests require a nonempty selection"
         )
 
     first = min(span[0] for span in selected)
