@@ -396,6 +396,7 @@ def export_resident_entries(
     stays: Stays | None = None,
     outside_code: Sequence[str] = (),
     threaded: Mapping[str, str] = MappingProxyType({}),
+    array_nests: Mapping[str, Collection[int]] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
@@ -411,7 +412,9 @@ def export_resident_entries(
     ``threaded`` gives the reason why each routine that several threads may run
     stays as it is written. Neither such a routine nor what it calls asks the
     domain: their callers see to their arrays. The nests of the requested ones
-    are all rejected for that reason.
+    are all rejected for that reason, and so are the array statements that
+    start in the lines ``array_nests`` gives for them: the preparation would
+    have written those as nests.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
@@ -511,7 +514,9 @@ def export_resident_entries(
         called_in_loops=_find_called_in_loops(facts, asking),
     )
     exports = [
-        export_refused(setting, routine, threaded[routine])
+        export_refused(
+            setting, routine, threaded[routine], array_nests.get(routine, ())
+        )
         if routine in threaded
         else export_selected(setting, routine)
         for routine in requested

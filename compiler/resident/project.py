@@ -33,6 +33,7 @@ from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
 from compiler.ir import FileLine
 from compiler.resident.array_statements import (
+    find_array_nests,
     lower_array_statements,
     lower_section_operations,
 )
@@ -1880,6 +1881,36 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     )
 
 
+def _find_refused_array_nests(
+    sources: _Sources, selection: Selection
+) -> dict[str, set[int]]:
+    """
+    Find the array statements of the requested routines that threads may run,
+    which would be nests if these were rewritten.
+
+    Returns their first lines by routine.
+    """
+    requested = replace(selection.selected, excluded=frozenset())
+    refused = Selected.make(
+        [name for name in selection.threaded if name in requested]
+    )
+    if not refused:
+        return {}
+
+    constants = collect_integer_constants(sources.texts.values())
+    found: dict[str, set[int]] = {}
+    for original, text in sources.texts.items():
+        if refused.may_hold(text):
+            _, arrays = keep_automatic_arrays(text, refused, constants, ())
+            found |= find_array_nests(
+                text,
+                refused,
+                sources.list_others(original),
+                {(record["routine"], record["array"]) for record in arrays},
+            )
+    return found
+
+
 def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
     """
     Make the records for the report from those of a pass.
@@ -2005,6 +2036,7 @@ def prepare(
         stays=stays,
         outside_code=selection.outside_code,
         threaded=selection.threaded,
+        array_nests=_find_refused_array_nests(sources, selection),
     )
     followed: list[str] = extracted["followed"]
 

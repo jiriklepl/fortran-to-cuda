@@ -814,6 +814,74 @@ def test_rejection_names_construct_behind_selected_one(tmp_path):
     }
 
 
+# `column` with array statements, which become nests where one thread runs them.
+STATEMENTS = dedent("""\
+    module columns
+    implicit none
+    contains
+    subroutine column(q, n)
+    integer, intent(in) :: n
+    real(8), contiguous, intent(inout) :: q(:)
+    real(8) :: f(n), largest
+    integer :: k
+    do k = 1, n
+      f(k) = 2*q(k)
+    end do
+    q = q + f
+    f = 1
+    q(1) = 0
+    if (n > 3) then
+      largest = maxval(q)
+      where (q < 0) q = largest
+    end if
+    if (n > 4) q(1:2) = 1
+    where (q > 9)
+      q = 9
+    end where
+    do k = 1, 2
+      q = q/2
+    end do
+    print *, q
+    end subroutine
+    end module
+    """)
+
+STATEMENT_NESTS = [
+    "do k = 1, n",
+    "q = q + f",
+    "f = 1",
+    "largest = maxval(q)",
+    "where (q < 0) q = largest",
+    "if (n > 4) q(1:2) = 1",
+    "do k = 1, 2",
+]
+
+
+def test_rejections_list_array_statements(tmp_path):
+    prepared, _ = prepare_sweeps(
+        tmp_path / "threads", CONSTRUCTS["parallel do"], columns=STATEMENTS
+    )
+    lines = STATEMENTS.splitlines()
+    assert [
+        lines[item["first_line"] - 1].strip()
+        for item in prepared["selection"]["rejected"]
+    ] == STATEMENT_NESTS
+
+    # One thread runs the same statements as nests.
+    prepared, _ = prepare_sweeps(
+        tmp_path / "serial", CONSTRUCTS["serial"], columns=STATEMENTS
+    )
+    lowered = {
+        lines[item["line"] - 1].strip()
+        for name in ("array_statements", "section_operations")
+        for item in prepared[name]
+        if "reason" not in item
+    }
+    assert lowered == {
+        text for text in STATEMENT_NESTS if not text.startswith("do")
+    }
+
+
 # Recursive routines whose threads call what the first caller hands over.
 SPLITS = (RESIDENT / "threads/splits.f90").read_text()
 
@@ -889,11 +957,31 @@ def test_routine_runs_what_threads_hand_it_alone(tmp_path):
     }
 
 
-def test_missing_nests_name_construct_that_keeps_them(tmp_path):
+# `column` triples its argument in one statement.
+ONE_STATEMENT = dedent("""\
+    module columns
+    implicit none
+    contains
+    subroutine column(q, n)
+    integer, intent(in) :: n
+    real(8), contiguous, intent(inout) :: q(:)
+    q = 3*q
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize("columns", [COLUMNS, ONE_STATEMENT])
+def test_missing_nests_name_construct_that_keeps_them(tmp_path, columns):
     with pytest.raises(
         ValueError, match=r"columns::column: threads of .* in sweeps::sweep"
     ):
-        prepare_sweeps(tmp_path, CONSTRUCTS["parallel do"], minimum_nests=2)
+        prepare_sweeps(
+            tmp_path,
+            CONSTRUCTS["parallel do"],
+            columns=columns,
+            minimum_nests=2,
+        )
 
 
 # What an Opaque call of `sweep` declares, and the call.

@@ -936,12 +936,20 @@ class _SelectedRoutine(_RoutineScan):
         super().__init__(setting, qualified)
         self.handed = find_handed_parts(self.facts, self.routine)
 
-    def refuse(self, reason: str) -> Exported:
-        """Record each nest of the routine with why it stays as written."""
+    def refuse(self, reason: str, array_nests: Collection[int]) -> Exported:
+        """
+        Record each nest of the routine with why it stays as written.
+
+        ``array_nests`` are the first lines of the array statements that count
+        as nests, too.
+        """
         pending = list(reversed(list_children(self.routine.execution)))
         while pending:
             node = pending.pop()
-            if kind_of(node).endswith("_Do_Construct"):
+            kind = kind_of(node)
+            if kind.endswith("_Do_Construct") or (
+                kind.endswith("_Stmt") and get_first_line(node) in array_nests
+            ):
                 group = self._make_candidate((node,), (node,), ())
                 self._record_rejection(group, reason)
             else:
@@ -1725,13 +1733,16 @@ def export_selected(setting: ExportSetting, qualified: str) -> Exported:
 
 
 def export_refused(
-    setting: ExportSetting, qualified: str, reason: str
+    setting: ExportSetting,
+    qualified: str,
+    reason: str,
+    array_nests: Collection[int],
 ) -> Exported:
     """
     Export a selected routine that stays as written: its nests, each rejected
-    for the ``reason``.
+    for the ``reason`` (see ``_SelectedRoutine.refuse``).
     """
-    return _SelectedRoutine(setting, qualified).refuse(reason)
+    return _SelectedRoutine(setting, qualified).refuse(reason, array_nests)
 
 
 def export_followed(setting: ExportSetting, qualified: str) -> Exported:
