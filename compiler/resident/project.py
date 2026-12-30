@@ -2390,7 +2390,10 @@ def _explain_threads(
     reason = f"threads of an OpenMP construct in {names} may run this routine"
     if not refused.isdisjoint(others):
         return reason
-    return f"{reason}; selecting {names} too avoids this rejection"
+    return (
+        f"{reason}; selecting {names} too avoids this rejection, unless an edit"
+        " writes the construct"
+    )
 
 
 def _configure(

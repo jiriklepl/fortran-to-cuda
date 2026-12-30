@@ -462,10 +462,11 @@ MAIN = RESIDENT / "threads/main.f90"
 
 
 def write_reason(holders: str) -> str:
-    """Write why a routine stays on the host that threads of these may run."""
+    """Write why a **Threaded routine** of these constructs stays as it is."""
     return (
         f"threads of an OpenMP construct in {holders} may run this routine; "
-        f"selecting {holders} too avoids this rejection"
+        f"selecting {holders} too avoids this rejection, unless an edit writes "
+        "the construct"
     )
 
 
