@@ -24,6 +24,11 @@ from compiler.tests.test_resident_parity_strips import (
 
 MAIN = RESIDENT / "diffusion/main.f90"
 
+# The implicit diffusion of ELMM, and a program that iterates it.
+ELMM_NESTS = RESIDENT / "diffusion/iterations.f90"
+ELMM_PROGRAM = RESIDENT / "diffusion/iterate.f90"
+ELMM_ROUTINES = ("iterations::momentum", "iterations::scalar")
+
 
 def write_sweep(value):
     return (
@@ -297,3 +302,64 @@ def test_iteration_with_boundary_call_keeps_both_colours(tmp_path):
         "".join(read_execution_plans(report)).count("fastest-first [i,j,k]")
         == 2
     )
+
+
+def write_kinds(kind):
+    return dedent(f"""\
+        module kinds
+          implicit none
+          integer, parameter :: knd = {kind}
+        end module
+        """)
+
+
+def check_elmm_nests(directory, project):
+    """
+    Check that the points of every sweep run at the same time.
+
+    Each colour has one sweep that computes `work`, and three that update an
+    array and reduce the change: of `u`, and of `c` on either grid.
+    """
+    assert not project["selection"]["rejected"]
+    maxima = [["su"], ["su"], ["s"], ["s"], ["s"], ["s"]]
+    records = project["reductions"]
+    assert [r["split"] for r in records if "split" in r] == maxima
+    assert [r["variables"] for r in records if r.get("compiled")] == maxima
+
+    # Two sweeps of `work`, and the six updates.
+    plans = "".join(read_execution_plans(project))
+    assert plans.count("fastest-first [i,j,k]") == 8
+
+    # Each reduction deals the points of all three loops to its threads.
+    (rewritten,) = (directory / "prepared/rewritten").glob("*iterations.f90")
+    text = rewritten.read_text()
+    for number in range(1, len(maxima) + 1):
+        assert f"* fort_red{number}_n2 * fort_red{number}_n3" in text
+        assert f"do fort_red{number}_v_i" not in text
+
+
+@pytest.mark.parametrize("kind", [4, 8])
+def test_sweeps_of_elmm_map_every_loop(tmp_path, kind):
+    project, _ = prepare_sources(
+        tmp_path,
+        {"kinds.f90": write_kinds(kind), "iterations.f90": ELMM_NESTS},
+        ELMM_ROUTINES,
+    )
+    check_elmm_nests(tmp_path, project)
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("kind", [4, 8])
+def test_sweeps_of_elmm_match_native(tmp_path, resident_builder, kind):
+    project, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"kinds.f90": write_kinds(kind), "iterations.f90": ELMM_NESTS},
+        {"main": ELMM_PROGRAM},
+        ELMM_ROUTINES,
+    )
+    check_elmm_nests(tmp_path, project)
+
+    # In each of three steps, a colour takes three launches for `u` and two for
+    # `c` on either grid.
+    check_queue_modes(binaries, "main", tmp_path, launches=3 * 2 * (3 + 2 + 2))
