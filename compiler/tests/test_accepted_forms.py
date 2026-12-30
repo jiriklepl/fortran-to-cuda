@@ -428,7 +428,20 @@ def test_refused_routines_between_entries_match_native(
     check_queue_modes(binaries, "main", tmp_path, launches=8)
 
 
-def test_stay_in_refused_routine_stops_preparation(tmp_path):
+# Threads that run `flow::other`.
+RUNNING = dedent("""\
+    subroutine share(x)
+      use flow
+      real(8), intent(inout) :: x(:)
+      !$omp parallel
+      call other(x, 1)
+      !$omp end parallel
+    end subroutine
+    """)
+
+
+@pytest.mark.parametrize("caller", ["", RUNNING])
+def test_stay_in_refused_routine_stops_preparation(tmp_path, caller):
     form = Form(
         "a branch to a label",
         "goto",
@@ -440,7 +453,9 @@ def test_stay_in_refused_routine_stops_preparation(tmp_path):
         CompilationError, match=r"a stay may be open in flow::other"
     ):
         prepare_sources(
-            tmp_path, {"flow.f90": form.write_source()}, ("flow::advance",)
+            tmp_path,
+            {"flow.f90": form.write_source() + caller},
+            ("flow::advance",),
         )
 
 
