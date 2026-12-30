@@ -39,6 +39,7 @@ ENDINGS = [
     Ending("end_short", "end subroutine", launches=2),
     Ending("end_block", "end block"),
     Ending("end_exit", "exit"),
+    Ending("end_unless_stopped", "end block", launches=2),
     Ending("end_object", "end subroutine"),
     Ending("return_early", "return"),
     Ending("return_in_branch", "return"),

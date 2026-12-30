@@ -95,6 +95,21 @@ contains
       end block
     end do
   end subroutine
+  ! Nothing gets the storage of the array after the program stopped.
+  subroutine end_unless_stopped(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    block
+      real(8) :: v(24)
+      v = w
+      call double(v)
+      if (.not. early) then
+        error stop nint(v(1))
+      end if
+      if (.not. early) stop nint(v(2))
+      call divide(p, v)
+    end block
+  end subroutine
   subroutine end_object(p, w)
     real(8), intent(inout) :: p(:)
     real(8), intent(in) :: w(:)

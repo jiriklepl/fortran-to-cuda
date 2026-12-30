@@ -30,7 +30,7 @@ from compiler.scopes.resident_syntax import (
     GENERATED,
     HOST_C_IMPORTS,
     HOST_RUNTIME_IMPORT,
-    LEAVING,
+    JUMPING,
 )
 
 # What stands in a generated block for the statements it replaces.
@@ -115,7 +115,7 @@ _BYTE = 8
 _ACCESSES = ("read", "write", "release")
 
 # The kinds of statements that surely replace or end what a release discards.
-_RELEASING = LEAVING | {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt"}
+_RELEASING = JUMPING | {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt"}
 
 # The kinds of statements that end a routine or a BLOCK construct.
 # CONTAINS ends the statements of a routine.
