@@ -16,6 +16,7 @@ not read a source.
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
@@ -31,12 +32,14 @@ from compiler.frontend.syntax import parse_fortran
 from compiler.ir import FileLine
 from compiler.resident.configure import preprocess
 from compiler.resident.editing import (
-    OPENMP_ONLY_LINE,
     normalize_line_ends,
     uncomment_openmp_lines,
 )
 from compiler.resident.routines import list_routines
 from compiler.scopes.line_maps import LineMap
+
+# Where the parser says that a text is no valid Fortran.
+_ERROR_LINE = re.compile(r"at line (\d+)")
 
 SUFFIXES = frozenset({".f90", ".f95", ".f03", ".f08", ".f18"})
 
@@ -71,12 +74,9 @@ def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
 
     try:
         hidden = [refusal for refusal, _ in _read_forms(built)]
-    except FortranSyntaxError:
-        line = next(
-            number
-            for number, line in enumerate(text.splitlines(), 1)
-            if OPENMP_ONLY_LINE.match(line)
-        )
+    except FortranSyntaxError as error:
+        found_line = _ERROR_LINE.search(str(error))
+        line = 1 if found_line is None else int(found_line[1])
         hidden = [Refusal("source code that it cannot read", line)]
 
     shown = {refusal for refusal, _ in found}

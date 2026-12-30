@@ -105,6 +105,11 @@ SOURCE_FORMS = {
         "include",
         module="type :: t\ninclude 'parts.inc'\nend type",
     ),
+    "include in interface": Form(
+        "an INCLUDE line",
+        "include",
+        module="interface\ninclude 'bodies.inc'\nend interface",
+    ),
     "include in routine": Form(
         "an INCLUDE line", "include", statement="include 'body.inc'"
     ),
@@ -531,6 +536,19 @@ def test_pattern_that_matches_only_refused_routine_reports_it(tmp_path):
     )
     assert report["selection"]["entries"] == 1
     assert [item["routine"] for item in report["refused"]] == ["legacy::old"]
+
+
+def test_source_that_openmp_build_cannot_read_stops_preparation(tmp_path):
+    source = FLOW.format(
+        module="!$ use omp_lib",
+        declaration="",
+        statement="!$ x(1) = = 1",
+    )
+    line = 1 + source.splitlines().index("    !$ x(1) = = 1")
+    with pytest.raises(
+        ValueError, match=rf"flow\.f90:{line}: .*cannot read.*OpenMP"
+    ):
+        prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
 
 
 def write_printing_step(nest, printed, via="show"):

@@ -222,9 +222,10 @@ def _read_refusals(tree: Base) -> Refusals:
             # the sources define it.
             # A submodule defines that of a separate module procedure.
             source.extend(
-                Refusal(_SEPARATE, _read_first_line(prefix))
-                for prefix in walk(node)
-                if _is_module_prefix(prefix)
+                Refusal(form, _read_first_line(item))
+                for item in walk(node)
+                if (form := _name_refused_form(item, kind_of(item)))
+                in {_INCLUDE, _SEPARATE}
             )
             continue
 

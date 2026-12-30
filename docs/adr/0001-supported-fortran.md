@@ -10,7 +10,7 @@ everything else with a reason and a line, before it rewrites anything.
 | `FINAL` binding, submodule, `INCLUDE` line or main program without a `PROGRAM` statement | Preparation stops. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | Preparation stops, since nothing tells which Routines the form affects. |
 | `ENTRY`, `GOTO` or another branch to a label, `COMMON`, `VOLATILE`, coarray or assumed rank | The Routine can't be selected, followed or used as a Helper. A call to it is an Opaque call. |
-| Any of these forms on a line that only OpenMP compiles | Preparation stops, since the passes read such a line as a comment. |
+| Any of these forms, or code FTC can't parse, on a line that only OpenMP compiles | Preparation stops, since the passes read such a line as a comment. |
 | `EQUIVALENCE` among a Routine's own local variables | Accepted, since ELMM's byte swapping needs it. A Nest that uses such storage stays on the host. |
 
 No ELMM description, nor PoisFFT or CDU, uses a form of the first four rows.
