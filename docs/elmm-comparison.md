@@ -24,7 +24,7 @@ Inputs are clean checkouts at the [pinned revisions or descendants](../container
 | `--base main` | Where the head left `origin/main` |
 | `--head my-branch` | `HEAD` |
 | `--description benchmarks/elmm/dev.toml` | `benchmarks/elmm/master.toml` |
-| `--variant sp` | `dp`. |
+| `--variant sp` | `dp`. A [weekly run](../.github/workflows/elmm-sp.yml) compares `sp`. |
 | `--jobs 4` | 2 |
 | `--fortran gfortran-15` | `gfortran` |
 
