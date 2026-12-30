@@ -19,7 +19,7 @@ For changes affecting GPU execution, run the affected CUDA tests on a device and
 | `python -m pytest compiler/tests/test_language.py` | One compiler module |
 | `python -m pytest scripts/tests` | Script tests |
 | `python -m pytest containers/tests` | Node runner |
-| `python -m pytest -n auto -p scripts.ftc_pre_push_report` | Full suite with live failure reports |
+| `python -m pytest -n auto -p scripts.ftc_pre_push_report` | Full suite with live failure reports. [Limit its workers](#worker-limits) on a busy machine. |
 | `python -m pyright` | [Compiler and test types](#types) |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
 | `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
@@ -38,7 +38,7 @@ Other changes need only their selected tests.
 3. **Read the log** — The `testing` line in the [push log](#push-checks) names any subset. Test counts don't show it.
    Note the commit, which should match `git rev-parse HEAD`. The next push clears the log.
 4. **Fill any gap** — If the table asks for your own run, commit everything and run the [full suite](#local-verification).
-   It tests your working files, so don't edit meanwhile. Set a [worker limit](#push-checks) if memory is short.
+   It tests your working files, so don't edit meanwhile. [Limit its workers](#worker-limits) on a busy machine.
 5. **Compare ELMM** — To see the effect on ELMM, [compare both precisions](#compare-both-precisions).
 
 | Situation | Next step |
@@ -50,6 +50,25 @@ Other changes need only their selected tests.
 | Edited, rebased or merged after a full run | If it no longer counts, use a full push check or your own run. |
 
 A passing full run still counts if `git diff --name-status <tested-commit> HEAD` lists no [tested path](#push-checks).
+
+### Worker limits
+
+Other sessions and push hooks often test on the same machine.
+Run one pytest at a time per session, subagents included, and limit its workers.
+
+```bash
+python -m pytest -n auto --maxprocesses=3 compiler/tests
+```
+
+`-n auto` alone starts one worker per CPU, however busy the machine is.
+The [push hook](#push-checks) works out a limit for its own runs. For a direct run, use the lower of the same two numbers.
+
+| Limit | Workers |
+| --- | --- |
+| CPU | `nproc` minus the higher of the 1- and 5-minute load averages in `uptime`, but at least a quarter of the CPUs |
+| Memory | Available MB in `free -m` divided by 1,500, but at least one |
+
+For example, 12 CPUs at load 49 with 7,000 MB available allow 3 workers by CPU and 4 by memory, so use 3.
 
 ## Pairwise tests
 

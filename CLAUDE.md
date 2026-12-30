@@ -10,6 +10,8 @@ Prefer small commits with a short subject, e.g. `Refactor type spec lowering tes
 - For documentation, see [Markdown guidance](CODING_STANDARDS.md#markdown).
 - For checks and prerequisites, follow [local verification](docs/verification.md#local-verification).
   Its test selection overrides a skill's default full-suite step.
+- For test runs, keep to one at a time per session, subagents included, and
+  [limit its workers](docs/verification.md#worker-limits). `pytest -n auto` alone starts one per CPU.
 - For reviews and their findings, see [review rounds](docs/agents/review-rounds.md).
 
 ## Agent skills
