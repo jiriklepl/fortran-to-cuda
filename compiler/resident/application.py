@@ -535,8 +535,8 @@ class Build:
 class Application:
     """An application's description, read from its TOML file (see ``load``)."""
 
-    # The directory of the description, which its own paths are relative to.
-    root: Path
+    # The TOML file.
+    description: Path
 
     name: str
     inputs: dict[str, Input]
@@ -581,6 +581,11 @@ class Application:
     generated: tuple[str, ...] = ()
 
     @property
+    def root(self) -> Path:
+        """The directory of the description, which its paths are relative to."""
+        return self.description.parent
+
+    @property
     def clocked(self) -> bool:
         """Whether an edit calls the phase clock."""
         return any(
@@ -623,6 +628,10 @@ class PreparedApplication(TypedDict):
 
     version: int
     application: str
+
+    # The path of the TOML file.
+    description: str
+
     variant: str
     inputs: dict[str, str]
     sources: list[PreparedSource]
@@ -1203,7 +1212,7 @@ def load(path: Path) -> Application:
         )
 
     application = Application(
-        root,
+        path,
         _read_string(value, "name", path.name),
         inputs,
         variants,
@@ -2215,6 +2224,7 @@ def prepare(
     result = {
         "version": 3,
         "application": application.name,
+        "description": str(application.description),
         "variant": variant,
         "inputs": {name: str(path) for name, path in paths.items()},
         "sources": [
