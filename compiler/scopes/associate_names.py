@@ -99,6 +99,19 @@ def _find_selector(
     return None
 
 
+def means_same_ahead(
+    analysis: SourceEffects, name: Base, statement: Base
+) -> bool:
+    """
+    Tell whether an associate name in ``statement`` means the same ahead of it:
+    no construct that the statement is or holds gives the name.
+    """
+    wanted = str(name).lower()
+    return _find_selector(analysis, wanted, name) is _find_selector(
+        analysis, wanted, statement
+    )
+
+
 def find_leading_name(reference: Base) -> Base:
     """Find the name that a reference begins with: ``p`` in ``p(i)%left``."""
     first = (

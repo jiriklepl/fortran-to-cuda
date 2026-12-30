@@ -444,6 +444,27 @@ UNREAD = {
         y=1,
         launches=1,
     ),
+    # **Host access** ahead of the inner loop has to name ``x``.
+    "associate_name_in_access": Example(
+        """\
+        do i = 1, 5
+          x(i) = x(i) + 1
+        end do
+        associate (q => hist, before => s + 1)
+          s = s + before
+          do trip = 1, 2
+            q(1) = q(1) + 1
+            associate (q => x, next => s + 1)
+              s = s + next
+              q(2) = q(2) + next
+            end associate
+          end do
+        end associate
+        y(1) = x(2)
+        """,
+        y=8,
+        launches=1,
+    ),
     # The loop keeps its directive, in the branch of an IF.
     "observed_in_case": Example(
         """\
