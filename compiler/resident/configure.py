@@ -303,9 +303,14 @@ def configure_sources(
 
             written = text.splitlines(keepends=True)
             for scope in list_routines(tree):
+                first, last = read_line_span(scope.node)
                 if scope.qualified in selected.excluded:
-                    first, last = read_line_span(scope.node)
                     lines[first - 1 : last] = written[first - 1 : last]
+
+                # An internal routine comes after its host.
+                for item in removed:
+                    if first <= int(item["line"]) <= last:
+                        item["routine"] = scope.qualified
             removed = [
                 item
                 for item in removed

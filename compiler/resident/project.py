@@ -852,6 +852,9 @@ class _Sources:
         # The routines that are not accepted (see ``check_forms``).
         self.refused: list[RefusedRoutine] = []
 
+        # The routines whose OpenMP directives ``configure_sources`` removed.
+        self.serialized: set[str] = set()
+
     def check_forms(self, selection: Selection) -> None:
         """
         Refuse the forms of the sources that are not accepted.
@@ -1732,8 +1735,9 @@ class _Rewrites(NamedTuple):
     passes: dict[str, _Outcome]
     selection: Selection
 
-    # The routines with arrays that live from call to call.
-    keeping: set[str]
+    # The routines that only one thread at a time may run: those with arrays
+    # that live from call to call, and those without their OpenMP directives.
+    serial: set[str]
 
 
 def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
@@ -1763,6 +1767,12 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             summaries=summaries,
         )
     )
+
+    # Inlined statements lose their directives, too.
+    serial = {
+        *sources.serialized,
+        *(record["caller"] for record in inlined if record.get("inlined")),
+    }
 
     # Specialization changes nothing that a summary counts.
     # Summaries hold for each assumption and calls in private array loops.
@@ -1849,22 +1859,28 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     # a version of its routine.
     # The version of a selected routine is selected with it: its nests are
     # those of the routine, and become entries too.
+    versions: dict[str, str] = {}
+    for record in passes["helpers"].records:
+        if "version" in record:
+            callee = record["callee"]
+            version = f"{callee.rpartition('::')[0]}::{record['version']}"
+            versions[version] = callee
+
     selection = replace(
         selection,
         routines=(
             *selection.routines,
             *sorted(
-                {
-                    record["callee"].rsplit("::", 1)[0]
-                    + "::"
-                    + record["version"]
-                    for record in passes["helpers"].records
-                    if "version" in record and record["callee"] in selected
-                }
+                version
+                for version, callee in versions.items()
+                if callee in selected
             ),
         ),
     )
     selected = selection.selected
+    serial |= {
+        version for version, callee in versions.items() if callee in serial
+    }
 
     unordered = selection.reorder_sums
     run(
@@ -1932,7 +1948,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         inlined,
         passes,
         selection,
-        {routine for routine, _ in automatic_arrays},
+        serial | {routine for routine, _ in automatic_arrays},
     )
 
 
@@ -2069,7 +2085,7 @@ def prepare(
     # or the edit opens it.
     stays = find_stay_holders({**sources.texts, **edited}.values())
 
-    inlined, passes, selection, keeping = rewrite_sources(
+    inlined, passes, selection, serial = rewrite_sources(
         sources, project.selection
     )
     selected = selection.selected
@@ -2147,16 +2163,6 @@ def prepare(
             host.temporaries,
             [*lowered, *gathered],
             gathered=gathered,
-            checked={
-                *keeping,
-                *(
-                    entry["entry_nests"]["routine"]
-                    for package in host.packages
-                    for entry in package["entries"]
-                ),
-            }
-            if opaque
-            else (),
         )
         timer.end_step("splice")
 
@@ -2171,6 +2177,16 @@ def prepare(
             touched,
             copies,
             sources.name_lines,
+            checked={
+                *serial,
+                *(
+                    entry["entry_nests"]["routine"]
+                    for package in host.packages
+                    for entry in package["entries"]
+                ),
+            }
+            if opaque
+            else (),
         )
         timer.end_step("write")
 
@@ -2419,6 +2435,12 @@ def _configure(
         ),
     )
 
+    sources.serialized = {
+        str(directive["routine"])
+        for item in configured["sources"]
+        for directive in item["serialized_directives"]
+    }
+
     for original in originals:
         text = sources.texts[original]
         for rewrite in rewrites.get(original, ()):
@@ -2465,16 +2487,13 @@ def _build_final_texts(
     switched: Iterable[Mapping[str, Any]],
     *,
     gathered: Iterable[Mapping[str, Any]] = (),
-    checked: Collection[str] = (),
 ) -> _FinalTexts:
     """
     Build the text of each source with the entry calls in place.
 
     The texts take the spliced sources, lend the storage of the temporaries,
     turn off the switch of each rewrite that did not compile (see
-    ``compiler.resident.switches``), stop where several threads call one of
-    the ``checked`` routines (see ``write_thread_checks``), and get the
-    project's edit.
+    ``compiler.resident.switches``), and get the project's edit.
     """
     replaced = {
         item["original"]["path"]: Path(item["replacement"]["path"])
@@ -2530,12 +2549,6 @@ def _build_final_texts(
         if updated != texts[source_path]:
             texts[source_path] = updated
             touched.add(source_path)
-
-    for original, text in list(texts.items()) if checked else ():
-        updated = write_thread_checks(text, checked)
-        if updated != text:
-            texts[original] = updated
-            touched.add(original)
 
     if project.edit is not None:
         changed = _apply_edit(project.edit, texts)
@@ -2863,6 +2876,8 @@ def _write_sources(
     touched: Collection[Path],
     finish: Callable[[Path, str], str],
     name_lines: Callable[[Path, str], Callable[[int], str]],
+    *,
+    checked: Collection[str] = (),
 ) -> tuple[list[ResidentSource], int]:
     """
     Write each changed source into ``output``.
@@ -2872,6 +2887,9 @@ def _write_sources(
     (``finish`` gets a source's original path and its text). An error in a
     directive names its line as ``name_lines(original, text)`` names the lines
     of a source's text.
+    In a changed source, the ``checked`` routines stop the program where several
+    threads call them (see ``write_thread_checks``). Any other source stays as
+    the user wrote it, with its OpenMP directives.
 
     Returns one record per source and the number of directives expanded.
     """
@@ -2938,6 +2956,8 @@ def _write_sources(
                 name = make_distinct_name(original)
             names.add(name)
             resident = output / name
+            if checked:
+                bound = write_thread_checks(bound, checked)
             resident.write_text(bound)
         records.append(
             {
