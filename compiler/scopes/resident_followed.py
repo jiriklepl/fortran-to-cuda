@@ -15,6 +15,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
     find_statement_of,
+    get_designator,
     get_item_span,
     kind_of,
     list_children,
@@ -25,12 +26,17 @@ from compiler.resident.callees import (
     list_lifetime_and_io_sites,
 )
 from compiler.scopes.reach import compute_closure, invert_edges
-from compiler.scopes.resident_addresses import bind_objects, get_address_proof
+from compiler.scopes.resident_addresses import (
+    bind_objects,
+    list_other_references,
+)
 from compiler.scopes.resident_calls import (
     find_routine,
     is_followable,
     list_call_sites,
     list_called,
+    list_direct_sites,
+    list_sites,
 )
 from compiler.scopes.resident_facts import (
     CallSite,
@@ -39,6 +45,10 @@ from compiler.scopes.resident_facts import (
 from compiler.scopes.resident_finalization import (
     find_fallthrough,
     list_host_nodes,
+)
+from compiler.scopes.resident_handed_routines import (
+    list_handed_routines,
+    read_hidden_routines,
 )
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import (
@@ -143,9 +153,6 @@ def _find_threaded_statements_of(routine: Routine) -> tuple[set[int], bool]:
 # What asks for the number of its thread or the size of its team, in a statement
 # or a conditional line (``!$``).
 _TEAM = re.compile(r"\bomp_get_(?:thread_num|num_threads)\b", re.IGNORECASE)
-
-# What hands a routine to C, which may call it on a thread of its own.
-_TO_C = re.compile(r"\bc_funloc\s*\(\s*(\w+)\s*\)", re.IGNORECASE)
 
 
 @dataclass
@@ -316,7 +323,7 @@ def find_reached_selection(
     routine whose statements name it, other than in a call that is understood,
     counts as one that calls it. What a team of threads computes otherwise than
     one thread (see ``_find_team_bound``) keeps its team, and is not reached,
-    nor is a routine handed to C (see ``_find_handed_to_c``). Every routine the
+    nor is what C may run (see ``_find_run_by_c``). Every routine the
     selection may reach is taken to be selected at first; what that does not
     bear out goes, until nothing else does.
     """
@@ -337,7 +344,7 @@ def find_reached_selection(
     }
 
     team = _find_team_bound(facts, anticipated)
-    serialized = set(anticipated) - team - _find_handed_to_c(facts, anticipated)
+    serialized = set(anticipated) - team - _find_run_by_c(facts)
     while True:
         followed = find_followed_routines(
             facts,
@@ -393,38 +400,73 @@ def _find_team_bound(facts: ExportFacts, routines: Collection[str]) -> set[str]:
     return found
 
 
-def _find_handed_to_c(
-    facts: ExportFacts, routines: Collection[str]
-) -> set[str]:
+def _find_run_by_c(facts: ExportFacts) -> set[str]:
     """
-    Find the given routines whose address some routine hands to C.
+    Find what C may run because some call hands it over, once per export.
 
-    It does so with ``c_funloc``. C may call such a routine on a thread of its
-    own, at any time, while entries run: what it does stays host code that asks
-    the domain nothing. A routine is known here by its name alone.
+    C may do so on a thread of its own, at any time, while entries run. What
+    the Routines handed over do, and what they call in turn, stays host code
+    that asks the domain nothing.
     """
-    handed = {
-        match.group(1).lower()
-        for routine in facts.analysis.routines.values()
-        if routine.execution is not None
-        for match in _TO_C.finditer(str(routine.execution))
+    if facts.run_by_c is None:
+        facts.run_by_c = set(
+            compute_closure(
+                sorted(_collect_handed_to_c(facts)),
+                lambda name: (
+                    target
+                    for site in list_sites(facts, name)
+                    for target in site.list_source_targets()
+                ),
+            )
+        )
+    return facts.run_by_c
+
+
+def _collect_handed_to_c(facts: ExportFacts) -> set[str]:
+    """
+    Collect the Routines that the calls of all sources hand to C.
+
+    What an included file may do counts for nothing: a single
+    ``include 'mpif.h'`` would keep every Routine from being followed.
+    """
+    scopes_by_name = facts.get_call_model().scopes
+    handed: set[str] = set()
+    for caller, scopes in scopes_by_name.items():
+        handed |= read_hidden_routines(facts, scopes)
+        for site in list_direct_sites(facts, caller):
+            for each in list_handed_routines(facts, scopes, site):
+                handed |= each.routines
+
+    # A **Procedure pointer** or a Dummy argument may stand for any Routine
+    # that something besides its calls names.
+    if REENTRANT in handed:
+        handed |= list_other_references(
+            facts, scopes_by_name, _collect_direct_names(facts)
+        )
+    return handed - {REENTRANT}
+
+
+def _collect_direct_names(facts: ExportFacts) -> set[int]:
+    """
+    Collect the names that give no pointer or Dummy argument a Routine.
+
+    They are those of calls, and those that a derived type binds: Fortran takes
+    no address of ``obj%save``.
+    """
+    calls = {
+        id(get_designator(site.node))
+        for caller in facts.get_call_model().scopes
+        for site in list_direct_sites(facts, caller)
+        if not site.call.implicit_binding
     }
-    # A USE statement can rename the routine or C_FUNLOC.
-    proven = get_address_proof(facts).handed
-    return {
-        name
-        for name in routines
-        if name.rsplit("::", 1)[-1].lower() in handed or name in proven
+    bindings = {
+        id(name)
+        for tree in facts.analysis.trees
+        for part in walk(tree)
+        if kind_of(part) == "Type_Bound_Procedure_Part"
+        for name in walk(part)
     }
-
-
-def find_run_on_threads(facts: ExportFacts) -> set[str]:
-    """
-    Find what a callee may run that is handed to C with its object.
-
-    Its thread runs beside the caller, so none of it may ask the domain.
-    """
-    return _collect_with_their_calls(facts, get_address_proof(facts).handed)
+    return calls | bindings
 
 
 def _find_naming_routines(
@@ -512,8 +554,8 @@ def find_followed_routines(
     to lose its OpenMP directives (see ``_follow_calls``). That a loop that
     holds no entries calls it in turn does not keep it from being followed: once
     selected, it is called there as a selected routine may be called anywhere.
-    An ``excluded`` routine is not followed either, nor is one handed to C (see
-    ``_find_handed_to_c``).
+    An ``excluded`` routine is not followed either, nor is one that C may run
+    (see ``_find_run_by_c``).
 
     Followed are those of the reached routines that have to do with arrays: they
     name one that is not a local of their own, or reach a routine that does or
@@ -531,7 +573,7 @@ def find_followed_routines(
         _collect_with_their_calls(facts, reach.threaded)
         | _collect_with_their_calls(facts, reach.looped) - set(serialized)
         | set(excluded)
-        | _find_handed_to_c(facts, reach.seen)
+        | _find_run_by_c(facts)
     ) - chosen
 
     seen = reach.seen - unknown - barred

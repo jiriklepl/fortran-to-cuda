@@ -79,7 +79,6 @@ from compiler.resident.callees import (
     match_arguments,
     may_mean_intrinsic,
     resolve_c_binding,
-    resolve_name_at,
     resolve_name_in,
 )
 from compiler.resident.names import (
@@ -102,6 +101,7 @@ from compiler.scopes.resident_calls import (
     list_sites,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_handed_routines import read_routine_address
 
 # How the parser reads a reference with arguments.
 # A keyword argument makes one look like a constructor of a type.
@@ -246,7 +246,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
         for name, scopes in model.scopes.items()
         if (found := _read_object_pointers(facts, name, scopes))
     }
-    if not pointers:
+    if not pointers or _may_hide_references(facts):
         return AddressProof()
 
     # The names that calls checked here give a callee, by identity.
@@ -277,7 +277,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
                 addressed.update(found)
                 _keep_dummies(pointers[callee], found.values())
 
-    for name in _list_other_references(facts, pointers, checked):
+    for name in list_other_references(facts, pointers, checked):
         pointers[name].clear()
 
     proven = {name: found for name, found in pointers.items() if found}
@@ -718,14 +718,14 @@ def _list_handed_callees(
         return
 
     for value in site.call.actuals:
-        name = _read_intrinsic_argument(facts, scopes, value, "c_funloc")
-        if name is None or kind_of(name) != "Name":
-            continue
-        given = resolve_name_at(
-            str(name).lower(), name, scopes, facts.get_call_model().routines
-        )
-        if given is not None and len(given.routines) == 1 and not given.reason:
-            yield _HandedCallee(name, given.routines[0].routine)
+        address = read_routine_address(facts, scopes, get_actual_value(value))
+        if (
+            address is not None
+            and kind_of(address.argument) == "Name"
+            and len(address.routines) == 1
+        ):
+            (routine,) = address.routines
+            yield _HandedCallee(address.argument, routine)
 
 
 def _find_handed_object(
@@ -783,8 +783,8 @@ def _list_references_of(
     ]
 
 
-def _read_intrinsic_argument(
-    facts: ExportFacts, scopes: Scopes, value: Base, name: str
+def _read_located_object(
+    facts: ExportFacts, scopes: Scopes, value: Base
 ) -> Base | None:
     """Read ``x`` of an Actual argument that is surely ``c_loc(x)``."""
     reference = unwrap_parentheses(get_actual_value(value))
@@ -796,7 +796,7 @@ def _read_intrinsic_argument(
         return None
     (call,) = calls
     if (
-        call.callees.routines != (Callee(INTRINSIC + name),)
+        call.callees.routines != (Callee(INTRINSIC + "c_loc"),)
         or call.callees.outside
         or call.callees.reason
         or len(call.actuals) != 1
@@ -814,7 +814,7 @@ def _find_object(
     None for an array or its element, and for CLASS, which may hold an
     extension of the type.
     """
-    designator = _read_intrinsic_argument(facts, scopes, value, "c_loc")
+    designator = _read_located_object(facts, scopes, value)
     located = (
         scopes.locate_object(designator, designator)
         if designator is not None
@@ -837,17 +837,29 @@ def _find_object(
     return designator
 
 
-def _list_other_references(
+def _may_hide_references(facts: ExportFacts) -> bool:
+    """
+    Tell whether a line may name Routines that the parser does not show.
+
+    An included file may name each of them, and so may a statement of which
+    only OpenMP compiles some lines.
+    """
+    return any(
+        hides_statement(node) and _SHOWN_IN_PART.search(str(node))
+        for tree in facts.analysis.trees
+        for node in walk(tree)
+    )
+
+
+def list_other_references(
     facts: ExportFacts, callees: Collection[str], checked: Collection[int]
 ) -> set[str]:
     """
-    Find the callees that something besides the checked calls may refer to.
+    Find the callees that something besides the checked names may refer to.
 
     It may be ``f = c_funloc(save)``, ``p => save``, a type-bound ``save`` or
     an interface with its binding label. USE statements, generic interfaces
     and PUBLIC lists run nothing by themselves.
-    An included file may name every callee, and so may a statement of which
-    only OpenMP compiles some lines.
     """
     found = _list_labelled(facts, callees)
     named = _map_local_names(facts, callees)
@@ -855,8 +867,6 @@ def _list_other_references(
     directives: list[str] = []
     for tree in facts.analysis.trees:
         for node in walk(tree):
-            if hides_statement(node) and _SHOWN_IN_PART.search(str(node)):
-                return set(callees)
             if kind_of(node) == "Comment":
                 if _DIRECTIVE.match(str(node)):
                     directives.append(str(node).lower())

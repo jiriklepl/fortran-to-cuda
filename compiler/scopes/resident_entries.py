@@ -51,7 +51,6 @@ from compiler.scopes.resident_followed import (
     find_followed_routines,
     find_held_routines,
     find_reached_selection,
-    find_run_on_threads,
     find_stay_spans,
 )
 from compiler.scopes.resident_records import (
@@ -425,7 +424,7 @@ def export_resident_entries(
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
     followed, reaching, launching = find_followed_routines(
-        facts, selected_routines, excluded=find_run_on_threads(facts)
+        facts, selected_routines
     )
     held, held_reaching = find_held_routines(
         facts, stays, launching, {*selected_routines, *followed}
