@@ -72,9 +72,9 @@ For example, 12 CPUs at load 49 with 7,000 MB available allow 3 workers by CPU a
 
 ## Pairwise tests
 
-Use [PairwiseCases](../compiler/tests/pairwise_support.py) when many forms of
-one input should behave alike. Define a `NamedTuple` with one hashable field
-per choice. Keep expected results separate from those fields.
+Use [PairwiseCases](../compiler/tests/pairwise_support.py) where a wrong decision about
+[a combination of properties](../CODING_STANDARDS.md#treat-equivalent-fortran-forms-alike) can give wrong results.
+Define a `NamedTuple` with one hashable field per choice. Keep expected results separate from those fields.
 
 1. Pass every valid row as `valid`. Filter out illegal combinations here.
    Pass an ordered table of common cases as `defaults` and name the family's

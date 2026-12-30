@@ -25,8 +25,8 @@ readers need for the task. Use an example when it makes a rule easier to apply.
   input sizes. Avoid unnecessary work and allocations. When clarity and performance compete,
   explain the choice in a comment or docstring. Describe the trade-off and any timing or memory
   measurements in the related issue or PR.
-- **Completeness** — Handle every case required for correct behavior. Document the steps and
-  assumptions readers need to understand why the code works.
+- **Completeness** — Handle every case of the [Fortran that FTC accepts](docs/adr/0001-supported-fortran.md)
+  and refuse the rest with a reason. Document the assumptions readers need to understand why the code works.
 - **Minimalism** — Limit the scope of a change to the smallest set of files and lines.
 
 ## Formatting and lint
@@ -116,8 +116,8 @@ def write_declaration_source(type_spec: str) -> Source:
 Identify the property that matters for a compiler decision. Check whether the compiler already
 establishes it. Keep the rule in one place and let each caller decide how to handle an unknown result.
 
-When reviewing a special case, ask what change to the input should change the decision. Test both
-an equivalent form and a nearby case where the rule no longer applies.
+List the forms that a check accepts, not those it excludes, so that a form nobody thought of
+gives an unknown result. Test an equivalent form and a nearby case where the rule no longer applies.
 
 > **Example — A rewrite that requires a loop step of one**
 >
@@ -127,10 +127,9 @@ an equivalent form and a nearby case where the rule no longer applies.
 > - `do i = 1, n, step` — If the step is unknown, generate a runtime check so the rewritten loop
 >   runs only when `step == 1`, or leave the loop unchanged.
 
-When several independent properties of the input decide the outcome, such as the call syntax and whether a
-scalar is read after the loop, test their combinations: a fix that is right for one can be wrong for another.
-If running every combination costs too much, [cover every pair](docs/verification.md#pairwise-tests)
-and keep each combination that has failed.
+**Limit the tests.** Prefer programs whose output is compared with the native program over expected
+generated text. Test combinations of properties only where a wrong decision can give wrong results.
+There, [cover every pair](docs/verification.md#pairwise-tests) and keep each combination that has failed.
 
 ## The plain expression over the special case
 
