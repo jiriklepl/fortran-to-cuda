@@ -1244,6 +1244,8 @@ def _is_executable(statement: str) -> bool | None:
     if len(statements) != 1:
         return None
     (found,) = statements
+
     if kind_of(found) == "Format_Stmt":
         return None
+
     return parts == ["Execution_Part"]

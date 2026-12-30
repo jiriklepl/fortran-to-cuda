@@ -18,7 +18,6 @@ from compiler.frontend.resolver import (
     find_implicit_types,
     list_listed_names,
     list_specification_statements,
-    list_typing_scopes,
     read_imports,
 )
 from compiler.frontend.syntax import (
@@ -36,6 +35,7 @@ from compiler.frontend.syntax import (
     list_actual_arguments,
     list_children,
     read_entity_name,
+    walk_ancestors,
 )
 
 # The kinds of nodes that accepted sources hold.
@@ -133,6 +133,10 @@ _ENTRY = "an ENTRY statement"
 _FINAL = "a FINAL binding"
 _RANK = "assumed rank"
 _STATEMENT_FUNCTION = "a statement function"
+_UNCLEAR_FUNCTION = (
+    "an assignment that may define a statement function"
+    " (declare its name or add IMPLICIT NONE)"
+)
 _VOLATILE = "VOLATILE"
 REFUSED = {
     "Alt_Return_Spec": _BRANCH,
@@ -158,8 +162,11 @@ REFUSED = {
 # These concern the whole source, also inside a **Routine**.
 # The file of an INCLUDE line may hold any of these forms, or read a variable
 # of a host.
+# A pass that takes out the first statement of a routine could make an
+# assignment unclear, so that is decided once, on the source as it is read.
 _SOURCE_FORMS = frozenset(
     {
+        _UNCLEAR_FUNCTION,
         _FINAL,
         _INCLUDE,
         _SEPARATE,
@@ -222,8 +229,12 @@ def _read_refusals(tree: Base) -> Refusals:
     # Each routine after the one it stands in, or None.
     hosts: list[tuple[Base, Base | None]] = []
 
-    def refuse(routine: Base, refusal: Refusal) -> None:
-        """Keep the first refusal of a routine."""
+    def add(refusal: Refusal, routine: Base | None) -> None:
+        """Add a refusal of the source, or the first one of a routine."""
+        if routine is None or refusal.form in _SOURCE_FORMS:
+            source.append(refusal)
+            return
+
         known = routines.get(id(routine))
         if known is None or refusal.line < known.line:
             routines[id(routine)] = refusal
@@ -258,8 +269,7 @@ def _read_refusals(tree: Base) -> Refusals:
             routine = node
             function = _find_statement_function(node)
             if function is not None:
-                line = _read_first_line(function)
-                refuse(node, Refusal(_STATEMENT_FUNCTION, line))
+                add(function, routine)
 
         form = _name_refused_form(node, kind)
         if form is None and kind == "Equivalence_Stmt" and routine is None:
@@ -268,11 +278,7 @@ def _read_refusals(tree: Base) -> Refusals:
             pending.extend((item, routine) for item in list_children(node))
             continue
 
-        refusal = Refusal(form, _read_first_line(node))
-        if routine is None or form in _SOURCE_FORMS:
-            source.append(refusal)
-        else:
-            refuse(routine, refusal)
+        add(Refusal(form, _read_first_line(node)), routine)
 
     for node, host in hosts:
         if host is not None and id(host) in routines:
@@ -299,15 +305,13 @@ def _name_refused_form(node: Base, kind: str) -> str | None:
     return None
 
 
-def _find_statement_function(routine: Base) -> Base | None:
+def _find_statement_function(routine: Base) -> Refusal | None:
     """
     Find the first statement function of a routine: ``half(x) = x/2``.
 
-    The parser reads it as an assignment to an array element, so it is one
-    unless the source shows an array.
-    The routine or a host may declare the array, and a USE statement may list
-    it. Under IMPLICIT NONE, any name that the routine does not declare is an
-    array too, since a statement function needs a type.
+    The parser reads it as an assignment to an array element, so the innermost
+    scope that shows what the name is decides.
+    An assignment to a name that no scope shows may be either.
     """
     statement = next(
         (
@@ -327,22 +331,32 @@ def _find_statement_function(routine: Base) -> Base | None:
         return None
 
     name = get_reference_name(target)
-    is_array = _declares_array(routine, name)
+    is_array = _shows_array(routine, name)
     if is_array is None:
-        is_array = name[0] not in find_implicit_types(routine) or any(
-            _declares_array(scope, name)
-            or name in list_listed_names(read_imports(scope))
-            for scope in list_typing_scopes(routine)
-        )
-    return None if is_array else statement
+        # A statement function has a type, so IMPLICIT NONE rules it out.
+        if name[0] not in find_implicit_types(routine):
+            return None
+
+        hosts = (_shows_array(scope, name) for scope in walk_ancestors(routine))
+        is_array = next((shown for shown in hosts if shown is not None), None)
+    if is_array:
+        return None
+
+    form = _UNCLEAR_FUNCTION if is_array is None else _STATEMENT_FUNCTION
+    return Refusal(form, _read_first_line(statement))
 
 
-def _declares_array(scope: Base, name: str) -> bool | None:
+def _shows_array(scope: Base, name: str) -> bool | None:
     """
-    Tell whether what a scope declares by a lower-case name is an array.
+    Tell whether a scope declares a lower-case name as an array.
 
-    Returns None where the scope has no type declaration or shape for it.
+    A name that a USE statement lists counts as one, since a statement
+    function cannot have it.
+    Returns None where the scope gives the name neither a type nor a shape.
     """
+    if name in list_listed_names(read_imports(scope)):
+        return True
+
     declared = None
     for statement in list_specification_statements(scope):
         kind = kind_of(statement)

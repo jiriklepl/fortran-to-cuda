@@ -83,8 +83,8 @@ See [why](../docs/adr/0001-supported-fortran.md).
 or if a stay may be open in it.
 
 - **Branches** — Alternate `RETURN` and `ERR=`, `END=` or `EOR=` count. A labelled `DO` or `FORMAT` without a branch is accepted.
-- **Statement functions** — `f(i) = 2*i` as the first statement could also set an array element. If the source
-  doesn't show which it is, FTC refuses the Routine. `IMPLICIT NONE` settles it.
+- **Statement functions** — `f(i) = 2*i` as the first statement could also set an array element. If no
+  declaration or `USE` list shows which it is, preparation stops. Declare `f` or add `IMPLICIT NONE`.
 - **`EQUIVALENCE`** — It is accepted in a Routine, but a Nest that uses such storage stays on the host.
 - **`BLOCK DATA`** — It is accepted with its `COMMON`, as no accepted Routine can read that.
 - **`INCLUDE`** — Use `#include` instead, which FTC expands.

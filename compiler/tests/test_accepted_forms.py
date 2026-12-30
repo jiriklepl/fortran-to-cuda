@@ -412,9 +412,7 @@ def test_forms_that_resemble_refused_ones_are_accepted(tmp_path):
         ("use other, only: f => g", "integer :: i", True),
         ("implicit none", "integer :: f, i", False),
         ("integer :: f(9)", "integer :: f, i", False),
-        ("implicit none", "implicit integer (f)\ninteger :: i", False),
-        # A module may bring an array, but nothing shows it.
-        ("use other", "integer :: i", False),
+        ("integer :: f", "integer :: i", False),
     ],
 )
 def test_first_assignment_to_element_is_told_from_statement_function(
@@ -441,6 +439,67 @@ def test_first_assignment_to_element_is_told_from_statement_function(
     assert [item["form"] for item in report["refused"]] == (
         [] if accepted else ["a statement function"]
     )
+
+
+@pytest.mark.parametrize("implicit", ["", "implicit integer (f)"])
+def test_unclear_first_assignment_stops_preparation(tmp_path, implicit):
+    # The module may bring an array, but nothing shows it.
+    source = dedent(f"""\
+        module flow
+          use other
+        contains
+          subroutine step()
+            {implicit}
+            f(i) = 2*i
+          end subroutine
+        end module
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"flow\.f90:6: .*declare its name or add IMPLICIT NONE",
+    ):
+        prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
+
+
+def test_rewritten_routine_is_not_taken_for_statement_function(tmp_path):
+    # The copy for a call without ``value`` starts with the second statement.
+    fields = dedent("""\
+        module fields
+          real(8), allocatable :: u(:), v(:)
+        end module
+        """)
+    source = dedent("""\
+        module flow
+          use fields
+        contains
+          subroutine step(n)
+            integer, intent(in) :: n
+            integer :: i
+            do i = 1, n
+              v(i) = 2*v(i)
+            end do
+            call set_wall(n)
+            do i = 1, n
+              v(i) = v(i) + 1
+            end do
+          end subroutine
+          subroutine set_wall(n, value)
+            integer, intent(in) :: n
+            real(8), intent(in), optional :: value
+            integer :: i
+            if (present(value)) u(1) = value
+            u(n) = 0
+            do i = 1, n
+              u(i) = u(i) + 1
+            end do
+          end subroutine
+        end module
+        """)
+    report, _ = prepare_sources(
+        tmp_path, {"fields.f90": fields, "flow.f90": source}, ("flow::*",)
+    )
+    assert report["refused"] == []
+    assert report["selection"]["entries"] >= 3
 
 
 def test_calls_of_refused_routines_end_epoch(tmp_path):
