@@ -486,6 +486,12 @@ def _reads_element_field(
     rank, dtype = owner.rank, owner.dtype
     scope = owner.declaring_scope or scope
     for part, following in pairwise(parts):
+        # None for ``z%re``, which GNU Fortran 11 cannot copy.
+        name = str(find_leading_name(following)).lower()
+        member = find_member(analysis, scope, dtype, name)
+        if member is None:
+            return False
+
         if rank and (
             kind_of(part) != "Part_Ref"
             or any(
@@ -495,11 +501,6 @@ def _reads_element_field(
             )
         ):
             return True
-
-        name = str(find_leading_name(following)).lower()
-        member = find_member(analysis, scope, dtype, name)
-        if member is None:
-            return False
         rank, dtype, scope = member.rank, member.dtype, member.scope
     return False
 

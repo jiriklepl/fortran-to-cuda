@@ -718,6 +718,23 @@ def test_entry_keeps_no_copy_of_value(value_calls, row):
     assert ("resident%end_epoch()" in call) is row.leaves
 
 
+def test_complex_part_is_handed_over_as_written(tmp_path):
+    # GNU Fortran 11 takes no temporary with `source=(z%re)`.
+    more = indent(
+        dedent("""\
+            subroutine halve(z)
+              complex(8), intent(inout) :: z(-1:, -1:)
+              call scale(z%re)
+            end subroutine"""),
+        "  ",
+    )
+    result, _ = prepare_work(
+        tmp_path, "", more=more, routines=("work::scale", "work::halve")
+    )
+    assert result["copies"] == []
+    dump_compiled_tree(result, tmp_path, "work.f90")
+
+
 @pytest.mark.parametrize("writes", ["", "print *, i"], ids=["entry", "host"])
 def test_epoch_ends_for_value_only_where_entry_runs(tmp_path, writes):
     # As ELMM's `Solver = PoisFFT_Solver([Prnx, Prny, Prnz], ...)`, whose
