@@ -164,14 +164,14 @@ Ordinary local working arrays can stay as written. A self-reference must use the
 provably disjoint sections. For `a(-1:0,:,:) = a(n-1:n,:,:)`, the original assignment runs when
 a runtime bounds test cannot exclude overlap.
 
-Fortran reads subscripts, bounds and scalars once, before it assigns an element. Loops read them again,
-so FTC keeps an assignment, outside and inside loops, that may change one of them.
+Fortran reads subscripts, bounds and the right side before it assigns an element. Loops read them while they
+assign, so FTC keeps an assignment, outside and inside loops, that may change one of them.
 
 | Kept | Rewritten |
 | --- | --- |
 | `k(:,k(1,1)) = 2` | `k(:,m) = 2` |
 | `u(:,1) = u(:,1)*s` with a pointer `s` | `u(:,1) = u(:,1)*dt` with an ordinary `dt` |
-| `u(:,1) = u(:,1)*t` if both are `TARGET` Dummy arguments | The same if only `t` is a `TARGET` |
+| `u(:,j) = w(:,j)` or `u(:,1) = u(:,1)*t` if both are `TARGET` and a Dummy argument may stand for the other | The same if only one is a `TARGET`, or both are module variables |
 | `k(1:size(k,k(1,1)),1:2) = 2`, whose dimension is a read | `k(1:size(k,1),1:2) = 2` |
 | `k(1:f(),1:m) = 0` if `f` may read `k` or is not `PURE` | `k(1:f(),1) = 0`, whose loop calls `f` once |
 

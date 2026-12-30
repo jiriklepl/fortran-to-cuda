@@ -114,8 +114,9 @@ source allocation's registration under the new name.
 
 - **Local arrays.** Entries may bind an array that a Selected or Followed routine declares for itself, also in a
   local object, as `box%w`. FTC then releases it where control leaves the Routine or `BLOCK`, for example before
-  `END SUBROUTINE` or `RETURN`. For any other Routine that hands such an array to Entries, FTC ends the epoch
-  before the Routine is called. An array with `SAVE` lasts and stays registered.
+  `END SUBROUTINE` or `RETURN`. The epoch ends there instead if the name means something else, as inside
+  `associate (v => grid(:,1))`. For any other Routine that hands such an array to Entries, it ends before the
+  Routine is called. An array with `SAVE` lasts and stays registered.
 - **Local arrays that FTC leaves out.** Some get neither a release nor an end of the epoch, so a later array at the
   same address can get their values. They are the result of a function, an array with an attribute in a statement
   of its own such as `allocatable :: v`, an array without a type declaration, and arrays in an allocatable object or
