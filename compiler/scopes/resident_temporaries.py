@@ -43,9 +43,6 @@ _LENT_RANK = 3
 # And of these types and kinds.
 _LENT_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
 
-# The statements by which control leaves a routine, or goes on elsewhere in it,
-# past a DEALLOCATE.
-
 # The inquiries that a pointer answers as the allocatable array it stands for
 # does.
 _SHAPE_INQUIRIES = frozenset({"lbound", "ubound", "size", "shape"})
