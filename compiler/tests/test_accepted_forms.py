@@ -425,8 +425,7 @@ def test_refused_routines_between_entries_match_native(
         ("work::*", "fields::*"),
     )
     # Each call ends the stay, so only the Entries before it launch.
-    # The one of `by_argument` stays on the host.
-    check_queue_modes(binaries, "main", tmp_path, launches=7)
+    check_queue_modes(binaries, "main", tmp_path, launches=8)
 
 
 def test_stay_in_refused_routine_stops_preparation(tmp_path):

@@ -1156,9 +1156,9 @@ def write_openmp_source(text: str) -> str:
     Write a source as a compiler with OpenMP reads it (see
     ``editing.uncomment_openmp_lines``).
 
-    Returns the text itself where a pass left half of a construct whose
-    statements only OpenMP compiles: an **Entry** of two nests may take the
-    place of ``!$ end if`` but not of ``!$ if (verbose) then``. Such a text
+    Returns the text itself where a pass split a construct whose statements
+    only OpenMP compiles: the block around an **Entry** of two nests may begin
+    after ``!$ if (verbose) then`` and hold its ``!$ end if``. Such a text
     compiles only without OpenMP.
     """
     source = uncomment_openmp_lines(text)
