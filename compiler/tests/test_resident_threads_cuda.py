@@ -22,12 +22,9 @@ from compiler.tests.test_resident_threads import (
     MAIN,
     PLAIN,
     SHARED,
-    SPLITS,
-    SPLITTING,
     TEAMS,
     WORK,
     write_opaque_sweep,
-    write_splitting_sweep,
     write_sweep,
     write_threading_main,
 )
@@ -67,10 +64,6 @@ CASES = {
             COLUMNS, main=write_threading_main(name)
         )
         for name in ("parallel do", "task", "sections")
-    },
-    **{
-        name: ThreadCase(COLUMNS + SPLITS + write_splitting_sweep(name))
-        for name in SPLITTING
     },
     "plain": ThreadCase(PLAIN + write_sweep(CONSTRUCTS["parallel do"])),
     "shared": ThreadCase(SHARED + write_sweep(TEAMS)),
@@ -112,7 +105,7 @@ OPAQUE_CASES = {
 
 def name_modules(text: str, case: str) -> str:
     """Give the modules of a case names of its own."""
-    return re.sub(r"\b(columns|splits|sweeps|work)\b", rf"\1_{case}", text)
+    return re.sub(r"\b(columns|sweeps|work)\b", rf"\1_{case}", text)
 
 
 def write_program(case: ThreadCase, name: str, *, epoch: bool) -> str:

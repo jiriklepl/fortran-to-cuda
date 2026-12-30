@@ -29,7 +29,7 @@ from compiler.frontend.component_bindings import (
     ComponentAccess,
     find_source_scope,
 )
-from compiler.frontend.source_effects import Binding, PartRecord
+from compiler.frontend.source_effects import Binding, PartRecord, Routine
 from compiler.frontend.syntax import (
     get_condition,
     get_conditional_statement,
@@ -139,6 +139,7 @@ from compiler.scopes.segments import (
     is_residency_directive,
     list_loop_body,
     read_directive,
+    read_statement_span,
 )
 
 if TYPE_CHECKING:
@@ -581,8 +582,7 @@ class _RoutineScan:
         are known.
         """
         if self.caller_handles_access:
-            # The caller handles all Host access for a PURE Routine, and for
-            # one that threads may run.
+            # The caller handles all Host access for a PURE Routine.
             return {
                 "arrays": [],
                 "calls": [],
@@ -935,26 +935,6 @@ class _SelectedRoutine(_RoutineScan):
     def __init__(self, setting: ExportSetting, qualified: str) -> None:
         super().__init__(setting, qualified)
         self.handed = find_handed_parts(self.facts, self.routine)
-
-    def refuse(self, reason: str, array_nests: Collection[int]) -> Exported:
-        """
-        Record each nest of the routine with why it stays as written.
-
-        ``array_nests`` are the first lines of the array statements that count
-        as nests, too.
-        """
-        pending = list(reversed(list_children(self.routine.execution)))
-        while pending:
-            node = pending.pop()
-            kind = kind_of(node)
-            if kind.endswith("_Do_Construct") or (
-                kind.endswith("_Stmt") and get_first_line(node) in array_nests
-            ):
-                group = self._make_candidate((node,), (node,), ())
-                self._record_rejection(group, reason)
-            else:
-                pending += reversed(list_children(node))
-        return self.found
 
     def _find_rank_reason(self, node: Base) -> str | None:
         """Explain direct or indirect assumed-rank access in a host loop."""
@@ -1732,17 +1712,49 @@ def export_selected(setting: ExportSetting, qualified: str) -> Exported:
     return _SelectedRoutine(setting, qualified).run()
 
 
-def export_refused(
-    setting: ExportSetting,
-    qualified: str,
-    reason: str,
-    array_nests: Collection[int],
-) -> Exported:
+def export_refused(routine: Routine, reason: str) -> Exported:
     """
     Export a selected routine that stays as written: its nests, each rejected
-    for the ``reason`` (see ``_SelectedRoutine.refuse``).
+    for the ``reason``.
+
+    One without a DO loop, such as one of array statements, is rejected as a
+    whole. Its callers handle all Host access.
     """
-    return _SelectedRoutine(setting, qualified).refuse(reason, array_nests)
+    loops = [
+        node
+        for node in walk(routine.execution)
+        if kind_of(node).endswith("_Do_Construct")
+        and not any(
+            kind_of(above).endswith("_Do_Construct")
+            for above in walk_ancestors(node)
+        )
+    ]
+    spans = [
+        read_statement_span(node)
+        for node in loops or [routine.execution]
+        if node is not None
+    ]
+    return Exported(
+        rejected=[
+            make_rejection(
+                {
+                    "routine": routine.qualified,
+                    "source": str(routine.scope.path),
+                    "first_line": first,
+                    "last_line": last,
+                    "reason": reason,
+                },
+                (),
+                {
+                    "arrays": [],
+                    "calls": [],
+                    "kind": "statements",
+                    "leaves": False,
+                },
+            )
+            for first, last in spans
+        ]
+    )
 
 
 def export_followed(setting: ExportSetting, qualified: str) -> Exported:

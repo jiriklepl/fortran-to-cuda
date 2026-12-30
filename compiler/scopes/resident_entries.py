@@ -67,7 +67,6 @@ from compiler.scopes.resident_temporaries import _list_temporaries
 from compiler.scopes.resident_threads import (
     ThreadedRoutines,
     find_threaded_routines,
-    holds_threads,
 )
 
 __all__ = [
@@ -201,8 +200,8 @@ def list_threaded_routines(
     ``!$`` line counts. The routines of the OpenMP library call nothing back.
     """
     texts = list(texts)
-    if not any(map(holds_threads, texts)):
-        return ThreadedRoutines({}, False, {})
+    if not any("$omp" in text.lower() for text in texts):
+        return ThreadedRoutines({}, opaque=False)
 
     with TemporaryDirectory() as directory:
         paths: list[Path] = []
@@ -212,9 +211,9 @@ def list_threaded_routines(
             paths.append(path)
 
         analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
-    facts = ExportFacts(analysis, (*outside_code, "omp_*"))
-    facts.finalizations = collect_finalizations(facts)
-    return find_threaded_routines(facts)
+    return find_threaded_routines(
+        ExportFacts(analysis, (*outside_code, "omp_*"))
+    )
 
 
 def _find_reentering_callees(
@@ -396,7 +395,6 @@ def export_resident_entries(
     stays: Stays | None = None,
     outside_code: Sequence[str] = (),
     threaded: Mapping[str, str] = MappingProxyType({}),
-    array_nests: Mapping[str, Collection[int]] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
@@ -412,9 +410,7 @@ def export_resident_entries(
     ``threaded`` gives the reason why each routine that several threads may run
     stays as it is written. Neither such a routine nor what it calls asks the
     domain: their callers see to their arrays. The nests of the requested ones
-    are all rejected for that reason, and so are the array statements that
-    start in the lines ``array_nests`` gives for them: the preparation would
-    have written those as nests.
+    are all rejected for that reason.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
@@ -514,9 +510,7 @@ def export_resident_entries(
         called_in_loops=_find_called_in_loops(facts, asking),
     )
     exports = [
-        export_refused(
-            setting, routine, threaded[routine], array_nests.get(routine, ())
-        )
+        export_refused(analysis.routines[routine], threaded[routine])
         if routine in threaded
         else export_selected(setting, routine)
         for routine in requested

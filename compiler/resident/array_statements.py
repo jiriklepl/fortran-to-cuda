@@ -384,9 +384,7 @@ def _write_position(variable: str, target: _Section, source: _Section) -> str:
     return f"({source.first}) + {steps} * ({source.step or 1})"
 
 
-def _find_assigned_array(
-    target: Base, names: Names, shaped: Collection[str] = ()
-) -> str | None:
+def _find_assigned_array(target: Base, names: Names) -> str | None:
     """
     Find the lower-case name of the array that ``target`` assigns.
 
@@ -398,8 +396,7 @@ def _find_assigned_array(
     * a vector subscript without a section, as in ``a(list)``;
     * an array that the sources do not declare with all its attributes (see
       ``Names.is_array``);
-    * working storage of the routine (see ``Names.is_private``) but for the
-      ``shaped`` arrays, which live from call to call.
+    * working storage of the routine (see ``Names.is_private``).
     """
     kind = kind_of(target)
     if kind == "Part_Ref":
@@ -412,8 +409,7 @@ def _find_assigned_array(
         return None
 
     name = str(target).lower() if kind == "Name" else get_reference_name(target)
-    lives = name in shaped or not names.is_private(name)
-    return name if names.is_array(name) and lives else None
+    return name if names.is_array(name) and not names.is_private(name) else None
 
 
 def write_nest(
@@ -471,7 +467,7 @@ def write_nest(
         mask, statement = statement.items
 
     target, _, value = statement.items
-    name = _find_assigned_array(target, names, shaped)
+    name = _find_assigned_array(target, names)
     if name is None:
         return None
 
@@ -2133,27 +2129,3 @@ def lower_section_operations(
         counters = [f"integer :: {', '.join(integers)}"] if integers else []
         rewrite.declare(scope.node, [*counters, *declarations], wrap=True)
     return rewrite.write_result(), records
-
-
-def find_array_nests(
-    text: str,
-    routines: RoutinePatterns,
-    sources: Sequence[str] = (),
-    shaped: Collection[tuple[str, str]] = (),
-) -> dict[str, set[int]]:
-    """
-    Find the array statements that this module would write as nests.
-
-    ``{"columns::column": {7}}`` for ``q = 3*q`` in line 7 of ``text``. The
-    first lines of a WHERE statement and of one with a reduction, such as
-    ``sum(q)``, are among them.
-    The other arguments are those of ``lower_array_statements``, which may be
-    asked here about arrays that ``storage.keep_automatic_arrays`` would keep.
-    """
-    _, operations = lower_section_operations(text, routines, sources)
-    _, assignments = lower_array_statements(text, routines, sources, shaped)
-    found: dict[str, set[int]] = {}
-    for record in (*operations, *assignments):
-        if "reason" not in record:
-            found.setdefault(record["routine"], set()).add(record["line"])
-    return found

@@ -76,6 +76,20 @@ do k = 1, size(f)
 end do
 total = sum(f)
 end function
+subroutine set_field(self, value)
+type(field), intent(inout) :: self
+real(8), intent(in) :: value
+real(8) :: f(size(self%a))
+integer :: k
+do k = 1, size(f)
+  f(k) = 2*value
+end do
+self%a = f
+end subroutine
+function choose()
+procedure(column), pointer :: choose
+choose => column
+end function
 ! Runs what it is handed, and passes it on.
 subroutine run(work, q, n)
 procedure(column) :: work
