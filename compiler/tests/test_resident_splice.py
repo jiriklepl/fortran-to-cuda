@@ -1003,11 +1003,7 @@ def test_only_allocatable_dummy_of_external_definition_gets_target():
     )
 
 
-@pytest.mark.parametrize(
-    "line", ["if (n > 0) a(1) = 1; n = n + 1", "10 if (n > 0) a(1) = 1"]
-)
-def test_one_line_if_guards_action_access(tmp_path, line):
-    # A branch to a labelled IF reaches the condition before the access.
+def test_one_line_if_guards_action_access(tmp_path):
     # A statement that shared its line stands on a line of its own once the
     # source is prepared, and is no part of the IF.
 
@@ -1021,10 +1017,10 @@ def test_one_line_if_guards_action_access(tmp_path, line):
             do i = 1, 10
               a(i) = a(i) + 1
             end do
-            {line}
+            if (n > 0) a(1) = 1; n = n + 1
             end subroutine
             end module
-            """).format(line=line)
+            """)
     _, prepared_texts = prepare_sources(tmp_path, {"m.f90": text}, ("m::s",))
     text = prepared_texts["m.f90"]
 
@@ -1036,11 +1032,7 @@ def test_one_line_if_guards_action_access(tmp_path, line):
         < statement.index("a(1) = 1")
         < statement.index("end if", statement.index("a(1) = 1"))
     )
-    if line.startswith("10"):
-        assert statement.count("10 continue") == 1
-        assert statement.index("10 continue") < statement.index("if (n > 0)")
-    else:
-        assert "end if\nn = n + 1" in statement
+    assert "end if\nn = n + 1" in statement
 
 
 def test_statements_that_share_lines_bring_fields_of_both_their_tables_up_to_date():

@@ -1106,30 +1106,6 @@ class _SelectedRoutine(_RoutineScan):
             ):
                 del entry["descends"]
 
-    def _check_storage(
-        self,
-        group: _Group,
-        sections: Mapping[str, PartRecord],
-        used: Mapping[str, Binding],
-        written: set[str],
-    ) -> None:
-        """Refuse variables whose storage has another name."""
-        bindings = dict(used)
-        # Recover arrays replaced by scalar values or sections at the call.
-        if group.fixed or sections:
-            arrays = self._collect_array_uses(group.selected).arrays
-            for root in group.fixed or ():
-                bindings[root] = arrays[root]
-            for part, section in sections.items():
-                root = section["resource"]
-                bindings[root] = arrays[root]
-                if part in written:
-                    written.add(root)
-
-        for root, binding in sorted(bindings.items()):
-            if self.facts.shares_storage(binding):
-                raise CompilationError(f"{root} is in EQUIVALENCE")
-
     def _extract(
         self,
         group: _Group,
@@ -1155,9 +1131,6 @@ class _SelectedRoutine(_RoutineScan):
             following=surroundings.following,
             cyclic_following=surroundings.cyclic_following,
             spans=self.spans,
-            check_storage=lambda used, written: self._check_storage(
-                group, sections, used, written
-            ),
             readable=lambda parameter: is_readable_scalar(
                 self.analysis, self.routine, parameter
             ),

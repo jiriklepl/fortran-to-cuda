@@ -1,5 +1,7 @@
 """Host access to arrays that EQUIVALENCE gives several names."""
 
+from textwrap import dedent
+
 import pytest
 
 from compiler.tests.resident_application_support import (
@@ -22,8 +24,34 @@ def test_nest_that_uses_equivalence_stays_on_host(tmp_path):
     assert prepared["selection"]["entries"] == 2
     (rejected,) = prepared["selection"]["rejected"]
     assert rejected["routine"] == "solver::run"
-    assert "is in EQUIVALENCE" in rejected["reason"]
+    assert "Equivalence_Stmt" in rejected["reason"]
     check_prepared_fortran(tmp_path, prepared)
+
+
+def test_nest_whose_helper_uses_equivalence_stays_on_host(tmp_path):
+    source = dedent("""\
+        module m
+          implicit none
+        contains
+          pure real(8) function next(x) result(y)
+            real(8), intent(in) :: x
+            real(8) :: a, b
+            equivalence (a, b)
+            a = x
+            b = b + 1
+            y = a
+          end function
+          subroutine step(v)
+            real(8), intent(inout) :: v(:)
+            integer :: i
+            do i = 1, size(v)
+              v(i) = next(v(i))
+            end do
+          end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
+    assert prepared["selection"]["entries"] == 0
 
 
 def test_statement_that_uses_equivalence_publishes(tmp_path):
