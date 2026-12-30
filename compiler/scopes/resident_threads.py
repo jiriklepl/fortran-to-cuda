@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
@@ -276,32 +277,42 @@ class _ThreadedCalls:
 
         Returns the routines that their threads may run, and whether those
         threads may run others, too.
-        A **Dummy argument** of a routine that threads enter is one that they
-        hand it, and counts there. Any other caller may supply the rest.
+        A call of a **Dummy argument** in a routine that threads call runs what
+        they handed it, which counts at that call. In statements of a call
+        that threads did not make, any caller may have handed the routine.
         """
         inside = self._read_calls(holder, self.constructs[holder])
         supplied: dict[DummyRoutine, list[str]] = {}
+        unknown = inside.dummies
         while True:
-            entered = compute_closure(
-                sorted(inside.targets.union(*supplied.values())),
-                lambda name: sorted(self._read_called(name).targets),
-            )
-            calls = [inside, *map(self._read_called, entered)]
-            unknown = {
-                dummy
-                for item in calls
-                for dummy in item.dummies
-                if dummy.routine not in entered
-            } - supplied.keys()
-            if not unknown:
-                break
             for dummy in unknown:
                 supplied[dummy] = [
                     name
                     for name in list_given_routines(self.facts, *dummy)
                     if name in self.sources
                 ]
+            entered = compute_closure(
+                sorted(inside.targets.union(*supplied.values())),
+                lambda name: sorted(self._read_called(name).targets),
+            )
 
+            # An internal routine sees the dummy arguments of its host. Threads
+            # share the call of the host that holds the construct, or that
+            # handed the internal routine on.
+            shared = (holder + "::", *chain.from_iterable(supplied.values()))
+            unknown = {
+                dummy
+                for name in entered
+                for dummy in self._read_called(name).dummies
+                if dummy.routine != name
+                and any(
+                    inner.startswith(dummy.routine + "::") for inner in shared
+                )
+            } - supplied.keys()
+            if not unknown:
+                break
+
+        calls = [inside, *map(self._read_called, entered)]
         return entered, any(item.opaque for item in calls) or bool(
             supplied.keys() - self.facts.complete_callbacks
         )

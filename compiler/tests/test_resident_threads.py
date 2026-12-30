@@ -814,6 +814,81 @@ def test_rejection_names_construct_behind_selected_one(tmp_path):
     }
 
 
+# Recursive routines whose threads call what the first caller hands over.
+SPLITS = (RESIDENT / "threads/splits.f90").read_text()
+
+# By such a routine, the one that holds the construct.
+SPLITTING = {
+    "split": "split",
+    "split_inside": "split_inside",
+    "split_handed": "run_both",
+}
+
+
+def write_splitting_sweep(name: str) -> str:
+    """Write `sweep` with one call that splits the columns."""
+    return write_sweep(f"call {name}(column, q, n, 1, m)").replace(
+        "use columns", "use columns\nuse splits"
+    )
+
+
+@pytest.mark.parametrize("name", SPLITTING)
+def test_recursive_routine_hands_threads_what_its_caller_gave(tmp_path, name):
+    sweep = write_splitting_sweep(name)
+    source = COLUMNS + SPLITS + sweep
+    text, records = keep_automatic_arrays(source, COLUMN)
+    assert (text, records) == (source, [])
+
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {"columns.f90": COLUMNS, "splits.f90": SPLITS, "sweeps.f90": sweep},
+        COLUMN,
+    )
+    assert {item["reason"] for item in prepared["selection"]["rejected"]} == {
+        f"{REFUSAL}splits::{SPLITTING[name]} may run this routine; "
+        f"selecting splits::{SPLITTING[name]} too avoids this refusal"
+    }
+    assert "resident" not in texts["columns.f90"]
+
+
+def test_routine_runs_what_threads_hand_it_alone(tmp_path):
+    # One thread hands `other` to `share`, whose internal routine runs it.
+    columns = COLUMNS.replace(
+        "end module",
+        dedent("""\
+            subroutine other(q, n)
+            integer, intent(in) :: n
+            real(8), contiguous, intent(inout) :: q(:)
+            integer :: k
+            do k = 1, n
+              q(k) = 3*q(k)
+            end do
+            end subroutine
+            subroutine share(work, q, n)
+            procedure(column) :: work
+            integer, intent(in) :: n
+            real(8), contiguous, intent(inout) :: q(:)
+            call run()
+            contains
+            subroutine run()
+            call work(q, n)
+            end subroutine
+            end subroutine
+            end module"""),
+    )
+    calls = CALLS.replace("column(", "share(column, ")
+    prepared, _ = prepare_sweeps(
+        tmp_path,
+        f"!$omp parallel do\n{calls}\ncall share(other, q(:,1), n)",
+        ("columns::column", "columns::other"),
+        columns=columns,
+    )
+    assert prepared["selection"]["entries"] == 1
+    assert {item["routine"] for item in prepared["selection"]["rejected"]} == {
+        "columns::column"
+    }
+
+
 def test_missing_nests_name_construct_that_keeps_them(tmp_path):
     with pytest.raises(
         ValueError, match=r"columns::column: threads of .* in sweeps::sweep"
