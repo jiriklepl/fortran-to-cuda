@@ -27,6 +27,8 @@ from typing import Any, NamedTuple
 from compiler.resident.editing import read_code, separate_statements
 from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import (
+    ALWAYS_LEAVING,
+    CLOSING,
     CONSTRUCT_HEADERS,
     GENERATED,
     HOST_C_IMPORTS,
@@ -115,13 +117,11 @@ _BYTE = 8
 _ACCESSES = ("read", "write", "release")
 
 # The kinds of statements that surely replace or end what a release discards.
-_RELEASING = frozenset(
-    {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt", "Return_Stmt"}
-)
-
-# The kinds of statements that end a routine or a BLOCK construct.
-# CONTAINS ends the statements of a routine.
-CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
+_RELEASING = ALWAYS_LEAVING | {
+    "Assignment_Stmt",
+    "Call_Stmt",
+    "Deallocate_Stmt",
+}
 
 # The kinds of host statements that open a construct: their access goes before
 # it.

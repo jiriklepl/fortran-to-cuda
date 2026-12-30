@@ -61,6 +61,36 @@ contains
       call divide(p, v)
     end block
   end subroutine
+  subroutine end_exit(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    integer :: k
+    do k = 1, 2
+      block
+        real(8) :: v(size(w))
+        v = 2 * w
+        call divide(p, v)
+        if (early) then
+          exit
+        end if
+      end block
+    end do
+  end subroutine
+  ! The READ leaves the BLOCK only if it fails.
+  subroutine end_unless_error(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    character :: digit = '3'
+    integer :: k
+    block
+      real(8) :: v(size(w))
+      v = 2 * w
+      call double(v)
+      if (early) read (digit, *, err=10) k
+      call divide(p, v)
+    end block
+    10 continue
+  end subroutine
   subroutine end_object(p, w)
     real(8), intent(inout) :: p(:)
     real(8), intent(in) :: w(:)

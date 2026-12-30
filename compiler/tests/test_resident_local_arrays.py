@@ -38,6 +38,8 @@ ENDINGS = [
     Ending("end_automatic", "end subroutine"),
     Ending("end_fixed", "contains"),
     Ending("end_block", "end block"),
+    Ending("end_exit", "exit"),
+    Ending("end_unless_error", "end block", launches=2),
     Ending("end_object", "end subroutine"),
     Ending("return_early", "return"),
     #

@@ -142,6 +142,7 @@ from compiler.scopes.resident_syntax import (
     SPECIFICATION_EXPRESSIONS,
     SUBSCRIPTS,
     UNRESOLVED,
+    always_leaves,
     collect_allocation_shapes,
     collect_assigned_names,
     collect_inquired_arguments,
@@ -1851,7 +1852,11 @@ class _ArrayUses:
             for binding in self.facts.ending_arrays.get(id(item), ()):
                 self.arrays[binding.root] = binding
                 self.elsewhere.add(binding.root)
-                self.released.add(binding.root)
+
+                # After ``read (unit, *, err=10) n``, the array may go on.
+                (self.released if always_leaves(item) else self.written).add(
+                    binding.root
+                )
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
         self.passed.difference_update(self.scalar_arguments)

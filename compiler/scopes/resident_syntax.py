@@ -118,6 +118,13 @@ LEAVING = frozenset(
     }
 )
 
+# Those that never go on with the next statement.
+ALWAYS_LEAVING = LEAVING - {"Computed_Goto_Stmt"}
+
+# The kinds of statements that end a routine or a BLOCK construct.
+# CONTAINS ends the statements of a routine.
+CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
+
 # What names the routine of a function reference: fparser reads one without
 # arguments as a constructor of a type.
 FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
@@ -202,6 +209,17 @@ _BLANKS = re.compile(r"\s+")
 
 # The characters of a hash that stands for a longer name or names a record.
 ID_LENGTH = 16
+
+
+def always_leaves(node: Base) -> bool:
+    """
+    Tell whether a statement that can leave a routine or BLOCK always does.
+
+    ``return`` and ``end block`` do. A computed GOTO or
+    ``read (unit, *, err=10) n`` can go on with the next statement.
+    """
+    kind = kind_of(node)
+    return kind in ALWAYS_LEAVING or CLOSING.fullmatch(kind) is not None
 
 
 def leaves_inner_construct(node: Base, boundary: Base) -> bool:
