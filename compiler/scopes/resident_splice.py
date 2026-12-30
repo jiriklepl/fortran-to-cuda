@@ -114,6 +114,15 @@ _BYTE = 8
 # The ways host statements use an array, each of which includes those before it.
 _ACCESSES = ("read", "write", "release")
 
+# The kinds of statements that surely replace or end what a release discards.
+_RELEASING = frozenset(
+    {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt", "Return_Stmt"}
+)
+
+# The kinds of statements that end a routine or a BLOCK construct.
+# CONTAINS ends the statements of a routine.
+CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
+
 # The kinds of host statements that open a construct: their access goes before
 # it.
 _OPENING = frozenset({"group", *CONSTRUCT_HEADERS})
@@ -2047,11 +2056,9 @@ def write_host_access_block(
     # A release before a loop or a condition can discard values the host
     # still needs.
     # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
-    if inner is None and code.get("kind") not in {
-        "Deallocate_Stmt",
-        "Call_Stmt",
-        "Assignment_Stmt",
-    }:
+    kind = str(code.get("kind"))
+    closing = CLOSING.fullmatch(kind) is not None
+    if inner is None and kind not in _RELEASING and not closing:
         tested = (
             code.get("allocation_test")
             if code.get("kind") == "If_Stmt"
@@ -2091,8 +2098,8 @@ def write_host_access_block(
         )
 
     # The opening statements of a construct announce their **Host access**
-    # before the construct.
-    opening = code.get("kind") in _OPENING
+    # before the construct, and no block can hold an END statement.
+    opening = kind in _OPENING or closing
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
             arrays,

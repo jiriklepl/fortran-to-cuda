@@ -10,10 +10,12 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two.Fortran2003 import Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
+    collect_other_names,
     find_statement_of,
     get_designator,
     get_item_span,
@@ -55,6 +57,7 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     OPAQUE,
     REENTRANT,
+    collect_inquired_arguments,
     is_dummy_resource,
     read_resource_owner,
 )
@@ -323,9 +326,9 @@ def find_reached_selection(
     routine whose statements name it, other than in a call that is understood,
     counts as one that calls it. What a team of threads computes otherwise than
     one thread (see ``_find_team_bound``) keeps its team, and is not reached,
-    nor is what C may run (see ``_find_run_by_c``). Every routine the
-    selection may reach is taken to be selected at first; what that does not
-    bear out goes, until nothing else does.
+    nor is what C alone may run (see ``_find_run_by_c_alone``). Every routine
+    the selection may reach is taken to be selected at first; what that does
+    not bear out goes, until nothing else does.
     """
     analysis = facts.analysis
     anticipated = find_reachable_routines(facts, selected)
@@ -344,7 +347,8 @@ def find_reached_selection(
     }
 
     team = _find_team_bound(facts, anticipated)
-    serialized = set(anticipated) - team - _find_run_by_c(facts)
+    run_by_c = _find_run_by_c_alone(facts, selected)
+    serialized = set(anticipated) - team - run_by_c
     while True:
         followed = find_followed_routines(
             facts,
@@ -352,6 +356,7 @@ def find_reached_selection(
             anticipated=anticipated,
             serialized=serialized,
             excluded=team,
+            run_by_c=run_by_c,
         ).followed
         chosen = {*selected, *followed}
         settled = {
@@ -408,8 +413,10 @@ def _find_run_by_c(facts: ExportFacts) -> set[str]:
     the Routines handed over do, and what they call in turn, stays host code
     that asks the domain nothing.
     """
-    if facts.run_by_c is None:
-        facts.run_by_c = set(
+    return facts.answers(
+        "run by C",
+        (),
+        lambda: set(
             compute_closure(
                 sorted(_collect_handed_to_c(facts)),
                 lambda name: (
@@ -418,14 +425,35 @@ def _find_run_by_c(facts: ExportFacts) -> set[str]:
                     for target in site.list_source_targets()
                 ),
             )
-        )
-    return facts.run_by_c
+        ),
+    )
+
+
+def _find_run_by_c_alone(
+    facts: ExportFacts, selected: Collection[str]
+) -> set[str]:
+    """
+    Find what C may run and the selected Routines do not call on their own.
+
+    A Routine that a selected one calls holds Entries of its own once it is
+    selected. FTC then ends the epoch where a call hands C a Routine that
+    calls it too.
+    """
+    handed = _collect_handed_to_c(facts)
+    called = compute_closure(
+        sorted(selected),
+        lambda name: set(list_called(facts, name)) - handed,
+    )
+    return _find_run_by_c(facts).difference(called)
 
 
 def _collect_handed_to_c(facts: ExportFacts) -> set[str]:
     """
     Collect the Routines that the calls of all sources hand to C.
 
+    A Dummy argument stands for the Routines that known calls give it, and a
+    **Procedure pointer** for those that assignments do. Without any, each
+    Routine counts that something besides a call names.
     What an included file may do counts for nothing: a single
     ``include 'mpif.h'`` would keep every Routine from being followed.
     """
@@ -435,10 +463,9 @@ def _collect_handed_to_c(facts: ExportFacts) -> set[str]:
         handed |= read_hidden_routines(facts, scopes)
         for site in list_direct_sites(facts, caller):
             for each in list_handed_routines(facts, scopes, site):
-                handed |= each.routines
+                known = each.routines - {REENTRANT}
+                handed |= known or each.routines
 
-    # A **Procedure pointer** or a Dummy argument may stand for any Routine
-    # that something besides its calls names.
     if REENTRANT in handed:
         handed |= list_other_references(
             facts, scopes_by_name, _collect_direct_names(facts)
@@ -532,6 +559,7 @@ def find_followed_routines(
     anticipated: Collection[str] = (),
     serialized: Collection[str] = (),
     excluded: Collection[str] = (),
+    run_by_c: Collection[str] | None = None,
 ) -> Followed:
     """
     Find the routines to follow among those the selected ones reach by calls.
@@ -555,7 +583,7 @@ def find_followed_routines(
     holds no entries calls it in turn does not keep it from being followed: once
     selected, it is called there as a selected routine may be called anywhere.
     An ``excluded`` routine is not followed either, nor is one that C may run
-    (see ``_find_run_by_c``).
+    (``run_by_c``, by default the result of ``_find_run_by_c``).
 
     Followed are those of the reached routines that have to do with arrays: they
     name one that is not a local of their own, or reach a routine that does or
@@ -573,7 +601,7 @@ def find_followed_routines(
         _collect_with_their_calls(facts, reach.threaded)
         | _collect_with_their_calls(facts, reach.looped) - set(serialized)
         | set(excluded)
-        | _find_run_by_c(facts)
+        | set(_find_run_by_c(facts) if run_by_c is None else run_by_c)
     ) - chosen
 
     seen = reach.seen - unknown - barred
@@ -851,6 +879,34 @@ class HostRecord(TypedDict):
     outside: dict[str, OutsideArray]
     inside: list[str]
     addressed: NotRequired[list[str]]
+    hands_own: NotRequired[list[str]]
+
+
+def _find_takers_of_own_arrays(
+    facts: ExportFacts, routine: Routine, statements: Sequence[Base]
+) -> list[str]:
+    """Find the routines to which one hands arrays that end with it."""
+    own = {
+        read_resource_owner(binding.root)
+        for node in walk(statements)
+        for binding in facts.ending_arrays.get(id(node), ())
+    }
+    if not own:
+        return []
+
+    other = collect_inquired_arguments(statements) | collect_other_names(
+        statements
+    )
+    return sorted(
+        {
+            target
+            for site in list_call_sites(facts, routine)
+            for value in site.list_argument_values()
+            for name in walk(value, Name)
+            if str(name).lower() in own and id(name) not in other
+            for target in site.list_source_targets()
+        }
+    )
 
 
 def build_host_routine_records(
@@ -874,7 +930,8 @@ def build_host_routine_records(
     of its host). Under ``inside`` stand the fields it reaches in elements of
     arrays of derived type that none of these arrays stands for
     (``list_fields_inside``). ``addressed`` names the fields of objects that it
-    hands over by their addresses.
+    hands over by their addresses. ``hands_own`` names the routines to which it
+    hands arrays that end with it.
 
     For a routine that only doubles its dummy argument ``arr``:
 
@@ -1010,6 +1067,8 @@ def build_host_routine_records(
             )
         if indirect or uses.addressed:
             records[name]["indirect_allocation"] = True
+        if hands_own := _find_takers_of_own_arrays(facts, routine, statements):
+            records[name]["hands_own"] = hands_own
         return records[name]
 
     return scan, records

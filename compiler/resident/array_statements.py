@@ -118,6 +118,8 @@ from compiler.scopes.resident_syntax import (
     is_whole_axis,
 )
 
+from .associations import Scopes
+from .callees import assigns_plain_values
 from .component_names import NamedComponents, name_components
 from .forms import Form, parse_strict_form
 from .names import (
@@ -1938,7 +1940,6 @@ def _write_section_loops(
     try:
         if not _needs_loops(named, reductions):
             return None
-
         made = write_nest(
             named.assignment,
             named.names,
@@ -1951,6 +1952,12 @@ def _write_section_loops(
         )
         if made is None:
             raise Unchanged("it assigns no array of this file")
+        if named.components and not assigns_plain_values(
+            statement, Scopes(names.scope, names)
+        ):
+            raise Unchanged(
+                "only numbers assigned to numbers and LOGICAL values to LOGICAL variables become loops"
+            )
 
         if reductions:
             _check_names(statement, names)

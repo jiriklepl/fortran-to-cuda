@@ -222,6 +222,13 @@ CASES = [
     Case("k(1:k(1,1)+1,1:2) = 3", IN_SUBSCRIPT, k="3 3 1 1 3 3 1 1"),
     Case("k(1:p+1,1:2) = 3", f"p {POINTED}", k="3 3 1 1 3 3 1 1"),
     Case("k(1:get_first(k)+1,1:2) = 3", IN_SUBSCRIPT, k="3 3 1 1 3 3 1 1"),
+    # The dimension of an inquiry is read too.
+    Case("k(1:size(k,k(1,1))-2,1:2) = 3", IN_SUBSCRIPT, k="3 3 1 1 3 3 1 1"),
+    Case(
+        "k(1:ubound(k,dim=k(1,1))-2,1:2) = 3",
+        IN_SUBSCRIPT,
+        k="3 3 1 1 3 3 1 1",
+    ),
 ]
 
 
@@ -239,6 +246,44 @@ def test_assignment_stays_that_changes_what_its_loops_read(
     reasons = [case.reason] if write is str or case.considered else []
     assert [record.get("reason") for record in lowered.records] == reasons
     assert lowered.text == write_source({"step": statement})
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("u({},j) * t", True),
+        ("u({},j) * v(1,1)", True),
+        ("u({},j) * own", False),
+        ("a({},j) * t", False),
+        ("u({},j) + n", False),
+    ],
+)
+@pytest.mark.parametrize("section", [":", "1:n"])
+def test_one_rule_for_whole_and_other_sections(tmp_path, section, value, kept):
+    # The front end writes the loops of whole sections.
+    target = "a" if value.startswith("a") else "u"
+    statement = f"{target}({section},j) = {value.format(section)}"
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {
+            "work.f90": write_source(
+                {"step": f"do j = 1, 2\n  {statement}\nend do"}
+            )
+        },
+        ("work::step",),
+    )
+    reasons = [
+        record["reason"]
+        for record in (
+            *prepared["section_operations"],
+            *prepared["selection"]["rejected"],
+        )
+        if "reason" in record
+    ]
+    assert prepared["selection"]["entries"] == (not kept)
+    assert (
+        any("may share storage with u" in reason for reason in reasons) is kept
+    )
 
 
 # What only looks like one of the cases above.
@@ -430,10 +475,9 @@ def test_device_gives_what_native_program_gives(tmp_path, resident_builder):
         ("work::*",),
     )
 
-    # In a loop, the front end takes two of the cases as they stand.
-    # `k(1:4,k(1,1)) = 2` is a fixed vector whose subscript it reads once, and
-    # it passes the scalar of `u(:,1) = u(:,1) * t` by value.
-    entries = len(ordinary) + 2
+    # In a loop, the front end takes one of the cases as it stands.
+    # `k(1:4,k(1,1)) = 2` is a fixed vector whose subscript it reads once.
+    entries = len(ordinary) + 1
     assert prepared["selection"]["entries"] == entries
 
     device, native = run_twins(binaries, "main")

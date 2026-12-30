@@ -113,6 +113,27 @@ def test_box_is_prepared_from_its_description(box):
     )
 
 
+def test_preparation_times_each_step(box):
+    seconds = box.project["seconds"]
+    assert list(seconds) == [
+        "configure",
+        "rewrite",
+        "export",
+        "compile",
+        "host_access",
+        "splice",
+        "write",
+    ]
+    assert all(value >= 0 for value in seconds.values())
+    assert seconds["compile"] > 0
+
+
+def test_preparation_times_reach_before_other_steps(tmp_path):
+    source = RESIDENT / "application/binding_pointer.f90"
+    result, _ = prepare_sources(tmp_path, (source,), (), reach=("work::step",))
+    assert list(result["seconds"])[:2] == ["reach", "configure"]
+
+
 def test_preparation_reports_passes_in_public_order(box):
     report = json.loads((box.directory / "prepared.json").read_text())
     keys = list(report)

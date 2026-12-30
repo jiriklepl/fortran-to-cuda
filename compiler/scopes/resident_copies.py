@@ -29,11 +29,17 @@ registration of the freed copy, which a later copy at the same address would
 be taken for: its call manages a temporary as well, which it releases. Where
 no temporary can stand in (a function reference, an optional dummy, ...), the
 stay on the device ends before the statement instead.
+
+Any dummy array takes a value that no variable holds through a copy, such as
+``[first, w(1:n)]`` or ``(w)``, and an **Element field** such as ``points%x``.
+The same holds for these where entries may run in the call.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
+from dataclasses import replace
+from itertools import pairwise
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -57,19 +63,24 @@ from compiler.frontend.syntax import (
     get_item_span,
     get_parent,
     get_pointer_target,
+    get_reference_name,
+    get_result_name,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
     list_children,
     list_reference_parts,
     parse_alone,
+    require_header,
     unwrap_parentheses,
     walk_ancestors,
 )
 from compiler.resident.callees import (
     OPERATIONS,
+    OperandRanks,
     pair_call_arguments,
 )
+from compiler.resident.names import CALL_REFERENCES
 from compiler.scopes.associate_names import (
     find_associated_array,
     find_leading_name,
@@ -78,6 +89,7 @@ from compiler.scopes.associate_names import (
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
     calls_pure_scalar_function,
+    find_expression_call,
     find_routine,
     list_call_sites,
 )
@@ -213,16 +225,23 @@ class _Actual(NamedTuple):
     """
     The array an actual argument hands over, whole or as a ``section`` of it
     that is copied, with the rank of what it hands over.
+
+    A value that no variable holds counts as a section. Its binding is that of
+    the dummy argument, which has the same type and kind.
     """
 
     section: bool
     binding: Binding
 
     # The name of the array as the source writes it (for a component, the whole
-    # reference).
+    # reference), or the text of a value.
     name: str
 
     rank: int
+
+    # Why no temporary can stand in for the copy.
+    # Empty where one can, as far as the argument itself decides.
+    leave: str = ""
 
 
 class _Handed(NamedTuple):
@@ -231,7 +250,10 @@ class _Handed(NamedTuple):
     """
 
     actual: _Actual
-    value: Base
+
+    # The argument as the source writes it.
+    # GNU Fortran 11 and 12 copy ``points%x`` only in parentheses.
+    text: str
 
     # Whether one of the dummies it may be for may read it, may change it, and
     # may be absent.
@@ -281,6 +303,20 @@ def _find_array(
     if binding is None:
         binding = analysis._find_binding(scope, name)
     return binding if binding is not None and binding.rank else None
+
+
+def _read_reference(value: Base) -> Base:
+    """
+    Read a component that fparser takes for a function pointer.
+
+    It can do so with a keyword in ``f(d%x, n=1)`` or ``f(a=d%x)``. The
+    reference keeps its place, where enclosing ASSOCIATE constructs are visible.
+    """
+    if kind_of(value) != "Proc_Component_Ref":
+        return value
+    reference = parse_alone(Data_Ref, str(value))
+    reference.parent = get_parent(value)
+    return reference
 
 
 def _find_actual(
@@ -341,6 +377,132 @@ def _find_actual(
             analysis, scope, access.binding, last, write_text_of(whole)
         )
     return None
+
+
+def _find_value(
+    facts: ExportFacts, routine: Routine, value: Base, dummy: Binding
+) -> _Actual | None:
+    """
+    Find a value that a call copies for any dummy array.
+
+    It is one that no variable holds, such as ``2 * w`` or ``f(w)``, or an
+    **Element field** such as ``points%x``. None for any other argument.
+    """
+    if (
+        dummy.attributes & {"pointer", "allocatable"}
+        # No entry keeps characters.
+        or dummy.dtype == "character"
+        # An argument that is absent.
+        or kind_of(value) in CALL_REFERENCES
+        and get_reference_name(value) == "null"
+    ):
+        return None
+
+    value = _read_reference(value)
+    text = write_text_of(value)
+    ranks = OperandRanks(facts.get_routine_scopes(routine))
+    reads_field = _reads_element_field(facts.analysis, routine, value, ranks)
+    leave = ""
+    if _runs_function(facts, routine, value):
+        leave = f"a function returns {text}"
+    elif reads_field and dummy.intent != "in":
+        leave = f"the callee may change {text}"
+    elif not reads_field and kind_of(value) in {
+        *CALL_REFERENCES,
+        "Name",
+        "Part_Ref",
+        "Data_Ref",
+    }:
+        return None
+
+    rank = ranks.infer_rank(value)
+    if rank.is_scalar():
+        # Another routine of a generic interface takes it.
+        return None
+    known = rank.read_exact()
+    if known is None and all(
+        kind_of(axis) == "Assumed_Shape_Spec" for axis in dummy.shape_nodes
+    ):
+        known = dummy.rank
+    if known is None:
+        leave = leave or f"the rank of {text} is not known"
+
+    return _Actual(
+        True,
+        replace(dummy, attributes=frozenset()),
+        text,
+        known or 0,
+        leave,
+    )
+
+
+def _runs_function(facts: ExportFacts, routine: Routine, value: Base) -> bool:
+    """
+    Tell whether a value is the result of a function, which ends with the call.
+
+    The target of a pointer lasts. A component that only a type guard shows,
+    such as ``d%arr(2)``, looks like a function that no source holds.
+    """
+    site = find_expression_call(facts, routine, value)
+    if site is None:
+        return False
+
+    if kind_of(value) == "Data_Ref" and not site.call.callees.routines:
+        return False
+    results = [
+        function.scope.bindings.get(
+            get_result_name(require_header(function.scope.node))
+        )
+        for target in site.list_source_targets()
+        if (function := find_routine(facts.analysis, target)) is not None
+        and kind_of(function.scope.node) == "Function_Subprogram"
+    ]
+    return not results or any(
+        result is None or "pointer" not in result.attributes
+        for result in results
+    )
+
+
+def _reads_element_field(
+    analysis: SourceEffects, routine: Routine, value: Base, ranks: OperandRanks
+) -> bool:
+    """
+    Tell whether a value is a component of several elements of an array.
+
+    False through an associate name, whose selector may be one element.
+    """
+    if (
+        kind_of(value) != "Data_Ref"
+        or follow_selectors(analysis, routine, value) is not None
+    ):
+        return False
+
+    scope = find_source_scope(analysis, value, routine.scope)
+    parts = list_reference_parts(value)
+    owner = analysis._find_binding(scope, find_leading_name(parts[0]))
+    if owner is None:
+        return False
+
+    rank, dtype = owner.rank, owner.dtype
+    scope = owner.declaring_scope or scope
+    for part, following in pairwise(parts):
+        # None for ``z%re``, which GNU Fortran 11 cannot copy.
+        name = str(find_leading_name(following)).lower()
+        member = find_member(analysis, scope, dtype, name)
+        if member is None:
+            return False
+
+        if rank and (
+            kind_of(part) != "Part_Ref"
+            or any(
+                kind_of(item) == "Subscript_Triplet"
+                or ranks.infer_rank(item).minimum
+                for item in list_subscripts_of(part)
+            )
+        ):
+            return True
+        rank, dtype, scope = member.rank, member.dtype, member.scope
+    return False
 
 
 def _find_handed_part(
@@ -468,18 +630,9 @@ def _cannot_track_component(
     pending = [unwrap_parentheses(actual)]
     seen: set[str] = set()
     while pending:
-        value = pending.pop()
+        value = _read_reference(pending.pop())
         scope = find_source_scope(analysis, value, routine.scope)
-
-        # With a keyword in f(d%x, n=1) or f(a=d%x), fparser can read
-        # d%x as a function pointer.
-        # Try the data reference in its original scope, keeping enclosing
-        # ASSOCIATE constructs visible.
-        if kind_of(value) == "Proc_Component_Ref":
-            reference = parse_alone(Data_Ref, str(value))
-            reference.parent = get_parent(value)
-            value = reference
-        elif kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
+        if kind_of(value) not in {"Name", "Part_Ref", "Data_Ref"}:
             continue
 
         alias = follow_selectors(analysis, routine, value, include_values=True)
@@ -640,7 +793,8 @@ def _find_handing_calls(
     copy, where it is not contiguous by its declaration, and a section of one
     that a routine in whose call entries may run (``launching``) only reads: one
     it may change makes the stay on the device end before the call (see
-    ``HostAudit``).
+    ``HostAudit``). So is a value that such a routine takes (see
+    ``_find_value``).
     """
     analysis = facts.analysis
     for name in callers:
@@ -696,12 +850,27 @@ def _find_handing_calls(
                         reached[callee] = None
                         continue
 
-                    if (
-                        dummy is None
-                        or not dummy.rank
-                        or callee not in wanted
-                        or not _takes_copies(dummy)
-                    ):
+                    if dummy is None or not dummy.rank or callee not in wanted:
+                        continue
+
+                    # The operands of an intrinsic operation look the same.
+                    made = (
+                        _find_value(facts, routine, value, dummy)
+                        if callee in launching and not operation
+                        else None
+                    )
+                    if made is not None:
+                        plan[position] = _Handed(
+                            made,
+                            f"({made.name})",
+                            copy_in=True,
+                            copy_back=False,
+                            optional=False,
+                        )
+                        reached[callee] = None
+                        continue
+
+                    if not _takes_copies(dummy):
                         continue
 
                     # A copy of poly%x can expire before an Entry gives
@@ -723,7 +892,7 @@ def _find_handing_calls(
 
                     plan[position] = _Handed(
                         actual,
-                        value,
+                        write_text_of(value),
                         dummy.intent != "out",
                         dummy.intent != "in",
                         "optional" in dummy.attributes,
@@ -918,14 +1087,16 @@ def _build_call_record(
             or "pointer" in binding.attributes
             and item.optional
         )
-        if binding.dtype not in _COPIED_TYPES:
+        if item.actual.leave:
+            leave.append(item.actual.leave)
+        elif binding.dtype not in _COPIED_TYPES:
             leave.append(f"{item.actual.name} is of type {binding.dtype}")
         elif absent:
             leave.append(f"{item.actual.name} may be absent")
         arguments.append(
             {
                 "position": position,
-                "actual": write_text_of(item.value),
+                "actual": item.text,
                 "array": item.actual.name,
                 "type": binding.dtype,
                 "rank": item.actual.rank,

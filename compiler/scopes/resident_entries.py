@@ -53,6 +53,7 @@ from compiler.scopes.resident_followed import (
     find_reached_selection,
     find_stay_spans,
 )
+from compiler.scopes.resident_lifetimes import collect_ending_arrays
 from compiler.scopes.resident_records import (
     RetriedExport,
     Temporary,
@@ -412,6 +413,7 @@ def export_resident_entries(
     facts = ExportFacts(analysis, outside_code)
     requested = _resolve_routines(analysis, routines)
     facts.finalizations = collect_finalizations(facts)
+    facts.ending_arrays = collect_ending_arrays(facts)
     facts.rank_dependent = find_rank_dependent_routines(facts)
 
     # PURE Routines cannot call the resident runtime.

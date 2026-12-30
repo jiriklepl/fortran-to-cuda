@@ -172,12 +172,15 @@ so FTC keeps an assignment, outside and inside loops, that may change one of the
 | `k(:,k(1,1)) = 2` | `k(:,m) = 2` |
 | `u(:,1) = u(:,1)*s` with a pointer `s` | `u(:,1) = u(:,1)*dt` with an ordinary `dt` |
 | `u(:,1) = u(:,1)*t` if both are `TARGET` Dummy arguments | The same if only `t` is a `TARGET` |
+| `k(1:size(k,k(1,1)),1:2) = 2`, whose dimension is a read | `k(1:size(k,1),1:2) = 2` |
 | `k(1:f(),1:m) = 0` if `f` may read `k` or is not `PURE` | `k(1:f(),1) = 0`, whose loop calls `f` once |
 
 Inside loops, a section adds a dimension. Small fixed extents can snapshot the right side.
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
 `d%u(:,i,j) = 0` becomes a loop over the bounds of the component `u` of a scalar object `d`.
 If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` names the component.
+So does one whose assignment or operators an interface of the program may define. FTC has to know that
+it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.

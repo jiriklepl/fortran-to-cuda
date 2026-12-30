@@ -91,6 +91,7 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 | `arrays` | Only affected arrays or fields | Host reads, writes or a fallback Nest |
 | `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
 | `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage |
+| `release` | Nothing | A [local array](#deallocation-and-finalization) ends with its Routine or `BLOCK` |
 
 Host access finishes before the statement, so an early return needs no cleanup.
 Reads refresh host values and keep device copies. Possible writes first refresh the host
@@ -120,6 +121,10 @@ nonpointer component has a `FINAL` binding. An unrelated INTEGER assignment need
   when the old target was allocated.
 - **Assignments and calls.** Look for an access at assignment and at calls with `INTENT(OUT)`
   arguments or temporary results.
+- **Local arrays.** Entries may bind an array that a Selected or Followed routine declares for itself, also in a
+  local object, as `box%w`. FTC then releases it where control leaves the Routine or `BLOCK`, for example before
+  `END SUBROUTINE` or `RETURN`. An array with `SAVE` stays, as does the result of a function. For any other
+  Routine that hands such an array to Entries, FTC ends the epoch before the Routine is called.
 - **Scope exits.** Check exits from a Routine or `BLOCK`. A jump can bypass the closing statement
   and need its own access. A jump whose targets all stay inside the `BLOCK` needs none,
   as does `EXIT` or `CYCLE` of a construct inside it.
@@ -182,9 +187,10 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
 
 ### Routines handed to C
 
-C may run a Routine on a thread of its own. FTC therefore neither follows nor reaches a Routine that a call hands
-to C, nor what this Routine calls. They ask for no Host access, and their effects are handled at the calls of
-other Routines.
+C may run a Routine on a thread of its own. FTC therefore neither follows a Routine that a call hands to C, nor what
+this Routine calls. They ask for no Host access, and their effects are handled at the calls of other Routines.
+`reach` leaves out the Routine that is handed over, but selects what your selection calls as well. The epoch then
+ends at a call that hands over a Routine that may run one of its Entries.
 
 | Handed to C | Example |
 | --- | --- |
@@ -192,9 +198,10 @@ other Routines.
 | The Routine itself, to Outside code with `BIND(C)` | `call register(save)` |
 | The same in a line that only OpenMP compiles | `!$ call register(c_funloc(save))` |
 
-Where FTC cannot tell which Routine a procedure pointer or Dummy argument stands for, each Routine that one may
-stand for counts. It does not look into files of `INCLUDE` lines. Any other library is taken to run the
-[callbacks](#callbacks) it gets only while it is called.
+For `c_funloc(run)` with a Dummy argument `run`, the Routines count that known calls hand over. For a procedure
+pointer, those count that `run => note` gives it, in any Routine. Where FTC finds none, each Routine counts that
+something besides a call names. FTC does not look into files of `INCLUDE` lines. Any other library is taken to run
+the [callbacks](#callbacks) it gets only while it is called.
 
 ### Objects passed by C address
 
@@ -235,8 +242,9 @@ Nests that fill such an object's arrays then stay on the host. The reason in `re
 
 **Join the thread before any Nest that names these arrays**, even one without iterations. FTC may take their values
 to the device there, and later Nests would then miss what the thread changes. A Nest that uses such an array only
-under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. Its reason starts with
-`a thread may still use`.
+under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. So does one over a component of an
+array of objects, as in `objs(k)%w(i) = 0`, if the thread's object may be or hold such an element: the device copy
+holds that component for all elements. The reason starts with `a thread may still use`.
 
 FTC publishes all values at a call where it cannot name every array of the object, such as a `PRIVATE`
 component of another module. It also does so before a call of a routine without its own Host access
@@ -270,9 +278,14 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
    A pointer's original target remains available for Copy-back.
 3. For sections, a simply contiguous slice of a contiguous array needs no copy. Read-only sections may
    use a managed temporary. A section that an Entry-bearing callee may change can end the epoch.
+   So can an Element field such as `points%x`, which any dummy array takes through a copy.
 4. Where no temporary is possible, the epoch ends on test failure or before an untestable call.
    Examples include function references, optional dummies, components and types outside REAL,
    INTEGER, LOGICAL and COMPLEX.
+5. A value such as `[first, w(1:n)]`, `2 * w` or `(w)` ends with the call. If the callee may run an Entry,
+   FTC keeps the value in a managed temporary. If FTC cannot tell its rank, or if it is the result of a function
+   as in `call divide(p, add(v, w))`, the epoch ends before the call. The target of a pointer that a function
+   returns lasts, so it goes to the callee as it stands.
 
 ### Temporary storage
 

@@ -14,7 +14,6 @@ one element of it and the rest of column 2.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Collection, Hashable, Sequence
 from typing import NamedTuple
 
@@ -24,7 +23,6 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.syntax import (
     collect_other_names,
     find_parent_begun_by,
-    find_parent_past,
     get_assignment_target,
     get_designator,
     get_reference_name,
@@ -41,11 +39,13 @@ from compiler.resident.routines import (
     list_dummy_names,
     list_names_in,
     list_written_in,
-    normalize,
     read_declarations,
     read_routine_name,
 )
-from compiler.scopes.resident_syntax import INQUIRIES
+from compiler.scopes.resident_syntax import (
+    collect_inquired_arguments,
+    read_storage_family,
+)
 
 from .associations import Change, Scopes, calls_function
 from .names import (
@@ -112,6 +112,8 @@ def check_repeated_reads(
     (assignment,) = walk(body, Fortran2003.Assignment_Stmt)
     assigned = _read_reference(get_assignment_target(assignment), names)
 
+    # An inquiry such as ``size(k, 1)`` reads no element of ``k``.
+    inquired = collect_inquired_arguments(body)
     excluded = collect_other_names(body)
     for node in walk(body):
         if calls_function(node, statement, scopes):
@@ -133,7 +135,7 @@ def check_repeated_reads(
         shared = min(len(read.identity), len(assigned.identity))
         if read.identity[:shared] != assigned.identity[:shared]:
             _check_storage(read, assigned, statement, scopes)
-        elif _asks_shape(reference):
+        elif id(reference) in inquired:
             continue
         elif read.path != assigned.path:
             raise Unchanged(
@@ -218,18 +220,6 @@ def _read_reference(reference: Base, names: Names) -> _Read:
             + collapse_blanks(reference)
         )
     return _Read(reference, path, names.identify(path))
-
-
-def _asks_shape(reference: Base) -> bool:
-    """Tell whether an inquiry holds the reference, as in ``size(k, 1)``."""
-    holder = find_parent_past(
-        reference, {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}
-    )
-    return (
-        holder is not None
-        and kind_of(holder) == "Intrinsic_Function_Reference"
-        and get_reference_name(holder) in INQUIRIES
-    )
 
 
 def _is_repeatable(call: Base, assigned: _Read, at: Base, names: Names) -> bool:
@@ -319,7 +309,6 @@ def _read_type_family(one: _Read, at: Base, scopes: Scopes) -> str | None:
 
     A pointer or a dummy argument has the type of what it stands for: an
     INTEGER variable is no part of a REAL array.
-    REAL and COMPLEX are one family, since a pointer may stand for ``z%re``.
     Returns None for a derived type, whose components have any type.
     """
     if len(one.path) > 1:
@@ -335,10 +324,7 @@ def _read_type_family(one: _Read, at: Base, scopes: Scopes) -> str | None:
     if type_spec is None:
         raise Unchanged(_explain_undeclared(one.text))
 
-    family = re.match(
-        "(integer|logical|character)|real|double|complex", normalize(type_spec)
-    )
-    return None if family is None else family[1] or "real"
+    return read_storage_family(type_spec)
 
 
 def _explain_undeclared(name: str) -> str:

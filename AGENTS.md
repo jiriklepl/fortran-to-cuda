@@ -24,7 +24,8 @@ follow the [tracker guide](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
-Use the five default GitHub labels in the [label mapping](docs/agents/triage-labels.md).
+Give each issue a state label, and each fault or missing case an origin label,
+from the [label mapping](docs/agents/triage-labels.md).
 
 ### Domain docs
 

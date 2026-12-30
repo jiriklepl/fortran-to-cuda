@@ -53,19 +53,13 @@ from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
     DO_CONSTRUCT,
     INQUIRIES,
+    LEAVING,
+    list_subscripts_of,
 )
 from compiler.scopes.segments import IF_PARTS
 
 # The subscripts in a resource such as ``m::faces(i, j)%points%flux``.
 _SUBSCRIPTS = re.compile(r"\([^()]*\)")
-
-# The statements after which the rest of their sequence may not run.
-_LEAVING = frozenset(
-    {
-        *("Cycle_Stmt", "Exit_Stmt", "Goto_Stmt", "Return_Stmt"),
-        *("Stop_Stmt", "Error_Stop_Stmt"),
-    }
-)
 
 # The expressions that may leave an operand without evaluating it.
 _CHOOSING = (
@@ -151,9 +145,9 @@ class ThreadArrays(NamedTuple):
 
 def get_thread_arrays(facts: ExportFacts) -> ThreadArrays:
     """Find the arrays that calls hand to threads, once per export."""
-    if facts.thread_arrays is None:
-        facts.thread_arrays = _find_thread_arrays(facts)
-    return facts.thread_arrays
+    return facts.answers(
+        "thread arrays", (), lambda: _find_thread_arrays(facts)
+    )
 
 
 def _find_thread_arrays(facts: ExportFacts) -> ThreadArrays:
@@ -287,7 +281,7 @@ def find_used_arrays(
         elif kind == DO_CONSTRUCT and find_do_counter(node) is not None:
             used |= find_used_arrays(analysis, routine, list_children(node))
 
-        if any(kind_of(item) in _LEAVING for item in walk(node)):
+        if any(kind_of(item) in LEAVING for item in walk(node)):
             break
     return used
 
@@ -353,11 +347,12 @@ def _find_evaluated_arrays(
 
             used.add(binding.root)
             pending += [
-                list_children(part)[1]
+                subscript
                 for part in (
                     list_reference_parts(node) if kind == "Data_Ref" else [node]
                 )
                 if kind_of(part) == "Part_Ref"
+                for subscript in list_subscripts_of(part)
             ]
             continue
 

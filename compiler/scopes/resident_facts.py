@@ -44,7 +44,6 @@ if TYPE_CHECKING:
     from compiler.resident.change_summaries import CallModel
     from compiler.resident.names import StorageAssociation
     from compiler.scopes.resident_addresses import AddressProof
-    from compiler.scopes.resident_threads import ThreadArrays
 
 
 class CallSite(NamedTuple):
@@ -135,6 +134,9 @@ class ExportFacts:
     # Syntax nodes where Fortran may run a FINAL binding.
     finalizations: set[int] = field(default_factory=set)
 
+    # By statement identity, the arrays whose storage ends there.
+    ending_arrays: dict[int, list[Binding]] = field(default_factory=dict)
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 
@@ -151,14 +153,6 @@ class ExportFacts:
     # The callees that calls provably hand objects by their C addresses.
     # See ``resident_addresses.get_address_proof``.
     address_proof: AddressProof | None = None
-
-    # The arrays that a thread may still use after such a call.
-    # See ``resident_threads.get_thread_arrays``.
-    thread_arrays: ThreadArrays | None = None
-
-    # What C may run because calls hand it over.
-    # See ``resident_followed``.
-    run_by_c: set[str] | None = None
 
     # The names in C_F_POINTER calls of the pointers that stand for those
     # objects (``resident_addresses.bind_objects``).

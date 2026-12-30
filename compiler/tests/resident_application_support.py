@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 from typing import Any, NamedTuple
 
 import pytest
@@ -455,6 +455,11 @@ def check_queue_modes(
         if check_trace is not None:
             check_trace(device.trace)
     return native.output
+
+
+def fit_lines(text: str, margin: int) -> str:
+    """Indent lines that go into a `dedent` string behind its margin."""
+    return indent(text, " " * margin).strip()
 
 
 def run_before_and_after(
