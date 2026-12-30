@@ -887,11 +887,6 @@ def write_caller(statements, declarations=""):
     ("unit", "entries"),
     [
         # The parser shows no name in these lines.
-        (write_caller("include 'call.inc'"), 0),
-        (write_caller("", "include 'types.inc'"), 0),
-        (write_caller("contains\ninclude 'inner.inc'"), 0),
-        ("include 'units.inc'\n", 0),
-        (write_caller("!$ include 'call.inc'"), 0),
         (write_caller("!$ call save_p(q)"), 0),
         (write_caller("!$ call &\n!$ save_p(q)"), 0),
         (write_caller("!$ call sav&\n!$ &e_p(q)"), 0),

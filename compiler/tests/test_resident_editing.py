@@ -448,7 +448,7 @@ def test_separate_statements_give_bounds_only_to_listed_entities():
         integer :: n, k
         parameter (k = 2)
         intent(in) :: n
-        common /block/ c(k)
+        dimension c(k)
         equivalence (c(k), e)
         pointer (ip, p(n)), (iq, q)
         end subroutine
@@ -459,7 +459,7 @@ def test_separate_statements_give_bounds_only_to_listed_entities():
     assert given["n"] == {"Intent_Stmt": None}
     assert given["e"] == {"Equivalence_Stmt": None}
     assert given["c"]["Equivalence_Stmt"] is None
-    assert str(given["c"]["Common_Stmt"]) == "k"
+    assert str(given["c"]["Dimension_Stmt"]) == "k"
     assert str(given["p"]["Cray_Pointer_Stmt"]) == "n"
     assert given["q"] == {"Cray_Pointer_Stmt": None}
 

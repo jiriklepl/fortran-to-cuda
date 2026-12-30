@@ -24,13 +24,13 @@ from pathlib import Path
 from textwrap import dedent, indent
 from typing import Any, NamedTuple
 
-from compiler.resident.editing import read_code, separate_statements
 from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
     GENERATED,
     HOST_C_IMPORTS,
     HOST_RUNTIME_IMPORT,
+    LEAVING,
 )
 
 # What stands in a generated block for the statements it replaces.
@@ -115,13 +115,11 @@ _BYTE = 8
 _ACCESSES = ("read", "write", "release")
 
 # The kinds of statements that surely replace or end what a release discards.
-_RELEASING = frozenset(
-    {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt", "Return_Stmt"}
-)
+_RELEASING = LEAVING | {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt"}
 
 # The kinds of statements that end a routine or a BLOCK construct.
 # CONTAINS ends the statements of a routine.
-CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
+_CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
 
 # The kinds of host statements that open a construct: their access goes before
 # it.
@@ -1280,15 +1278,23 @@ def write_entry_call_block(
         bound.add(dummy)
 
     registration = bound.registration
-    if entry_nests.get("observed"):
+    observed = [
+        *entry_nests.get("observed", ()),
+        *(
+            name
+            for resource, name in entry_nests.get(
+                "observed_if_kept", {}
+            ).items()
+            if may_be_kept(resource, kept)
+        ),
+    ]
+    if observed:
         # The call reads elements of these arrays on the host.
         # Should entries keep one on the device, its values come back first.
         registration.insert(
             0,
             "        call resident%observe(["
-            + ", ".join(
-                f"resident%held({name})" for name in entry_nests["observed"]
-            )
+            + ", ".join(f"resident%held({name})" for name in observed)
             + "])",
         )
 
@@ -1440,7 +1446,7 @@ def _write_domain_block(
     Run a domain action before the original statements, if any.
 
     Keep the runtime import out of the original statements so it cannot
-    hide a rank associate or other variable named resident.
+    hide a variable named resident.
 
     With a margin of four blanks, the action ``publish`` and the statements:
 
@@ -2022,10 +2028,9 @@ def write_host_access_block(
 
         # The condition can change an index, or the index can be invalid
         # on the path that skips the action.
-        before = write_host_access_block(
-            {**code["before_condition"], "kind": "If_Then_Stmt"}, bound
+        before, action = (
+            write_host_access_block(part, bound) for part in _split_if(code)
         )
-        action = write_host_access_block(code["inside_branch"], bound)
         if not action:
             return before
         body = indent(action, "  ").splitlines()
@@ -2037,39 +2042,7 @@ def write_host_access_block(
             + "\n"
         )
 
-    # Inquiries such as ALLOCATED(a) need no array values.
-    # Keep their replacement checks even when the audit found no other need.
-    inner = None
-    if (
-        condition is not None
-        and code.get("action_only")
-        and not code.get("reentrant")
-    ):
-        replacements = {
-            item["name"].split("%", 1)[0].lower()
-            for item in arrays
-            if item["access"] == "release"
-        }
-        if replacements.isdisjoint(code["condition_names"]):
-            inner = condition
-
-    # A release before a loop or a condition can discard values the host
-    # still needs.
-    # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
-    kind = str(code.get("kind"))
-    closing = CLOSING.fullmatch(kind) is not None
-    if inner is None and kind not in _RELEASING and not closing:
-        tested = (
-            code.get("allocation_test")
-            if code.get("kind") == "If_Stmt"
-            else None
-        )
-        arrays = [
-            {**item, "access": "write"}
-            if item["access"] == "release" and item["resource"] != tested
-            else item
-            for item in arrays
-        ]
+    inner, arrays = _place_access(code, arrays)
     margin = "      " if inner is not None else "    "
 
     # A loop that has no iteration needs nothing.
@@ -2099,7 +2072,8 @@ def write_host_access_block(
 
     # The opening statements of a construct announce their **Host access**
     # before the construct, and no block can hold an END statement.
-    opening = kind in _OPENING or closing
+    kind = str(code.get("kind"))
+    opening = kind in _OPENING or _CLOSING.fullmatch(kind) is not None
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
             arrays,
@@ -2119,6 +2093,73 @@ def write_host_access_block(
         )
         + "\n"
     )
+
+
+def only_releases(code: Mapping[str, Any], bound: Collection[str]) -> bool:
+    """
+    Tell whether the block before host statements only forgets arrays.
+
+    Nothing moves then, as before the ``return`` that ends a local array.
+    ``code`` and ``bound`` are as in ``write_host_access_block``.
+    """
+    parts = _split_if(code) if "inside_branch" in code else (code,)
+    placed = [(part, _place_access(part, part["arrays"])[1]) for part in parts]
+    return any(arrays for _part, arrays in placed) and all(
+        all(item["access"] == "release" for item in arrays)
+        and not part.get("through")
+        and _is_precise(part, arrays, bound)
+        for part, arrays in placed
+    )
+
+
+def _split_if(code: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split a one-line IF into its condition and its action."""
+    return (
+        {**code["before_condition"], "kind": "If_Then_Stmt"},
+        code["inside_branch"],
+    )
+
+
+def _place_access(
+    code: Mapping[str, Any], arrays: Sequence[Mapping[str, Any]]
+) -> tuple[str | None, Sequence[Mapping[str, Any]]]:
+    """
+    Find where the access to ``arrays`` goes, and which of them it releases.
+
+    Returns the condition of a one-line IF where the access goes under it, and
+    None where it goes before the statements. The host takes an array that the
+    statements may keep.
+    """
+    # Inquiries such as ALLOCATED(a) need no array values.
+    # Keep their replacement checks even when the audit found no other need.
+    condition = code.get("condition")
+    if (
+        condition is not None
+        and code.get("action_only")
+        and not code.get("reentrant")
+    ):
+        replacements = {
+            item["name"].split("%", 1)[0].lower()
+            for item in arrays
+            if item["access"] == "release"
+        }
+        if replacements.isdisjoint(code["condition_names"]):
+            return condition, arrays
+
+    # A release before a loop or a condition can discard values the host
+    # still needs.
+    # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
+    kind = str(code.get("kind"))
+    if kind in _RELEASING or _CLOSING.fullmatch(kind):
+        return None, arrays
+
+    tested = code.get("allocation_test") if kind == "If_Stmt" else None
+    return None, [
+        {**item, "access": "write"}
+        if item["access"] == "release" and item["resource"] != tested
+        else item
+        for item in arrays
+    ]
 
 
 def _write_field_observed(
@@ -2282,9 +2323,6 @@ class _Edit(NamedTuple):
     # None for other statements.
     action: str | None
 
-    # A branch to this statement must run its Host access or Entry decision.
-    access_label: int | None = None
-
 
 def _has_statements(block: str) -> bool:
     """
@@ -2317,8 +2355,7 @@ def _collect_edits(
                 Path(statement["source"]).read_text().splitlines(),
             )
             if not _is_alone(
-                lines[statement["first_line"] - 1 : statement["last_line"]],
-                statement.get("access_label"),
+                lines[statement["first_line"] - 1 : statement["last_line"]]
             ):
                 # The access cannot go inside the condition: the lines that
                 # would be written anew hold more.
@@ -2342,7 +2379,6 @@ def _collect_edits(
                     block,
                     None,
                     statement.get("action"),
-                    statement.get("access_label"),
                 )
             )
 
@@ -2356,7 +2392,6 @@ def _collect_edits(
                     write_entry_call_block(entry_nests, item["entry"], bound),
                     None,
                     None,
-                    entry_nests.get("host_code", {}).get("access_label"),
                 )
             )
 
@@ -2373,7 +2408,6 @@ def _collect_edits(
                         block or ORIGINAL + "\n",
                         rejected,
                         rejected.get("action"),
-                        rejected.get("access_label") if block else None,
                     )
                 )
 
@@ -2387,43 +2421,11 @@ _LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 _LABEL = re.compile(r"\s*\d+")
 
 
-def _is_alone(lines: Sequence[str], label: int | None) -> bool:
-    """
-    Check that rewriting the IF loses no other statement or label.
-
-    A recorded label moves to a CONTINUE before the IF.
-    """
+def _is_alone(lines: Sequence[str]) -> bool:
+    """Check that rewriting the IF loses no other statement or label."""
     # The code of each line before its comment, with its literals emptied.
     code = " ".join(_LITERAL.sub("''", line).split("!", 1)[0] for line in lines)
-    return ";" not in code and (label is not None or not _LABEL.match(code))
-
-
-def _move_access_label(lines: list[str], first: int, label: int) -> str:
-    """
-    Move the target before Host access or the Entry decision.
-
-    Preparation already separates statements, but a manual splice can
-    encounter a line like k=47; 20 v(1)=v(1)+1. Keep k=47 before the
-    target so a jump skips it and still reaches the publication.
-    """
-    parts = separate_statements(lines[first - 1]).splitlines(keepends=True)
-    for index, part in enumerate(parts):
-        match = _LABEL.match(part)
-        if match and int(match.group()) == label:
-            parts[index] = part[match.end() :]
-            lines[first - 1] = "".join(parts[index:])
-            # In "10&" followed by "& do", the continuation belongs
-            # to the label.
-            # Keep any intervening comments in place.
-            if read_code(parts[index]).strip() == "&":
-                lines[first - 1] = lines[first - 1].replace("&", "", 1)
-                for row in range(first, len(lines)):
-                    if read_code(lines[row]).strip():
-                        lines[row] = re.sub(r"^(\s*)&", r"\1 ", lines[row])
-                        break
-            return "".join(parts[:index]) + f"{label} continue\n"
-
-    raise ValueError(f"No statement with label {label} on line {first}")
+    return ";" not in code and not _LABEL.match(code)
 
 
 def splice_resident_entries(
@@ -2485,12 +2487,6 @@ def splice_resident_entries(
                 if rejected is not None and native is not None
                 else None
             )
-
-            if custom is None and edit.access_label is not None:
-                code = (
-                    _move_access_label(lines, first, edit.access_label) + code
-                )
-                original = "".join(lines[first - 1 : last])
 
             if action is not None:
                 code = code.replace(ACTION, "      " + action)

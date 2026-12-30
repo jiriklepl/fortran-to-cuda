@@ -34,8 +34,7 @@ from compiler.frontend.syntax import (
 from compiler.resident.routines import (
     collapse_blanks,
     collect_escaping_names,
-    has_entry_statement,
-    is_unit,
+    is_module,
     list_dummy_names,
     list_names_in,
     list_written_in,
@@ -43,7 +42,9 @@ from compiler.resident.routines import (
     read_routine_name,
 )
 from compiler.scopes.resident_syntax import (
+    Reachable,
     collect_inquired_arguments,
+    may_share_storage,
     read_storage_family,
 )
 
@@ -291,10 +292,6 @@ def _check_storage(
     if read.identity[0] == assigned.identity[0]:
         return
 
-    # An INCLUDE line may give the variable any attribute.
-    variable = scopes.find(read.path[0], at)
-    if isinstance(variable, Named) and not variable.attributes_known:
-        raise Unchanged(_explain_undeclared(read.path[0]))
     if scopes.may_designate_pointer(read.reference, at):
         raise Unchanged(
             f"{read.path[0]} is a pointer and may share storage with another array"
@@ -336,22 +333,21 @@ def _may_be_one(read: _Read, assigned: _Read, at: Base, scopes: Scopes) -> bool:
     """
     Tell whether a variable may share storage with the assigned array.
 
-    The variable is no pointer, so both have to be targets, unless the array
-    belongs to the target of one.
-    Then a dummy argument stands for the other variable, or both stand for one
-    of the caller's.
+    The variable is no pointer. The array may belong to the target of one.
     """
-    names = scopes.names
-    if not scopes.may_designate_target(read.reference, at):
-        return False
+    found = _read_reachable(read, at, scopes)
     if scopes.may_designate_pointer(assigned.reference, at):
-        return True
-    if not scopes.may_designate_target(assigned.reference, at):
-        return False
+        return found.is_target
+    return may_share_storage(found, _read_reachable(assigned, at, scopes))
 
-    variables = [read.path[0], assigned.path[0]]
-    return any(_is_dummy(name, names) for name in variables) and all(
-        _may_outlive_call(name, names) for name in variables
+
+def _read_reachable(one: _Read, at: Base, scopes: Scopes) -> Reachable:
+    """Read how another name can stand for a variable."""
+    name = one.path[0]
+    return Reachable(
+        is_target=scopes.may_designate_target(one.reference, at),
+        is_dummy=_is_dummy(name, scopes.names),
+        outlives_call=_may_outlive_call(name, scopes.names),
     )
 
 
@@ -361,7 +357,7 @@ def _is_dummy(name: str, names: Names) -> bool:
     return (
         found is not None
         and found.node is not None
-        and not is_unit(found.node)
+        and not is_module(found.node)
         and found.name in list_dummy_names(found.node)
     )
 
@@ -376,5 +372,4 @@ def _may_outlive_call(name: str, names: Names) -> bool:
         name not in names.own
         or name in names.dummies
         or names.keeps_value(names.own[name])
-        or has_entry_statement(names.node)
     )

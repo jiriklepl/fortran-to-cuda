@@ -134,7 +134,6 @@ from compiler.frontend.syntax import (
     require_part,
     walk_ancestors,
     walk_parent_pairs,
-    walk_variable_names,
     widen_to_one_line_if,
 )
 from compiler.frontend.uses import read_use_statement
@@ -835,9 +834,6 @@ _PART_ENDS = frozenset(
     }
 )
 
-# What may go back to a statement before the nest.
-_JUMPS = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
-
 
 def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
     """
@@ -845,11 +841,8 @@ def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
     routine.
 
     None where that is not known: the nest stands in a loop, whose next
-    iteration runs what stands before it, or a jump may go back.
+    iteration runs what stands before it.
     """
-    if any(kind_of(item) in _JUMPS for item in walk(routine)):
-        return None
-
     found: list[Base] = []
     for node, parent in walk_parent_pairs(nest):
         if Loop.match(parent) is not None or not hasattr(parent, "content"):
@@ -1647,17 +1640,6 @@ class _Routine:
         for nest in walk(
             self.execution, Fortran2003.Block_Nonlabel_Do_Construct
         ):
-            # A rank associate can hide a local scalar.
-            # Privatizing the associate would lose writes to the Dummy
-            # argument, even through a nested ASSOCIATE.
-            if is_inside(nest, {"Select_Rank_Construct"}, self.execution):
-                scopes = Scopes(self.scope, self.names)
-                if any(
-                    scopes.is_associate_name(str(item).lower(), nest)
-                    for item in walk_variable_names(nest)
-                ):
-                    continue
-
             candidate = self.read_candidate(
                 nest, is_inside(nest, {LOOP}, self.execution)
             )
@@ -2174,7 +2156,7 @@ def _is_chosen(subscript: Base, computed: Collection[str]) -> bool:
 
 # What lets an array, or the object that holds it, be reached by another name or
 # be absent.
-_NOT_PLAIN = re.compile(r"\b(pointer|target|volatile|asynchronous|optional)\b")
+_NOT_PLAIN = re.compile(r"\b(pointer|target|asynchronous|optional)\b")
 
 
 def _list_declaration_parts(scope: Base) -> Iterator[Base]:
@@ -2481,7 +2463,7 @@ def _find_unassigned_after_branches(
 def _is_unaliased(names: Names, name: str) -> bool:
     """
     Tell whether no other name reaches a variable: one that the sources declare
-    and that is neither a pointer, a target, volatile, asynchronous nor
+    and that is neither a pointer, a target, asynchronous nor
     optional.
     """
     located = names.locate(name)
@@ -2597,7 +2579,7 @@ def _find_scattered_sums(
     component of one object that is neither an array nor allocatable, of rank
     one, of a size that it knows (no assumed size), and of REAL or default
     INTEGER elements. Neither the array nor the object is a pointer, a target,
-    volatile, asynchronous or optional, and the nest names them only as
+    asynchronous or optional, and the nest names them only as
     ``a(s) = a(s) + x``, ``a(s) = x + a(s)`` or ``a(s) = a(s) - x``; the
     subscript of at least one of them is a value of the nest's: it names a
     scalar the nest computes (``k = points(l)%zk``) or reads an element
@@ -3563,7 +3545,7 @@ class ElementAccumulators(Place):
     elements: list[str]
 
 
-_NO_PLAIN_ARRAY = re.compile(r"\b(pointer|target|volatile|asynchronous)\b")
+_NO_PLAIN_ARRAY = re.compile(r"\b(pointer|target|asynchronous)\b")
 
 # What stands in for an element in a copy of a statement that is asked whether
 # it accumulates the element.
@@ -3816,8 +3798,8 @@ def _find_accumulated_elements(
     nest of scalars would not.
 
     The array is the routine's own, a local or a dummy argument, so that nothing
-    the nest calls can reach it, and it is a plain one (no pointer, target,
-    volatile or asynchronous one). The nest assigns one element of it, whose
+    the nest calls can reach it, and it is a plain one (no pointer, target or
+    asynchronous one). The nest assigns one element of it, whose
     subscripts name variables and constants that the nest does not assign; or it
     is a small array of constant bounds (``SMALL_ARRAY_ELEMENTS`` elements at
     most) that the nest accumulates into element by element, each element at
@@ -4486,7 +4468,7 @@ def _find_kept_values(
         ):
             continue
 
-        # Its declaration is all the specifications say of it (no SAVE, COMMON,
+        # Its declaration is all the specifications say of it (no SAVE,
         # NAMELIST or EQUIVALENCE names it).
         if (
             specification is not None

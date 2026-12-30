@@ -237,9 +237,6 @@ class HostCode(HostUses, StatementForm):
 
     runs: NotRequired[str]
 
-    # Branch target that must precede Host access for these statements.
-    access_label: NotRequired[int]
-
 
 def is_described(host_code: HostCode | dict[str, Any]) -> TypeGuard[HostCode]:
     """
@@ -324,7 +321,6 @@ class Rejection(TypedDict, total=False):
     condition_names: list[str]
     allocation_test: str
     runs: str
-    access_label: int
 
 
 def mark_as_alternative(
@@ -425,6 +421,10 @@ class EntryNests(EntryNestsRecord):
     # Arrays whose elements the call reads on the host: their values must be
     # there.
     observed: NotRequired[list[str]]
+
+    # The routine's own arrays of this kind, by resource.
+    # The host has their values unless another Entry may keep them.
+    observed_if_kept: NotRequired[dict[str, str]]
 
     alternative_of: NotRequired[LineSpans]
 

@@ -25,7 +25,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.resident.callees import (
-    list_lifetime_and_io_sites,
+    list_defined_io_sites,
 )
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_addresses import (
@@ -44,13 +44,13 @@ from compiler.scopes.resident_facts import (
     CallSite,
     ExportFacts,
 )
-from compiler.scopes.resident_finalization import (
-    find_fallthrough,
-    list_host_nodes,
-)
 from compiler.scopes.resident_handed_routines import (
     list_handed_routines,
     read_hidden_routines,
+)
+from compiler.scopes.resident_lifetimes import (
+    find_fallthrough,
+    list_host_nodes,
 )
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import (
@@ -454,8 +454,6 @@ def _collect_handed_to_c(facts: ExportFacts) -> set[str]:
     A Dummy argument stands for the Routines that known calls give it, and a
     **Procedure pointer** for those that assignments do. Without any, each
     Routine counts that something besides a call names.
-    What an included file may do counts for nothing: a single
-    ``include 'mpif.h'`` would keep every Routine from being followed.
     """
     scopes_by_name = facts.get_call_model().scopes
     handed: set[str] = set()
@@ -715,7 +713,7 @@ def find_epoch_exits(
         if generated:
             lines.update(
                 get_item_span(find_statement_of(item))[0]
-                for item in list_lifetime_and_io_sites(
+                for item in list_defined_io_sites(
                     facts.get_call_model().scopes[name],
                     facts.get_call_model().routines,
                 )
@@ -847,6 +845,15 @@ def find_held_routines(
     )
 
     held -= set(looked_at)
+    refused = held & facts.analysis.refused.keys()
+    if refused:
+        name = min(refused)
+        path = facts.analysis.routines[name].scope.path
+        refusal = facts.analysis.refused[name]
+        raise CompilationError(
+            f"{path}:{refusal.line}: a stay may be open in {name}, which has"
+            f" {refusal.form}: FTC does not accept that"
+        )
     return sorted(held), sorted(held & reaching)
 
 
@@ -872,7 +879,6 @@ class HostRecord(TypedDict):
     used: list[str]
     calls: list[str]
     opaque: bool
-    captures_assumed_rank: NotRequired[bool]
     uses_shared_storage: NotRequired[bool]
     indirect_allocation: NotRequired[bool]
     reentrant: bool
@@ -920,7 +926,8 @@ def build_host_routine_records(
 
     The function answers None for a selected routine, which sees to its own
     arrays, and for one that is no routine of the sources: a library routine
-    sees only what it is handed. A record has the arrays the routine ``used``
+    sees only what it is handed. A routine with a form that is not accepted
+    may do anything. A record has the arrays the routine ``used``
     other than by passing them whole, by resource; the routines it ``calls``;
     ``opaque`` where a call of it may reach a routine of the sources that is not
     known; and under ``outside`` the arrays it touches that are not its own
@@ -949,6 +956,18 @@ def build_host_routine_records(
 
     def scan(name: str) -> HostRecord | None:
         if name in records:
+            return records[name]
+
+        if name in analysis.refused:
+            # It may do anything, such as run an **Entry** or free storage.
+            records[name] = {
+                "used": [],
+                "calls": [],
+                "opaque": True,
+                "reentrant": True,
+                "outside": {},
+                "inside": [],
+            }
             return records[name]
 
         routine = find_routine(analysis, name)
@@ -1053,11 +1072,7 @@ def build_host_routine_records(
             "inside": inside,
         }
 
-        # No actual argument gives the caller a handle for data that
-        # an internal Routine reaches through host association.
-        if uses.captures_assumed_rank:
-            records[name]["captures_assumed_rank"] = True
-        # A local declaration of COMMON can alias another scope's array.
+        # EQUIVALENCE can give an array of the host routine another name.
         if uses.uses_shared_storage:
             records[name]["uses_shared_storage"] = True
         # The callers may know such an object by another name, or not at all.

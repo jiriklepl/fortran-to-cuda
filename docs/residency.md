@@ -41,8 +41,6 @@ call report()
 | `reduction(<op>: <scalars>) [private(<scalars>)]` | Before a Nest, permit [reordered accumulation](resident-rewrites.md#reductions). |
 
 A directive between Nests ends their shared Entry. A directive inside a Nest keeps it on the host.
-If a source has an `enter` or `stay` directive, a main program that begins with an `INCLUDE` line needs
-a `PROGRAM` statement.
 
 - `FORT_RESIDENT_HOST_THREADS=N` narrows the team during epochs started with `enter`.
   The original size returns at epoch end. Initialization can depend on the starting thread count.
@@ -90,8 +88,8 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 | --- | --- | --- |
 | `arrays` | Only affected arrays or fields | Host reads, writes or a fallback Nest |
 | `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
-| `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage |
-| `release` | Nothing | A [local array](#deallocation-and-finalization) ends with its Routine or `BLOCK` |
+| `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage, as in a call to a Routine with a [refused form](../compiler/README.md#refused-forms) |
+| `release` | Nothing | [Storage ends](#deallocation), as at `DEALLOCATE` or where a Routine with a local array returns |
 
 Host access finishes before the statement, so an early return needs no cleanup.
 Reads refresh host values and keep device copies. Possible writes first refresh the host
@@ -107,27 +105,22 @@ and invalidate the corresponding device values.
   use can cost two transfers per iteration. Point loops and other wholly host loops acquire once for the loop.
   Indexing a fixed stage table or selecting a whole field need not make a loop a point loop.
 
-### Deallocation and finalization
+### Deallocation
 
-**FTC ends the epoch before host code can run a finalizer.** A finalizer can call an Entry
-and then read its result. An object can finalize only when its type, its parent or a
-nonpointer component has a `FINAL` binding. An unrelated INTEGER assignment needs no handover.
+FTC releases an array before deallocation only when the host cannot read the old values first
+or keep using the allocation. If one object in a multi-object `DEALLOCATE` with `STAT=` fails,
+another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target and keeps the
+source allocation's registration under the new name.
 
-- **Deallocation.** FTC releases an array before deallocation only when the host cannot read the
-  old values first or keep using the allocation. If one object in a multi-object `DEALLOCATE` with
-  `STAT=` fails, another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target
-  and keeps the source allocation's registration under the new name. If the old target may
-  run a finalizer, FTC ends the epoch before the call. Fortran runs the finalizer only
-  when the old target was allocated.
-- **Assignments and calls.** Look for an access at assignment and at calls with `INTENT(OUT)`
-  arguments or temporary results.
 - **Local arrays.** Entries may bind an array that a Selected or Followed routine declares for itself, also in a
   local object, as `box%w`. FTC then releases it where control leaves the Routine or `BLOCK`, for example before
-  `END SUBROUTINE` or `RETURN`. An array with `SAVE` stays, as does the result of a function. For any other
-  Routine that hands such an array to Entries, FTC ends the epoch before the Routine is called.
-- **Scope exits.** Check exits from a Routine or `BLOCK`. A jump can bypass the closing statement
-  and need its own access. A jump whose targets all stay inside the `BLOCK` needs none,
-  as does `EXIT` or `CYCLE` of a construct inside it.
+  `END SUBROUTINE` or `RETURN`. The epoch ends there instead if the name means something else, as inside
+  `associate (v => grid(:,1))`. For any other Routine that hands such an array to Entries, it ends before the
+  Routine is called. An array with `SAVE` lasts and stays registered.
+- **Local arrays that FTC leaves out.** Some get neither a release nor an end of the epoch, so a later array at the
+  same address can get their values. They are the result of a function, an array with an attribute in a statement
+  of its own such as `allocatable :: v`, an array without a type declaration, and arrays in an allocatable object or
+  in an element such as `boxes(1)%w`.
 
 ### Callbacks
 
@@ -200,8 +193,8 @@ ends at a call that hands over a Routine that may run one of its Entries.
 
 For `c_funloc(run)` with a Dummy argument `run`, the Routines count that known calls hand over. For a procedure
 pointer, those count that `run => note` gives it, in any Routine. Where FTC finds none, each Routine counts that
-something besides a call names. FTC does not look into files of `INCLUDE` lines. Any other library is taken to run
-the [callbacks](#callbacks) it gets only while it is called.
+something besides a call names. FTC assumes that any other library runs the [callbacks](#callbacks) it gets only
+during calls of that library, the first or a later one.
 
 ### Objects passed by C address
 
@@ -224,7 +217,7 @@ end subroutine
 | Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
 | Arrays | No address that outlives the call, as after `kept => d%u` or `call c_routine(d%u)` |
 | Every call | `c_loc(object)` for that argument, in the whole project |
-| Hidden calls | No `INCLUDE` line in the project, and no `!$` statement that names the routine or goes on in the next line |
+| Hidden calls | No `!$` statement in the project that names the routine or goes on in the next line |
 | Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
 | Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
 
@@ -286,6 +279,11 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
    FTC keeps the value in a managed temporary. If FTC cannot tell its rank, or if it is the result of a function
    as in `call divide(p, add(v, w))`, the epoch ends before the call. The target of a pointer that a function
    returns lasts, so it goes to the callee as it stands.
+6. Some arguments get neither a temporary nor an end of the epoch, so a later copy at the same address can get
+   their values. Assign such a value to a local array or object first.
+   - `z%re`, and `w(k)` with an index array `k` for a dummy such as `v(:)`
+   - an associate name of a value, a section or an Element field, as in `associate (v => 2 * w)`
+   - an object such as `box(2 * w)`, and a value that a defined operation or assignment takes
 
 ### Temporary storage
 

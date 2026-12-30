@@ -26,18 +26,31 @@ from compiler.frontend.syntax import (
     find_part,
     get_result_name,
     kind_of,
+    list_children,
 )
-from compiler.resident.routines import has_entry_statement
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_finalization import (
-    find_fallthrough,
-    list_block_exits,
-)
 from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
+    LEAVING,
     is_dummy_resource,
+    leaves_inner_construct,
 )
 from compiler.scopes.resident_temporaries import _list_temporaries
+
+
+def find_fallthrough(node: Base) -> Base:
+    """Find the statement before which the routine finishes executing."""
+    internal = find_part(node, "Internal_Subprogram_Part")
+    if internal is not None:
+        return list_children(internal)[0]
+    return list_children(node)[-1]
+
+
+def list_host_nodes(facts: ExportFacts, routine: Routine) -> tuple[Base, ...]:
+    """List a routine's statements, with its fallthrough if it ends an array."""
+    nodes = tuple(list_children(routine.execution))
+    end = find_fallthrough(routine.scope.node)
+    return (*nodes, end) if id(end) in facts.ending_arrays else nodes
 
 
 def collect_ending_arrays(facts: ExportFacts) -> dict[int, list[Binding]]:
@@ -45,14 +58,11 @@ def collect_ending_arrays(facts: ExportFacts) -> dict[int, list[Binding]]:
     Collect the arrays that end at each statement, by its identity.
 
     Whether an Entry may bind one shows once the entries are compiled (see
-    ``project.HostAudit``).
+    ``project.HostAudit``). An array that is left out here gets no release, nor
+    does the epoch end for it: the domain keeps it after its storage ended.
     """
     found: dict[int, list[Binding]] = {}
     for routine in facts.analysis.routines.values():
-        # An argument of ENTRY looks like a variable of the routine's own.
-        if has_entry_statement(routine.scope.node):
-            continue
-
         # Each call of the routine deallocates these on its own.
         freed = {
             item["resource"]
@@ -88,11 +98,29 @@ def _list_scopes(
             scope = find_source_scope(
                 facts.analysis, declarations, routine.scope
             )
-            yield scope, list(list_block_exits(node))
+            yield scope, list(_list_block_exits(node))
+
+
+def _list_block_exits(block: Base) -> Iterator[Base]:
+    """List the statements of a BLOCK that leave it, and its END BLOCK."""
+    for node in walk(block):
+        kind = kind_of(node)
+        if kind in LEAVING and not (
+            kind in {"Exit_Stmt", "Cycle_Stmt"}
+            and leaves_inner_construct(node, block)
+        ):
+            yield node
+    yield list_children(block)[-1]
 
 
 def _list_own_arrays(facts: ExportFacts, scope: Scope) -> Iterator[Binding]:
-    """List the arrays that a scope declares and that end with it."""
+    """
+    List the arrays that a scope declares and that end with it.
+
+    Left out though they end: an array with an attribute in a statement of its
+    own, such as ``allocatable :: v``, one without a type declaration, and those
+    in allocatable objects or in elements such as ``boxes(1)%w``.
+    """
     declared = facts.get_call_model().modules.read_scope(scope.node)
     header = find_header(scope.node)
     result = (
@@ -102,6 +130,7 @@ def _list_own_arrays(facts: ExportFacts, scope: Scope) -> Iterator[Binding]:
     )
     for name, binding in scope.bindings.items():
         if (
+            # The caller reads it after the call, and nothing releases it then.
             name == result
             or "pointer" in binding.attributes
             or is_dummy_resource(binding.root)

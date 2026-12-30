@@ -107,6 +107,9 @@ class Yield(HostCode):
     gather_accesses: dict[str, int]
 
 
+# The kinds of access in the audit that take no single arrays from the device.
+_TAKING_NO_ARRAYS = frozenset({"leave", "publish", "release"})
+
 # What stands for a nest that stays on the host, which has no one statement
 # to show.
 _NEST = "(a loop nest)"
@@ -472,7 +475,7 @@ def compute_yield(
     gather_accesses: Counter[str] = Counter()
     for finding in audit:
         routine = _drop_module(finding["routine"])
-        if finding["access"] in {"leave", "publish", "release"}:
+        if finding["access"] in _TAKING_NO_ARRAYS:
             continue
 
         if (owner := _read_gather_owner(routine)) is not None:
@@ -610,7 +613,7 @@ def _collect_access_statements(
     """
     statements: dict[str, list[str]] = {}
     for finding in audit:
-        if finding["access"] in {"leave", "publish", "release"}:
+        if finding["access"] in _TAKING_NO_ARRAYS:
             continue
 
         routine = _drop_module(finding["routine"])

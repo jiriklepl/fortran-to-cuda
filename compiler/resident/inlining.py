@@ -112,10 +112,10 @@ from compiler.resident.routines import (
     find_do_variable,
     find_local_candidate,
     join_split_words,
+    list_accepted_routines,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
-    list_routines,
     normalize,
     read_called_name,
     read_constant_bounds,
@@ -334,7 +334,7 @@ class _Callee:
                     if kind_of(value := get_actual_value(argument)) == "Name"
                 )
 
-            if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
+            if kind in {"Return_Stmt", "Stop_Stmt"}:
                 self.reason = (
                     "it has a "
                     + kind.removesuffix("_Stmt").upper()
@@ -1499,9 +1499,7 @@ def inline_calls(
     # Read the scopes that an OpenMP build sees.
     # Edit the original lines so conditional statements keep their sentinels.
     source = write_openmp_source(text)
-    reading = rewrite
-    if source is not None and source != text:
-        reading = Rewrite(source, rewrite.selected)
+    reading = rewrite if source == text else Rewrite(source, rewrite.selected)
 
     summaries = summaries.with_openmp
 
@@ -1511,7 +1509,9 @@ def inline_calls(
     if summaries.compiles_openmp:
         constants = IntegerConstants(modules.resolver)
 
-    routines = {scope.qualified: scope for scope in list_routines(reading.tree)}
+    routines = {
+        scope.qualified: scope for scope in list_accepted_routines(reading.tree)
+    }
     looked_at: dict[str, _Callee] = {}
     records: list[InlineRecord] = []
     numbers = Numbered(Prefix.INLINED)
@@ -1560,9 +1560,6 @@ def inline_calls(
                 "line": first,
             }
             try:
-                if source is None:
-                    raise Unchanged("cannot parse the OpenMP-only lines")
-
                 refusal = find_reason_in_caller(
                     scope, call, name, target, modules.resolver
                 )

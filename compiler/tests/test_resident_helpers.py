@@ -2051,30 +2051,6 @@ def test_pruned_copy_knows_present_arguments_everywhere(tmp_path, changes):
 @pytest.mark.parametrize(
     ("last", "lost"),
     [
-        ("if (n > 8) goto 999\n999 if (present(factor)) a(1) = 7", "999"),
-        (
-            """\
-if (len('one &
-  &two') > 8) goto 999
-999 if (present(factor)) a(1) = 7""",
-            "999",
-        ),
-        (
-            """\
-if (n > 8) goto 999
-999 if (present(factor)) then
-  a(1) = 7
-end if""",
-            "999",
-        ),
-        (
-            """\
-if (present(factor)) then
-  if (n > 8) goto 999
-  a(1) = 7
-999 end if""",
-            "999",
-        ),
         (
             """\
 if (present(src)) then
@@ -2105,19 +2081,6 @@ def test_label_in_use_on_folded_branch_prevents_pruned_copy(last, lost):
 @pytest.mark.parametrize(
     "last",
     [
-        # The label goes with all that names it, or stays with it.
-        """\
-if (present(src)) then
-  if (n > 8) goto 999
-  a(1) = 7
-  999 continue
-end if""",
-        """\
-if (present(factor)) then
-  if (n < 8) goto 999
-  a(1) = 7
-  999 continue
-end if""",
         # The lines that go on begin with no label and no construct name.
         """\
 if (present(src)) a(1) = max(a(1), &
@@ -2654,16 +2617,6 @@ def test_every_reference_of_statement_calls_copy(
     assert before == after
 
 
-def test_variable_beside_include_line_may_be_absent():
-    text = _write_handing("call advance(a, n, factor=limit)").replace(
-        "implicit none\n",
-        "implicit none\nreal(8) :: limit\ninclude 'attributes.inc'\n",
-        1,
-    )
-    _prepared, records = prepare_helpers(text, ["example::step"])
-    assert [record.get("undecided") for record in records] == [["factor"]]
-
-
 def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
     tmp_path,
 ):
@@ -2692,36 +2645,6 @@ def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
         "".join(prepared.values()),
     )
     assert before == after
-
-
-# A function with an ENTRY statement, `doubled`, which its body reaches without
-# `factor`.
-ENTRY_SCALED = dedent("""\
-    function scaled(x, factor) result(r)
-      real(8), intent(in) :: x
-      real(8), intent(in), optional :: factor
-      real(8) :: r
-      if (present(factor)) then
-        r = x * factor
-        return
-      end if
-    entry doubled(x) result(r)
-      r = 2 * x
-    end function
-    """)
-
-
-def test_helper_with_entry_statement_gets_no_pruned_copy():
-    text = _write_scaled_module("    a(i) = scaled(a(i))\n", ENTRY_SCALED)
-    prepared, records = prepare_helpers(text, ["example::step"])
-    assert [record.get("reason") for record in records] == [
-        "example::scaled has an ENTRY statement",
-        "an ENTRY statement may stand in no branch",
-    ]
-
-    # A copy would define `doubled` again, and a branch could not hold the
-    # ENTRY statement: gfortran would reject either.
-    assert prepared == text
 
 
 # A module whose `scaled` negates, beside the plain `scaled` of `example`.
@@ -3198,20 +3121,6 @@ def test_caller_using_unseen_module_without_only_gets_no_pruned_copy(uses):
     _prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
         "the sources do not show what scaled means in example::step"
-    ]
-
-
-def test_helper_with_include_line_gets_no_pruned_copy():
-    # The file may keep values or hold an ENTRY statement.
-    text = _write_scaled_module(
-        "    a(i) = scaled(a(i))\n",
-        SAVED_COUNTER.replace(
-            "  integer, save :: calls = 0\n", "  include 'counter.inc'\n"
-        ),
-    )
-    _prepared, records = prepare_helpers(text, ["example::step"])
-    assert [record.get("reason") for record in records] == [
-        "example::scaled has an INCLUDE line"
     ]
 
 

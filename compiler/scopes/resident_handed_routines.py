@@ -33,7 +33,6 @@ from compiler.frontend.syntax import (
     get_designator,
     get_header_binding,
     get_initial_target,
-    get_label,
     get_parent,
     get_pointer_target,
     kind_of,
@@ -125,7 +124,7 @@ def _may_take_address(scopes: Scopes, site: CallSite) -> bool:
     """
     Tell whether a function may be C_FUNLOC by a name of unknown meaning.
 
-    An INCLUDE line and a module that no source holds may bring it.
+    A module that no source holds may bring it.
     """
     name = get_designator(site.node)
     if (
@@ -297,7 +296,7 @@ def is_function_pointer(
 def _read_named_routine(
     facts: ExportFacts, lookup: VisibleNames, name: str
 ) -> set[str]:
-    """Resolve a Routine's name in its lexical scope, including a submodule."""
+    """Resolve a Routine's name in its lexical scope."""
     given = resolve_name_in(name, lookup, facts.get_call_model().routines)
     if given is None:
         return set()
@@ -429,9 +428,6 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
     # Only accept direct, unconditional pointer assignments.
     assigned = False
     for node in walk(routine.execution):
-        # A jump to a label or an alternate ENTRY can skip an assignment.
-        if get_label(node) is not None or kind_of(node) == "Entry_Stmt":
-            return False
         if node is value:
             # A later statement in a loop can change the next registration.
             return assigned and not any(

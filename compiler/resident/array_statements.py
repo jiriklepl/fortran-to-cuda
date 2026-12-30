@@ -1940,6 +1940,7 @@ def _write_section_loops(
     try:
         if not _needs_loops(named, reductions):
             return None
+
         made = write_nest(
             named.assignment,
             named.names,

@@ -108,6 +108,10 @@ class Binding:
     # has none (``hasattr`` tells).
     component_object: Binding = field(init=False, repr=False, compare=False)
 
+    # The array whose element a scalar stands for while nests are exported (see
+    # ``resident_values.replace_with_scalars``).
+    element_of: Binding | None = field(default=None, repr=False, compare=False)
+
     def make_signature(self) -> BindingSignature:
         return BindingSignature(self.dtype, self.kind, self.rank)
 
@@ -171,10 +175,6 @@ class Scope:
     kinds: KindScope = field(default_factory=KindScope)
     bindings: dict[str, Binding] = field(default_factory=lambda: {})
 
-    # Dummy arguments of unknown rank and aliases that depend on them.
-    # Neither has a fixed-rank Binding that an Entry could use.
-    assumed_rank: set[str] = field(default_factory=set)
-
     # Aliases of ASSOCIATE or SELECT TYPE that are not followed: inside it
     # they name nothing, neither what the enclosing scopes call so nor a
     # routine.
@@ -215,12 +215,6 @@ class Scope:
         return requires_explicit_external(
             find_part(self.node, "Specification_Part")
         ) or (self.parent is not None and self.parent.requires_external)
-
-    def has_assumed_rank(self) -> bool:
-        """Tell whether this scope or a host names assumed-rank data."""
-        return bool(self.assumed_rank) or (
-            self.parent is not None and self.parent.has_assumed_rank()
-        )
 
     def evaluate_constant(self, node: KindValue) -> int:
         """

@@ -164,14 +164,14 @@ Ordinary local working arrays can stay as written. A self-reference must use the
 provably disjoint sections. For `a(-1:0,:,:) = a(n-1:n,:,:)`, the original assignment runs when
 a runtime bounds test cannot exclude overlap.
 
-Fortran reads subscripts, bounds and scalars once, before it assigns an element. Loops read them again,
-so FTC keeps an assignment, outside and inside loops, that may change one of them.
+Fortran reads subscripts, bounds and the right side before it assigns an element. Loops read them while they
+assign, so FTC keeps an assignment, outside and inside loops, that may change one of them.
 
 | Kept | Rewritten |
 | --- | --- |
 | `k(:,k(1,1)) = 2` | `k(:,m) = 2` |
 | `u(:,1) = u(:,1)*s` with a pointer `s` | `u(:,1) = u(:,1)*dt` with an ordinary `dt` |
-| `u(:,1) = u(:,1)*t` if both are `TARGET` Dummy arguments | The same if only `t` is a `TARGET` |
+| `u(:,j) = w(:,j)` or `u(:,1) = u(:,1)*t` if both are `TARGET` and a Dummy argument may stand for the other | The same if only one is a `TARGET`, or both are module variables |
 | `k(1:size(k,k(1,1)),1:2) = 2`, whose dimension is a read | `k(1:size(k,1),1:2) = 2` |
 | `k(1:f(),1:m) = 0` if `f` may read `k` or is not `PURE` | `k(1:f(),1) = 0`, whose loop calls `f` once |
 
@@ -179,8 +179,8 @@ Inside loops, a section adds a dimension. Small fixed extents can snapshot the r
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
 `d%u(:,i,j) = 0` becomes a loop over the bounds of the component `u` of a scalar object `d`.
 If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` names the component.
-So does one whose assignment or operators an interface of the program may define. FTC has to know that
-it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
+A section also stays if an interface of the program may define its assignment or one of its operators.
+FTC has to know that it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.
@@ -203,11 +203,11 @@ also as the action of a one-line `IF`.
   With `collapse`, per-iteration initialization belongs inside the innermost collapsed loop.
 - Allocation evaluates bounds again. For a nonintrinsic function, [change summaries](change-analyses.md)
   must rule out changes, pointer stores, I/O, stops, clock reads and changes to external state through calls.
-  Internal functions can read caller locals. Arguments, module variables and `COMMON` storage must remain stable.
+  Internal functions can read caller locals. Arguments and module variables must remain stable.
 - Scratch forwarding needs a previous perfect assignment Nest in the block covering every read.
   Strip joining respects OpenMP `collapse` and requires strip indices used only in bounds.
 - Automatic array conversion takes bounds after the name or from a `DIMENSION` attribute. It excludes arrays that
-  a directive makes private and Routines that call or name themselves or have `ENTRY`, `RECURSIVE`, `PURE` or `ELEMENTAL`.
+  a directive makes private and Routines that call or name themselves or are `RECURSIVE`, `PURE` or `ELEMENTAL`.
   Constant bounds that FTC can evaluate leave the array private if it has a `DIMENSION` attribute or is
   `DOUBLE PRECISION`. Other arrays must also name nothing but constants with literal values: given
   `faces = layers + 1`, `real :: f(faces)` is converted.
@@ -323,12 +323,12 @@ Specialization can be refused for any of the following reasons.
 
 - Unknown effects, unsafe retained arguments, `task` or `taskloop` constructs, or unsupported directives.
 - A tested name reused as an index or associate name, a nonintrinsic condition call, or no branch decided.
-- Missing declarations or `VOLATILE`, `ASYNCHRONOUS`, `BIND(C)`, coarray, `THREADPRIVATE`, `COMMON` or `EQUIVALENCE` storage.
+- Missing declarations or `ASYNCHRONOUS`, `BIND(C)`, `THREADPRIVATE` or `EQUIVALENCE` storage.
 
 ### Caller responsibilities
 
 - Supply linked Routine bodies, respect Fortran aliasing and prevent concurrent changes to tested values.
-- Allow for Outside code to access handed arguments and named `COMMON` or `BIND(C)` storage.
+- Allow for Outside code to access handed arguments and `BIND(C)` storage.
 - **List every possible import from missing modules in `outside_code`.** Omitted names are assumed absent.
   A hidden binding can make Specialization unsound. An unlisted MPI Routine without a body can
   yield an unknown summary and block Specialization.

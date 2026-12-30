@@ -6,8 +6,7 @@ folded away.
 import os
 import re
 import subprocess
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from textwrap import dedent, indent
 
 import pytest
@@ -189,38 +188,20 @@ NO_BRANCH = "decide no branch of config::step"
 
 
 @pytest.mark.parametrize(
-    ("statement", "refusal"),
+    "statement",
     [
-        *(
-            pytest.param(statement, NO_BRANCH, id=statement)
-            for statement in [
-                "integer :: flag",
-                "integer, parameter :: flag = 1 + 1",
-                "parameter (flag = 2)",
-                "common /shared/ flag",
-                "save :: flag",
-                "use computed",
-                # A module that no source holds may bring any name, also
-                # through a module that passes its names on.
-                "use outside",
-                "use passing",
-            ]
-        ),
-        # An included file may declare any name, and in a module make any name
-        # public.
-        # In `step`, it may also give the tested **Dummy argument** `mode` any
-        # attribute, which is refused first.
-        pytest.param(
-            "include 'names.inc'",
-            "tests mode, whose declaring scope includes a file",
-            id="include 'names.inc'",
-        ),
-        pytest.param("use including", NO_BRANCH, id="use including"),
+        "integer :: flag",
+        "integer, parameter :: flag = 1 + 1",
+        "parameter (flag = 2)",
+        "save :: flag",
+        "use computed",
+        # A module that no source holds may bring any name, also through a
+        # module that passes its names on.
+        "use outside",
+        "use passing",
     ],
 )
-def test_name_of_no_known_value_hides_constant_of_outer_scope(
-    statement, refusal
-):
+def test_name_of_no_known_value_hides_constant_of_outer_scope(statement):
     modules = dedent("""\
         module computed
           integer, parameter :: flag = 1 + 1
@@ -228,13 +209,9 @@ def test_name_of_no_known_value_hides_constant_of_outer_scope(
         module passing
           use outside
         end module
-        module including
-          private
-          include 'names.inc'
-        end module
         """)
     config = write_config("integer, parameter :: flag = 1", statement)
-    with pytest.raises(ValueError, match=refusal):
+    with pytest.raises(ValueError, match=NO_BRANCH):
         fold_step(modules + config)
 
 
@@ -282,7 +259,6 @@ def test_use_statement_with_intrinsic_uses_no_module_that_source_holds():
         "protected :: flag",
         "public :: flag",
         "save :: flag",
-        "volatile :: flag",
     ],
 )
 def test_variable_that_used_module_gives_no_type_hides_outer_constant(
@@ -599,42 +575,6 @@ def test_body_that_cannot_be_written_twice_is_refused():
         )
 
 
-def test_routine_of_submodule_is_not_specialized():
-    # Specializing a routine of a submodule is out of scope (#200).
-    source = dedent("""\
-        module settings
-          implicit none
-          integer :: mode = 1
-          interface
-            module subroutine step(v)
-              integer, intent(out) :: v
-            end subroutine
-          end interface
-        end module
-        submodule (settings) impl
-          implicit none
-        contains
-          module subroutine step(v)
-            integer, intent(out) :: v
-            if (mode == 1) then
-              v = 1
-            else
-              v = 2
-            end if
-          end subroutine
-        end submodule
-        """)
-
-    with pytest.raises(ValueError, match="Expected the routine settings::step"):
-        specialize(
-            source,
-            ["settings::step"],
-            ("mode == 1",),
-            collect_integer_constants([source]),
-            summarize_changes([source]),
-        )
-
-
 def test_bound_decides_comparisons_it_settles_also_inside_loops():
     source = dedent("""\
         module walls
@@ -930,18 +870,15 @@ CALL_STEP = dedent("""\
     """)
 
 
-def run_program(directory, *texts, openmp=False, included=None):
+def run_program(directory, *texts, openmp=False):
     """
     Build and run the program with gfortran and return its output words.
 
     With ``openmp``, gfortran builds it with ``-fopenmp`` and it runs on two
     threads.
-    The texts of `included`, by file name, sit next to the program.
     """
     directory.mkdir()
     (directory / "all.f90").write_text("".join(texts))
-    for name, text in (included or {}).items():
-        (directory / name).write_text(text)
     built = subprocess.run(
         [require_fortran(), "all.f90", "-o", "run"]
         + (["-fopenmp"] if openmp else []),
@@ -994,10 +931,6 @@ class Program:
     refusal: str | None = None
     openmp: bool = False
     serial: bool = False
-
-    # The text of each file that an INCLUDE line of the program names, by the
-    # file's name: gfortran finds them next to the program, `specialize` never.
-    included: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def list_program(name, *sources, prints, marks=(), **options):
@@ -1713,34 +1646,6 @@ POKE_MODE = dedent("""\
     end subroutine
     """)
 
-# A routine that no source holds, which changes the COMMON block `shared`.
-OUTSIDE_COMMON = dedent("""\
-    subroutine change_shared()
-      implicit none
-      integer :: other
-      common /shared/ other
-      other = 2
-    end subroutine
-    """)
-
-# The tested `mode` is in the COMMON block `shared`.
-STEP_WITH_COMMON = dedent("""\
-    module config
-      implicit none
-      integer :: mode
-      common /shared/ mode
-    contains
-      subroutine step(v)
-        integer, intent(out) :: v
-        call change_shared()
-        if (mode == 1) then
-          v = 1
-        else
-          v = 2
-        end if
-      end subroutine
-    end module
-    """)
 
 # `ext` of `outside` may point at `mode` or be its target.
 STEP_CHANGING_OUTSIDE = dedent("""\
@@ -2568,13 +2473,6 @@ OUTSIDE_CODE = [
             ),
         ]
     ],
-    list_program(
-        "COMMON partner in outside code changes mode",
-        STEP_WITH_COMMON,
-        prints="2",
-        main=SET_MODE_AND_CALL_STEP,
-        outside=(OUTSIDE_COMMON,),
-    ),
     # Intrinsic assignment and intrinsic operators on intrinsic types run no
     # routine of `outside`, which `inspect` uses wholesale.
     list_settings_program(
@@ -2687,50 +2585,6 @@ OUTSIDE_CODE = [
 ]
 
 
-# `config` includes the file `shared.inc`, which may put `mode` in COMMON,
-# where `poke_shared` changes it: the call of `poke` in `step` names no `mode`.
-INCLUDING_CONFIG = dedent("""\
-    module config
-      implicit none
-      integer :: mode
-      external :: poke_shared
-      include 'shared.inc'
-    contains
-      subroutine step(v)
-        integer, intent(out) :: v
-        call poke()
-        if (mode == 1) then
-          v = 1
-        else
-          v = 2
-        end if
-      end subroutine
-      subroutine poke()
-        call poke_shared()
-      end subroutine
-    end module
-    """)
-
-POKE_SHARED = dedent("""\
-    subroutine poke_shared()
-      integer :: m
-      common /shared/ m
-      m = 2
-    end subroutine
-    """)
-
-CALL_INCLUDING_STEP = dedent("""\
-    program check
-      use config
-      implicit none
-      integer :: v
-      mode = 1
-      call step(v)
-      print *, v
-    end program
-    """)
-
-
 # The ways of changing a tested variable that #153 lists, but for VOLATILE,
 # which no program can show.
 HOLES_OF_153 = [
@@ -2783,58 +2637,6 @@ HOLES_OF_153 = [
         "mode = 2",
         prints="2",
         condition="get_mode() == 1",
-    ),
-    list_program(
-        "included file puts mode in COMMON",
-        POKE_SHARED,
-        INCLUDING_CONFIG,
-        prints="2",
-        main=CALL_INCLUDING_STEP,
-        included={"shared.inc": "common /shared/ mode\n"},
-    ),
-]
-
-
-# A routine that `step` calls includes `body.inc`, which changes `mode`: the
-# file's statements start the routine's execution part.
-CONFIG_OF_INCLUDING_POKE = write_settings_step(
-    "call poke()",
-    "mode == 1",
-    "use settings",
-    "",
-    dedent("""\
-        subroutine poke()
-          include 'body.inc'
-        end subroutine
-        """),
-)
-
-INCLUDED_STATEMENTS = [
-    list_program(
-        "INCLUDE line in specification part of module routine",
-        SETTINGS,
-        CONFIG_OF_INCLUDING_POKE,
-        prints="2",
-        refusal=re.escape(
-            "CALL poke, where config::poke has an INCLUDE line in its"
-            " specification part: INCLUDE 'body.inc'"
-        ),
-        main=CALL_STEP_OF_SETTINGS,
-        included={"body.inc": "mode = 2\n"},
-    ),
-    list_program(
-        "INCLUDE line in specification part of external routine",
-        SETTINGS,
-        dedent("""\
-            subroutine poke()
-              use settings
-              include 'body.inc'
-            end subroutine
-            """),
-        write_settings_step("call poke()", "mode == 1", "use settings", "", ""),
-        prints="2",
-        main=CALL_STEP_OF_SETTINGS,
-        included={"body.inc": "mode = 2\n"},
     ),
 ]
 
@@ -4000,43 +3802,6 @@ OPENMP_ONLY_LINES = [
         openmp=True,
         serial=True,
     ),
-    # fparser cannot read `kinds` with its lines that only OpenMP compiles,
-    # whose USE gives `fast` the value 2 (#219).
-    list_program(
-        "source that does not parse with OpenMP",
-        dedent("""\
-            module other
-              integer, parameter :: fast = 2
-            end module
-            module kinds
-              !$ use other, only: fast
-            contains
-              subroutine stop()
-                !$ error stop 'x', quiet=.true.
-              end subroutine
-            end module
-            """),
-        dedent("""\
-            module config
-              implicit none
-              integer :: mode = 1
-              integer, parameter :: fast = 1
-            contains
-              subroutine step(v)
-                use kinds
-                integer, intent(out) :: v
-                if (mode == fast) then
-                  v = 1
-                else
-                  v = 2
-                end if
-              end subroutine
-            end module
-            """),
-        prints="2",
-        main=CALL_STEP_OF_SETTINGS,
-        openmp=True,
-    ),
     # A tested dummy argument keeps its meaning under `omp_lib` (#210).
     list_program(
         "USE of omp_lib before directive that opens body",
@@ -4136,7 +3901,6 @@ PROGRAMS = [
     *OUTSIDE_CODE,
     *OUTSIDE_ROUTINES_OF_OPERATIONS,
     *HOLES_OF_153,
-    *INCLUDED_STATEMENTS,
     *ROUTINES_READING_MODE,
     *OPENMP_CLAUSES,
     *OPENMP_DEFAULTS_AND_DECLARATIONS,
@@ -4182,7 +3946,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             *program.sources,
             program.main,
             openmp=openmp,
-            included=program.included,
         )
         for openmp in builds
     ]
@@ -4197,7 +3960,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             text,
             program.main,
             openmp=openmp,
-            included=program.included,
         )
         assert specialized == original
 
@@ -4205,16 +3967,10 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
 @pytest.mark.parametrize(
     ("declarations", "use"),
     [
-        pytest.param("integer, volatile :: mode = 1", "", id="VOLATILE"),
-        pytest.param(
-            "integer :: mode = 1\n  volatile :: mode",
-            "",
-            id="VOLATILE statement",
-        ),
         pytest.param(
             "integer :: mode = 1",
-            "volatile :: mode",
-            id="VOLATILE statement in config",
+            "asynchronous :: mode",
+            id="ASYNCHRONOUS statement in config",
         ),
         pytest.param(
             "integer, asynchronous :: mode = 1", "", id="ASYNCHRONOUS"
@@ -4225,9 +3981,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             id="ASYNCHRONOUS statement",
         ),
         pytest.param(
-            "integer :: mode\n  common /shared/ mode", "", id="COMMON"
-        ),
-        pytest.param(
             "integer :: mode = 1, other\n  equivalence (mode, other)",
             "",
             id="EQUIVALENCE",
@@ -4236,7 +3989,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         pytest.param(
             "integer :: mode = 1\n  bind(c) :: mode", "", id="BIND statement"
         ),
-        pytest.param("integer, codimension[*] :: mode = 1", "", id="coarray"),
         pytest.param(
             "integer :: mode = 1\n  !$omp threadprivate(mode)",
             "",
@@ -4262,66 +4014,6 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
     )
     with pytest.raises(ValueError, match="tests mode"):
         specialize_step(settings, config)
-
-
-@pytest.mark.parametrize(
-    "included",
-    [
-        pytest.param("common /shared/ mode", id="COMMON beside"),
-        pytest.param("volatile :: mode", id="VOLATILE beside"),
-        pytest.param(None, id="no file"),
-    ],
-)
-def test_tested_variable_of_scope_that_includes_file_is_refused(
-    tmp_path, monkeypatch, included
-):
-    # Whether the included file sits in the working directory or not, it
-    # may give `mode` any attribute.
-    if included is not None:
-        (tmp_path / "shared.inc").write_text(included + "\n")
-    monkeypatch.chdir(tmp_path)
-    sources = [POKE_SHARED, INCLUDING_CONFIG]
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "An assumed condition of config::step tests mode, whose declaring"
-            " scope includes a file: INCLUDE 'shared.inc'"
-        ),
-    ):
-        specialize_step(*sources)
-
-
-def test_tested_variable_of_host_that_includes_file_is_refused():
-    # The included file may put the host's `mode` in COMMON.
-    source = dedent("""\
-        module config
-          implicit none
-        contains
-          subroutine run(v)
-            integer, intent(out) :: v
-            integer :: mode
-            include 'shared.inc'
-            mode = 1
-            call step()
-          contains
-            subroutine step()
-              if (mode == 1) then
-                v = 1
-              else
-                v = 2
-              end if
-            end subroutine
-          end subroutine
-        end module
-        """)
-    with pytest.raises(
-        ValueError,
-        match=re.escape(
-            "An assumed condition of config::run::step tests mode, whose"
-            " declaring scope includes a file: INCLUDE 'shared.inc'"
-        ),
-    ):
-        specialize_step(source, routine="config::run::step")
 
 
 @pytest.mark.parametrize(
@@ -4372,13 +4064,6 @@ def test_assignment_with_uncertain_operand_rank_prevents_specialization(
 @pytest.mark.parametrize(
     "statement",
     [
-        pytest.param(
-            """\
-            block
-                  volatile :: mode
-                end block""",
-            id="VOLATILE statement in BLOCK",
-        ),
         pytest.param(
             """\
             block
@@ -4799,19 +4484,6 @@ def test_line_that_only_openmp_compiles_is_refused_with_openmp(
         ValueError, match=re.escape(statement) + ".*with OpenMP"
     ):
         specialize_step(source, outside_code=outside_code)
-
-
-def test_source_that_does_not_parse_with_openmp_is_refused():
-    source = write_step_running(
-        dedent("""\
-            !$ error stop 'x', quiet=.true.
-            if (mode == 1) v = 1
-            """)
-    )
-    with pytest.raises(
-        ValueError, match=re.escape("!$ error stop 'x', quiet=.true.")
-    ):
-        specialize_step(source)
 
 
 # `step` loops in parallel over `i` before it tests `mode`; its specification

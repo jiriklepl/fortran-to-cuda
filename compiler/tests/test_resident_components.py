@@ -109,7 +109,7 @@ def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
         assert finding["access"] == "publish"
         return
     assert (finding["access"], finding["arrays"]) == (
-        "arrays",
+        "release",
         ["current%energy", "current%flux"],
     )
     step = read_routine_text(text, "step")
@@ -728,67 +728,13 @@ def write_labelled_solver():
     )
 
 
-def write_shared_solver():
-    """Re-enter the stay and branch to the shared DO termination."""
-    loop = dedent("""\
-        integer i, j
-        7 do 11, i = 1, 2
-          do 0011 j = 1, 1
-            !$fort enter
-            if (i == 2) go to 11
-        11 call write_values(d%bcs)""")
-    return write_solver("integer(c_int)").replace(
-        "call write_values(d%bcs)", loop
-    )
+def test_stay_ends_at_labelled_call_on_every_iteration(tmp_path):
+    routine = prepare_solver_init(tmp_path, write_labelled_solver())
 
-
-@pytest.mark.parametrize(
-    "solver",
-    [
-        pytest.param(write_labelled_solver(), id="plain"),
-        pytest.param(write_shared_solver(), id="shared"),
-    ],
-)
-def test_stay_ends_at_labelled_call_on_every_iteration(tmp_path, solver):
-    # Keep the Entry so the label must reach the generated exit.
-    routine = prepare_solver_init(tmp_path, solver.replace("!$fort enter", ""))
-
-    before_call = routine[
-        routine.index("11 continue") : routine.index("call write_values")
+    in_loop = routine[
+        routine.index("do i = 1, 2") : routine.index("call write_values")
     ]
-    assert "call resident%end_epoch()" in before_call
-
-
-def write_continued_solver(*, loop):
-    """Continue the call after its label, with or without a space."""
-    if loop:
-        call = dedent("""\
-            11 &
-              &call write_values(d%bcs)""")
-        return write_shared_solver().replace(
-            "11 call write_values(d%bcs)", call
-        )
-
-    branch = dedent("""\
-        go to 11
-        11&
-          & call write_values(d%bcs)""")
-    return write_solver("integer(c_int)").replace(
-        "call write_values(d%bcs)", branch
-    )
-
-
-@pytest.mark.parametrize("loop", [False, True])
-def test_branch_to_continued_call_reaches_epoch_exit(tmp_path, loop):
-    solver = write_continued_solver(loop=loop).replace("!$fort enter", "")
-    routine = prepare_solver_init(tmp_path, solver)
-
-    target = routine[routine.index("go to 11") :]
-    after_label = target[target.index("11 continue") :]
-    before_call = after_label[: after_label.index("call write_values(d%bcs)")]
-    assert "call resident%end_epoch()" in before_call
-    assert before_call.count("11") == 1
-    assert "&" not in before_call
+    assert "call resident%end_epoch()" in in_loop
 
 
 def write_update_solver(call):

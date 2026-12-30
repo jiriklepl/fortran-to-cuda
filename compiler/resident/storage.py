@@ -31,19 +31,15 @@ from compiler.frontend.resolver import (
     Declared,
     Resolver,
     find_implicit_types,
-    list_entries,
     list_scope_statements,
     list_specification_statements,
-    list_typing_scopes,
 )
 from compiler.frontend.syntax import (
-    Separate_Module_Subprogram,
     collect_other_names,
     find_header,
     find_part,
     find_result_type_spec,
     get_bound_routine,
-    get_entry_names,
     get_initial_target,
     get_item_span,
     get_parent,
@@ -81,7 +77,6 @@ from compiler.resident.routines import (
     find_entity_initializer,
     find_entity_shape,
     find_line_span,
-    has_entry_statement,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
@@ -363,7 +358,7 @@ def _collect_needed_names(
 
     For ``real :: az(n), w(size(az))`` with only ``az`` kept it is ``az``,
     which has no size yet when ``w`` gets its own. ``real(kind(az))`` needs
-    neither. A COMMON, DATA or VOLATILE statement may need no values either,
+    neither. A DATA or ASYNCHRONOUS statement may need no values either,
     but the names in it count.
     """
     # An inquiry's name may have another meaning in the routine.
@@ -541,8 +536,6 @@ def keep_automatic_arrays(
     - those of a routine that may run twice at once, since each call needs its
       own: a RECURSIVE, PURE or ELEMENTAL one, or one that names itself (see
       ``_may_run_twice_at_once``);
-    - those of a routine with an ENTRY statement, where a call may begin after
-      the allocation;
     - those that the specifications need before it (see
       ``_collect_needed_names``);
     - those of a constant size that Fortran may need as a constant (see
@@ -555,10 +548,10 @@ def keep_automatic_arrays(
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_routines():
-        if (
-            kind_of(read_header(scope.node)) == "Program_Stmt"
-            or _may_run_twice_at_once(scope, constants.resolver)
-            or has_entry_statement(scope.node)
+        if kind_of(
+            read_header(scope.node)
+        ) == "Program_Stmt" or _may_run_twice_at_once(
+            scope, constants.resolver
         ):
             continue
 
@@ -936,8 +929,7 @@ _BINDABLE_TYPE = re.compile(
 )
 
 # The scopes that own their arrays for as long as the program runs.
-# ``Main_Program0`` is a main program without a PROGRAM statement.
-_LASTING_SCOPES = {"Module", "Submodule", "Main_Program", "Main_Program0"}
+_LASTING_SCOPES = {"Module", "Main_Program"}
 
 # The descriptions of routines in interface blocks.
 _BODIES = {"Subroutine_Body", "Function_Body"}
@@ -953,7 +945,6 @@ _NESTED_SCOPES = {"Block_Construct", *_WITH_DUMMIES}
 _OWNERS = {
     *_LASTING_SCOPES,
     *_WITH_DUMMIES,
-    Separate_Module_Subprogram.__name__,
 }
 
 
@@ -996,7 +987,7 @@ def _read_storage_attributes(scope: Base) -> dict[str, set[str]]:
     Read the attributes that statements other than type declarations give each
     lower-case name of a scope.
 
-    An array spec gives ``dimension``, in a COMMON statement too.
+    An array spec gives ``dimension``.
     For ``allocatable :: w(:)`` and ``intent(in) :: a``::
 
         {"w": {"allocatable", "dimension"}, "a": {"intent"}}
@@ -1017,17 +1008,10 @@ def _read_storage_attributes(scope: Base) -> dict[str, set[str]]:
 
 
 def collect_dummy_names(scope: Base) -> set[str]:
-    """
-    Collect the lower-case names of a scope's dummy arguments, with those of
-    its ENTRY statements.
-    """
+    """Collect the lower-case names of a scope's dummy arguments."""
     if kind_of(scope) not in _WITH_DUMMIES:
         return set()
-
-    found = set(list_dummy_names(scope))
-    for statement in list_entries(scope):
-        found.update(get_entry_names(statement).dummy_arguments)
-    return found
+    return set(list_dummy_names(scope))
 
 
 def _read_result_type(scope: Base) -> dict[str, str]:
@@ -1044,14 +1028,12 @@ def _read_result_type(scope: Base) -> dict[str, str]:
     return {get_result_name(header): str(spec)}
 
 
-def _read_variables(
-    scope: Base, dummies: Collection[str]
-) -> dict[str, _Variable]:
+def _read_variables(scope: Base) -> dict[str, _Variable]:
     """
     Read the variables that a scope declares, by lower-case name.
 
     One without a type declaration is there if another statement gives it an
-    attribute. ``dummies`` are the scope's dummy arguments.
+    attribute.
     """
     separate = _read_storage_attributes(scope)
     found: dict[str, _Variable] = {}
@@ -1079,19 +1061,6 @@ def _read_variables(
             if name[0] in implicit
         }
         types.update(_read_result_type(scope))
-
-        # An included file may declare the name otherwise, so variables other
-        # than dummy arguments stay out.
-        # A dummy argument has to agree with interfaces that show its type.
-        # One of unknown type counts as REAL, since a domain binds most types.
-        if any(
-            kind_of(statement) == "Include_Stmt"
-            for host in list_typing_scopes(scope)
-            for statement in list_scope_statements(host)
-        ):
-            types = {
-                name: types.get(name, "REAL") for name in untyped & set(dummies)
-            }
         found.update(
             (name, _Variable(types[name], separate[name]))
             for name in untyped & types.keys()
@@ -1157,7 +1126,7 @@ def _collect_bindable_names(
 
     return {
         name
-        for name, variable in _read_variables(scope, dummies).items()
+        for name, variable in _read_variables(scope).items()
         if needs_target(name, variable)
     }
 
@@ -1228,7 +1197,7 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
 
     Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type: dummy
     arrays with INTENT or ALLOCATABLE and, where the source's ``own`` arrays
-    are bound, those declared at module, submodule or main-program level and
+    are bound, those declared at module or main-program level and
     the allocatable arrays of routines. Components of derived types, named
     constants (PARAMETER), pointers, Cray pointees, variables in an EQUIVALENCE
     and function results in interface bodies are left alone. So are the dummy
@@ -1238,11 +1207,9 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
     Each variable is judged alone, by its type and the attributes that all
     statements of its scope give it: ``intent(in) :: a`` says what an inline
     INTENT(IN) does. A function's **Header** or an IMPLICIT statement, of a
-    host too, may give the type. Beside an INCLUDE line, which may give
-    another, only dummy arguments are judged without a type declaration. An
-    interface and the routines that conform to it must agree, and they share
-    the INTENT, so TARGET for a dummy argument depends on nothing else but
-    whether the routine is an external definition.
+    host too, may give the type. An interface and the routines that conform to
+    it must agree, and they share the INTENT, so TARGET for a dummy argument
+    depends on nothing else but whether the routine is an external definition.
 
     An ordinary interface body may describe an external routine or only serve
     as a template for ``procedure(work_i)``, so every body follows the rule for

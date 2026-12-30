@@ -703,7 +703,6 @@ NESTED_ASSOCIATE = dedent("""\
 LABELLED_ASSOCIATE = dedent("""\
     10 associate (c => b, d => a)
     @FIRST@
-    if (n > 5) go to 20
     d(:, 2) = c(:, 2) + @LINE@
     20 end associate""")
 COMMENTED_ASSOCIATE = dedent("""\

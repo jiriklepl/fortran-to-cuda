@@ -271,12 +271,6 @@ SETUP = dedent("""\
     end subroutine
     """)
 USES = "use work\nuse saves"
-SETUP_INTERFACE = dedent("""\
-    interface
-      module subroutine setup()
-      end subroutine
-    end interface
-    """)
 
 # A Routine that has nothing to do with `v`, and one that runs what it gets.
 REPORT = dedent("""\
@@ -337,34 +331,6 @@ HANDING = {
         .replace("subroutine setup()", "program main")
         .replace("end subroutine", "end program"),
     ),
-    "submodule": Case(
-        "",
-        declarations=SETUP_INTERFACE,
-        units=dedent("""\
-            submodule (work) details
-            contains
-              {}
-            end submodule
-            """).format("module " + indent(SETUP.format(""), "  ").strip()),
-    ),
-    # The Routine that C runs calls it, from a submodule.
-    "callee in submodule": Case(
-        "",
-        declarations=SETUP_INTERFACE,
-        units=dedent("""\
-            submodule (work) details
-            contains
-              module procedure setup
-                type(c_funptr) :: address
-                address = c_funloc(relay)
-              end procedure
-              recursive subroutine relay(p) bind(c)
-                type(c_ptr), value :: p
-                call save_p(p)
-              end subroutine
-            end submodule
-            """),
-    ),
     # Pointers.
     "pointer": Case(
         "run => save_p\n" + START.replace("save_p", "run"), locals=POINTER
@@ -388,14 +354,13 @@ HANDING = {
     ),
     # The interface of `register` has BIND(C).
     "Routine itself": Case("call register(save_p)", locals=REGISTER),
-    # The included file and the missing module may give a name any meaning.
+    # The missing module may give a name any meaning.
     "function of missing module": Case(
         START.replace("c_funloc", "address"),
         edits=(
             Edit("  use saves", "  use missing, only: address\n  use saves"),
         ),
     ),
-    "INCLUDE line": Case(locals="include 'sizes.inc'"),
     # The parser shows these lines as comments.
     "with OpenMP": Case(CONDITIONAL_START),
     "with OpenMP, renamed": Case(

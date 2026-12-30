@@ -58,7 +58,6 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_statement_of,
-    get_actual_value,
     get_assignment_target,
     get_item_span,
     get_parent,
@@ -67,7 +66,6 @@ from compiler.frontend.syntax import (
     get_result_name,
     is_declared_pure,
     kind_of,
-    list_actual_arguments,
     list_children,
     list_reference_parts,
     parse_alone,
@@ -413,12 +411,17 @@ def _find_value(
         "Part_Ref",
         "Data_Ref",
     }:
+        # A call copies some of these too: ``z%re``, ``w(k)`` with an index
+        # array and an associate name of ``2 * w``.
+        # They get no temporary, nor does the epoch end for them: the domain
+        # keeps the copy.
         return None
 
     rank = ranks.infer_rank(value)
     if rank.is_scalar():
         # Another routine of a generic interface takes it.
         return None
+
     known = rank.read_exact()
     if known is None and all(
         kind_of(axis) == "Assumed_Shape_Spec" for axis in dummy.shape_nodes
@@ -449,6 +452,7 @@ def _runs_function(facts: ExportFacts, routine: Routine, value: Base) -> bool:
 
     if kind_of(value) == "Data_Ref" and not site.call.callees.routines:
         return False
+
     results = [
         function.scope.bindings.get(
             get_result_name(require_header(function.scope.node))
@@ -501,6 +505,7 @@ def _reads_element_field(
             )
         ):
             return True
+
         rank, dtype, scope = member.rank, member.dtype, member.scope
     return False
 
@@ -717,6 +722,9 @@ def _list_untracked_reach(facts: ExportFacts, callees: list[str]) -> list[str]:
     """Follow untracked components through known routines to Opaque calls."""
 
     def visit(name: str) -> Iterable[str]:
+        if name in facts.analysis.refused:
+            return (OPAQUE,)
+
         routine = find_routine(facts.analysis, name)
         if routine is None or routine.execution is None:
             return ()
@@ -850,10 +858,13 @@ def _find_handing_calls(
                         reached[callee] = None
                         continue
 
+                    # An array in a value such as ``box(2 * w)`` ends with the
+                    # call, and the domain keeps it.
                     if dummy is None or not dummy.rank or callee not in wanted:
                         continue
 
                     # The operands of an intrinsic operation look the same.
+                    # So the domain keeps the copy that a defined one takes.
                     made = (
                         _find_value(facts, routine, value, dummy)
                         if callee in launching and not operation
@@ -1074,11 +1085,6 @@ def _build_call_record(
         leave.append("a defined assignment hands them")
     elif kind_of(node) != "Call_Stmt":
         leave.append("a function reference hands them")
-    elif any(
-        kind_of(get_actual_value(item)) == "Alt_Return_Spec"
-        for item in list_actual_arguments(node)
-    ):
-        leave.append("the call has alternate returns")
 
     for position, item in sorted(handed.items()):
         binding, whole = item.actual.binding, not item.actual.section

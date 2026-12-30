@@ -15,11 +15,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from fnmatch import fnmatchcase
 from functools import lru_cache
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from fparser.two.Fortran2003 import Data_Ref, Expr, Intrinsic_Type_Spec
 from fparser.two.utils import Base, NoMatchError, walk
 
+from compiler.frontend.accepted_forms import Refusal, find_refusals
 from compiler.frontend.arguments import (
     Actual,
     AssignmentReceiver,
@@ -67,7 +68,6 @@ from compiler.frontend.syntax import (
     get_routine_interface,
     get_routine_name,
     is_header,
-    is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
     list_attributes,
@@ -129,18 +129,16 @@ from compiler.resident.routines import (
     Declaration,
     collapse_blanks,
     find_entity_initializer,
-    is_unit,
+    is_module,
     list_dummy_names,
     list_interface_bodies,
     list_names_in,
     list_type_declarations,
-    list_unit_chain,
     normalize,
     read_declarations,
     read_entity_name,
     read_header,
     read_routine_name,
-    read_unit_name,
 )
 from compiler.resident.source_types import (
     ObjectType,
@@ -186,14 +184,11 @@ _INTRINSIC_TYPE = re.compile(
 # type: ``implicittype(grid)(g)``.
 _IMPLICIT_DERIVED = re.compile(r"(?:type|class)\(")
 
-# A line that includes a file: ``include 'grid.inc'``.
-_INCLUDE = re.compile(r"""(?im)^[ \t]*include[ \t]*['"]""")
-
 # A line that only OpenMP compiles, a comment here, and that may declare or
 # rename a type, a binding or a **Receiver**: ``!$ procedure :: fill``.
 # ``!$ use omp_lib`` is common and does not.
 _OPENMP_DECLARATION = re.compile(
-    r"(?im)^[ \t]*!\$[ \t]+(?:(?:include|type|class|procedure|generic|private"
+    r"(?im)^[ \t]*!\$[ \t]+(?:(?:type|class|procedure|generic|private"
     r"|associate|select|block)\b|use\b(?![^\n]*\bomp_lib\b))"
 )
 
@@ -750,7 +745,7 @@ def _list_interface_scopes(node: Base, name: str) -> Iterator[Base]:
             yield from (
                 host
                 for host in walk_ancestors(node)
-                if is_unit(host)
+                if is_module(host)
                 or kind_of(host)
                 in {*_ROUTINES, "Main_Program", "Block_Construct"}
             )
@@ -881,11 +876,17 @@ class SourceRoutines(NamedTuple):
     # its name.
     dummy_types: Mapping[str, Mapping[str, DummyType]] = {}
 
+    # The routines with a form that is not accepted, each with that form (see
+    # ``accepted_forms``).
+    # What their bodies do is unknown.
+    refused: Mapping[str, str] = {}
+
     # Whether a source may declare a reduction for OpenMP, whose combiner a
     # reduction clause may run (see ``_declares_reduction``).
     declares_reductions: bool = False
 
-    # The routines with BIND(C), which **Outside code** may call.
+    # The routines with BIND(C), which **Outside code** may call, and those
+    # with a form that is not accepted, which may have it.
     bound_to_c: frozenset[str] = frozenset()
 
     # The variables of modules with BIND(C), which **Outside code** may
@@ -923,9 +924,6 @@ class SourceRoutines(NamedTuple):
     # them on such an object.
     outside_overrides: frozenset[str] = frozenset()
 
-    # Whether a source includes a file, which may define derived types.
-    includes: bool = False
-
     # Whether OpenMP may compile declarations that these texts do not show
     # (see ``_OPENMP_DECLARATION``).
     hides_declarations: bool = False
@@ -948,13 +946,6 @@ class SourceRoutines(NamedTuple):
     # Public ones travel with the object and are listed under None.
     type_assignments: Mapping[int | None, Callees] = {}
 
-    # Whether a polymorphic object may have a type with a FINAL binding that
-    # no scope around it shows: one that extends another, or any where a
-    # source declares ``class(*)``.
-    finalizes_unseen: bool = False
-
-    defines_final: bool = False
-
 
 def read_source_routines(
     texts: Sequence[str],
@@ -969,12 +960,21 @@ def read_source_routines(
     Read what calls need to know of the routines ``routines`` of the sources
     ``texts`` (see ``SourceRoutines``).
 
-    ``units`` maps the modules and submodules of the sources by name (see
-    ``routines.map_units``).
+    ``units`` maps the modules of the sources by name (see
+    ``routines.map_modules``).
     ``outside_code`` names routines that are **Outside code** (see
     ``SourceRoutines.outside_code``).
     """
+    refusals: dict[int, Refusal] = {}
+    for tree in trees:
+        refusals.update(find_refusals(tree).routines)
+    refused = {
+        scopes.routine.qualified: refusals[id(scopes.routine.node)].form
+        for scopes in routines
+        if id(scopes.routine.node) in refusals
+    }
     known = SourceRoutines(
+        refused=refused,
         dummy_names={
             **{
                 INTRINSIC + name: routine.dummies
@@ -999,16 +999,19 @@ def read_source_routines(
         },
         defines_io=any(_DEFINED_IO.search(text) for text in texts),
         declares_reductions=any(_declares_reduction(text) for text in texts),
+        # An ENTRY statement of a refused routine may give a binding label.
+        # Without that label here, a label that is not found stays unknown.
         bound_to_c=frozenset(
             scopes.routine.qualified
             for scopes in routines
-            if _binds_to_c(read_header(scopes.routine.node))
+            if scopes.routine.qualified in refused
+            or _binds_to_c(read_header(scopes.routine.node))
         ),
         labels=_collect_labels(routines),
         bound_variables=frozenset(
             variable
-            for unit in units.values()
-            for variable in _list_bound_variables(unit)
+            for name, unit in units.items()
+            for variable in _list_bound_variables(name, unit)
         ),
         outside_types=any(
             modules.resolver.may_bring_any_name(read_use_statement(statement))
@@ -1016,15 +1019,10 @@ def read_source_routines(
             for statement in walk(tree)
             if kind_of(statement) == "Use_Stmt"
         ),
-        includes=any(_INCLUDE.search(text) for text in texts),
         hides_declarations=any(map(_OPENMP_DECLARATION.search, texts)),
         outside_code=tuple(pattern.lower() for pattern in outside_code),
     )
-    return _read_derived_types(
-        known,
-        lookups,
-        "class(*)" in "".join(normalize(text) for text in texts),
-    )
+    return _read_derived_types(known, lookups)
 
 
 def list_scope_lookups(
@@ -1032,11 +1030,7 @@ def list_scope_lookups(
 ) -> list[VisibleNames]:
     """Look up names in units, routine bodies and BLOCK specifications."""
     return [
-        *(
-            Names.look_in_unit(chain, modules)
-            for unit in units.values()
-            if (chain := list_unit_chain(unit, units)) is not None
-        ),
+        *(VisibleNames((unit,), name, modules) for name, unit in units.items()),
         *(scopes.names for scopes in routines),
         *(
             scopes.names.look_at(part)
@@ -1069,13 +1063,11 @@ def _bind_operation(
 
 
 def _read_derived_types(
-    known: SourceRoutines, lookups: Sequence[VisibleNames], unlimited: bool
+    known: SourceRoutines, lookups: Sequence[VisibleNames]
 ) -> SourceRoutines:
     """
     Read what the derived types, the interfaces of operators and assignment,
     and the procedure pointers that the scopes of ``lookups`` declare run.
-
-    ``unlimited`` tells whether a source declares ``class(*)``.
     """
     types = read_source_types(lookups)
     bound = {
@@ -1100,7 +1092,6 @@ def _read_derived_types(
     type_assignments: dict[int | None, list[Callees]] = {}
     pointer_components: set[str] = set()
     pointer_targets: set[str] = set()
-    finalizes = False
 
     for each in types:
         for name, listed in each.generics.items():
@@ -1135,9 +1126,7 @@ def _read_derived_types(
         parts = list_parts(owner, "Specification_Part")
         for item in walk(list(parts)):
             kind = kind_of(item)
-            if kind == "Final_Binding":
-                finalizes = True
-            elif kind == "Proc_Component_Def_Stmt":
+            if kind == "Proc_Component_Def_Stmt":
                 pointer_components.update(list_declared_names(item))
             elif kind == "Proc_Decl":
                 target = get_initial_target(item)
@@ -1187,20 +1176,14 @@ def _read_derived_types(
         operators=_join_callee_groups(operators),
         assignments=_join_callee_groups(assignments),
         type_assignments=_join_callee_groups(type_assignments),
-        defines_final=finalizes,
-        # A polymorphic object of a type without FINAL may be of an
-        # extension with FINAL, or with a component of one.
-        finalizes_unseen=finalizes
-        and (unlimited or any(each.derived.parent for each in types)),
     )
 
 
-def _list_bound_variables(unit: Base) -> Iterator[Variable]:
+def _list_bound_variables(name: str, unit: Base) -> Iterator[Variable]:
     """
-    List the variables of a module or a submodule that BIND(C) gives a
-    binding label, by an attribute or by a BIND statement.
+    List the variables of the module ``name`` that BIND(C) gives a binding
+    label, by an attribute or by a BIND statement.
     """
-    name = read_unit_name(unit)
     for variable, declared in read_declarations(unit).items():
         if "bind(" in normalize(declared.attributes):
             yield Variable(name, variable)
@@ -1696,26 +1679,12 @@ def resolve_name_in(
     return None
 
 
-def read_redefinitions(
-    scopes: Scopes, blocks: Iterable[Base], routines: SourceRoutines
-) -> Redefinitions:
+def read_redefinitions(scopes: Scopes, blocks: Iterable[Base]) -> Redefinitions:
     """
     Read what may run, in the routine of ``scopes`` and in its BLOCK
     constructs ``blocks``, a routine that no name shows (see
     ``names.Redefinitions``).
-
-    A FINAL binding that no scope shows counts (see
-    ``SourceRoutines.finalizes_unseen``).
     """
-    return _read_visible_redefinitions(scopes, blocks).join(
-        Redefinitions(finalizes=routines.finalizes_unseen)
-    )
-
-
-def _read_visible_redefinitions(
-    scopes: Scopes, blocks: Iterable[Base]
-) -> Redefinitions:
-    """Collect generic specs and finalizers visible through enclosing scopes."""
     modules = scopes.names.modules
     redefinitions = modules.read_redefinitions(scopes.routine)
     for block in blocks:
@@ -1723,11 +1692,11 @@ def _read_visible_redefinitions(
     return redefinitions
 
 
-def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
+def resolve_end(scopes: Scopes) -> Call:
     """
     Resolve what the ends of the routine of ``scopes`` and of its BLOCK
-    constructs may run: the FINAL bindings of the objects that they finalize
-    (see ``read_redefinitions``).
+    constructs may run: **Outside code** that finalizes an object of a type
+    from a module that the sources do not hold.
 
     Only an object that may be of a derived type is finalized there: not a
     dummy argument without INTENT(OUT), nor a SAVE variable.
@@ -1748,24 +1717,27 @@ def resolve_end(scopes: Scopes, routines: SourceRoutines) -> Call:
         if implicit or any(_list_finalized(block, scopes.names.modules))
     ]
     objects = list(_list_finalized(routine.node, scopes.names.modules))
-    known = (
-        resolve_redefinitions(read_redefinitions(scopes, finalizing, routines))
-        if implicit or finalizing or objects
-        else Callees()
-    )
+    outside = (implicit or finalizing or objects) and read_redefinitions(
+        scopes, finalizing
+    ).outside
 
-    # Repeating the call also requires ruling out unseen FINAL bindings.
+    # Repeating the call also requires ruling out finalizers of extensions
+    # that the sources do not hold.
     # A BLOCK can give a type name a different meaning.
     # A function result declared in the header may be finalized by the caller.
     uncertain = (
         implicit
         or bool(finalizing)
-        or _find_derived_result(routine.node) is not None
+        or _has_derived_result(routine.node)
         or any(
             not scopes.names.has_trivial_finalization(item) for item in objects
         )
     )
-    return Call(known, [], implicit_binding=uncertain)
+    return Call(
+        Callees(outside=(OutsideCode(),) if outside else ()),
+        [],
+        implicit_binding=uncertain,
+    )
 
 
 def _may_have_implicit_objects(chain: Iterable[Base]) -> bool:
@@ -1778,24 +1750,16 @@ def _may_have_implicit_objects(chain: Iterable[Base]) -> bool:
     )
 
 
-def _find_derived_result(node: Base) -> Base | None:
-    """Find the **Type spec** of a derived function result in the Header."""
+def _has_derived_result(node: Base) -> bool:
+    """Tell whether a function's **Header** gives its result a derived type."""
     header = find_part(node, "Function_Stmt")
     spec = None if header is None else find_result_type_spec(header)
-    return spec if kind_of(spec) == "Declaration_Type_Spec" else None
+    return kind_of(spec) == "Declaration_Type_Spec"
 
 
-def _list_finalized(
-    scope: Base,
-    modules: Modules,
-    *,
-    where: Literal["call", "exit", "summary"] = "summary",
-) -> Iterator[Declaration]:
+def _list_finalized(scope: Base, modules: Modules) -> Iterator[Declaration]:
     """
-    List declarations that may run FINAL bindings.
-
-    Export separates arguments and results at the call from locals at exit.
-    Change summaries include both and also account for pointer targets.
+    List the declarations of what leaving a scope may finalize.
 
     A variable that a statement besides its type declaration gives
     attributes, such as ``intent(out) :: h``, may be one.
@@ -1805,15 +1769,8 @@ def _list_finalized(
         if find_header(scope) is not None
         else set()
     )
-    header = find_part(scope, "Function_Stmt")
-    result = get_result_name(header) if header is not None else None
     own = modules.read_scope(scope)
     for name, declared in own.declarations.items():
-        if where != "summary" and (
-            (name in dummies or name == result) != (where == "call")
-            or name in own.pointers
-        ):
-            continue
         attributes = normalize(declared.attributes)
         if _INTRINSIC_TYPE.match(normalize(declared.dtype)) or (
             "parameter" in attributes
@@ -1831,91 +1788,16 @@ def _list_finalized(
             yield declared
 
 
-def has_implicit_intrinsic_type(name: Base, scopes: Scopes) -> bool:
-    """An undeclared name has intrinsic type unless IMPLICIT says otherwise."""
-    if kind_of(name) != "Name":
-        return False
-
-    key = str(name).lower()
-    lookup = scopes.names.look_at(name)
-    return (
-        scopes.find(key, name) is None
-        and lookup.find_meaning(key) is None
-        and not _may_have_implicit_objects(lookup.list_scopes())
-    )
-
-
-def finalizes_locals(
-    scope: Base, names: Names, finalizable: Callable[[Declaration], bool]
-) -> bool:
-    """
-    Can leaving this scope finalize an unsaved local?
-
-    ``finalizable`` tells whether finalizing a declared local of the scope
-    can run a FINAL binding.
-    """
-    return _may_have_implicit_objects((scope, *names.chain)) or any(
-        map(
-            finalizable,
-            _list_finalized(scope, names.modules, where="exit"),
-        )
-    )
-
-
-def finalizes_at_call(
-    node: Base,
-    modules: Modules,
-    *,
-    hosts: Sequence[Base] = (),
-    finalizable: Callable[[Declaration], bool],
-) -> bool:
-    """
-    Check INTENT(OUT) before the body and temporary results after it.
-
-    ``finalizable`` tells whether finalizing a declared dummy argument or
-    result can run a FINAL binding.
-    """
-    result_type = _find_derived_result(node)
-    if result_type is not None:
-        result = get_result_name(read_header(node))
-        if result not in modules.read_scope(node).pointers and finalizable(
-            Declaration(str(result_type), "", None, initialized=False)
-        ):
-            return True
-
-    # An IMPLICIT statement can also type a dummy with a separate INTENT.
-    if _may_have_implicit_objects((node, *hosts)):
-        header = find_header(node)
-        if header is not None:
-            own = modules.read_scope(node)
-            if set(list_dummy_names(node)) - own.declarations.keys():
-                return True
-            if (
-                kind_of(header) == "Function_Stmt"
-                and get_result_name(header) not in own.declarations
-            ):
-                return True
-
-    return any(map(finalizable, _list_finalized(node, modules, where="call")))
-
-
-def list_lifetime_and_io_sites(
+def list_defined_io_sites(
     scopes: Scopes, routines: SourceRoutines
 ) -> Iterator[Base]:
-    """Yield potential finalization and defined I/O sites for Lent storage."""
-    routine = scopes.routine
-    parts = list(list_parts(routine.node, "Execution_Part"))
-    blocks = (
-        node for node in walk(parts) if kind_of(node) == "Block_Construct"
-    )
-    visible = read_redefinitions(scopes, blocks, routines)
-    if visible.finalizes:
-        yield read_header(routine.node)
-    for node in walk(parts):
-        if (visible.finalizes and getattr(node, "item", None) is not None) or (
-            routines.defines_io and kind_of(node) in TRANSFERRING
+    """Yield the statements that may run defined input or output."""
+    if routines.defines_io:
+        for node in walk(
+            list(list_parts(scopes.routine.node, "Execution_Part"))
         ):
-            yield node
+            if kind_of(node) in TRANSFERRING:
+                yield node
 
 
 def _resolve_visible_assignments(
@@ -1966,19 +1848,18 @@ def list_hidden_calls(
 ) -> list[Call]:
     """
     List the calls of a statement that no name shows: of the routines of the
-    generic interfaces of assignment and of intrinsic operators, of FINAL
-    bindings and of **Outside code** (see ``read_redefinitions``).
+    generic interfaces of assignment and of intrinsic operators, and of
+    **Outside code** (see ``read_redefinitions``).
 
     The operations of ``parts`` count: all of the statement but a statement
     that it holds.
     Under ``interface assignment(=)``, ``a = b + c`` calls its routines.
     """
     redefinitions = read_redefinitions(
-        scopes, scopes.routine.list_blocks_at(statement), routines
+        scopes, scopes.routine.list_blocks_at(statement)
     )
 
     if operations_only:
-        # Export handles lifetime changes at the object being finalized.
         redefinitions = Redefinitions(specs=redefinitions.specs)
     if not redefinitions.may_run():
         return []
@@ -2031,13 +1912,9 @@ def list_hidden_calls(
     possible = {
         spec for _, specs in operations for spec in specs
     } & redefinitions.specs
-    found = join_callees(
-        [
-            resolve_operations(possible),
-            resolve_redefinitions(redefinitions)._replace(outside=()),
-        ]
+    call = Call(
+        resolve_operations(possible), [], implicit_binding=bool(possible)
     )
-    call = Call(found, [], implicit_binding=bool(possible))
     if not redefinitions.outside or not _may_redefine_or_finalize(
         statement, parts, operands, scopes
     ):
@@ -2120,7 +1997,7 @@ def _may_be_redefined(operation: Base, scopes: Scopes) -> bool:
     Tell whether an interface that ``operation`` sees may redefine its
     intrinsic operator. A module that no source holds may bring one.
     """
-    visible = _read_visible_redefinitions(
+    visible = read_redefinitions(
         scopes, scopes.routine.list_blocks_at(operation)
     )
     specs = read_generic_specs(f"operator({get_operator(operation)})")
@@ -2627,15 +2504,8 @@ def _read_reference_type(
         return None
 
     found = _find_declaration(path[0], at, scopes)
-    guard = None
     if found is None:
-        guard = scopes.find_rank_guard(path[0], at)
-        if guard is None:
-            return None
-        selector = guard.selector
-        found = _find_declaration(str(selector).lower(), selector, scopes)
-        if found is None:
-            return None
+        return None
 
     declared = found.declaration
     lookup = scopes.names.look_at(at)
@@ -2649,14 +2519,6 @@ def _read_reference_type(
             declared = component.declaration
             owner = component.owner
         axes = _read_rank(declared)
-        if not place and guard is not None:
-            # RANK (*) selects an assumed-size vector.
-            if guard.expression == "*":
-                axes = 1
-            elif guard.expression is not None:
-                axes = _evaluate_selector(
-                    guard.expression, scopes.names.look_at(guard.selector)
-                )
         if kind_of(part) == "Part_Ref":
             if not axes:
                 return None
@@ -3344,19 +3206,6 @@ def _read_type_and_kind(
     return f"{base}({entity.module}::{entity.name})"
 
 
-def resolve_redefinitions(redefinitions: Redefinitions) -> Callees:
-    """
-    Resolve what any statement may run by finalization and by **Outside
-    code** that no name shows (see ``read_redefinitions``).
-    """
-    return Callees(
-        outside=(OutsideCode(),) if redefinitions.outside else (),
-        unresolved="may run a FINAL binding"
-        if redefinitions.finalizes
-        else None,
-    )
-
-
 def _accepts_keywords(
     actuals: Sequence[Base],
     dummies: Sequence[str],
@@ -3438,8 +3287,6 @@ def _resolve_binding(
     if (
         receiver is not None
         and declared is not None
-        # An included file could declare an extension, or other bindings.
-        and not routines.includes
         and not routines.hides_declarations
         and name not in routines.pointer_components
         # Only a component of an associate name has a type here.
@@ -3465,10 +3312,6 @@ def _resolve_binding(
         # A type of the sources without the binding has a component of the
         # name, or defers the binding to extensions that no source defines.
         return found or Callees()
-    if found is None and routines.includes:
-        return Callees(
-            unresolved=f"calls the binding {name}, which no source shows"
-        )
     if found is None or routines.outside_types:
         return join_callees(
             [found or Callees(), Callees(outside=(OutsideCode(),))]
@@ -4017,15 +3860,13 @@ def _declares_external(
 def _find_interface_body(node: Base, name: str) -> Base | None:
     """
     Find the interface body that a scope gives an external routine ``name``:
-    one of an interface block that is not abstract, which is no separate
-    module procedure's.
+    one of an interface block that is not abstract.
     """
     return next(
         (
             body
             for body, header in list_interface_bodies(node, abstract=False)
             if get_routine_name(header) == name
-            and not is_separate_module_procedure(header)
         ),
         None,
     )

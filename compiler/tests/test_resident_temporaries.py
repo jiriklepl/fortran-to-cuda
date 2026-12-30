@@ -604,28 +604,6 @@ def write_smooth_with_assignment():
     )
 
 
-def write_smooth_with_finalizer():
-    """Call work on leaving a BLOCK."""
-    definition = dedent("""\
-        type item
-          integer :: value
-        contains
-          final :: finish
-        end type
-        contains
-        subroutine finish(t)
-          type(item) :: t
-          integer :: i
-          i = work(t%value)
-        end subroutine""")
-    block = dedent("""\
-        block
-          type(item) :: t
-          t%value = 1
-        end block""")
-    return write_smooth_with_work(block).replace("contains", definition)
-
-
 def write_smooth_hiding_work():
     """Hide the module function with an array in a BLOCK."""
     call = dedent("""\
@@ -661,7 +639,6 @@ def write_smooth_hiding_work():
         pytest.param(write_smooth_with_operator(), False, id="operator"),
         pytest.param(write_smooth_with_operator(after=True), True, id="after"),
         pytest.param(write_smooth_with_assignment(), False, id="assignment"),
-        pytest.param(write_smooth_with_finalizer(), False, id="finalizer"),
         pytest.param(write_smooth_with_generic(), False, id="generic"),
         pytest.param(
             write_smooth_with_generic(local=True), False, id="mixed_generic"

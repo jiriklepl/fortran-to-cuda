@@ -18,7 +18,7 @@ from compiler.resident.names import list_statement_functions, read_scope_name
 from compiler.resident.routines import (
     Routine,
     find_local_candidate,
-    list_routines,
+    list_accepted_routines,
     may_declare_routine,
     read_routine_name,
 )
@@ -62,12 +62,12 @@ class ModuleRoutines[Source: Hashable]:
         self._routines: dict[str, dict[str, Routine]] = {}
 
     def list_routines(self, source: Source) -> dict[str, Routine]:
-        """List the routines of a source by **Routine key**."""
+        """List the accepted routines of a source by **Routine key**."""
         text = self.texts[source]
         if text not in self._routines:
             self._routines[text] = {
                 routine.qualified: routine
-                for routine in list_routines(parse_fortran(text))
+                for routine in list_accepted_routines(parse_fortran(text))
             }
         return self._routines[text]
 

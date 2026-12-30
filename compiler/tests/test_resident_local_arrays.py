@@ -5,7 +5,6 @@ Otherwise queued work would read freed storage, or write old values into the
 array that stands there next.
 """
 
-from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -37,16 +36,42 @@ ENDINGS = [
     Ending("end_assigned", "end subroutine"),
     Ending("end_automatic", "end subroutine"),
     Ending("end_fixed", "contains"),
+    Ending("end_short", "end subroutine", launches=2),
     Ending("end_block", "end block"),
+    Ending("end_exit", "exit"),
     Ending("end_object", "end subroutine"),
     Ending("return_early", "return"),
+    Ending("return_in_branch", "return"),
     #
     # The condition reads the array first.
     Ending("return_after_read", "end subroutine"),
     #
-    # Storage that outlasts the call, or ends at its own statement.
+    Ending("free_array", "deallocate"),
+    #
+    # Storage that outlasts the call, or that the domain lends.
     Ending("keep_saved", None, launches=2),
     Ending("free_paired", None, launches=2),
+]
+
+
+class Hiding(NamedTuple):
+    """A routine whose array `v` ends where `v` means something else."""
+
+    routine: str
+
+    # The statement that ends it.
+    text: str
+
+    # The kernels that a call launches.
+    launches: int
+
+
+HIDINGS = [
+    Hiding("hide_by_associate", "IF (early) RETURN", launches=2),
+    Hiding("hide_from_exit", "IF (early) EXIT part", launches=2),
+    Hiding("hide_by_use", "IF (early) RETURN", launches=2),
+    Hiding("hide_by_declaration", "IF (v > 3) RETURN", launches=1),
+    Hiding("hide_by_guard", "IF (v > 3) RETURN", launches=1),
 ]
 
 
@@ -54,6 +79,7 @@ ENDINGS = [
 ROUTINES = (
     *("arrays::divide", "arrays::double", "arrays::copy", "arrays::end_*"),
     *("arrays::return_*", "arrays::keep_*", "arrays::free_*"),
+    "arrays::hide_*",
 )
 
 
@@ -88,13 +114,17 @@ def test_domain_forgets_array_before_its_storage_ends(resident_text, row):
 
 
 def test_release_takes_no_arrays_from_device(prepared):
-    ends = [
+    releases = [
         finding
         for finding in prepared.project["audit"]
-        if finding["text"].lower().startswith(("end", "contains"))
+        if finding["access"] == "release"
     ]
-    assert {finding["access"] for finding in ends} == {"release"}
-    assert collect_statements(ends) == {}
+    assert {finding["text"] for finding in releases} == {
+        *("CONTAINS", "DEALLOCATE(other)", "DEALLOCATE(v)", "END BLOCK"),
+        *("END BLOCK part", "END SUBROUTINE", "EXIT", "IF (early) RETURN"),
+        "RETURN",
+    }
+    assert collect_statements(releases) == {}
 
 
 def test_epoch_ends_before_host_routine_hands_on_its_own_array(prepared):
@@ -102,30 +132,16 @@ def test_epoch_ends_before_host_routine_hands_on_its_own_array(prepared):
         (finding["access"], finding["text"])
         for finding in prepared.project["audit"]
         if finding["access"] == "leave"
+        and finding["routine"] == "$program::main"
     } == {("leave", "CALL hand_on(p, w)")}
 
 
-def test_argument_of_entry_statement_is_not_released(tmp_path):
-    # No argument stands for `v` in a call of `first`.
-    source = dedent("""\
-        module steps
-        contains
-          subroutine first(p)
-            real(8), intent(inout) :: p(:)
-            real(8), intent(inout) :: v(:)
-            p = 2 * p
-            return
-          entry second(v)
-            call double(v)
-          end subroutine
-          subroutine double(v)
-            real(8), intent(inout) :: v(:)
-            integer :: i
-            do i = 1, size(v)
-              v(i) = 2 * v(i)
-            end do
-          end subroutine
-        end module
-        """)
-    _, texts = prepare_sources(tmp_path, {"m.f90": source}, ("steps::*",))
-    assert "resident%release" not in texts["m.f90"]
+@pytest.mark.parametrize("row", HIDINGS, ids=lambda row: row.routine)
+def test_epoch_ends_where_name_of_array_means_something_else(prepared, row):
+    (finding,) = (
+        finding
+        for finding in prepared.project["audit"]
+        if finding["routine"] == f"arrays::{row.routine}"
+        and finding["text"] == row.text
+    )
+    assert finding["access"] == "leave"

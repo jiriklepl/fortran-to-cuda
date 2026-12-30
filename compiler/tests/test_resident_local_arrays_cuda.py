@@ -8,6 +8,7 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.test_resident_local_arrays import (
     ENDINGS,
+    HIDINGS,
     ROUTINES,
     SOURCES,
     Ending,
@@ -40,4 +41,14 @@ def test_array_that_ends_leaves_no_values(tmp_path, binaries, row):
         row.routine,
         # The epoch ends before the first call of `hand_on`.
         launches=0 if row.routine == "hand_on" else 3 * (row.launches + 1),
+    )
+
+
+@pytest.mark.parametrize("row", HIDINGS, ids=lambda row: row.routine)
+def test_hidden_array_that_ends_leaves_other_values_alone(
+    tmp_path, binaries, row
+):
+    # The epoch ends in the first of three rounds.
+    check_queue_modes(
+        binaries, "main", tmp_path, row.routine, launches=row.launches
     )

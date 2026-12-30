@@ -55,13 +55,10 @@ from compiler.frontend.syntax import (
     get_reference_name,
     get_routine_name,
     is_header,
-    is_separate_module_procedure,
     kind_of,
     list_associations,
-    list_children,
     list_declared_names,
     list_operands,
-    require_header,
     unwrap_parentheses,
     walk_ancestors,
     walk_parent_pairs,
@@ -115,12 +112,8 @@ _NAMES = frozenset({"Name", "Type_Name", "Intrinsic_Name"})
 # A directive of any kind, and a line that only OpenMP compiles.
 _DIRECTIVE = re.compile(r"\s*!\$")
 
-# What shows that a line holds more than the parser or this line shows.
-_SHOWN_IN_PART = re.compile(r"(?i)&|\binclude\b")
-
 # What of such a line may stand in the middle of a name that goes on.
 _BETWEEN_PARTS = re.compile(r"!\$\w*|&|\s")
-
 
 # What designates a part of the variable it begins with.
 _DESIGNATORS = frozenset(
@@ -322,12 +315,8 @@ def _read_object_pointers(
         or analyzed is None
         or analyzed.execution is None
         or not routine.hosts
-        or is_separate_module_procedure(require_header(routine.node))
-        # The sources may not show another use, or another argument list.
-        or any(
-            kind_of(node) == "Entry_Stmt" or hides_statement(node)
-            for node in walk(routine.node)
-        )
+        # A line that only OpenMP compiles may use the address too.
+        or any(map(hides_statement, walk(routine.node)))
     ):
         return {}
 
@@ -542,8 +531,7 @@ def walk_addresses(
 
         scopes = facts.get_call_model().scopes.get(reached.routine)
         if scopes is None or any(
-            kind_of(node) == "Entry_Stmt" or hides_statement(node)
-            for node in walk(scopes.routine.node)
+            map(hides_statement, walk(scopes.routine.node))
         ):
             return [None]
 
@@ -570,7 +558,7 @@ def follow_use(
     for above in walk_ancestors(use):
         if (
             kind_of(above) not in _DESIGNATORS
-            or list_children(above)[0] is not reference
+            or get_designator(above) is not reference
         ):
             break
         reference = above
@@ -841,11 +829,10 @@ def _may_hide_references(facts: ExportFacts) -> bool:
     """
     Tell whether a line may name Routines that the parser does not show.
 
-    An included file may name each of them, and so may a statement of which
-    only OpenMP compiles some lines.
+    A statement of which only OpenMP compiles some lines may.
     """
     return any(
-        hides_statement(node) and _SHOWN_IN_PART.search(str(node))
+        hides_statement(node) and "&" in str(node)
         for tree in facts.analysis.trees
         for node in walk(tree)
     )
@@ -892,7 +879,7 @@ class _NameScope(NamedTuple):
 
     lookup: VisibleNames
 
-    # None in the specifications of a module or submodule.
+    # None in the specifications of a module.
     scopes: Scopes | None
 
 

@@ -11,8 +11,7 @@ A Fortran subroutine or function. An **Entry** and a **Helper** are both routine
 _Avoid_: procedure, kernel
 
 **Module procedure**:
-A **Routine** defined in a module or submodule. A separate module procedure has an interface body
-in a module or submodule and a definition that can appear in a descendant submodule.
+A **Routine** defined in a module.
 
 **Procedure declaration**:
 A Fortran declaration such as `procedure(work_i) :: work` that gives `work` the interface `work_i`.
@@ -72,15 +71,13 @@ library that the linker takes)
 **Opaque call**:
 A call for which the compiler cannot rule out reaching other **Routines** in the application, even if it knows
 some possible targets. Such a call may change arrays that none of its **Actual arguments** name.
+A call of a routine with a [refused form](compiler/README.md#refused-forms) is one.
 
 **Routine key**:
 What identifies a **Routine**: the name of its module and its own name, both in lower case, such as `flow` and `outer`.
 A routine written inside another one has the outer routine's name in front, such as `outer::scale`. This keeps it
 apart from a routine `scale` written directly in the module.
 Fortran allows only one such nesting level (e.g. `(flow, outer::scale)`).
-A routine of a submodule has the module's and the submodule's names in place of the module's, such as
-`settings:impl` and `helper` for `submodule (settings) impl`; the body of a separate module procedure has the key of
-the interface that it implements, such as `settings` and `set`.
 _Avoid_: routine name (the name alone, which two routines can share), routine ID
 
 **Header**:

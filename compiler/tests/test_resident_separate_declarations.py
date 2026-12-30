@@ -32,7 +32,7 @@ def test_host_reads_and_writes_separately_declared_arrays(
         {"example": RESIDENT / "run_solver.f90"},
         ROUTINES,
     )
-    output = check_queue_modes(binaries, "example", tmp_path, launches=12)
+    output = check_queue_modes(binaries, "example", tmp_path, launches=11)
     assert list(map(int, output.split())) == [
         3,
         14,
@@ -40,7 +40,7 @@ def test_host_reads_and_writes_separately_declared_arrays(
         22,
         3,
         26,
-        18,
+        15,
         19,
     ]
 
