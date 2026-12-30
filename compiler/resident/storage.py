@@ -33,7 +33,6 @@ from compiler.frontend.resolver import (
     find_implicit_types,
     list_scope_statements,
     list_specification_statements,
-    list_typing_scopes,
 )
 from compiler.frontend.syntax import (
     collect_other_names,
@@ -1029,14 +1028,12 @@ def _read_result_type(scope: Base) -> dict[str, str]:
     return {get_result_name(header): str(spec)}
 
 
-def _read_variables(
-    scope: Base, dummies: Collection[str]
-) -> dict[str, _Variable]:
+def _read_variables(scope: Base) -> dict[str, _Variable]:
     """
     Read the variables that a scope declares, by lower-case name.
 
     One without a type declaration is there if another statement gives it an
-    attribute. ``dummies`` are the scope's dummy arguments.
+    attribute.
     """
     separate = _read_storage_attributes(scope)
     found: dict[str, _Variable] = {}
@@ -1064,19 +1061,6 @@ def _read_variables(
             if name[0] in implicit
         }
         types.update(_read_result_type(scope))
-
-        # An included file may declare the name otherwise, so variables other
-        # than dummy arguments stay out.
-        # A dummy argument has to agree with interfaces that show its type.
-        # One of unknown type counts as REAL, since a domain binds most types.
-        if any(
-            kind_of(statement) == "Include_Stmt"
-            for host in list_typing_scopes(scope)
-            for statement in list_scope_statements(host)
-        ):
-            types = {
-                name: types.get(name, "REAL") for name in untyped & set(dummies)
-            }
         found.update(
             (name, _Variable(types[name], separate[name]))
             for name in untyped & types.keys()
@@ -1142,7 +1126,7 @@ def _collect_bindable_names(
 
     return {
         name
-        for name, variable in _read_variables(scope, dummies).items()
+        for name, variable in _read_variables(scope).items()
         if needs_target(name, variable)
     }
 
@@ -1223,11 +1207,9 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
     Each variable is judged alone, by its type and the attributes that all
     statements of its scope give it: ``intent(in) :: a`` says what an inline
     INTENT(IN) does. A function's **Header** or an IMPLICIT statement, of a
-    host too, may give the type. Beside an INCLUDE line, which may give
-    another, only dummy arguments are judged without a type declaration. An
-    interface and the routines that conform to it must agree, and they share
-    the INTENT, so TARGET for a dummy argument depends on nothing else but
-    whether the routine is an external definition.
+    host too, may give the type. An interface and the routines that conform to
+    it must agree, and they share the INTENT, so TARGET for a dummy argument
+    depends on nothing else but whether the routine is an external definition.
 
     An ordinary interface body may describe an external routine or only serve
     as a template for ``procedure(work_i)``, so every body follows the rule for

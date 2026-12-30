@@ -853,81 +853,6 @@ def test_call_that_no_source_defines_gives_reason():
     assert summary.may_change(Variable("outside", "mode"), aliased=False)
 
 
-# The file of an INCLUDE line in a routine's specification part may hold
-# executable statements, which then start its execution part.
-# Any such line counts, also one that declarations follow.
-@pytest.mark.parametrize(
-    ("source", "qualified"),
-    [
-        pytest.param(
-            dedent("""\
-            module config
-              implicit none
-              integer :: mode = 1
-            contains
-              subroutine poke()
-                include 'body.inc'
-                integer :: k
-                k = 1
-              end subroutine
-            end module
-            """),
-            "config::poke",
-            id="module procedure",
-        ),
-        pytest.param(
-            dedent("""\
-            module config
-              implicit none
-              integer :: mode = 1
-            contains
-              subroutine run()
-                call poke()
-              contains
-                subroutine poke()
-                  include 'body.inc'
-                end subroutine
-              end subroutine
-            end module
-            """),
-            "config::run::poke",
-            id="internal routine",
-        ),
-        pytest.param(
-            dedent("""\
-            subroutine poke()
-              use settings
-              include 'body.inc'
-            end subroutine
-            """),
-            "$external::poke",
-            id="external routine",
-        ),
-        pytest.param(
-            dedent("""\
-            program check
-              use settings
-              implicit none
-              include 'body.inc'
-            end program
-            """),
-            "$program::check",
-            id="main program",
-        ),
-    ],
-)
-def test_include_line_in_specification_part_gives_reason(source, qualified):
-    summary = summarize_changes([SETTINGS, source])[qualified]
-
-    assert summary.reasons == {
-        Reason(
-            qualified,
-            ReasonKind.UNRECOGNIZED_STATEMENT,
-            "has an INCLUDE line in its specification part: INCLUDE 'body.inc'",
-        )
-    }
-
-
 def test_function_reference_adds_what_function_changes():
     source = dedent("""\
         module config
@@ -2825,27 +2750,6 @@ def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
             {Variable("m", "x")},
             (),
             id="target_dummy_changed_aliased_changes_actual",
-        ),
-        # The host's file may only declare: its routines follow its CONTAINS.
-        pytest.param(
-            [
-                SETTINGS,
-                dedent("""\
-                    module config
-                      use settings
-                      implicit none
-                      include 'names.inc'
-                    contains
-                      subroutine poke()
-                        call set()
-                      end subroutine
-                    end module
-                    """),
-            ],
-            "config::poke",
-            {Variable("settings", "mode")},
-            (),
-            id="routine_of_host_that_includes_file_keeps_its_summary",
         ),
         pytest.param(
             [

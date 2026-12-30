@@ -134,10 +134,6 @@ _OPENING_TASK = re.compile(
     r"(?i)\s*(?:(?:parallel|master|masked)\s+)*task(?:loop)?\b"
 )
 
-# The statements that may stand in the specification part as well as among
-# the executable ones.
-_STATEMENTS_OF_EITHER_PART = frozenset({"Format_Stmt", "Include_Stmt"})
-
 
 class Decider(ABC):
     """
@@ -756,8 +752,7 @@ def _find_tested_variables(
     Raises ValueError where a tested variable is one that the routine's
     statements cannot speak for: the sources do not show what its name means
     or where it is declared, code may reach it without naming it, as it
-    may an ASYNCHRONOUS variable (see ``Names.find_exposure``), the scope that
-    declares it includes a file, which may give it such an attribute, or
+    may an ASYNCHRONOUS variable (see ``Names.find_exposure``), or
     **Outside code** may keep it, as ``summaries.handed`` tells.
     """
     tested: set[Variable] = set()
@@ -778,11 +773,6 @@ def _find_tested_variables(
         if exposure is not None:
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
-            )
-        include = names.find_include(base)
-        if include is not None:
-            raise ValueError(
-                f"An assumed condition of {name} tests {base}, whose declaring scope includes a file: {include}"
             )
 
         aliased = _is_aliased(
@@ -1270,7 +1260,9 @@ def _is_executable(statement: str) -> bool | None:
     if len(statements) != 1:
         return None
     (found,) = statements
-    if kind_of(found) in _STATEMENTS_OF_EITHER_PART or (
+
+    # A FORMAT statement may stand in either part.
+    if kind_of(found) == "Format_Stmt" or (
         kind_of(found) == "Assignment_Stmt"
         and kind_of(get_assignment_target(found)) == "Part_Ref"
     ):

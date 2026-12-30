@@ -2617,16 +2617,6 @@ def test_every_reference_of_statement_calls_copy(
     assert before == after
 
 
-def test_variable_beside_include_line_may_be_absent():
-    text = _write_handing("call advance(a, n, factor=limit)").replace(
-        "implicit none\n",
-        "implicit none\nreal(8) :: limit\ninclude 'attributes.inc'\n",
-        1,
-    )
-    _prepared, records = prepare_helpers(text, ["example::step"])
-    assert [record.get("undecided") for record in records] == [["factor"]]
-
-
 def test_pruned_copy_for_other_source_asks_for_argument_that_may_be_absent(
     tmp_path,
 ):
@@ -3131,20 +3121,6 @@ def test_caller_using_unseen_module_without_only_gets_no_pruned_copy(uses):
     _prepared, records = prepare_helpers(text, ["example::step"])
     assert [record.get("reason") for record in records] == [
         "the sources do not show what scaled means in example::step"
-    ]
-
-
-def test_helper_with_include_line_gets_no_pruned_copy():
-    # The file may keep values or hold an ENTRY statement.
-    text = _write_scaled_module(
-        "    a(i) = scaled(a(i))\n",
-        SAVED_COUNTER.replace(
-            "  integer, save :: calls = 0\n", "  include 'counter.inc'\n"
-        ),
-    )
-    _prepared, records = prepare_helpers(text, ["example::step"])
-    assert [record.get("reason") for record in records] == [
-        "example::scaled has an INCLUDE line"
     ]
 
 

@@ -196,12 +196,6 @@ def test_receiver_excludes_unrelated_binding(declaration, receiver, use):
             True,
             id="extends outside type through another",
         ),
-        pytest.param(
-            "type(plane) :: p\ninclude 'more.inc'\ncall p%fill()",
-            "use boxes",
-            False,
-            id="include",
-        ),
     ],
 )
 def test_receiver_without_known_type_keeps_every_binding(body, use, outside):
@@ -214,8 +208,6 @@ def test_receiver_without_known_type_keeps_every_binding(body, use, outside):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("include 'more.inc'", EVERY_FILL),
-        ("!$ include 'more.inc'", EVERY_FILL),
         ("!$ type, extends(plane) :: shelf", EVERY_FILL),
         ("!$ use lib, only: plane", EVERY_FILL),
         ("!$ use omp_lib", ["boxes::plane_fill"]),

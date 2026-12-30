@@ -1756,9 +1756,8 @@ class _GivingCall(NamedTuple):
         Read what a path of names selects at the call (see
         ``names.read_path``).
 
-        Returns None where the sources do not show it, for a routine without a
-        type declaration here, and where an INCLUDE line may give a variable
-        other attributes.
+        Returns None where the sources do not show it, and for a routine
+        without a type declaration here.
         """
         if len(path) > 1:
             declared = self.scopes.find_component(path, self.call)
@@ -1791,7 +1790,7 @@ class _GivingCall(NamedTuple):
         modules = self.scopes.names.modules
         scope = modules.read_declaring(found)
         untyped = scope.not_variables - scope.type_specs.keys()
-        if found.name in untyped or scope.include is not None:
+        if found.name in untyped:
             # Named constants, of which enumerators have no type declaration,
             # are there all the same.
             declaring = modules.resolver.find_declaring_node(found)

@@ -2200,7 +2200,7 @@ def test_call_whose_array_directive_names_otherwise_stays():
         (
             "#define points spare_points",
             "#undef points",
-            "walls::sample has an INCLUDE line or a line of the preprocessor",
+            "walls::sample has a line of the preprocessor",
         ),
     ],
 )
@@ -2309,7 +2309,7 @@ end function; function unused() result(r)
 #define points(k) mine
   r = p%dist * f(p%xi, p%yj, p%zk) + 0 * mine%dist
 #undef points""",
-            "walls::weighted has an INCLUDE line or a line of the preprocessor",
+            "walls::weighted has a line of the preprocessor",
         ),
         # A statement function whose dummy argument has the dummy's name.
         (

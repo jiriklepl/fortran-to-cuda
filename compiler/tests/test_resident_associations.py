@@ -116,13 +116,6 @@ INNER_CHANGE = indent(
     "  ",
 )
 
-INCLUDED_BODY = """    do j = 1, n
-      associate(p => a(m))
-        include 'step.inc'
-      end associate
-    end do
-"""
-
 
 @pytest.mark.parametrize(
     ("body", "expected_body", "records"),
@@ -446,19 +439,6 @@ INCLUDED_BODY = """    do j = 1, n
             ),
             [{"routine": "lists::step", "line": 20, "names": ["w"]}],
             id="construct_of_internal_routine_reads_names_of_that_routine",
-        ),
-        # The included statements may change ``m``, or name ``p``.
-        pytest.param(
-            INCLUDED_BODY,
-            INCLUDED_BODY,
-            [
-                {
-                    "routine": "lists::step",
-                    "line": 15,
-                    "reason": "the construct includes a file",
-                }
-            ],
-            id="construct_whose_body_includes_file_stays",
         ),
     ],
 )
@@ -1701,59 +1681,6 @@ def test_array_that_use_statement_renames_hides_no_function():
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, FUNCTION_V]
     )
-    assert written == text
-    assert [record.get("reason") for record in records] == [
-        "the selector of p may call a function: v(i)"
-    ]
-
-
-INCLUDING = """module including
-  implicit none
-  include 'functions.inc'
-end module
-"""
-
-
-INCLUDING_ROUTINES = """module including_routines
-  implicit none
-contains
-  include 'functions.inc'
-end module
-"""
-
-
-# An included file may declare any name, ``v`` a function too: in the routine,
-# or in a module that the routine uses.
-# After the CONTAINS of such a module, it may write a function ``v``.
-@pytest.mark.parametrize(
-    "statement",
-    ["include 'functions.inc'", "use including", "use including_routines"],
-)
-def test_selector_stays_where_included_file_may_name_its_names(statement):
-    text = write_selector(
-        routine_line=dedent("""\
-            {statement}
-            integer, intent(inout) :: a(2)
-            integer :: i""")
-    ).format(statement=statement)
-    written, records = expand_associations(
-        text, ["m::step"], [ARRAY_V, INCLUDING, INCLUDING_ROUTINES]
-    )
-    assert written == text
-    assert [record.get("reason") for record in records] == [
-        "the selector of p may call a function: v(i)"
-    ]
-
-
-def test_selector_stays_where_file_included_after_contains_may_write_it():
-    # The included file may write an internal function ``v``.
-    text = write_selector(
-        internal=dedent("""\
-            contains
-              include 'functions.inc'
-            """)
-    )
-    written, records = expand_associations(text, ["m::step"], [ARRAY_V])
     assert written == text
     assert [record.get("reason") for record in records] == [
         "the selector of p may call a function: v(i)"

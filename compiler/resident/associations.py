@@ -27,19 +27,18 @@ that holds it, or by a call or another name that may reach it (see
 pointed elsewhere. The associate name then stands for the same variable
 wherever it is used. Where a selector goes through a pointer, the construct
 stays also where a call, or a statement that may give any pointer another
-target, could point that pointer elsewhere (see ``_may_repoint``). A
-construct whose body includes a file stays: the statements of the file are
-not read. A name with subscripts in a selector is an element only where the
-innermost scope that names it, in this source or in the project's others,
-makes it an array (see ``Scopes``) and each of its subscripts is a scalar
-that the scopes show (see ``Scopes.is_scalar``): a whole **Index array**
-``idx`` makes ``a(idx)`` a section. Any other name may be a function, which
-each use of the associate name would call again, and so may the name of an
-intrinsic function where a scope names it. A construct with another selector (a
-section, an expression, a name that may be a function) stays as it is, and
-evaluates its selector once, where it begins. The routines that the
-selected ones call get the same rewrite of every construct, in a loop or not
-(``write_out_association``, see ``compiler.resident.helpers``).
+target, could point that pointer elsewhere (see ``_may_repoint``). A name with
+subscripts in a selector is an element only where the innermost scope that
+names it, in this source or in the project's others, makes it an array (see
+``Scopes``) and each of its subscripts is a scalar that the scopes show (see
+``Scopes.is_scalar``): a whole **Index array** ``idx`` makes ``a(idx)`` a
+section. Any other name may be a function, which each use of the associate name
+would call again, and so may the name of an intrinsic function where a scope
+names it. A construct with another selector (a section, an expression, a name
+that may be a function) stays as it is, and evaluates its selector once, where
+it begins. The routines that the selected ones call get the same rewrite of
+every construct, in a loop or not (``write_out_association``, see
+``compiler.resident.helpers``).
 
 In the body of an inner ASSOCIATE construct, its associate names hide the
 outer ones of the same name: such a name there stands for the inner
@@ -396,10 +395,6 @@ def _find_reason_to_keep(
             for read in list_names_in(subscripts)
         )
         bases.add(read_base_name(selector))
-
-    for node in walk(_list_body(construct)):
-        if kind_of(node) == "Include_Stmt":
-            return "the construct includes a file"
 
     aliases = {str(item.name).lower() for item in associations}
     first, last = _read_body_span(construct)

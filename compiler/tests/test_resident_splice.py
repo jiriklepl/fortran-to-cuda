@@ -835,51 +835,6 @@ def test_written_declaration_fits_line_length_limit(tmp_path, form):
     check_changed(tmp_path, changed)
 
 
-@pytest.mark.parametrize(
-    ("own", "included"),
-    [
-        ("include 'd.inc'\ndimension q(3)", "real, target :: q"),
-        ("dimension q(3)\ninclude 'd.inc'", "equivalence (q, z)"),
-        ("include 'd.inc'\ncommon /shared/ q(3)", "complex q"),
-    ],
-    ids=["TARGET", "EQUIVALENCE", "type"],
-)
-def test_untyped_array_beside_include_line_is_left_alone(
-    tmp_path, own, included
-):
-    # The included file may declare the array otherwise.
-    text = dedent("""\
-        module m
-        {own}
-        end module
-        """).format(own=own)
-    assert make_arrays_addressable(text) == text
-    (tmp_path / "d.inc").write_text(included + "\n")
-    check_syntax(tmp_path, {"m.f90": text})
-
-
-def test_include_line_of_host_can_change_implicit_types():
-    text = dedent("""\
-        program p
-        include 'implicit.inc'
-        contains
-        subroutine show()
-        allocatable w(:)
-        end subroutine
-        end program
-        """)
-    assert make_arrays_addressable(text) == text
-
-
-def test_include_line_that_opens_unnamed_main_program_leaves_untyped_array():
-    text = dedent("""\
-        include 'd.inc'
-        dimension q(3)
-        end
-        """)
-    assert make_arrays_addressable(text) == text
-
-
 def test_routine_before_unnamed_main_program_agrees_with_its_interface(
     tmp_path,
 ):
@@ -899,37 +854,6 @@ def test_routine_before_unnamed_main_program_agrees_with_its_interface(
     changed = make_arrays_addressable(text)
     assert changed.count("TARGET :: a(:)") == 2
     check_changed(tmp_path, changed)
-
-
-def test_untyped_dummy_beside_include_line_still_agrees(tmp_path):
-    text = write_callback_module(
-        write_interface("work_i", INTENT_FORMS["inline"]),
-        "include 'd.inc'\ndimension a(:)\nintent(in) a, n",
-    )
-    (tmp_path / "d.inc").write_text("integer a, n\n")
-    changed = make_arrays_addressable(text)
-    assert changed.count("TARGET") == 2
-    check_changed(tmp_path, changed)
-
-
-def test_implicit_none_beside_include_line_hides_type_of_host():
-    # What the included file gives the dummy argument is unknown, so it counts
-    # as an array that a domain can bind.
-    text = dedent("""\
-        module m
-        implicit complex (a)
-        contains
-        subroutine work(a)
-        implicit none
-        include 'd.inc'
-        dimension a(3)
-        intent(in) a
-        end subroutine
-        end module
-        """)
-    assert make_arrays_addressable(text) == text.replace(
-        "dimension a(3)", "TARGET :: a\ndimension a(3)"
-    )
 
 
 def test_allocatable_result_typed_by_its_header_gets_target(tmp_path):

@@ -75,8 +75,8 @@ the one the call names:
 - the name of the call means ``weighted`` where the call stands (see
   ``versions``);
 - around the call, each name of the call means what it means in the routine
-  that holds it: the constructs there are DO, IF, SELECT CASE, WHERE, FORALL
-  and CRITICAL constructs, an ASSOCIATE that associates none of them, and a
+  that holds it: the constructs there are DO, IF, SELECT CASE, WHERE and
+  FORALL constructs, an ASSOCIATE that associates none of them, and a
   BLOCK that names none of them in its specification part and uses modules
   with ONLY;
 - a FORALL or a WHERE that holds the call, a statement or a construct,
@@ -221,7 +221,6 @@ _PLAIN_CONSTRUCTS = frozenset(
         "Case_Construct",
         "Where_Construct",
         "Forall_Construct",
-        "Critical_Construct",
     }
 )
 
@@ -321,8 +320,8 @@ class _Caller:
         parser reads a call of the intrinsic function as no name.
         Nor where a USE statement of the routine, or of a scope that holds it,
         may bring the name, where a line of the unit that only OpenMP compiles
-        names it or is a USE statement, or where the unit has an INCLUDE line
-        or a line of the preprocessor.
+        names it or is a USE statement, or where the unit has a line of the
+        preprocessor.
         """
         if self.may_shadow(_CONVERSION):
             return (
@@ -341,8 +340,7 @@ class _Caller:
             else OPENMP_ONLY_LINE.match(str(item))
             and re.search(rf"(?i)\b(use|{name})\b", str(item)) is not None
             if isinstance(item, Comment)
-            else kind_of(item) == "Include_Stmt"
-            or kind_of(item).startswith("Cpp_")
+            else kind_of(item).startswith("Cpp_")
             for item in walk(unit)
         )
         # Multiple modules may each extend a generic intrinsic.
@@ -596,16 +594,16 @@ def _find_unread_line(node: Base) -> str | None:
     Find a line of a routine or a module that holds code no check reads, and
     say what it is.
 
-    It is a line that only OpenMP compiles, ``!$ n = 1``, an INCLUDE line, or
-    a line of the preprocessor, ``#define n 1``.
+    It is a line that only OpenMP compiles, ``!$ n = 1``, or a line of the
+    preprocessor, ``#define n 1``.
     Returns None where there is none.
     """
     for item in walk(node):
         kind = kind_of(item)
         if kind == "Comment" and OPENMP_ONLY_LINE.match(str(item)):
             return "a line that only OpenMP compiles"
-        if kind == "Include_Stmt" or kind.startswith("Cpp_"):
-            return "an INCLUDE line or a line of the preprocessor"
+        if kind.startswith("Cpp_"):
+            return "a line of the preprocessor"
     return None
 
 
