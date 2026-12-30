@@ -572,10 +572,15 @@ def _follow_use(
             break
         reference = above
 
-    for site in sites:
-        if site.node is reference or _hands_on(site, reference):
-            yield from _list_dummies_given(facts, site, reference)
-            return
+    handing = [
+        site
+        for site in sites
+        if site.node is reference or _hands_on(site, reference)
+    ]
+    for site in handing:
+        yield from _list_dummies_given(facts, site, reference)
+    if handing:
+        return
 
     routines = facts.get_call_model().routines
     for below, above in walk_parent_pairs(reference):
