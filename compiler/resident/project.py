@@ -13,18 +13,27 @@ build compiles for each original source and which entry directories to add;
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Container,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from compiler.frontend.resolver import map_held_modules
 from compiler.frontend.syntax import parse_fortran
 from compiler.ir import FileLine
 from compiler.resident.array_statements import (
+    find_array_nests,
     lower_array_statements,
     lower_section_operations,
 )
@@ -74,6 +83,7 @@ from compiler.resident.switches import (
     write_switch,
 )
 from compiler.resident.targets import TargetSource, find_required_targets
+from compiler.resident.thread_checks import write_thread_checks
 from compiler.scopes.line_maps import (
     LineMap,
     Locate,
@@ -85,6 +95,7 @@ from compiler.scopes.resident_entries import (
     compile_resident_entries,
     export_resident_entries,
     list_reached_routines,
+    list_threaded_routines,
     make_compiling_pool,
     make_host_statement_id,
 )
@@ -122,6 +133,10 @@ ENTRIES = "entries"
 # Where a selection that reaches from routines is configured once with those
 # alone, to find what they reach.
 REACH = "reach"
+
+# Where the sources are put aside that were configured before it was known which
+# selected routines threads may run.
+THREADS = "threads"
 
 # The record of a preparation (see ``PreparedProject``).
 PREPARED = "prepared.json"
@@ -274,6 +289,9 @@ class Selection:
     - ``outside_code`` names, by name or pattern, routines without a body in
       the sources that are **Outside code** (see
       ``change_summaries.summarize_changes``).
+    - ``threaded`` is for the preparation to fill in: by routine that the
+      threads of an OpenMP construct may run, the reason why it stays as it is
+      written, selected or not (see ``_configure_beside_threads``).
     """
 
     routines: tuple[str, ...]
@@ -283,16 +301,21 @@ class Selection:
     reach: tuple[str, ...] = ()
     reorder_sums: tuple[str, ...] = ()
     outside_code: tuple[str, ...] = ()
+    threaded: Mapping[str, str] = field(default_factory=lambda: {})
 
     @property
     def selected(self) -> Selected:
-        """The selected routines, those of the assumptions among them."""
-        return Selected.make(
+        """
+        The selected routines, those of the assumptions among them, but for
+        those that threads may run.
+        """
+        selected = Selected.make(
             (
                 *self.routines,
                 *(name for item in self.assumptions for name in item.routines),
             )
         )
+        return replace(selected, excluded=frozenset(self.threaded))
 
 
 @dataclass(frozen=True)
@@ -975,11 +998,12 @@ def _specialize_routines(
     assumption: Assumption,
     constants: IntegerConstants,
     summaries: ChangeSummaries,
+    threaded: Container[str],
 ) -> None:
     """
     Give the routines of an assumption their specializations for its
     conditions, where ``summaries`` show that nothing they run changes what
-    the conditions test.
+    the conditions test. Those that are ``threaded`` stay as they are written.
 
     Raises ``ValueError`` for a name that does not name exactly one routine.
     """
@@ -999,7 +1023,9 @@ def _specialize_routines(
                 f"Assumed conditions need the name of one routine: {name} names {len(found)}"
             )
 
-        by_source.setdefault(found[0][0], []).append(found[0][1])
+        original, qualified = found[0]
+        if qualified not in threaded:
+            by_source.setdefault(original, []).append(qualified)
 
     for original, names in by_source.items():
         sources.rewrite(
@@ -1456,11 +1482,6 @@ def _compile(
         "entries": [
             item for item in extracted["entries"] if item["routine"] in selected
         ],
-        "rejected": [
-            item
-            for item in extracted["rejected"]
-            if item["routine"] in selected
-        ],
     }
 
     def expand(entry_nests: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -1656,6 +1677,9 @@ class _Rewrites(NamedTuple):
     passes: dict[str, _Outcome]
     selection: Selection
 
+    # The routines with arrays that live from call to call.
+    keeping: set[str]
+
 
 def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     """
@@ -1677,7 +1701,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
     inlined = sources.rewrite_each(
         lambda original, text: inline_calls(
             text,
-            selected.patterns,
+            selected,
             selection.inline,
             constants,
             sources.list_others(original),
@@ -1692,7 +1716,9 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             sources.texts.values(), selection.outside_code
         )
     for assumption in selection.assumptions:
-        _specialize_routines(sources, assumption, constants, summaries)
+        _specialize_routines(
+            sources, assumption, constants, summaries, selection.threaded
+        )
 
     passes: dict[str, _Outcome] = {}
 
@@ -1712,7 +1738,9 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         _Pass(
             "automatic",
             lambda chosen: sources.rewrite_each(
-                lambda _, text: keep_automatic_arrays(text, chosen, constants)
+                lambda _, text: keep_automatic_arrays(
+                    text, chosen, constants, selection.threaded
+                )
             ),
         ),
         _Pass(
@@ -1845,7 +1873,42 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             ("tag",),
         ),
     )
-    return _Rewrites(inlined, passes, selection)
+    return _Rewrites(
+        inlined,
+        passes,
+        selection,
+        {routine for routine, _ in automatic_arrays},
+    )
+
+
+def _find_refused_array_nests(
+    sources: _Sources, selection: Selection
+) -> dict[str, set[int]]:
+    """
+    Find the array statements of the requested routines that threads may run,
+    which would be nests if these were rewritten.
+
+    Returns their first lines by routine.
+    """
+    requested = replace(selection.selected, excluded=frozenset())
+    refused = Selected.make(
+        [name for name in selection.threaded if name in requested]
+    )
+    if not refused:
+        return {}
+
+    constants = collect_integer_constants(sources.texts.values())
+    found: dict[str, set[int]] = {}
+    for original, text in sources.texts.items():
+        if refused.may_hold(text):
+            _, arrays = keep_automatic_arrays(text, refused, constants, ())
+            found |= find_array_nests(
+                text,
+                refused,
+                sources.list_others(original),
+                {(record["routine"], record["array"]) for record in arrays},
+            )
+    return found
 
 
 def _make_report_records(outcome: _Outcome) -> list[dict[str, Any]]:
@@ -1947,21 +2010,17 @@ def prepare(
         project = _select_reached(
             project, directory, fortran=fortran, jobs=jobs
         )
-    sources = _configure(project, directory, fortran=fortran, jobs=jobs)
-
-    edited: Mapping[Path, str] = {}
-    if project.edit is not None:
-        # An edit whose place is not in the sources fails here, not once every
-        # entry has been compiled.
-        # The edit itself is made to the texts as they come out of the
-        # preparation.
-        edited = _apply_edit(project.edit, sources.texts)
+    project, sources, edited, opaque = _configure_beside_threads(
+        project, directory, fortran=fortran, jobs=jobs
+    )
 
     # Host code that runs while a stay is open is looked at, wherever the source
     # or the edit opens it.
     stays = find_stay_holders({**sources.texts, **edited}.values())
 
-    inlined, passes, selection = rewrite_sources(sources, project.selection)
+    inlined, passes, selection, keeping = rewrite_sources(
+        sources, project.selection
+    )
     selected = selection.selected
     lowered = [
         record for record in passes["reductions"].records if "tag" in record
@@ -1976,6 +2035,8 @@ def prepare(
         directory / EXTRACTED,
         stays=stays,
         outside_code=selection.outside_code,
+        threaded=selection.threaded,
+        array_nests=_find_refused_array_nests(sources, selection),
     )
     followed: list[str] = extracted["followed"]
 
@@ -2003,8 +2064,14 @@ def prepare(
         )
         package, piece_failures = _settle_gathers(package, gathered, sources)
         if _count_nests(package) < selection.minimum_nests:
+            refusals = dict.fromkeys(
+                f"; {item['routine']}: {item['reason']}"
+                for item in package["rejected"]
+                if item["routine"] in selection.threaded
+            )
             raise ValueError(
                 f"Entries cover {_count_nests(package)} loop nests; at least {selection.minimum_nests} are required"
+                + "".join(refusals)
             )
 
         # What the selected routines call is host code that is looked at where
@@ -2032,6 +2099,11 @@ def prepare(
             host.temporaries,
             [*lowered, *gathered],
             gathered=gathered,
+            checked=_name_checked_routines(
+                keeping, host.packages, passes["helpers"].records
+            )
+            if opaque
+            else {},
         )
 
         # What stands in for the copies that calls would hand routines that see
@@ -2162,6 +2234,137 @@ def _select_reached(
     )
 
 
+class _Configured(NamedTuple):
+    """What ``_configure_beside_threads`` returns."""
+
+    # With the routines that threads may run in its selection.
+    project: ResidentProject
+
+    sources: _Sources
+
+    # The texts that the project's edit changes, as it changes them.
+    edited: Mapping[Path, str]
+
+    # Whether threads make an **Opaque call**, which may run any routine.
+    opaque: bool
+
+
+def _configure_beside_threads(
+    project: ResidentProject, directory: Path, *, fortran: str, jobs: int
+) -> _Configured:
+    """
+    Configure a project's sources, with the routines that threads may run as
+    they are written.
+
+    Configuring removes the directives of the selected routines, so only the
+    constructs that it leaves count. A selected routine that one of them may
+    reach gets its directives back, and so may an internal routine, whose
+    constructs count then: this goes on until nothing gets any back.
+    """
+    selection = project.selection
+    chosen = selection.selected
+    attempts = 0
+    while True:
+        sources = _configure(project, directory, fortran=fortran, jobs=jobs)
+
+        # An edit whose place is not in the sources fails here, not once every
+        # entry has been compiled.
+        # The edit itself is made to the texts as they come out of the
+        # preparation.
+        edited = (
+            {}
+            if project.edit is None
+            else _apply_edit(project.edit, sources.texts)
+        )
+        threads = list_threaded_routines(
+            {**sources.texts, **edited}.values(),
+            outside_code=selection.outside_code,
+        )
+        removable = threads.removable
+        if edited and threads.holders:
+            # Selecting a routine does not remove what the edit adds to it.
+            unedited = list_threaded_routines(
+                sources.texts.values(), outside_code=selection.outside_code
+            ).removable
+            removable = {
+                holder: openings
+                for holder, openings in removable.items()
+                if unedited.get(holder) == openings
+            }
+        known = project.selection.threaded
+        project = replace(
+            project,
+            selection=replace(
+                selection,
+                threaded={
+                    name: _explain_threads(
+                        name, threads.holders, chosen, removable
+                    )
+                    for name in threads.holders
+                },
+            ),
+        )
+
+        if not any(
+            _loses_directives(name, chosen)
+            for name in threads.holders.keys() - known.keys()
+        ):
+            return _Configured(project, sources, edited, threads.opaque)
+
+        # The next attempt writes to the same place.
+        attempts += 1
+        aside = directory / THREADS / str(attempts)
+        aside.mkdir(parents=True)
+        for name in (CONFIGURED, REWRITTEN):
+            if (directory / name).exists():
+                (directory / name).rename(aside / name)
+
+
+def _loses_directives(routine: str, chosen: Selected) -> bool:
+    """
+    Tell whether configuring removes the directives of a routine: it is
+    ``chosen``, or stands in the lines of a host that is.
+    """
+    return routine in chosen or routine.rpartition("::")[0] in chosen
+
+
+def _explain_threads(
+    routine: str,
+    holders: Mapping[str, Sequence[str]],
+    chosen: Selected,
+    removable: Container[str],
+) -> str:
+    """
+    Explain why a routine that threads may run stays as it is written.
+
+    ``holders`` are the routines whose constructs reach each routine. A
+    ``chosen`` one keeps its constructs only because others reach it in turn:
+    those are named in its place. Selecting them helps where that would remove
+    the constructs of them all: where all are ``removable``.
+    """
+    behind = compute_closure(
+        holders[routine],
+        lambda holder: (
+            holders.get(holder, ()) if _loses_directives(holder, chosen) else ()
+        ),
+    )
+    named = sorted(
+        holder for holder in behind if not _loses_directives(holder, chosen)
+    )
+
+    # A selected routine keeps what an edit of the project put into it.
+    reason = (
+        "threads of an OpenMP construct in "
+        f"{' and '.join(named or holders[routine])} may run this routine"
+    )
+    if not named or any(holder not in removable for holder in named):
+        return reason
+    return (
+        f"{reason}; selecting {'each of them' if len(named) > 1 else named[0]}"
+        " too avoids this refusal"
+    )
+
+
 def _configure(
     project: ResidentProject, directory: Path, *, fortran: str, jobs: int
 ) -> _Sources:
@@ -2249,13 +2452,16 @@ def _build_final_texts(
     switched: Iterable[Mapping[str, Any]],
     *,
     gathered: Iterable[Mapping[str, Any]] = (),
+    checked: Mapping[str, str] = MappingProxyType({}),
 ) -> _FinalTexts:
     """
     Build the text of each source with the entry calls in place.
 
     The texts take the spliced sources, lend the storage of the temporaries,
     turn off the switch of each rewrite that did not compile (see
-    ``compiler.resident.switches``), and get the project's edit.
+    ``compiler.resident.switches``), stop where several threads call one of
+    the ``checked`` routines (see ``write_thread_checks``), and get the
+    project's edit.
     """
     replaced = {
         item["original"]["path"]: Path(item["replacement"]["path"])
@@ -2312,6 +2518,12 @@ def _build_final_texts(
             texts[source_path] = updated
             touched.add(source_path)
 
+    for original, text in list(texts.items()) if checked else ():
+        updated = write_thread_checks(text, checked)
+        if updated != text:
+            texts[original] = updated
+            touched.add(original)
+
     if project.edit is not None:
         changed = _apply_edit(project.edit, texts)
         touched.update(
@@ -2319,6 +2531,46 @@ def _build_final_texts(
         )
         texts.update(changed)
     return _FinalTexts(texts, touched)
+
+
+def _name_checked_routines(
+    keeping: Collection[str],
+    packages: Iterable[Mapping[str, Any]],
+    helpers: Iterable[Mapping[str, Any]],
+) -> dict[str, str]:
+    """
+    Name the routines that only one thread may call: those with an **Entry**
+    and those ``keeping`` arrays from call to call.
+
+    Each comes with the name that its user knows. For a **Version**, which the
+    ``helpers`` records name, that is the name of its original.
+    """
+    originals = {
+        record["callee"].rpartition("::")[0] + "::" + record["version"]: record[
+            "callee"
+        ]
+        for record in helpers
+        if "version" in record
+    }
+
+    def find_original(routine: str) -> str:
+        """An internal routine of a version belongs to its original."""
+        for version, callee in originals.items():
+            if (routine + "::").startswith(version + "::"):
+                return find_original(callee + routine.removeprefix(version))
+        return routine
+
+    return {
+        routine: find_original(routine)
+        for routine in {
+            *keeping,
+            *(
+                entry["entry_nests"]["routine"]
+                for package in packages
+                for entry in package["entries"]
+            ),
+        }
+    }
 
 
 def _apply_edit(edit: _Edit, texts: Mapping[Path, str]) -> Mapping[Path, str]:

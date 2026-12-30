@@ -155,9 +155,10 @@ through wrapper calls to code that accesses nonlocal arrays. Whole-array forward
 contiguous leading dimensions with fixed trailing indices need no extra access at such calls.
 Other expressions and sections count as uses.
 
-FTC avoids following unknown, `PURE` and `ELEMENTAL` Routines, calls inside unsplit host loops or parallel
-constructs, incompatible OpenMP contexts and callees reached through those paths. Their effects are
-handled at the call. A host OpenMP construct in a Followed routine normally gets one access around it.
+FTC avoids following unknown, `PURE` and `ELEMENTAL` Routines, calls inside unsplit host loops,
+Routines that [threads may call](#threads), incompatible OpenMP contexts and callees reached through
+those paths. Their effects are handled at the call. A host OpenMP construct in a Followed routine
+normally gets one access around it.
 
 - Include module and host-associated arrays reached through callees. Generated blocks can import visible
   module arrays. Private, hidden or unresolved effects can force publication.
@@ -179,6 +180,47 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
 - In `if (n > 3) deallocate(a)`, FTC can release `a` inside the IF. When Host access must precede
   a condition or loop, the host takes any array that might survive. For example, before
   `if (allocated(a)) deallocate(a, b)`, FTC releases `a` and the host takes `b`.
+
+### Threads
+
+**Only one thread at a time may run a Selected routine.** Threads would share its kept arrays and
+the residency domain, which has no lock. FTC checks each OpenMP `parallel`, `teams`, `task` and
+`taskloop` construct left in the prepared sources, including combined forms such as `parallel sections`.
+Preparation removes the directives of Selected routines, so their constructs do not count.
+
+| Threads of a construct | Effect |
+| --- | --- |
+| May call a Selected routine, directly or through other Routines | The Routine stays on the host as if it were not selected: no Entry, no kept array, and its OpenMP directives stay. |
+| Make an Opaque call | Selected routines keep their Entries. The program stops if one with an Entry or a kept array is called in a parallel region, and names it. |
+
+`selection.rejected` lists every Nest of such a Routine, including array statements that would have
+become Nests. Each reason names the Routines with the constructs. Select all of them too, and one
+thread runs the calls. The reason leaves out this advice where it would not help: a selection cannot
+name the Routine, as in a submodule, or your project's edit writes the construct.
+
+```fortran
+!$omp parallel do
+do j = 1, m
+  call column(q(:,j), n)
+end do
+```
+
+If `column` is selected and the Routine around this loop is not, `column` stays on the host.
+
+- **Calls** count by any name, including function references, generic names, type-bound names and calls from
+  internal Routines. A Routine passed as an argument counts as called.
+- **Shared names.** Of a generic name, an operator or assignment, only the specific routines that can
+  take the arguments count. All of them count where FTC does not know an argument's type, as for an
+  `ASSOCIATE` name of an array section.
+- **Opaque calls** also include statements that may run a `FINAL` binding or defined input or output,
+  and `INCLUDE` lines among the statements that threads run.
+- **Host access** happens at the call. FTC does not follow a Routine that threads may call, even one
+  that is not selected.
+- **Helpers.** An Entry can still take in such a Routine, unless its own OpenMP directives go beyond `simd`.
+- **The run-time check** uses `omp_in_parallel()`. It also stops calls inside `single`, `master` and
+  `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
+- **PURE Routines** keep nothing between calls and need no check.
+- **Not covered** are threads that C code starts and constructs in files that `INCLUDE` lines name.
 
 ### Dummy arrays and `TARGET`
 

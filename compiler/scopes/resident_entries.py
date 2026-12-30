@@ -14,11 +14,14 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Any
 
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import is_declared_pure, kind_of, walk_ancestors
 from compiler.ir import CompilationError
+from compiler.resident.change_summaries import write_openmp_source
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
@@ -36,6 +39,7 @@ from compiler.scopes.resident_export import (
     Exported,
     ExportSetting,
     export_followed,
+    export_refused,
     export_selected,
     export_split,
     make_host_statement_id,
@@ -60,6 +64,11 @@ from compiler.scopes.resident_records import (
 )
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
 from compiler.scopes.resident_temporaries import _list_temporaries
+from compiler.scopes.resident_threads import (
+    ThreadedRoutines,
+    find_threaded_routines,
+    holds_threads,
+)
 
 __all__ = [
     "compile_resident_entries",
@@ -68,6 +77,7 @@ __all__ = [
     "find_followed_routines",
     "make_host_statement_id",
     "list_reached_routines",
+    "list_threaded_routines",
     "make_compiling_pool",
 ]
 
@@ -178,6 +188,33 @@ def _read_program_names(paths: Iterable[Path]) -> set[str]:
             path.read_text(errors="replace")
         )
     }
+
+
+def list_threaded_routines(
+    texts: Iterable[str], *, outside_code: Sequence[str] = ()
+) -> ThreadedRoutines:
+    """
+    List the routines that the threads of the constructs of some sources run
+    (see ``find_threaded_routines``).
+
+    The texts are read as a compiler with OpenMP reads them, so a call on a
+    ``!$`` line counts. The routines of the OpenMP library call nothing back.
+    """
+    texts = list(texts)
+    if not any(map(holds_threads, texts)):
+        return ThreadedRoutines({}, False, {})
+
+    with TemporaryDirectory() as directory:
+        paths: list[Path] = []
+        for number, text in enumerate(texts):
+            path = Path(directory, f"source{number}.f90")
+            path.write_text(write_openmp_source(text) or text)
+            paths.append(path)
+
+        analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
+    facts = ExportFacts(analysis, (*outside_code, "omp_*"))
+    facts.finalizations = collect_finalizations(facts)
+    return find_threaded_routines(facts)
 
 
 def _find_reentering_callees(
@@ -358,6 +395,8 @@ def export_resident_entries(
     *,
     stays: Stays | None = None,
     outside_code: Sequence[str] = (),
+    threaded: Mapping[str, str] = MappingProxyType({}),
+    array_nests: Mapping[str, Collection[int]] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """
     Export resident numerical entries for explicit routines or glob patterns.
@@ -369,6 +408,13 @@ def export_resident_entries(
     of the selected routines.
     This includes routines and main programs whose statements may run
     during a stay.
+
+    ``threaded`` gives the reason why each routine that several threads may run
+    stays as it is written. Neither such a routine nor what it calls asks the
+    domain: their callers see to their arrays. The nests of the requested ones
+    are all rejected for that reason, and so are the array statements that
+    start in the lines ``array_nests`` gives for them: the preparation would
+    have written those as nests.
 
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
@@ -418,15 +464,21 @@ def export_resident_entries(
     selected_routines = [
         name
         for name in requested
-        if not is_declared_pure(analysis.routines[name].scope.node)
+        if name not in threaded
+        and not is_declared_pure(analysis.routines[name].scope.node)
     ]
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
+    # The preparation can write a call of a new Version where threads run it.
+    run_by_threads = {*threaded, *find_threaded_routines(facts).holders}
     followed, reaching, launching = find_followed_routines(
-        facts, selected_routines
+        facts, selected_routines, excluded=run_by_threads
     )
     held, held_reaching = find_held_routines(
-        facts, stays, launching, {*selected_routines, *followed}
+        facts,
+        stays,
+        launching,
+        {*selected_routines, *followed, *run_by_threads},
     )
     followed, reaching = (
         sorted({*followed, *held}),
@@ -461,7 +513,14 @@ def export_resident_entries(
         asking,
         called_in_loops=_find_called_in_loops(facts, asking),
     )
-    exports = [export_selected(setting, routine) for routine in requested]
+    exports = [
+        export_refused(
+            setting, routine, threaded[routine], array_nests.get(routine, ())
+        )
+        if routine in threaded
+        else export_selected(setting, routine)
+        for routine in requested
+    ]
     exports += [
         export_followed(setting, routine)
         for routine in followed

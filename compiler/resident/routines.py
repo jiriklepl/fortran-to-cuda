@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
 from types import MappingProxyType
@@ -550,6 +550,10 @@ class Selected:
 
     patterns: tuple[str, ...]
 
+    # Routines that are left out although a pattern may match them, and keep
+    # the text they were written with.
+    excluded: frozenset[str] = frozenset()
+
     @classmethod
     def make(cls, patterns: RoutinePatterns) -> Selected:
         """Make the selection of ``patterns``, which may be one already."""
@@ -560,8 +564,12 @@ class Selected:
         )
 
     def __contains__(self, qualified: object) -> bool:
-        return isinstance(qualified, str) and any(
-            fnmatchcase(qualified, pattern) for pattern in self.patterns
+        return (
+            isinstance(qualified, str)
+            and qualified not in self.excluded
+            and any(
+                fnmatchcase(qualified, pattern) for pattern in self.patterns
+            )
         )
 
     def __bool__(self) -> bool:
@@ -612,8 +620,12 @@ class Selected:
 
     def extend_with(self, patterns: Iterable[str]) -> Selected:
         """Make a selection of these routines and those of more patterns."""
-        return Selected(
-            (*self.patterns, *(pattern.lower() for pattern in patterns))
+        return replace(
+            self,
+            patterns=(
+                *self.patterns,
+                *(pattern.lower() for pattern in patterns),
+            ),
         )
 
 

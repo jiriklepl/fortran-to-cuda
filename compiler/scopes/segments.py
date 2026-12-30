@@ -9,15 +9,17 @@ mode-bearing workers and public planning interface.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.openmp import (
     list_directives,
+    read_construct_name,
     read_openmp_line,
     read_parts,
     skip_comments,
+    takes_loop,
 )
 from compiler.frontend.syntax import kind_of, list_children
 from compiler.ir import CompilationError
@@ -297,17 +299,36 @@ def is_residency_directive(node: Base) -> bool:
     return text.startswith("!$fort") and not is_loop_marker(text)
 
 
+def _find_end_directive(names: Mapping[int, str], opening: int) -> int | None:
+    """
+    Find the place of the directive that ends the construct opened at
+    ``opening``, in which one of the same name may nest.
+
+    ``names`` are the construct names of the directives by their places, in
+    order (see ``openmp.read_construct_name``).
+    """
+    steps = {names[opening]: 1, "end " + names[opening]: -1}
+    depth = 0
+    for place, name in names.items():
+        if place >= opening:
+            depth += steps.get(name, 0)
+            if depth == 0:
+                return place
+    return None
+
+
 def group_nodes(nodes: Sequence[Base]) -> list[Group]:
     """
     Group the nodes of a sequence: an OpenMP PARALLEL group becomes one item.
 
     Keeps whole joined groups as one native scheduling operation. Such a
-    group is a tuple of the nodes from a ``parallel`` directive to its
-    ``end parallel``, or from a ``parallel do`` directive to its loop and
-    the ``end parallel do`` after it, where there is one. Any other node
-    stays an item of its own. Raises where a ``parallel do`` is not followed
-    by its loop or is ended by another directive, and where a ``parallel``
-    is not ended.
+    group is a tuple of the nodes from a ``parallel`` or a combined directive,
+    such as ``parallel sections``, to its end directive.
+    From a directive of a loop, such as ``parallel do``, it goes to the loop
+    and the end directive after it, where there is one. Any other node
+    stays an item of its own. Raises where a loop's directive is not followed
+    by its loop or is ended by another directive, and where any other
+    construct is not ended.
 
     The comments and directives ahead of a construct stand beside it: the
     analysis takes them out of the construct that fparser puts them in
@@ -324,63 +345,53 @@ def group_nodes(nodes: Sequence[Base]) -> list[Group]:
     except ValueError as error:
         raise CompilationError(str(error)) from error
 
+    names = {
+        place: read_construct_name(directive.text)
+        for place, directive in directives.items()
+    }
+
     result: list[Group] = []
     index = 0
     while index < len(nodes):
-        opening = directives.get(index)
-        if opening and opening.words.startswith("parallel"):
-            combined = opening.words.startswith("parallel do")
-            ending = "end parallel do" if combined else "end parallel"
-            if combined:
-                loop = skip_comments(
-                    comments, opening.lines[-1] + 1, len(nodes)
-                )
-                if (
-                    loop >= len(nodes)
-                    or kind_of(nodes[loop]) != "Block_Nonlabel_Do_Construct"
-                ):
-                    raise CompilationError(
-                        "combined PARALLEL DO requires its original associated loop"
-                    )
+        name = names.get(index, "")
+        if not name.startswith("parallel"):
+            result.append(nodes[index])
+            index += 1
+            continue
 
-                end = skip_comments(comments, loop + 1, len(nodes))
-                closing = directives.get(end)
-                if closing and closing.words == ending:
-                    index_after = closing.lines[-1] + 1
-                    result.append(tuple(nodes[index:index_after]))
-                    index = index_after
-                else:
-                    if closing and closing.words.startswith("end parallel"):
-                        raise CompilationError(
-                            "combined PARALLEL DO has a mismatched original join"
-                        )
-
-                    # Fortran's END PARALLEL DO is optional.
-                    # The complete DO itself supplies the join; never absorb
-                    # following work.
-                    result.append(tuple(nodes[index : loop + 1]))
-                    index = loop + 1
-                continue
-
-            closing = next(
-                (
-                    item
-                    for place, item in directives.items()
-                    if place > index and item.words == ending
-                ),
-                None,
+        ending = "end " + name
+        if takes_loop(name):
+            loop = skip_comments(
+                comments, directives[index].lines[-1] + 1, len(nodes)
             )
-            if closing is None:
+            if loop >= len(nodes) or not kind_of(nodes[loop]).endswith(
+                "_Do_Construct"
+            ):
+                raise CompilationError(
+                    "combined PARALLEL DO requires its original associated loop"
+                )
+
+            end = skip_comments(comments, loop + 1, len(nodes))
+            closing = names.get(end, "")
+            if closing != ending and closing.startswith("end parallel"):
+                raise CompilationError(
+                    "combined PARALLEL DO has a mismatched original join"
+                )
+
+            # Fortran's END PARALLEL DO is optional.
+            # The complete DO itself supplies the join; never absorb
+            # following work.
+            last = directives[end].lines[-1] if closing == ending else loop
+        else:
+            end = _find_end_directive(names, index)
+            if end is None:
                 raise CompilationError(
                     "native PARALLEL group has no proven join"
                 )
+            last = directives[end].lines[-1]
 
-            end = closing.lines[-1]
-            result.append(tuple(nodes[index : end + 1]))
-            index = end + 1
-        else:
-            result.append(nodes[index])
-            index += 1
+        result.append(tuple(nodes[index : last + 1]))
+        index = last + 1
     return result
 
 

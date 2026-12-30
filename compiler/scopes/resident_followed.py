@@ -12,6 +12,7 @@ from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.openmp import read_construct_name, takes_loop
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
     find_statement_of,
@@ -104,8 +105,10 @@ def _find_threaded_statements(
 
     Returns them by identity, and whether the routine has an OpenMP directive
     outside of the constructs: such a routine is made to be called by the
-    threads of a construct elsewhere. A routine without statements has
-    ``execution`` None.
+    threads of a construct elsewhere. One with another construct than PARALLEL
+    and those of a loop, such as PARALLEL WORKSHARE, counts as well: it is not
+    followed, and ``reach`` selects nothing through it.
+    A routine without statements has ``execution`` None.
     """
     inside: set[int] = set()
     orphaned = False
@@ -115,6 +118,10 @@ def _find_threaded_statements(
         for group in group_nodes(sequence):
             if isinstance(group, tuple):
                 inside.update(id(item) for node in group for item in walk(node))
+                name = read_construct_name(read_directive(group[0]) or "")
+                orphaned = orphaned or not (
+                    name == "parallel" or takes_loop(name)
+                )
             elif kind_of(group) == "Comment":
                 orphaned = orphaned or read_directive(group) is not None
             elif isinstance(getattr(group, "content", None), list):

@@ -39,6 +39,7 @@ Preparation removes OpenMP directives in Selected routines so one caller dispatc
 during an active epoch. Inactive epochs and rejected Nests use the original loop bodies,
 which can now run serially. Empty iteration spaces need no launch.
 [Directives](../docs/residency.md#directives) control when arrays stay on the GPU.
+A Selected routine that [OpenMP threads elsewhere may call](../docs/residency.md#threads) stays as written.
 
 ### Select routines
 

@@ -29,7 +29,7 @@ from compiler.frontend.component_bindings import (
 )
 from compiler.frontend.kind_imports import KindImports
 from compiler.frontend.kinds import KindScope
-from compiler.frontend.openmp import list_directives
+from compiler.frontend.openmp import list_directives, read_construct_name
 from compiler.frontend.resolver import (
     Origins,
     Resolver,
@@ -164,7 +164,9 @@ def _attach_execution_directives(node: Base) -> None:
             break
 
     opening = next(list_directives([str(item) for item in trailing]), None)
-    if opening is None or not re.match(r"(?i)parallel(?:\s|$)", opening.text):
+    if opening is None or not read_construct_name(opening.text).startswith(
+        "parallel"
+    ):
         return
 
     for parent, comment in containers:
