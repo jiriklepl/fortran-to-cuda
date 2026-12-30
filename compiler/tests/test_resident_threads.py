@@ -364,7 +364,7 @@ def write_reason(holders: str) -> str:
     """Write why a routine stays on the host that threads of these may run."""
     return (
         f"threads of an OpenMP construct in {holders} may run this routine; "
-        f"selecting {holders} too avoids this refusal"
+        f"selecting {holders} too avoids this rejection"
     )
 
 
@@ -685,6 +685,19 @@ def test_rejection_names_construct_behind_selected_one(tmp_path):
     }
     assert {item["reason"] for item in rejected} == {
         write_reason("sweeps::sweep")
+    }
+
+
+def test_rejection_asks_for_no_selection_of_refused_routine(tmp_path):
+    columns = COLUMNS.replace(
+        "call column(q, n)",
+        "if (n < 0) goto 10\n!$omp parallel\ncall column(q, n)\n!$omp end parallel\n10 continue",
+    )
+    prepared, _ = prepare_sweeps(
+        tmp_path, CONSTRUCTS["serial"], ("columns::*",), columns=columns
+    )
+    assert {item["reason"] for item in prepared["selection"]["rejected"]} == {
+        "threads of an OpenMP construct in columns::through may run this routine"
     }
 
 

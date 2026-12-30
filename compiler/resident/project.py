@@ -2336,8 +2336,9 @@ def _configure_beside_threads(
             outside_code=project.selection.outside_code,
         )
         before = project.selection.threaded
+        refused = {item["routine"] for item in sources.refused}
         threaded = {
-            name: _explain_threads(holders, chosen)
+            name: _explain_threads(holders, chosen, refused)
             for name, holders in threads.holders.items()
         }
         project = replace(
@@ -2355,19 +2356,25 @@ def _configure_beside_threads(
             rmtree(directory / name, ignore_errors=True)
 
 
-def _explain_threads(holders: Sequence[str], chosen: Selected) -> str:
+def _explain_threads(
+    holders: Sequence[str], chosen: Selected, refused: set[str]
+) -> str:
     """
     Explain why a routine stays as it is written that threads of constructs in
     ``holders`` may run.
 
     A ``chosen`` holder has a construct only because threads run it, too: then
-    those that reach it are among the others.
+    those that reach it are among the others. One of the ``refused`` routines
+    cannot be selected, though a pattern may match it.
     """
-    others = [name for name in holders if name not in chosen] or holders
-    return (
-        f"threads of an OpenMP construct in {' and '.join(others)} may run this "
-        f"routine; selecting {' and '.join(others)} too avoids this refusal"
-    )
+    others = [
+        name for name in holders if name not in chosen or name in refused
+    ] or holders
+    names = " and ".join(others)
+    reason = f"threads of an OpenMP construct in {names} may run this routine"
+    if not refused.isdisjoint(others):
+        return reason
+    return f"{reason}; selecting {names} too avoids this rejection"
 
 
 def _configure(
