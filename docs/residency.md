@@ -205,8 +205,8 @@ ends at a call that hands over a Routine that may run one of its Entries.
 
 For `c_funloc(run)` with a Dummy argument `run`, the Routines count that known calls hand over. For a procedure
 pointer, those count that `run => note` gives it, in any Routine. Where FTC finds none, each Routine counts that
-something besides a call names. FTC does not look into files of `INCLUDE` lines. Any other library is taken to run
-the [callbacks](#callbacks) it gets only while it is called.
+something besides a call names. FTC does not look into files of `INCLUDE` lines. It assumes that any other
+library runs the [callbacks](#callbacks) it gets only during calls of that library, the first or a later one.
 
 ### Objects passed by C address
 
