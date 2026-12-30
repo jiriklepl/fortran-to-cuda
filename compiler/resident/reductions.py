@@ -168,7 +168,7 @@ from compiler.resident.elements import (
     rewrite_element,
 )
 from compiler.resident.iteration_space import Row, are_disjoint, describe_row
-from compiler.resident.later_reads import LaterReads
+from compiler.resident.later_reads import LaterReads, find_carried
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
@@ -779,10 +779,10 @@ def _collect_private_scalars(
     names, reads = routine.names, routine.later_reads
     loop, variable = innermost
     inner_variables = _scan(loop).loop_variables - {variable}
+    escaping = collect_escaping_names(names.node)
     temporaries: dict[str, str] = {}
     scalars = (set(assigned) | inner_variables) - set(accumulated)
     later = reads.find_later(nest, scalars.difference(private))
-    renamed = reads.list_renamed(nest)
 
     for name in sorted(scalars):
         declaration = names.find_host_declaration(name, nest)
@@ -796,16 +796,18 @@ def _collect_private_scalars(
         if name not in private:
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
-            if not names.declares(name) or reads.outlives_call(name):
+            if not names.declares(name) or name in escaping:
                 return f"{name} is not local to the routine and no private clause names it"
-            if name in renamed or reads.has_other_name(name):
-                return f"{name} may have another name and no private clause names it"
-            if name in later:
+            if reads.may_be_hidden(name):
+                return f"{name} may be read elsewhere and no private clause names it"
+            if name in later.certain:
                 return f"{name} is read after the nest and no private clause names it"
+            if name in later.unknown:
+                return f"{name} may be read after the nest and no private clause names it"
 
         temporaries[name] = declaration.dtype
 
-    for name in reads.find_carried(Loop(loop).list_body(), temporaries):
+    for name in sorted(find_carried(Loop(loop).list_body(), temporaries)):
         # Each iteration computes in copies of its own: none sees the value an
         # iteration before it left.
         return f"{name} carries a value from one iteration to the next"
@@ -5206,7 +5208,7 @@ def _split_accumulations(
     routines: Selected,
     sources: Sequence[str],
     split_sources: SplitSources,
-) -> tuple[str, list[SplitNest | Kept]]:
+) -> tuple[str, list[SplitNest]]:
     """
     Split each nest of the selected routines that accumulates the scalars of its
     ``!$fort reduction`` line beside other assignments in two.
@@ -5265,16 +5267,14 @@ def _split_accumulations(
 
     ``sources`` are the texts of the project's other sources, for what the names
     of a module stand for.
-    Returns the new text and a record for each nest split. For one that a split
-    would not help, the record says why the rewrite would not take its
-    accumulations.
+    Returns the new text and a record for each nest split.
     """
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
     lines = rewrite.lines
-    records: list[SplitNest | Kept] = []
+    records: list[SplitNest] = []
     for routine in _list_routines(
         rewrite, sources, split_sources=split_sources
     ):
@@ -5299,9 +5299,9 @@ def _split_accumulations(
                 # A split must help one of the two nests to leave the host.
                 # The rest gains nothing where it writes no elements, or where
                 # an entry would lose a scalar that is read afterwards.
-                _, nest, reduced = reductions.analyse(
+                reduced = reductions.analyse(
                     candidate, division.list_left_out()
-                )
+                ).info
                 if not isinstance(reduced, _Nest) and (
                     not division.writes_elements
                     or routine.later_reads.reads_certainly(
@@ -5309,9 +5309,6 @@ def _split_accumulations(
                         division.list_computed() - candidate.private,
                     )
                 ):
-                    if reduced is not None:
-                        place = routine.read_place(read_line_span(nest)[0])
-                        records.append({**place, "reason": reduced})
                     continue
 
                 rewrite.edits.append(
@@ -5380,7 +5377,6 @@ def lower_reductions(
 
     lines, edits = rewrite.lines, rewrite.edits
     records: list[ReductionRecord] = [*split]
-    explained = {record["line"] for record in split if "reason" in record}
     kept_values: dict[str, dict[str, _Cell]] = {}
     numbers = Numbered(Prefix.REDUCTION)
     for routine in _list_routines(
@@ -5401,11 +5397,7 @@ def lower_reductions(
             kept_values[scope.qualified] = cells
 
         reductions.rewrite(cells, numbers)
-        records += [
-            record
-            for record in map(given.write_given_line, reductions.records)
-            if "reason" not in record or record["line"] not in explained
-        ]
+        records += map(given.write_given_line, reductions.records)
 
     # A stated order is used or not; either way the line has done its work.
     # A marker line inside a replaced nest cannot occur: nests with directives

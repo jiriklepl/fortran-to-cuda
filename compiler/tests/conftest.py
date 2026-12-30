@@ -24,6 +24,7 @@ from compiler.tests.resident_application_support import (
     count_build_jobs,
     require_cuda_toolchain,
 )
+from compiler.tests.resident_host_entries_support import build_host_runtime
 
 
 @pytest.fixture(scope="session")
@@ -154,6 +155,14 @@ def mpi_patterns(request: pytest.FixtureRequest) -> tuple[str, ...]:
 def build_reference_runtime(build_cache: Path) -> Path:
     """Return the directory containing the reference object and library."""
     return scoped.build_reference_runtime(build_cache)
+
+
+@pytest.fixture(scope="session", name="host_runtime")
+def provide_host_runtime(
+    build_cache: Path, reference_runtime: Path
+) -> tuple[str, ...]:
+    """Return the options for programs whose **Entries** run on the host."""
+    return build_host_runtime(build_cache, reference_runtime)
 
 
 @pytest.fixture(scope="session", name="runtime")

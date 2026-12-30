@@ -7,16 +7,20 @@ device copies in host memory.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 from compiler.resident.build import fill_cache_entry
 from compiler.resident.project import PreparedProject
 from compiler.tests.resident_application_support import (
     list_resident_modules,
+    prepare_sources,
     read_compiler_report,
     read_entry_source,
     require_fortran,
+    run_fortran_program,
 )
 from compiler.tests.source_paths import SCOPED
 
@@ -145,4 +149,90 @@ def write_host_sources(prepared: PreparedProject) -> str:
             *(path.read_text() for path in paths),
             *map(_write_host_entry, entries),
         ]
+    )
+
+
+class Run(NamedTuple):
+    """What a call of a routine leaves."""
+
+    # How many Entries ran.
+    launches: int
+
+    # Those of ``y``, ``x``, ``s`` and ``hist``.
+    values: list[int]
+
+
+class Runs(NamedTuple):
+    """What the calls of a program leave, by the routines that they call."""
+
+    # As written.
+    original: dict[str, Run]
+
+    # As prepared.
+    prepared: dict[str, Run]
+
+    project: PreparedProject
+
+
+_MAIN = dedent("""\
+    program main
+      use, intrinsic :: iso_c_binding, only: c_int, c_size_t
+      use fort_resident_application, only: resident
+      use host_entries, only: launches
+      use m
+      implicit none
+      integer :: x(5), y(2), s, hist(5)
+    {calls}
+      call resident%close()
+    end program
+    """)
+
+_CALL = dedent("""\
+    x = [-4, 1, 2, -3, 5]
+    y = 0
+    s = 0
+    hist = 0
+    launches = 0
+    call resident%begin_epoch(0_c_int, 1048576_c_size_t)
+    call {name}(x, y, s, hist, 1)
+    call resident%end_epoch()
+    print '(*(i0, 1x))', launches, y, x, s, hist
+    """)
+
+
+def run_routines(
+    directory: Path,
+    module: str,
+    names: Sequence[str],
+    host_runtime: Sequence[str],
+) -> Runs:
+    """
+    Run the routines ``names`` of the module ``m`` as written and as prepared.
+
+    Each takes the arrays ``x``, ``y`` and ``hist`` around the scalar ``s``, and
+    the number 1.
+    """
+    calls = "".join(_CALL.format(name=name) for name in names)
+    main = _MAIN.format(calls=calls)
+
+    def run(place: str, source: str) -> dict[str, Run]:
+        printed = run_fortran_program(
+            directory / place, [source, main], host_runtime
+        )
+        rows = [map(int, line.split()) for line in printed.splitlines()]
+        return {
+            name: Run(launches, values)
+            for name, (launches, *values) in zip(names, rows, strict=True)
+        }
+
+    project, _ = prepare_sources(
+        directory,
+        {"m.f90": module},
+        tuple(f"m::{name}" for name in names),
+        minimum_nests=0,
+    )
+    return Runs(
+        run("original", module),
+        run("prepared-run", write_host_sources(project)),
+        project,
     )

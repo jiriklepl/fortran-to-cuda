@@ -268,7 +268,7 @@ def _find_defined_binding(
 
 def _describe_counter(
     analysis: SourceEffects, routine: Routine, counter: DoCounter
-) -> Effects[str]:
+) -> Effects:
     """
     Describe what a counted DO does before its first iteration: it reads its
     bounds and sets its variable.
@@ -296,7 +296,7 @@ def collect_later_reads(
     of control is unknown.
     """
 
-    def describe(part: Base) -> Effects[str]:
+    def describe(part: Base) -> Effects:
         """Describe a part of the routine (see ``control_flow.Describe``)."""
         if kind_of(part) in {"Assignment_Stmt", "Call_Stmt"}:
             reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
@@ -312,7 +312,7 @@ def collect_later_reads(
         return Effects(_collect_reads(analysis, routine, part))
 
     flow = ControlFlow(list_children(routine.execution))
-    return set(flow.find_later_reads(nests, roots, describe))
+    return flow.find_later_reads(nests, roots, describe).possible
 
 
 def collect_upward_reads(
