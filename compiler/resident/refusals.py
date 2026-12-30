@@ -16,7 +16,6 @@ not read a source.
 from __future__ import annotations
 
 import argparse
-import re
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
@@ -33,13 +32,10 @@ from compiler.ir import FileLine
 from compiler.resident.configure import preprocess
 from compiler.resident.editing import (
     normalize_line_ends,
-    uncomment_openmp_lines,
+    replace_openmp_sentinels,
 )
 from compiler.resident.routines import list_routines
 from compiler.scopes.line_maps import LineMap
-
-# Where the parser says that a text is no valid Fortran.
-_ERROR_LINE = re.compile(r"at line (\d+)")
 
 SUFFIXES = frozenset({".f90", ".f95", ".f03", ".f08", ".f18"})
 
@@ -61,36 +57,8 @@ def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
     """
     List the forms of a preprocessed source that are not accepted.
 
-    The passes read a line that only OpenMP compiles, such as ``!$ goto 10``,
-    as a comment, so a form on such a line stops the preparation.
-    """
-    found = _read_forms(text)
-    for refusal, routine in found:
-        yield RefusedForm(refusal.form, line_map[refusal.line - 1], routine)
-
-    built = uncomment_openmp_lines(text)
-    if built == text:
-        return
-
-    try:
-        hidden = [refusal for refusal, _ in _read_forms(built)]
-    except FortranSyntaxError as error:
-        found_line = _ERROR_LINE.search(str(error))
-        line = 1 if found_line is None else int(found_line[1])
-        hidden = [Refusal("source code that it cannot read", line)]
-
-    shown = {refusal for refusal, _ in found}
-    for form, line in dict.fromkeys(hidden):
-        if (form, line) not in shown:
-            yield RefusedForm(
-                f"{form} in a build with OpenMP", line_map[line - 1], None
-            )
-
-
-def _read_forms(text: str) -> list[tuple[Refusal, str | None]]:
-    """
-    Read the forms of a text that are not accepted, each with the qualified
-    name of the **Routine** it concerns, or None for the whole source.
+    The text comes from ``replace_openmp_sentinels``: a line that only OpenMP
+    compiles, such as ``!$ goto 10``, is one like any other.
     """
     tree = parse_fortran(text)
     source, routines = find_refusals(tree)
@@ -103,7 +71,8 @@ def _read_forms(text: str) -> list[tuple[Refusal, str | None]]:
             for routine in list_routines(tree)
             if id(routine.node) in routines
         )
-    return found
+    for refusal, routine in found:
+        yield RefusedForm(refusal.form, line_map[refusal.line - 1], routine)
 
 
 def _check_source(
@@ -114,7 +83,8 @@ def _check_source(
         output = preprocess(path, fortran, defines, include)
         return list(
             list_refused_forms(
-                normalize_line_ends(output.text), output.line_map
+                replace_openmp_sentinels(normalize_line_ends(output.text)),
+                output.line_map,
             )
         )
     except (

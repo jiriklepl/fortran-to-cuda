@@ -113,6 +113,11 @@ SOURCE_FORMS = {
     "include in routine": Form(
         "an INCLUDE line", "include", statement="include 'body.inc'"
     ),
+    "final on OpenMP line": Form(
+        "a FINAL binding",
+        "!$ final",
+        module=FINAL_TYPE.replace("  final ::", "  !$ final ::"),
+    ),
 }
 
 # A **Routine** with one of these is not selected or followed.
@@ -132,6 +137,11 @@ ROUTINE_FORMS = {
         "a branch to a label",
         "if (n)",
         statement="if (n) 10, 20, 20\n10 x(1) = 1\n20 continue",
+    ),
+    "goto on OpenMP lines": Form(
+        "a branch to a label",
+        "!$ if",
+        statement="!$ if (n > 1 .and. &\n!$   n < 9) go to 10\n10 continue",
     ),
     "error label": Form(
         "a branch to a label",
@@ -176,54 +186,6 @@ ROUTINE_FORMS = {
 }
 
 
-# A build with OpenMP compiles these lines, which are comments otherwise.
-HIDDEN_FORMS = {
-    "final": Form(
-        "a FINAL binding",
-        "!$ final",
-        module=FINAL_TYPE.replace("  final ::", "  !$ final ::"),
-    ),
-    "common": Form("COMMON", "!$ common", declaration="!$ common /shared/ c"),
-    "volatile": Form(
-        "VOLATILE", "!$ integer", declaration="!$ integer, volatile :: c"
-    ),
-    "entry": Form(
-        "an ENTRY statement", "!$ entry", statement="!$ entry second(x)"
-    ),
-    "continued goto": Form(
-        "a branch to a label",
-        "!$ if",
-        statement="!$ if (n > 1 .and. &\n!$   n < 9) go to 10\n10 continue",
-    ),
-    "arithmetic if": Form(
-        "a branch to a label",
-        "!$ if",
-        statement="!$ if (n) 10, 20, 20\n10 x(1) = 1\n20 continue",
-    ),
-    "alternate return": Form(
-        "a branch to a label",
-        "!$ call",
-        statement="!$ call check(n, *10)\n10 continue",
-    ),
-    "equivalence in module": Form(
-        "EQUIVALENCE outside a routine",
-        "!$ equivalence",
-        module="integer :: c, d\n!$ equivalence (c, d)",
-    ),
-}
-
-
-@pytest.mark.parametrize("form", HIDDEN_FORMS.values(), ids=HIDDEN_FORMS)
-def test_form_that_only_openmp_compiles_stops_preparation(tmp_path, form):
-    place = re.escape(f"flow.f90:{form.find_line()}: ")
-    with pytest.raises(
-        ValueError, match=f"{place}.*{re.escape(form.message)}.*OpenMP"
-    ):
-        prepare_sources(
-            tmp_path, {"flow.f90": form.write_source()}, ("flow::*",)
-        )
-
-
 @pytest.mark.parametrize("form", SOURCE_FORMS.values(), ids=SOURCE_FORMS)
 def test_form_stops_preparation_at_its_line(tmp_path, form):
     place = re.escape(f"flow.f90:{form.find_line()}: ")
@@ -258,7 +220,8 @@ def test_pattern_leaves_out_and_reports_routine_with_refused_form(
     assert report["selection"]["entries"] == 1
 
     # The refused **Routine** keeps its statements.
-    for line in (form.declaration + form.statement).splitlines():
+    statements = (form.declaration + form.statement).replace("!$", "  ")
+    for line in statements.splitlines():
         assert line in texts["flow.f90"]
 
 
@@ -462,7 +425,7 @@ def run_check(folder, *options):
 
 
 def test_command_lists_refused_forms_of_folder(tmp_path):
-    goto = ROUTINE_FORMS["goto"]
+    goto = ROUTINE_FORMS["goto on OpenMP lines"]
     final = SOURCE_FORMS["final"]
     (tmp_path / "deep").mkdir()
     (tmp_path / "jump.f90").write_text(
@@ -536,78 +499,6 @@ def test_pattern_that_matches_only_refused_routine_reports_it(tmp_path):
     )
     assert report["selection"]["entries"] == 1
     assert [item["routine"] for item in report["refused"]] == ["legacy::old"]
-
-
-HALF_JOINED = dedent("""\
-    module m
-      implicit none
-      real(8), allocatable :: a(:), b(:), c(:)
-      logical :: verbose
-    contains
-      subroutine step(n)
-        integer, intent(in) :: n
-        integer :: i
-        !$ if (verbose) then
-        do i = 1, n
-          b(i) = 2*a(i)
-        end do
-        !$ end if
-        do i = 1, n
-          c(i) = b(i) + 1
-        end do
-      end subroutine
-    end module
-    """)
-
-HALF_PRUNED = dedent("""\
-    module m
-      implicit none
-      real(8), allocatable :: a(:), b(:)
-    contains
-      subroutine step(n)
-        integer, intent(in) :: n
-        call fill(n)
-      end subroutine
-      subroutine fill(n, w)
-        integer, intent(in) :: n
-        real(8), intent(in), optional :: w
-        integer :: j
-        if (.not. present(w)) then
-          !$omp parallel do
-          do j = 1, n
-            b(j) = 2*a(j)
-          end do
-        !$ else
-        !$  b(1) = 0
-        end if
-      end subroutine
-    end module
-    """)
-
-
-@pytest.mark.parametrize(
-    "source", [HALF_JOINED, HALF_PRUNED], ids=["joined nests", "pruned copy"]
-)
-def test_rewrite_that_halves_construct_of_openmp_lines_is_prepared(
-    tmp_path, source
-):
-    # An **Entry** of both nests, or a copy without the IF, keeps only one of
-    # the lines that open, divide and close the construct.
-    report, _ = prepare_sources(tmp_path, {"m.f90": source}, ("m::*",))
-    assert report["selection"]["entries"] > 0
-
-
-def test_source_that_openmp_build_cannot_read_stops_preparation(tmp_path):
-    source = FLOW.format(
-        module="!$ use omp_lib",
-        declaration="",
-        statement="!$ x(1) = = 1",
-    )
-    line = 1 + source.splitlines().index("    !$ x(1) = = 1")
-    with pytest.raises(
-        ValueError, match=rf"flow\.f90:{line}: .*cannot read.*OpenMP"
-    ):
-        prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
 
 
 def write_printing_step(nest, printed, via="show"):

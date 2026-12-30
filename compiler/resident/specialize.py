@@ -53,7 +53,6 @@ from compiler.resident.change_summaries import (
     ChangeSummaries,
     FollowedChanges,
     list_own_statements,
-    write_openmp_source,
 )
 from compiler.resident.editing import (
     INTEGER_LITERAL,
@@ -63,6 +62,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
     uncomment_openmp_line,
+    uncomment_openmp_lines,
 )
 from compiler.resident.named_constants import IntegerConstants
 from compiler.resident.names import (
@@ -699,7 +699,7 @@ def specialize(
     if summaries.with_openmp is not summaries:
         openmp = summaries.with_openmp
         with_openmp = _Reading.read(
-            write_openmp_source(text),
+            uncomment_openmp_lines(text),
             openmp,
             IntegerConstants(openmp.modules.resolver),
         )

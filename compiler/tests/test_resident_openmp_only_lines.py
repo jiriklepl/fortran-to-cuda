@@ -77,7 +77,7 @@ CASES = {
         declarations="!$ use omp_lib",
     ),
     "declares_last": Case(
-        "NEST\n", declarations="integer :: n\n!$ include 'omp_lib.h'"
+        "NEST\n", declarations="integer :: n\n!$ integer :: m"
     ),
     "comment_after_statement": Case("""\
         NEST

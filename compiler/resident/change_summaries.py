@@ -34,7 +34,7 @@ A preparation makes lines that only OpenMP compiles ordinary ones first (see
 ``configure.configure_sources``). Of texts that still have such lines, the
 summaries read each as a comment: ``!$ mode = 2`` changes nothing.
 ``ChangeSummaries.with_openmp`` reads them as a compiler with OpenMP does,
-each such line the statement it holds (see ``write_openmp_source``).
+each such line the statement it holds (see ``editing.uncomment_openmp_lines``).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from functools import partial
 from typing import NamedTuple
 
 from fparser.two import Fortran2003
-from fparser.two.utils import Base, FortranSyntaxError, walk
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import (
     map_actual_arguments,
@@ -928,7 +928,7 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
     ``Routine.qualified`` writes it: ``config::step``, ``$external::f``.
 
     With ``compiles_openmp``, the summaries read each source as
-    ``write_openmp_source`` writes it.
+    ``uncomment_openmp_lines`` writes it.
     """
 
     def __init__(
@@ -940,7 +940,7 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         texts = list(texts)
         outside_code = tuple(outside_code)
 
-        openmp_texts = [write_openmp_source(text) for text in texts]
+        openmp_texts = [uncomment_openmp_lines(text) for text in texts]
         if compiles_openmp:
             texts = openmp_texts
 
@@ -1150,25 +1150,6 @@ def summarize_changes(
     a module, calls a routine that no source defines.
     """
     return ChangeSummaries(texts, outside_code)
-
-
-def write_openmp_source(text: str) -> str:
-    """
-    Write a source as a compiler with OpenMP reads it (see
-    ``editing.uncomment_openmp_lines``).
-
-    Returns the text itself where a pass split a construct whose statements
-    only OpenMP compiles: the block around an **Entry** of two nests may begin
-    after ``!$ if (verbose) then`` and hold its ``!$ end if``. Such a text
-    compiles only without OpenMP.
-    """
-    source = uncomment_openmp_lines(text)
-    if source != text:
-        try:
-            parse_fortran(source)
-        except FortranSyntaxError:
-            return text
-    return source
 
 
 def _read_routine(scopes: Scopes, routines: SourceRoutines) -> _Routine:

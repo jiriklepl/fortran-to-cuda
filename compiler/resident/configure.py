@@ -276,34 +276,33 @@ def configure_sources(
     for output in outputs:
         source, before, command = output.source, output.before, output.command
 
-        # What a build with OpenMP compiles, as every build of the copies is.
+        # Every build of the copies uses OpenMP, so the lines that only OpenMP
+        # compiles become ordinary ones.
+        #
         # One statement to a line, so that an edit of the lines of a statement
         # changes no other, and lines that end where the parser's do.
-        given = normalize_line_ends(output.text)
-        normalized = replace_openmp_sentinels(given)
+        normalized = replace_openmp_sentinels(normalize_line_ends(output.text))
         with trace_changes():
             text = separate_statements(normalized)
             line_map = follow_line_map(normalized, output.line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
-        if normalized != given or selected.may_hold(text):
-            tree = _parse_configured(text, line_map)
-            for scope in selected.select_from(tree):
-                first, last = (
-                    get_item_span(read_header(scope.node))[0],
-                    get_item_span(scope.node.content[-1])[1],
+        for scope in selected.select_from(_parse_configured(text, line_map)):
+            first, last = (
+                get_item_span(read_header(scope.node))[0],
+                get_item_span(scope.node.content[-1])[1],
+            )
+            ends = _find_loop_ends(scope.node) if promising else None
+            removed += [
+                {
+                    "line": index + 1,
+                    "directive": directive,
+                    "routine": scope.qualified,
+                }
+                for index, directive in serialize_openmp(
+                    lines, first - 1, last, ends=ends, free=free
                 )
-                ends = _find_loop_ends(scope.node) if promising else None
-                removed += [
-                    {
-                        "line": index + 1,
-                        "directive": directive,
-                        "routine": scope.qualified,
-                    }
-                    for index, directive in serialize_openmp(
-                        lines, first - 1, last, ends=ends, free=free
-                    )
-                ]
+            ]
 
         target = directory / make_distinct_name(source)
         target.write_text("".join(lines))
@@ -334,7 +333,7 @@ def configure_sources(
 def _parse_configured(text: str, line_map: LineMap) -> Program:
     """
     Parse a configured text. A line that the parser cannot read, such as
-    ``!$ do concurrent (i = 1:n) shared(n, d)``, raises an error that names its
+    ``do concurrent (i = 1:n) shared(n, d)``, raises an error that names its
     place in the user's source.
     """
     try:
