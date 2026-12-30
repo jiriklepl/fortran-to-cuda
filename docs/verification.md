@@ -310,8 +310,7 @@ for variant in dp sp; do
 done
 ```
 
-Between runs, keep the input checkouts in place and `XDG_CACHE_HOME` unchanged
-to [reuse preparations](#shared-runs-and-cache).
+Between runs, keep `XDG_CACHE_HOME` unchanged to [reuse preparations](#shared-runs-and-cache).
 
 ### Check source Nests
 
@@ -402,10 +401,26 @@ If only the comparison process is killed, its compiler holds the lock until it e
 - **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
   Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
   Changing output paths can change Entry hashes through `__FILE__`.
-- **Reuse** — `Reusing` requires the same compiler commit, description, variant, preprocessor and inputs,
-  including input paths, commits and local edits. Moving an input checkout or amending a commit message
-  forces `Preparing`. So does setting `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH`.
-  Inputs are rechecked on cache hits.
+- **Reuse** — `Reusing` names the requested commit and the one that was prepared. They can differ
+  if [everything a preparation reads](#what-reuse-requires) is the same.
+
+#### What reuse requires
+
+| Same in both | Details |
+| --- | --- |
+| Committed files | All except `.github/`, `compiler/tests/`, `containers/`, `docs/`, `scripts/` and Markdown. The description's folder always counts in full. |
+| Settings | Path of the description, variant and `--fortran` compiler |
+| Inputs | All files in each checkout, including local edits and build products. The commit does not count. The path counts only for inputs that are read in place, without a `copy` list in the description. |
+| Versions | Python, fparser and islpy |
+
+These always force `Preparing`:
+
+- `CPATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` is set.
+- An input or the commit contains a symbolic link.
+
+If a file in the description's folder contains `..`, only the same commit can be reused.
+Inputs are checked against the description's revisions on every reuse.
+After reuse, `preparation/application/source-inputs.json` names the checkouts that were prepared first.
 
 ### GPU builds
 
