@@ -1795,6 +1795,10 @@ end do
     )
     assert prepare_helpers(computed, ["m::add"]) == (computed, [])
 
+    # Above an IF, the directive would speak of the loop.
+    stated = COMPONENTS.replace("case (1)", "!$fort host\n    case (1)")
+    assert prepare_helpers(stated, ["m::add"]) == (stated, [])
+
 
 def test_point_loop_that_calls_into_another_source_is_entry(tmp_path):
     # The law reads a variable of its module in a branch, which the forces'
