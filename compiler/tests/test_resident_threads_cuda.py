@@ -21,6 +21,7 @@ from compiler.tests.test_resident_threads import (
     CONSTRUCTS,
     MAIN,
     PLAIN,
+    PRINTING,
     SHARED,
     TEAMS,
     WORK,
@@ -89,17 +90,18 @@ CASES = {
     ),
 }
 
-# Threads call `column` through a pointer, or through a routine that they enter
-# at its ENTRY statement.
+# Threads call `column` through a pointer.
 # That ends an epoch, so nothing launches there; `serial` has such threads in a
 # routine that it never calls.
 OPAQUE_CASES = {
     "threads": ThreadCase(COLUMNS + write_opaque_sweep("pointer")),
-    "entry": ThreadCase(
-        COLUMNS.replace(
-            "call column(q, n)", "entry second(q, n)\ncall column(q, n)"
+    # `column` has no Entry, but lost the directive by which threads share it.
+    "lost": ThreadCase(
+        PRINTING
+        + write_sweep(
+            "at => column\n" + TEAMS.replace("column", "at"),
+            declared="procedure(column), pointer :: at",
         )
-        + write_opaque_sweep("ENTRY statement")
     ),
     "serial": ThreadCase(
         COLUMNS
@@ -145,13 +147,13 @@ def write_group(cases: dict[str, ThreadCase]) -> ProgramGroup:
     )
 
 
-@pytest.fixture(scope="module")
-def threaded(resident_builder):
+@pytest.fixture(scope="module", name="threaded")
+def build_threaded(resident_builder):
     return write_group(CASES).build(resident_builder, "threads").binaries
 
 
-@pytest.fixture(scope="module")
-def checked(resident_builder):
+@pytest.fixture(scope="module", name="checked")
+def build_checked(resident_builder):
     return write_group(OPAQUE_CASES).build(resident_builder, "checks").binaries
 
 
@@ -182,7 +184,7 @@ def test_threads_compute_values_of_native_program(threaded, name):
     check_runs(threaded, f"outside_{name}", 0, runs)
 
 
-@pytest.mark.parametrize("name", ["threads", "entry"])
+@pytest.mark.parametrize("name", ["threads", "lost"])
 @pytest.mark.parametrize("place", ["epoch", "outside"])
 def test_check_stops_call_of_several_threads_alone(checked, place, name):
     launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0

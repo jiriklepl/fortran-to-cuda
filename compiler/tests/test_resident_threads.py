@@ -3,6 +3,7 @@ OpenMP threads that may call a selected routine, whose arrays and Entries
 serve one thread.
 """
 
+import re
 from pathlib import Path
 from textwrap import dedent
 from typing import NamedTuple
@@ -820,7 +821,13 @@ def test_rejection_asks_for_no_selection_of_refused_routine(tmp_path):
     }
 
 
-def test_rejection_covers_routine_without_loop(tmp_path):
+def test_rejection_covers_array_statements(tmp_path):
+    nests = [
+        "q = q + 1",
+        "if (n > 1) q(2:n) = 0",
+        "where (q > 9) q = 9",
+        "do k = 1, n; q(k:k) = 0; end do",
+    ]
     columns = dedent("""\
         module columns
         implicit none
@@ -828,36 +835,79 @@ def test_rejection_covers_routine_without_loop(tmp_path):
         subroutine column(q, n)
         integer, intent(in) :: n
         real(8), contiguous, intent(inout) :: q(:)
-        q = q + 1
-        q = 3*q
+        integer :: k
+        k = 1
+        q(k) = 1
+        {nests}
         end subroutine
         end module
-        """)
+        """).format(nests="\n".join(nests))
     prepared, _ = prepare_sweeps(
         tmp_path, CONSTRUCTS["parallel do"], columns=columns
     )
+    rejected = prepared["selection"]["rejected"]
+    lines = columns.splitlines()
+    assert [lines[item["first_line"] - 1] for item in rejected] == nests
+    assert [lines[item["last_line"] - 1] for item in rejected] == nests
+    assert {item["reason"] for item in rejected} == {
+        write_reason("sweeps::sweep")
+    }
+
+
+def test_rejection_covers_routine_that_calls_alone(tmp_path):
+    prepared, _ = prepare_sweeps(
+        tmp_path, CONSTRUCTS["through"], ("columns::through",)
+    )
     (rejection,) = prepared["selection"]["rejected"]
-    assert (rejection["first_line"], rejection["last_line"]) == (7, 8)
-    assert rejection["reason"] == write_reason("sweeps::sweep")
+    lines = COLUMNS.splitlines()
+    assert rejection["first_line"] == rejection["last_line"]
+    assert lines[rejection["first_line"] - 1] == "call column(q, n)"
 
 
-# What an Opaque call of `sweep` declares, and the call.
+class OpaqueCall(NamedTuple):
+    """An **Opaque call** that threads of `sweep` make."""
+
+    statement: str
+    declared: str = ""
+
+    # What `sweep` runs before.
+    before: str = ""
+
+    clause: str = ""
+
+
+TESTS = dedent("""\
+    type :: tests
+      procedure(count_large), pointer, nopass :: above
+    end type
+    type(tests) :: test""")
+
 OPAQUE_CALLS = {
-    "pointer": (
-        "procedure(column), pointer :: at",
-        "at => column",
+    "pointer": OpaqueCall(
         "call at(q(:,j), n)",
-    ),
-    "handed pointer": (
         "procedure(column), pointer :: at",
         "at => column",
-        "call run(at, q(:,j), n)",
     ),
-    "given pointer": ("", "", "call run(choose(), q(:,j), n)"),
-    "unknown": ("external :: elsewhere", "", "call elsewhere(q(:,j), n)"),
-    "refused": ("", "", "call jump(q(:,j), n)"),
-    "handed refused": ("", "", "call run(jump, q(:,j), n)"),
-    "ENTRY statement": ("", "", "call second(q(:,j), n)"),
+    "pointer named as the OpenMP library": OpaqueCall(
+        "call omp_at(q(:,j), n)",
+        "procedure(column), pointer :: omp_at",
+        "omp_at => column",
+    ),
+    "handed pointer": OpaqueCall(
+        "call run(at, q(:,j), n)",
+        "procedure(column), pointer :: at",
+        "at => column",
+    ),
+    "given pointer": OpaqueCall("call run(choose(), q(:,j), n)"),
+    "pointer in clause": OpaqueCall(
+        "q(1,j) = 0",
+        TESTS,
+        "test%above => count_large",
+        "num_threads(test%above(q(:,1), n))",
+    ),
+    "unknown": OpaqueCall("call elsewhere(q(:,j), n)", "external :: elsewhere"),
+    "refused": OpaqueCall("call jump(q(:,j), n)"),
+    "handed refused": OpaqueCall("call run(jump, q(:,j), n)"),
 }
 
 CHECK = "call resident_require_one_thread("
@@ -865,11 +915,14 @@ CHECK = "call resident_require_one_thread("
 
 def write_opaque_sweep(form: str, directive: str = "!$omp parallel do") -> str:
     """Write `sweep` with an Opaque call in its construct."""
-    declared, before, call = OPAQUE_CALLS[form]
-    return write_sweep(
-        f"{before}\n{directive}\ndo j = 1, m\n  {call}\nend do",
-        declared=declared,
-    )
+    call = OPAQUE_CALLS[form]
+    statements = dedent(f"""\
+        {call.before}
+        {directive} {call.clause}
+        do j = 1, m
+          {call.statement}
+        end do""")
+    return write_sweep(statements, declared=call.declared)
 
 
 @pytest.mark.parametrize("form", OPAQUE_CALLS)
@@ -898,10 +951,14 @@ def test_opaque_call_of_threads_gets_check_where_routine_begins(tmp_path, form):
     check_prepared_fortran(tmp_path, prepared)
 
 
+@pytest.mark.parametrize("name", ["work", "omp_work"])
 @pytest.mark.parametrize(
     "call",
     [
-        "!$omp parallel\ncall run_next(work, q, n)\n!$omp end parallel",
+        dedent("""\
+            !$omp parallel
+            call run_next(work, q, n)
+            !$omp end parallel"""),
         dedent("""\
             !$omp parallel
             call inner()
@@ -912,8 +969,9 @@ def test_opaque_call_of_threads_gets_check_where_routine_begins(tmp_path, form):
             end subroutine"""),
     ],
 )
-def test_caller_can_supply_routine_to_threads(tmp_path, call):
+def test_caller_can_supply_routine_to_threads(tmp_path, call, name):
     columns = FORMS.replace("call run_next(work, q, n)", call)
+    columns = re.sub(r"\bwork\b", name, columns)
     prepared, texts = prepare_sources(
         tmp_path,
         {
@@ -942,7 +1000,7 @@ def test_caller_can_supply_routine_to_threads(tmp_path, call):
         # One thread makes these Opaque calls.
         write_opaque_sweep("pointer", directive=""),
         write_opaque_sweep(
-            "pointer", directive="!$omp parallel\n!$omp end parallel"
+            "pointer", directive="!$omp parallel\n!$omp end parallel\n"
         ),
     ],
 )
@@ -951,6 +1009,162 @@ def test_no_check_without_opaque_call_of_threads(tmp_path, sweep):
         tmp_path, {"columns.f90": COLUMNS, "sweeps.f90": sweep}, COLUMN
     )
     assert CHECK not in "".join(texts.values())
+
+
+# `column` without what an Entry can hold.
+PRINTING = SHARED.replace(
+    "q(k) = 3*q(k)", "q(k) = 3*q(k)\n  if (q(k) < 0) print *, 'negative'"
+)
+PLAIN_PRINTING = PRINTING.replace("!$omp", "!")
+
+# The same behind another routine.
+CALLED = dedent("""\
+    module columns
+    implicit none
+    contains
+    subroutine through(q, n)
+    integer, intent(in) :: n
+    real(8), contiguous, intent(inout) :: q(:)
+    call column(q, n)
+    end subroutine
+    subroutine column({dummies})
+    integer, intent(in) :: n
+    real(8), contiguous, intent(inout) :: q(:)
+    {declared}
+    integer :: k
+    !$omp do
+    do k = 1, n
+      q(k) = 3*q(k)
+      if (q(k) < 0) print *, 'negative'
+    end do
+    !$omp end do
+    end subroutine
+    end module
+    """)
+
+# Threads run `at`, which can point to any routine.
+RUNNING = dedent("""\
+    subroutine share(at)
+    interface
+    subroutine at()
+    end subroutine
+    end interface
+    procedure(at), pointer :: work
+    work => at
+    !$omp parallel
+    call work()
+    !$omp end parallel
+    end subroutine
+    """)
+
+
+RESET = dedent("""\
+    contains
+    subroutine reset(q)
+    real(8), contiguous, intent(inout) :: q(:)
+    integer :: k
+    do k = 1, size(q)
+      q(k) = 0
+    end do
+    end subroutine
+    """)
+
+
+def prepare_beside_entry(directory, columns: str):
+    """
+    Prepare `columns` with an Entry of another routine, and an Opaque call of
+    threads.
+    """
+    prepared = prepare_sources(
+        directory,
+        {
+            "columns.f90": columns.replace("contains\n", RESET),
+            "share.f90": RUNNING,
+        },
+        ("columns::*",),
+    )
+    assert prepared.project["selection"]["entries"] >= 1
+    return prepared
+
+
+def list_checked(texts) -> set[str]:
+    """List the routines that stop the program where several threads call."""
+    return set(
+        re.findall(rf"{re.escape(CHECK)}'(.*)'\)", "".join(texts.values()))
+    )
+
+
+def test_check_covers_routine_that_lost_directives(tmp_path):
+    prepared, texts = prepare_beside_entry(tmp_path, PRINTING)
+    assert "!$omp" not in texts["columns.f90"]
+    assert list_checked(texts) == {"columns::reset", "columns::column"}
+    check_prepared_fortran(tmp_path, prepared)
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        PLAIN_PRINTING,
+        # No threads share the iterations of a SIMD loop, whose directive is
+        # all that a PURE routine may have.
+        PLAIN.replace("subroutine column", "pure subroutine column", 1).replace(
+            "do k", "!$omp simd\ndo k"
+        ),
+    ],
+)
+def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
+    prepared, texts = prepare_beside_entry(tmp_path, columns)
+    assert "!$omp" not in texts["columns.f90"]
+    assert list_checked(texts) == {"columns::reset"}
+    check_prepared_fortran(tmp_path, prepared)
+
+
+@pytest.mark.parametrize(
+    ("columns", "selection", "checked"),
+    [
+        # `through` takes in the statements of `column`.
+        (
+            CALLED.format(dummies="q, n", declared=""),
+            {"routines": ("columns::through",), "inline": COLUMN},
+            {"columns::through"},
+        ),
+        # `through` calls a version of `column` without the optional argument.
+        (
+            CALLED.format(
+                dummies="q, n, given",
+                declared="logical, intent(in), optional :: given",
+            ),
+            {"routines": ("columns::*",)},
+            {"columns::column", "columns::column_fort_1"},
+        ),
+    ],
+)
+def test_check_covers_copies_of_routine_that_lost_directives(
+    tmp_path, columns, selection, checked
+):
+    prepared, texts = prepare_sources(
+        tmp_path, {"columns.f90": columns, "share.f90": RUNNING}, **selection
+    )
+    assert list_checked(texts) == checked
+    check_prepared_fortran(tmp_path, prepared)
+
+
+def test_unchanged_source_keeps_directives_without_check(tmp_path):
+    columns = dedent("""\
+        module columns
+        integer :: total = 0
+        contains
+        subroutine column()
+        !$omp critical
+        total = total + 1
+        !$omp end critical
+        end subroutine
+        end module
+        """)
+    _, texts = prepare_sources(
+        tmp_path, {"columns.f90": columns, "share.f90": RUNNING}, COLUMN
+    )
+    assert texts["columns.f90"] == columns
 
 
 # Threads of `sweep` call C code.
@@ -972,6 +1186,10 @@ CALLING_C = dedent("""\
     end subroutine
     end interface
     type(c_funptr) :: kept
+    type :: hooks
+      procedure(column), pointer, nopass :: work
+    end type
+    type(hooks) :: hook
     contains
     subroutine sweep(m)
     integer, intent(in) :: m
@@ -988,24 +1206,26 @@ CALLING_C = dedent("""\
     """)
 
 
-# How C code can call `column`: a statement hands it out, or C code uses the
-# routine's binding label.
-HANDED = [
+# How C code can call `column`: a statement takes its address, or C code uses
+# the routine's binding label.
+ADDRESSED = [
     "call register(c_funloc(column))",
     "kept = c_funloc(column)",
     "call keep(column)",
     "call unknown(column)",
+    "hook%work => column",
+    "hook = hooks(column)",
 ]
 LABEL = ""
 
 
-@pytest.mark.parametrize("before", [*HANDED, LABEL])
+@pytest.mark.parametrize("before", [*ADDRESSED, LABEL])
 @pytest.mark.parametrize(
     ("call", "outside_code", "running"),
     [
-        ("call notify()", (), [*HANDED, LABEL]),
+        ("call notify()", (), [*ADDRESSED, LABEL]),
         # What the description names runs only what it is handed.
-        ("call notify()", ("notify",), HANDED),
+        ("call notify()", ("notify",), ADDRESSED),
         ("print *, omp_get_thread_num()", (), []),
     ],
 )
@@ -1034,12 +1254,26 @@ def test_c_code_that_threads_call_may_call_back(
 UNREAD = {
     # The construct stands in a refused routine.
     "refused": write_sweep(
-        "if (n < 0) goto 10\n!$omp parallel\nprint *, 1\n!$omp end parallel\n10 continue"
+        dedent("""\
+            if (n < 0) goto 10
+            !$omp parallel
+            print *, 1
+            !$omp end parallel
+            10 continue""")
     ),
     # The combiner of a reduction can run any function.
     "reducing": write_sweep(
-        "!$omp parallel\nprint *, 1\n!$omp end parallel",
-        declared="!$omp declare reduction(join: integer: omp_out = omp_in)",
+        dedent("""\
+            !$omp declare reduction(join: integer: omp_out = omp_in)
+            !$omp parallel
+            print *, 1
+            !$omp end parallel""")
+    ),
+    "operator in clause": write_sweep(
+        dedent("""\
+            !$omp parallel num_threads(1 .elsewhere. 2)
+            print *, 1
+            !$omp end parallel""")
     ),
 }
 

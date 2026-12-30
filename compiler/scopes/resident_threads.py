@@ -24,17 +24,23 @@ from compiler.frontend.openmp import (
     list_directives,
 )
 from compiler.frontend.syntax import (
+    find_parent_of_kind,
+    find_part,
     find_statement_of,
     get_actual_value,
     get_designator,
     get_first_line,
+    get_pointer_target,
     kind_of,
+    list_actual_arguments,
     list_reference_parts,
 )
+from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
     INTRINSIC,
     Callee,
     Callees,
+    SourceRoutines,
     resolve_name_at,
 )
 from compiler.resident.editing import OPENMP_ONLY_LINE
@@ -64,10 +70,17 @@ _SERIAL = re.compile(
 # An operator, which may run a routine of a source.
 _OPERATOR = re.compile(r"\.[a-z]+\.|\*\*|//|[=/<>]=|[-+*/<>]")
 
+# An operator that no intrinsic operation has, ``.above.``.
+_DEFINED_OPERATOR = re.compile(
+    r"\.(?!(?:true|false|not|and|or|n?eqv|eq|ne|lt|le|gt|ge)\.)[a-z]+\."
+)
+
+# A component or a binding: ``above`` of ``test%above(x)``.
+_PART = re.compile(r"%\s*(\w+)")
+
 _C_FUNLOC = Callee(INTRINSIC + "c_funloc")
 
-# A routine of the OpenMP library, which calls nothing back, unless a source
-# defines one of such a name.
+# A routine of the OpenMP library, which calls nothing back.
 _OPENMP_ROUTINE = re.compile(r"(?i)omp_\w+")
 
 
@@ -149,45 +162,111 @@ def _find_last_line(opening: Directive, routine: _Lines, node: Base) -> int:
 
 def _list_handed(
     facts: ExportFacts, name: str, site: CallSite
-) -> Iterator[tuple[str, Callees | None]]:
+) -> Iterator[tuple[str, Callees]]:
     """List each routine that a call hands on, by name, with what may run."""
     model = facts.get_call_model()
     for value in map(get_actual_value, site.call.actuals):
         if kind_of(value) == "Name":
             written = str(value).lower()
-            yield (
-                written,
-                resolve_name_at(
-                    written, value, model.scopes[name], model.routines
-                ),
+            given = resolve_name_at(
+                written, value, model.scopes[name], model.routines
             )
+            if given is not None:
+                yield written, given
         elif kind_of(value) in {"Data_Ref", "Proc_Component_Ref"}:
-            part = str(list_reference_parts(value)[-1]).lower()
-            if part in model.routines.pointer_components:
-                yield part, Callees(unresolved=f"calls the pointer {part}")
+            yield from _list_pointers(
+                str(list_reference_parts(value)[-1]).lower(), model.routines
+            )
 
 
-def _read_callbacks(facts: ExportFacts) -> _Calls:
+def _list_pointers(
+    part: str, routines: SourceRoutines
+) -> Iterator[tuple[str, Callees]]:
+    """List the procedure pointer that a component of this name may be."""
+    if part in routines.pointer_components:
+        yield part, Callees(unresolved=f"calls the pointer {part}")
+
+
+def _list_in_clauses(
+    clauses: str, scopes: Scopes, routines: SourceRoutines
+) -> Iterator[tuple[str, Callees]]:
     """
-    Read which routines the sources hand to code that they do not show.
+    List what the names and operators in clauses of a routine may run.
 
-    It may keep each and call it later: ``compare`` of
-    ``call register(compare)``, and of ``c_funloc(compare)`` anywhere.
+    Threads may evaluate ``test%above(x)`` and ``x .above. 3`` in a clause.
     """
-    targets: set[str] = set()
+    for name in NAME.findall(clauses):
+        found = resolve_name_at(name, scopes.routine.node, scopes, routines)
+        if found is not None:
+            yield name, found
+
+    for part in _PART.findall(clauses):
+        yield from _list_pointers(part, routines)
+        if part in routines.bindings:
+            yield part, routines.bindings[part]
+
+    for symbol in _OPERATOR.findall(clauses):
+        (spec,) = read_generic_specs(f"operator({symbol})")
+        if spec in routines.operators:
+            yield symbol, routines.operators[spec]
+        elif _DEFINED_OPERATOR.fullmatch(symbol):
+            yield symbol, Callees(unresolved=f"runs the operator {symbol}")
+
+
+def _hands_on(callees: Callees) -> bool:
+    """Tell whether a call may hand its arguments to code no source shows."""
+    return bool(
+        callees.outside or callees.reason or _C_FUNLOC in callees.routines
+    )
+
+
+def _read_addressed(facts: ExportFacts) -> _Calls:
+    """
+    Read which routines code that the sources do not show may call later.
+
+    Those are the ones whose address it can get: ``compare`` after
+    ``call register(compare)``, ``c_funloc(compare)``, ``s%order => compare``
+    or ``s = solver(compare)``.
+    """
+    model = facts.get_call_model()
+    targets = set(model.routines.pointer_targets)
     opaque = False
-    for name in facts.get_call_model().scopes:
-        for site in list_direct_sites(facts, name):
-            taking = site.call.callees
-            if (
-                taking.outside
-                or taking.reason is not None
-                or _C_FUNLOC in taking.routines
+    for name, scopes in model.scopes.items():
+        sites = list_direct_sites(facts, name)
+        called = {id(site.node) for site in sites}
+        values = [
+            value
+            for site in sites
+            if _hands_on(site.call.callees)
+            for value in site.call.actuals
+        ]
+        for node in walk(find_part(scopes.routine.node, "Execution_Part")):
+            kind = kind_of(node)
+            if kind == "Pointer_Assignment_Stmt":
+                values.append(get_pointer_target(node))
+
+            # A structure constructor may parse as an array element.
+            elif (
+                kind in {"Part_Ref", "Structure_Constructor"}
+                and id(node) not in called
+                and find_parent_of_kind(node, "Data_Ref") is None
             ):
-                for _, given in _list_handed(facts, name, site):
-                    if given is not None:
-                        targets.update(each.routine for each in given.routines)
-                        opaque |= given.reason is not None
+                values += list_actual_arguments(node)
+
+        for value in map(get_actual_value, values):
+            if kind_of(value) != "Name":
+                continue
+
+            given = resolve_name_at(
+                str(value).lower(), value, scopes, model.routines
+            )
+            if given is None:
+                continue
+
+            targets.update(each.routine for each in given.routines)
+            for dummy in given.dummies:
+                targets.update(list_given_routines(facts, *dummy))
+                opaque = True
     return _Calls(targets, opaque)
 
 
@@ -201,65 +280,48 @@ def _read_calls(
     and each routine that it is handed.
     """
     model = facts.get_call_model()
-    scopes, routines = model.scopes[name], model.routines
+    routines = model.routines
     clauses = " ".join(
         directive.text.lower()
         for directive in lines.directives
         if lines.holds(_get_line(directive))
     )
-    found = [
-        (written, callees)
-        for written in NAME.findall(clauses)
-        for callees in (
-            routines.bindings.get(written),
-            resolve_name_at(written, scopes.routine.node, scopes, routines),
-        )
-    ]
-    found += [
-        (symbol, routines.operators.get(spec))
-        for symbol in _OPERATOR.findall(clauses)
-        for spec in read_generic_specs(f"operator({symbol})")
-    ]
-
-    opaque = False
+    found = list(_list_in_clauses(clauses, model.scopes[name], routines))
     for site in list_direct_sites(facts, name):
         line = get_first_line(find_statement_of(site.node))
-        if line is not None and not lines.holds(line):
-            continue
-
-        found.append((str(get_designator(site.node)), site.call.callees))
-        found += _list_handed(facts, name, site)
+        if line is None or lines.holds(line):
+            found.append((str(get_designator(site.node)), site.call.callees))
+            found += _list_handed(facts, name, site)
 
     targets: set[str] = set()
+    opaque = False
     for written, callees in found:
-        if callees is None or (
-            _OPENMP_ROUTINE.fullmatch(written) and not callees.routines
-        ):
-            continue
+        called = {target.routine for target in callees.routines}
+        targets |= called
 
         # Of a **Dummy argument**, ``unresolved`` says only that it is one.
         # A function may give a pointer to any routine.
-        called = {target.routine for target in callees.routines}
-        targets |= called
         opaque |= bool(
             callees.missing
             or (callees.unresolved and not callees.dummies)
             or called & routines.pointer_results
         )
-        if callees.outside:
-            callbacks = facts.answers(
-                "handed callbacks", (), lambda: _read_callbacks(facts)
+
+        if callees.outside and not _OPENMP_ROUTINE.fullmatch(written):
+            addressed = facts.answers(
+                "addressed routines", (), lambda: _read_addressed(facts)
             )
-            targets |= callbacks.targets
-            opaque |= callbacks.opaque
+            targets |= addressed.targets
+            opaque |= addressed.opaque
 
             # The description names what runs only the routines it is handed.
             if not all(code.described for code in callees.outside):
                 targets |= routines.bound_to_c | routines.outside_overrides
+
+        # Threads that call a routine hand it its own dummy arguments,
+        # which count at that call.
+        # Any others may come from a caller that is not known.
         for dummy in callees.dummies:
-            # Threads that call a routine hand it its own dummy arguments,
-            # which count at that call.
-            # Any others may come from a caller that is not known.
             if in_construct or dummy.routine != name:
                 targets.update(list_given_routines(facts, *dummy))
                 opaque = True

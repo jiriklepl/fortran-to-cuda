@@ -209,7 +209,9 @@ def list_threaded_routines(
             paths.append(path)
 
         analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
-    return find_threaded_routines(ExportFacts(analysis, outside_code))
+    return find_threaded_routines(
+        ExportFacts(analysis, (*outside_code, "omp_*"))
+    )
 
 
 def _find_reentering_callees(
