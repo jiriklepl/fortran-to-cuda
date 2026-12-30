@@ -308,7 +308,7 @@ def group_nodes(nodes: Sequence[Base]) -> list[Group]:
     the ``end parallel do`` after it, where there is one. Any other node
     stays an item of its own. Raises where a ``parallel do`` is not followed
     by its loop or is ended by another directive, and where a ``parallel``
-    is not ended.
+    is not ended, or is combined with another construct, such as WORKSHARE.
 
     The comments and directives ahead of a construct stand beside it: the
     analysis takes them out of the construct that fparser puts them in
@@ -331,7 +331,14 @@ def group_nodes(nodes: Sequence[Base]) -> list[Group]:
         opening = directives.get(index)
         if opening and opening.words.startswith("parallel"):
             combined = opening.words.startswith("parallel do")
-            ending = "end parallel do" if combined else "end " + opening.words
+            ending = next(
+                (
+                    "end " + name
+                    for name in ("parallel do", "parallel sections")
+                    if opening.words.startswith(name)
+                ),
+                "end parallel",
+            )
             if combined:
                 loop = skip_comments(
                     comments, opening.lines[-1] + 1, len(nodes)

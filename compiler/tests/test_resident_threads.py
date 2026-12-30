@@ -62,15 +62,8 @@ def write_epoch(statements: str) -> str:
 LOOP = "do j = 1, 8\n  call double(q(:,j))\nend do"
 
 
-@pytest.mark.parametrize(
-    "construct",
-    [
-        f"!$omp parallel sections private(j)\n!$omp section\n{LOOP}\n!$omp end parallel sections",
-        "!$omp parallel workshare\nq = 2*q\n!$omp end parallel workshare",
-    ],
-)
-def test_construct_of_main_program_gets_one_host_access(tmp_path, construct):
-    """The host takes the array before the threads start."""
+def test_sections_of_main_program_get_one_host_access(tmp_path):
+    construct = f"!$omp parallel sections private(j)\n!$omp section\n{LOOP}\n!$omp end parallel sections"
     prepared, text = prepare_sources(
         tmp_path,
         {
@@ -81,6 +74,7 @@ def test_construct_of_main_program_gets_one_host_access(tmp_path, construct):
     ).select_source("main.f90")
     assert prepared["selection"]["entries"] == 1
 
+    # The host takes the array before the threads start.
     before, _, after = text.partition(construct)
     assert before.count("resident%held(q)") == 1
     assert after.count("resident%held(q)") == 0
