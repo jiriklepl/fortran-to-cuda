@@ -13,6 +13,10 @@ program main
   !$fort end stay
   print '(4f20.6)', a(1:4)
   !$fort stay
+  call by_statement_function(1)
+  !$fort end stay
+  print '(4f20.6)', a(1:4)
+  !$fort stay
   call by_entry(1)
   !$fort end stay
   print '(4f20.6)', a(1:4)
