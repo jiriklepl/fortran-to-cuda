@@ -475,10 +475,18 @@ KEPT_PARTS = dedent("""\
     real(8), pointer :: kept(:)
     type(c_ptr) :: address
     type(view) :: views
+    interface assignment(=)
+      module procedure keep_view
+    end interface
     """)
 
 # Routines that take an array or the object, some of which keep an address.
 KEEPERS = dedent("""\
+    subroutine keep_view(v, x)
+      type(view), intent(out) :: v
+      real(8), target, intent(in) :: x(:)
+      v%p => x
+    end subroutine
     subroutine keep(x)
       real(8), target :: x(:)
       kept => x
@@ -532,6 +540,7 @@ PART = "real(8), pointer :: part(:)"
         ("call keep_pointer(d%u)", 0),
         ("print *, d%u\ncall keep_part(d)", 0),
         ("kept => get_part(d%u)", 0),
+        ("views = d%u", 0),
         # Outside code may keep it.
         ("call consume(d%u)", 0),
         ("call pcreate(c_null_funptr, c_loc(d%u))", 0),
@@ -639,6 +648,7 @@ def prepare_nest_beside(tmp_path, call, statements, *routines):
                 end type
                 type(other) :: other_grid
                 real(8), allocatable :: plain(:)
+                real(8), pointer :: any_array(:)
                 """),
             routines=USERS if routines else "",
             edits=add_component("type(grid) :: g"),
@@ -719,9 +729,18 @@ def test_nest_beside_thread_uses_array_in_each_iteration(tmp_path, body, array):
         "call use_object(a, d, n)",
         "call use_array(a, d%u, n)",
         "call use_array(a, d%u(2:), n)",
+        "call use_array(x=d%u, a=a, n=n)",
         "call use_array(x=d%g%v, a=a, n=n)",
         "last => d%u\ncall use_array(a, last, n)",
+        "associate (x => d%u)\ncall use_array(a, x, n)\nend associate",
+        "any_array => d%u\ncall use_array(a, any_array, n)",
         "call pass_array(a, d%u, n)",
+        dedent("""\
+            call inner
+            contains
+            subroutine inner
+              call use_array(a, d%u, n)
+            end subroutine"""),
     ],
 )
 def test_called_nest_beside_thread_uses_array_in_each_iteration(tmp_path, call):
@@ -739,8 +758,9 @@ def test_called_nest_beside_thread_uses_array_in_each_iteration(tmp_path, call):
     [
         (DIRECT, "call use_object(a, d, n)\ncall use_array(a, d%u, n)"),
         (THREAD, "call use_array(a, plain, n)\ncall use_array(a, a, n)"),
+        (THREAD, "any_array => a\ncall use_array(a, any_array, n)"),
     ],
-    ids=["no thread", "other arrays"],
+    ids=["no thread", "other arrays", "other pointer"],
 )
 def test_called_nest_may_leave_other_array_alone(tmp_path, call, statements):
     routines = ["m::use_array"]
@@ -920,6 +940,26 @@ PASSED = {
         d=ANY_FRAME,
     ),
     "tested pointer": Case(DIRECT, body="if (associated(d)) print *, d%u"),
+    "defined assignment": Case(
+        DIRECT,
+        body="total = d%u\nprint *, total%value",
+        declarations=dedent("""\
+            type counter
+              real(8) :: value
+            end type
+            type(counter) :: total
+            interface assignment(=)
+              module procedure add_up
+            end interface
+            """),
+        routines=dedent("""\
+            subroutine add_up(c, x)
+              type(counter), intent(out) :: c
+              real(8), intent(in) :: x(:)
+              c%value = sum(x)
+            end subroutine
+            """),
+    ),
     "unrelated name": Case(
         DIRECT,
         routines=dedent("""\

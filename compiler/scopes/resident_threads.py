@@ -15,14 +15,16 @@ change the host copy. A Nest that may leave such an array alone cannot bind it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
+from fparser.two.Fortran2003 import Data_Ref, Proc_Component_Ref
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_do_counter,
+    find_part,
     get_assignment_target,
     get_assignment_value,
     get_condition,
@@ -34,18 +36,21 @@ from compiler.frontend.syntax import (
     list_reference_parts,
     require_part,
 )
-from compiler.resident.associations import Scopes
-from compiler.resident.callees import match_arguments
+from compiler.resident.associations import Scopes, TypedPath
 from compiler.resident.names import CALL_REFERENCES, DEFINED_OPERATIONS
 from compiler.resident.source_types import SourceType
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.resident_addresses import get_address_proof
+from compiler.scopes.resident_addresses import (
+    Reached,
+    follow_use,
+    get_address_proof,
+    walk_addresses,
+)
 from compiler.scopes.resident_calls import list_sites
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, INQUIRIES
-from compiler.scopes.resident_uses import list_fields_reached
 from compiler.scopes.segments import IF_PARTS
 
 # The statements after which the rest of their sequence may not run.
@@ -64,20 +69,6 @@ _CHOOSING = (
 )
 
 
-class PlainDummy(NamedTuple):
-    """A **Dummy argument** that is a plain array, with its Routine."""
-
-    routine: str
-    name: str
-
-
-# Stands for the arrays themselves, from which the search starts.
-_HANDED = PlainDummy("", "%")
-
-# Stands for any Dummy argument, where the sources do not show the callee.
-_ANY = PlainDummy("", "")
-
-
 class ThreadArrays(NamedTuple):
     """The arrays of the objects that calls hand to threads."""
 
@@ -85,29 +76,34 @@ class ThreadArrays(NamedTuple):
     # or hold.
     types: frozenset[str] = frozenset()
 
-    # The Dummy arguments that may be given such an array.
-    dummies: frozenset[PlainDummy] = frozenset()
+    # The other names that may stand for such an array.
+    # None among them stands for any Dummy argument and any pointer.
+    names: frozenset[Reached | None] = frozenset()
 
     def may_hold(self, routine: Routine, record: Mapping[str, Any]) -> bool:
         """Tell whether a resource that an Entry binds may be one of them."""
-        if not self.types:
+        if not self.types or not record["rank"]:
             return False
 
         resource = record["resource"]
         fields = list_field_names(record)
         if fields:
             return any(map(self.has_field, fields))
-        if "%" in resource or "pointer" in record["attributes"]:
+        if "%" in resource:
             return True
-        if not resource.startswith("argument::"):
-            return False
+        if None in self.names and (
+            resource.startswith("argument::")
+            or "pointer" in record["attributes"]
+        ):
+            return True
 
-        # An internal Routine sees those of its host.
-        name = resource.removeprefix("argument::")
-        return _ANY in self.dummies or any(
-            dummy.name == name
-            and f"{routine.qualified}::".startswith(f"{dummy.routine}::")
-            for dummy in self.dummies
+        # An internal Routine sees the names of its host.
+        name = resource.rsplit("::", 1)[-1]
+        return any(
+            reached is not None
+            and reached.name == name
+            and f"{routine.qualified}::".startswith(f"{reached.routine}::")
+            for reached in self.names
         )
 
     def has_field(self, field: str) -> bool:
@@ -128,7 +124,7 @@ def get_thread_arrays(facts: ExportFacts) -> ThreadArrays:
 
 
 def _find_thread_arrays(facts: ExportFacts) -> ThreadArrays:
-    """Collect the types, then follow their arrays through the calls."""
+    """Collect the types, then the names that may get their arrays."""
     proof = get_address_proof(facts)
     source_types = facts.get_call_model().routines.types
 
@@ -140,109 +136,99 @@ def _find_thread_arrays(facts: ExportFacts) -> ThreadArrays:
             if held is not None:
                 yield from held.type.list_family()
 
-    types = frozenset(
-        name
-        for found in compute_closure(
-            (
-                pointer.type
-                for callee in proof.handed
-                for pointer in proof.pointers[callee].values()
-            ),
-            list_held,
-        )
-        for name in list_declared_names(
-            require_part(found.derived.definition, "Derived_Type_Stmt")
-        )
+    types = compute_closure(
+        (
+            pointer.type
+            for callee in proof.handed
+            for pointer in proof.pointers[callee].values()
+        ),
+        list_held,
     )
     if not types:
         return ThreadArrays()
 
-    arrays = ThreadArrays(types)
-    given: set[PlainDummy] = set()
-    passed_on: dict[PlainDummy, set[PlainDummy]] = {}
-    model = facts.get_call_model()
-    for caller, scopes in model.scopes.items():
-        for site in list_sites(facts, caller):
-            if site.call.callees.reason:
-                for value in site.list_argument_values():
-                    source = _find_source(facts, scopes, value, arrays)
-                    if source is not None:
-                        passed_on.setdefault(source, set()).add(_ANY)
-
-            for target in site.call.callees.routines:
-                if target.routine not in model.scopes:
-                    continue
-                matched = match_arguments(
-                    site.call,
-                    model.routines.dummy_names[target.routine],
-                    target,
-                )
-                if matched is None:
-                    given.add(_ANY)
-                    continue
-                for dummy, value in matched.items():
-                    source = _find_source(facts, scopes, value, arrays)
-                    if source is not None:
-                        passed_on.setdefault(source, set()).add(
-                            PlainDummy(target.routine, dummy)
-                        )
-
     return ThreadArrays(
-        types,
         frozenset(
-            compute_closure(
-                [_HANDED, *given], lambda dummy: passed_on.get(dummy, ())
+            name
+            for found in types
+            for name in list_declared_names(
+                require_part(found.derived.definition, "Derived_Type_Stmt")
             )
         ),
+        frozenset(walk_addresses(facts, _list_names_given(facts, types))),
     )
 
 
-def _find_source(
-    facts: ExportFacts, scopes: Scopes, value: Base, arrays: ThreadArrays
-) -> PlainDummy | None:
-    """
-    Find what an Actual argument may hand on: a **Dummy argument**, or an array
-    of ``arrays`` by its own name or through a pointer.
+def _list_names_given(
+    facts: ExportFacts, types: Collection[SourceType]
+) -> Iterator[Reached | None]:
+    """List the names that get an array of an object where one is named."""
+    arrays = {
+        name
+        for found in types
+        for name, component in found.derived.components.items()
+        if component.bounds is not None
+    }
 
-    None for an expression and for any other variable.
-    """
-    names = scopes.names
-    kind = kind_of(value)
-    if kind in CALL_REFERENCES or names.is_call(value):
-        # A function can return a pointer.
-        return _HANDED
-    if kind == "Data_Ref":
-        located = names.locate_reference(value)
-        routine = facts.analysis.routines.get(scopes.routine.qualified)
-        if (
-            located is None
-            or routine is None
-            or "pointer" in located.declaration.attributes
-            or any(
-                arrays.has_field(field)
-                for field, _ in list_fields_reached(
-                    facts.analysis, routine, value
-                )
+    for name, scopes in facts.get_call_model().scopes.items():
+        # The parser gives ``d%u`` in the argument ``x=d%u`` a node kind of
+        # its own.
+        # An internal Routine has its own turn.
+        references = [
+            reference
+            for reference in walk(
+                find_part(scopes.routine.node, "Execution_Part"),
+                (Data_Ref, Proc_Component_Ref),
             )
-        ):
-            return _HANDED
-        return None
+            if not arrays.isdisjoint(_read_names(reference))
+            and _may_name_array(facts, scopes, reference, types)
+        ]
+        if references:
+            sites = list(list_sites(facts, name))
+            for reference in references:
+                yield from follow_use(facts, scopes, sites, reference)
 
-    if kind not in {"Name", "Part_Ref"}:
-        return None
-    name = str(get_designator(value) if kind == "Part_Ref" else value).lower()
-    if scopes.is_associate_name(name, value):
-        return _HANDED
-    found = names.find_named(name)
-    if found is None or not found.is_array:
-        return None
-    if found.is_pointer:
-        return _HANDED
-    return (
-        PlainDummy(scopes.routine.qualified, name)
-        if name in names.dummies
-        else None
-    )
+
+def _read_names(reference: Base) -> list[str]:
+    """Read ``["d", "u"]`` of ``d%u(1)``."""
+    return [
+        str(
+            get_designator(part) if kind_of(part) == "Part_Ref" else part
+        ).lower()
+        for part in list_children(reference)
+        if part != "%"
+    ]
+
+
+def _may_name_array(
+    facts: ExportFacts,
+    scopes: Scopes,
+    reference: Base,
+    types: Collection[SourceType],
+) -> bool:
+    """
+    Tell whether a reference may go through an array that such types declare.
+
+    It may as well where the sources do not show a type.
+    """
+    start = scopes.locate_receiver(_read_names(reference), reference)
+    if not isinstance(start, TypedPath):
+        return True
+
+    source_types = facts.get_call_model().routines.types
+    found = source_types.read_object_type(start.type_spec, start.lookup)
+    for name in start.components:
+        if found is None:
+            return True
+        if any(
+            owner in types
+            and (component := owner.derived.find_component(name)) is not None
+            and component.bounds is not None
+            for owner in found.type.list_chain()
+        ):
+            return True
+        found = source_types.select_component(found, name)
+    return False
 
 
 def find_used_arrays(

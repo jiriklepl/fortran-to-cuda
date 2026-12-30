@@ -60,6 +60,7 @@ from compiler.frontend.syntax import (
     list_associations,
     list_children,
     list_declared_names,
+    list_operands,
     require_header,
     unwrap_parentheses,
     walk_ancestors,
@@ -367,7 +368,7 @@ def _read_object_pointers(
                 use is pointer or _keeps_association(facts, use, sites)
                 for use in _list_later_uses(scopes, target)
             )
-            and not _may_keep_address(facts, _Reached(name, target))
+            and not _may_keep_address(facts, Reached(name, target))
         ):
             found[dummy] = ObjectPointer(target, pointer, type_)
     return found
@@ -504,7 +505,7 @@ def _keeps_association(
     )
 
 
-class _Reached(NamedTuple):
+class Reached(NamedTuple):
     """A name by which a Routine reaches an object or a part of it."""
 
     # Its qualified name.
@@ -513,18 +514,29 @@ class _Reached(NamedTuple):
     name: str
 
 
-def _may_keep_address(facts: ExportFacts, reached: _Reached) -> bool:
+def _may_keep_address(facts: ExportFacts, reached: Reached) -> bool:
     """
     Tell whether a part of what a name reaches may be reached after the call.
 
     With ``d%u`` it may after ``kept => d%u`` and ``kept = c_loc(d%u)`` for a
     ``kept`` of a module, and where **Outside code** gets the array.
-    ``part => d%u`` for a pointer that ends with the call is followed, as are
-    associate names and **Dummy arguments**.
+    """
+    return None in walk_addresses(facts, [reached])
+
+
+def walk_addresses(
+    facts: ExportFacts, seeds: Iterable[Reached | None]
+) -> Iterator[Reached | None]:
+    """
+    Yield the names that get the address of what ``seeds`` reach.
+
+    They are the seeds, **Dummy arguments**, associate names and pointers that
+    end with their call, as after ``part => d%u``.
+    None stands for any other place, which may keep the address.
     """
 
-    def list_next(reached: _Reached | None) -> Iterable[_Reached | None]:
-        """List the names that get the address, and None if it may be kept."""
+    def list_next(reached: Reached | None) -> Iterable[Reached | None]:
+        """List the names that get the address from one of them."""
         if reached is None:
             return []
 
@@ -539,21 +551,21 @@ def _may_keep_address(facts: ExportFacts, reached: _Reached) -> bool:
         return [
             following
             for use in _list_later_uses(scopes, reached.name)
-            for following in _follow_use(facts, scopes, sites, use)
+            for following in follow_use(facts, scopes, sites, use)
         ]
 
-    return None in walk_closure([reached], list_next)
+    return walk_closure(seeds, list_next)
 
 
-def _follow_use(
+def follow_use(
     facts: ExportFacts, scopes: Scopes, sites: Sequence[CallSite], use: Base
-) -> Iterator[_Reached | None]:
+) -> Iterator[Reached | None]:
     """
-    List the names that get the address of what a use of a name designates.
+    List the names that get the address of what a use designates.
 
     None stands for any place not recognized here, which may keep it.
     """
-    # The whole designator: ``d%u(1)`` for ``d``.
+    # The whole designator: ``d%u(1)`` for ``d`` or ``d%u``.
     reference = use
     for above in walk_ancestors(use):
         if (
@@ -589,7 +601,7 @@ def _follow_use(
             if below is get_pointer_target(above):
                 pointer = str(get_assignment_target(above)).lower()
                 yield (
-                    _Reached(scopes.routine.qualified, pointer)
+                    Reached(scopes.routine.qualified, pointer)
                     if _is_own_pointer(scopes, pointer)
                     else None
                 )
@@ -598,7 +610,7 @@ def _follow_use(
         if kind in ASSOCIATION_HEADERS.values():
             for name, selector in list_associations(above):
                 if selector is reference:
-                    yield _Reached(scopes.routine.qualified, str(name).lower())
+                    yield Reached(scopes.routine.qualified, str(name).lower())
             return
 
         if kind.endswith("_Stmt"):
@@ -619,7 +631,7 @@ def _hands_on(site: CallSite, reference: Base) -> bool:
 
 def _list_dummies_given(
     facts: ExportFacts, site: CallSite, reference: Base
-) -> Iterator[_Reached | None]:
+) -> Iterator[Reached | None]:
     """
     List the Dummy arguments that a call gives a designator.
 
@@ -627,12 +639,7 @@ def _list_dummies_given(
     Routine such as ``c_loc``, whose result can be kept.
     """
     callees = site.call.callees
-    if (
-        callees.reason
-        or callees.outside
-        or not callees.routines
-        or site.call.implicit_binding
-    ):
+    if callees.reason or callees.outside or not callees.routines:
         yield None
         return
 
@@ -640,13 +647,16 @@ def _list_dummies_given(
     for target in callees.routines:
         if target.routine in _KEEPING_NOTHING:
             continue
+        if target.routine not in model.scopes:
+            yield None
+            continue
 
+        # A defined operation or assignment gives its operands in order.
+        dummies = model.routines.dummy_names[target.routine]
         given = (
-            match_arguments(
-                site.call, model.routines.dummy_names[target.routine], target
-            )
-            if target.routine in model.scopes
-            else None
+            dict(zip(dummies, list_operands(site.node), strict=False))
+            if site.call.implicit_binding
+            else match_arguments(site.call, dummies, target)
         )
         if given is None:
             yield None
@@ -657,7 +667,7 @@ def _list_dummies_given(
             if value is reference or (
                 site.node is reference and dummy == target.passed
             ):
-                yield _Reached(target.routine, dummy)
+                yield Reached(target.routine, dummy)
 
 
 def _find_addressed_objects(
