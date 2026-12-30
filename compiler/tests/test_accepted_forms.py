@@ -317,6 +317,7 @@ def test_every_form_of_parser_is_accepted_or_refused_by_name():
         "Explicit_Coshape_Spec",
         "Final_Subroutine_Name",
         "Implicit_Part_C1112",
+        "Include_Filename",
         "Module_Routine_Stmt",
         "Parent_Identifier",
         "Select_Rank_Case_Stmt",

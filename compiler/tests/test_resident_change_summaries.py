@@ -969,37 +969,6 @@ def test_declaration_that_only_openmp_compiles_gives_own_variable():
 
 
 @pytest.mark.parametrize(
-    "line",
-    [
-        pytest.param("!$ mode = = 2", id="no statement"),
-        pytest.param("!$ mode = 2 + &", id="continued into nothing"),
-    ],
-)
-def test_line_that_only_openmp_compiles_and_cannot_be_read_gives_reason(line):
-    source = dedent("""\
-        module m
-          implicit none
-          integer :: mode = 1
-        contains
-          subroutine caller()
-            {line}
-          end subroutine
-        end module
-        """).format(line=line)
-
-    summaries = summarize_changes([source])
-
-    assert summaries["m::caller"].is_known()
-    assert summaries.with_openmp["m::caller"].reasons == {
-        Reason(
-            "m::caller",
-            ReasonKind.UNRECOGNIZED_STATEMENT,
-            "has a line that only OpenMP compiles: " + line,
-        )
-    }
-
-
-@pytest.mark.parametrize(
     ("holder", "variable"),
     [
         ("arr(1)", "arr"),

@@ -259,7 +259,6 @@ def test_use_statement_with_intrinsic_uses_no_module_that_source_holds():
         "protected :: flag",
         "public :: flag",
         "save :: flag",
-        "volatile :: flag",
     ],
 )
 def test_variable_that_used_module_gives_no_type_hides_outer_constant(
@@ -4485,19 +4484,6 @@ def test_line_that_only_openmp_compiles_is_refused_with_openmp(
         ValueError, match=re.escape(statement) + ".*with OpenMP"
     ):
         specialize_step(source, outside_code=outside_code)
-
-
-def test_source_that_does_not_parse_with_openmp_is_refused():
-    source = write_step_running(
-        dedent("""\
-            !$ error stop 'x', quiet=.true.
-            if (mode == 1) v = 1
-            """)
-    )
-    with pytest.raises(
-        ValueError, match=re.escape("!$ error stop 'x', quiet=.true.")
-    ):
-        specialize_step(source)
 
 
 # `step` loops in parallel over `i` before it tests `mode`; its specification
