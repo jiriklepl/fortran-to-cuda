@@ -24,9 +24,8 @@ end module
 module solver
   use operations
   implicit none
-  real(8) :: direct(64), z, scalar, shared
+  real(8) :: direct(64), z, scalar
   dimension z(64)
-  common /work/ shared(64)
   real(8), dimension(64) :: attr
   target backing(64)
   allocatable scratch(:)
@@ -75,7 +74,6 @@ contains
     call update_implicit(direct)
     direct = -5
     attr = -5
-    shared = -5
     backing = -5
     allocate(scratch(64))
     scratch = -5
@@ -87,8 +85,6 @@ contains
     total = backing(1)
     call fill(p, 64)
     total = total + direct(1) + attr(1) + scratch(1) + p(1)
-    call fill(shared, 64)
-    total = total + shared(1)
     print *, int(total), int(scalar)
     deallocate(scratch)
   end subroutine

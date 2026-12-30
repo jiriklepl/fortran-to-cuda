@@ -44,9 +44,8 @@ def write_out_associations(body):
 @pytest.mark.parametrize(
     ("opening", "continued"), [("obj%", "tmp(i)"), ("f(", "tmp=i)")]
 )
-@pytest.mark.parametrize("in_branch", [True, False])
 def test_associate_preserves_continued_component_and_keyword(
-    opening, continued, in_branch
+    opening, continued
 ):
     source = dedent(f"""\
         module m
@@ -56,18 +55,15 @@ def test_associate_preserves_continued_component_and_keyword(
         end type
         contains
         subroutine fill(x, a, obj)
-          real :: x({".." if in_branch else ":"}), a(10)
+          real :: x(:), a(10)
           type(pair) :: obj
           integer :: i
-          {"select rank (x)" if in_branch else ""}
-          {"rank (1)" if in_branch else ""}
             do i = 1, 10
               associate (tmp => a)
                 tmp(i) = {opening} &
                   &{continued}
               end associate
             end do
-          {"end select" if in_branch else ""}
         end subroutine
         real function f(tmp)
           integer :: tmp
@@ -1468,14 +1464,6 @@ def test_preparation_writes_out_element_of_array_of_another_source(
 """,
         """    real(8) :: w
     dimension w(8)
-    do j = 1, n
-      associate (p => w(j))
-        p = 0
-      end associate
-    end do
-""",
-        """    real(8) :: w
-    common /work/ w(8)
     do j = 1, n
       associate (p => w(j))
         p = 0

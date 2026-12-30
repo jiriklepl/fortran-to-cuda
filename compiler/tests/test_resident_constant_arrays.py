@@ -616,20 +616,12 @@ def test_module_loop_variable_keeps_final_value(tmp_path, second_array):
             "m::step",
         ),
         (
-            dedent("""\
-                subroutine step(a)
-                integer :: last
-                common /state/ last"""),
-            "end subroutine",
-            "m::step",
-        ),
-        (
             "function step(a) result(last)\ninteger :: last",
             "end function",
             "m::step",
         ),
     ],
-    ids=["module", "host", "dummy", "common", "result"],
+    ids=["module", "host", "dummy", "result"],
 )
 def test_nonlocal_loop_variable_keeps_array(header, end, routine):
     source = FILL.format(header=header, end=end)
@@ -843,7 +835,6 @@ FILLED_MASK = dedent("""\
     integer :: i
     allocate(use(n))
     a(1) = 5
-    {jump}
     {above}
     {opening}
       use = 1
@@ -872,8 +863,6 @@ FILLED_MASK_MAIN = dedent("""\
     ["i = 0", "! note", ""],
     ids=["statement", "comment", "blank line"],
 )
-# GNU Fortran still accepts a jump to the end of a construct from outside.
-@pytest.mark.parametrize("label_on", ["nothing", "opening", "closing"])
 @pytest.mark.parametrize(
     ("opening", "closing", "calls"),
     [
@@ -884,20 +873,12 @@ FILLED_MASK_MAIN = dedent("""\
     ],
 )
 def test_emptied_construct_stays_only_where_its_opening_calls_function(
-    tmp_path, above, label_on, opening, closing, calls
+    tmp_path, above, opening, closing, calls
 ):
-    source = FILLED_MASK.format(
-        jump="i = 0" if label_on == "nothing" else "if (n > 2) goto 10",
-        above=above,
-        opening="10 " + opening if label_on == "opening" else opening,
-        closing="10 " + closing if label_on == "closing" else closing,
-    )
+    source = FILLED_MASK.format(above=above, opening=opening, closing=closing)
     text, records = fold(source, "m::step")
     assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
     assert (opening in text) == (calls > 0)
-
-    # The label of a construct that goes stays, for the GOTO.
-    assert ("10 continue" in text) == (label_on != "nothing" and not calls)
 
     assert (
         run_before_and_after(tmp_path, source, FILLED_MASK_MAIN, text)

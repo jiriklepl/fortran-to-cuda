@@ -197,7 +197,6 @@ NO_BRANCH = "decide no branch of config::step"
                 "integer :: flag",
                 "integer, parameter :: flag = 1 + 1",
                 "parameter (flag = 2)",
-                "common /shared/ flag",
                 "save :: flag",
                 "use computed",
                 # A module that no source holds may bring any name, also
@@ -596,42 +595,6 @@ def test_body_that_cannot_be_written_twice_is_refused():
             ("bc(west) == PERIODIC",),
             collect_integer_constants([CONSTANTS]),
             summarize_changes([CONSTANTS, SOURCE]),
-        )
-
-
-def test_routine_of_submodule_is_not_specialized():
-    # Specializing a routine of a submodule is out of scope (#200).
-    source = dedent("""\
-        module settings
-          implicit none
-          integer :: mode = 1
-          interface
-            module subroutine step(v)
-              integer, intent(out) :: v
-            end subroutine
-          end interface
-        end module
-        submodule (settings) impl
-          implicit none
-        contains
-          module subroutine step(v)
-            integer, intent(out) :: v
-            if (mode == 1) then
-              v = 1
-            else
-              v = 2
-            end if
-          end subroutine
-        end submodule
-        """)
-
-    with pytest.raises(ValueError, match="Expected the routine settings::step"):
-        specialize(
-            source,
-            ["settings::step"],
-            ("mode == 1",),
-            collect_integer_constants([source]),
-            summarize_changes([source]),
         )
 
 
@@ -1713,34 +1676,6 @@ POKE_MODE = dedent("""\
     end subroutine
     """)
 
-# A routine that no source holds, which changes the COMMON block `shared`.
-OUTSIDE_COMMON = dedent("""\
-    subroutine change_shared()
-      implicit none
-      integer :: other
-      common /shared/ other
-      other = 2
-    end subroutine
-    """)
-
-# The tested `mode` is in the COMMON block `shared`.
-STEP_WITH_COMMON = dedent("""\
-    module config
-      implicit none
-      integer :: mode
-      common /shared/ mode
-    contains
-      subroutine step(v)
-        integer, intent(out) :: v
-        call change_shared()
-        if (mode == 1) then
-          v = 1
-        else
-          v = 2
-        end if
-      end subroutine
-    end module
-    """)
 
 # `ext` of `outside` may point at `mode` or be its target.
 STEP_CHANGING_OUTSIDE = dedent("""\
@@ -2568,13 +2503,6 @@ OUTSIDE_CODE = [
             ),
         ]
     ],
-    list_program(
-        "COMMON partner in outside code changes mode",
-        STEP_WITH_COMMON,
-        prints="2",
-        main=SET_MODE_AND_CALL_STEP,
-        outside=(OUTSIDE_COMMON,),
-    ),
     # Intrinsic assignment and intrinsic operators on intrinsic types run no
     # routine of `outside`, which `inspect` uses wholesale.
     list_settings_program(
@@ -4205,16 +4133,10 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
 @pytest.mark.parametrize(
     ("declarations", "use"),
     [
-        pytest.param("integer, volatile :: mode = 1", "", id="VOLATILE"),
-        pytest.param(
-            "integer :: mode = 1\n  volatile :: mode",
-            "",
-            id="VOLATILE statement",
-        ),
         pytest.param(
             "integer :: mode = 1",
-            "volatile :: mode",
-            id="VOLATILE statement in config",
+            "asynchronous :: mode",
+            id="ASYNCHRONOUS statement in config",
         ),
         pytest.param(
             "integer, asynchronous :: mode = 1", "", id="ASYNCHRONOUS"
@@ -4225,9 +4147,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
             id="ASYNCHRONOUS statement",
         ),
         pytest.param(
-            "integer :: mode\n  common /shared/ mode", "", id="COMMON"
-        ),
-        pytest.param(
             "integer :: mode = 1, other\n  equivalence (mode, other)",
             "",
             id="EQUIVALENCE",
@@ -4236,7 +4155,6 @@ def test_specialization_refuses_routine_or_keeps_what_it_prints(
         pytest.param(
             "integer :: mode = 1\n  bind(c) :: mode", "", id="BIND statement"
         ),
-        pytest.param("integer, codimension[*] :: mode = 1", "", id="coarray"),
         pytest.param(
             "integer :: mode = 1\n  !$omp threadprivate(mode)",
             "",
@@ -4268,7 +4186,7 @@ def test_tested_variable_reached_unnamed_is_refused(declarations, use):
     "included",
     [
         pytest.param("common /shared/ mode", id="COMMON beside"),
-        pytest.param("volatile :: mode", id="VOLATILE beside"),
+        pytest.param("asynchronous :: mode", id="ASYNCHRONOUS beside"),
         pytest.param(None, id="no file"),
     ],
 )
@@ -4372,13 +4290,6 @@ def test_assignment_with_uncertain_operand_rank_prevents_specialization(
 @pytest.mark.parametrize(
     "statement",
     [
-        pytest.param(
-            """\
-            block
-                  volatile :: mode
-                end block""",
-            id="VOLATILE statement in BLOCK",
-        ),
         pytest.param(
             """\
             block

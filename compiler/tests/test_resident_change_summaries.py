@@ -113,10 +113,12 @@ def test_synchronization_accesses_external_state_without_changing_variables(
 @pytest.mark.parametrize(
     ("selector", "exposed"), [("1", False), ("size(1)", True)]
 )
-def test_bound_reads_volatile_import_in_associate_selector(selector, exposed):
+def test_bound_reads_asynchronous_import_in_associate_selector(
+    selector, exposed
+):
     source = dedent(f"""\
         module expose
-          integer, volatile :: size(1) = [1]
+          integer, asynchronous :: size(1) = [1]
         end module
         module m
         contains
@@ -133,14 +135,14 @@ def test_bound_reads_volatile_import_in_associate_selector(selector, exposed):
 
 
 @pytest.mark.parametrize("array", ["size", "sensor"])
-def test_volatile_statement_exposes_import_until_shadowed(array):
+def test_asynchronous_statement_exposes_import_until_shadowed(array):
     source = dedent(f"""\
         module expose
           integer :: {array}(1) = [1]
         end module
         module m
           use expose
-          !$ volatile :: {array}
+          !$ asynchronous :: {array}
         contains
           integer function width()
             width = sum({array})
@@ -162,14 +164,14 @@ def test_volatile_statement_exposes_import_until_shadowed(array):
 
 @pytest.mark.parametrize("array", ["size", "sensor"])
 @pytest.mark.parametrize("export", ["readings", "other"])
-def test_reexport_keeps_volatile_attribute_through_renames(array, export):
+def test_reexport_keeps_asynchronous_attribute_through_renames(array, export):
     source = dedent(f"""\
         module expose
           integer :: samples(1) = [1]
         end module
         module relay
           use expose, only: readings => samples, other => samples
-          !$ volatile :: readings
+          !$ asynchronous :: readings
         end module
         module forwarded
           use relay
@@ -212,7 +214,7 @@ def test_reexport_keeps_volatile_attribute_through_renames(array, export):
         ),
     ],
 )
-def test_volatile_alias_exposes_same_variable_from_second_module(
+def test_asynchronous_alias_exposes_same_variable_from_second_module(
     rename, alias, use, direct
 ):
     source = dedent(f"""\
@@ -221,7 +223,7 @@ def test_volatile_alias_exposes_same_variable_from_second_module(
         end module
         module relay
           {rename}
-          !$ volatile :: {alias}
+          !$ asynchronous :: {alias}
         end module
         module m
         contains
@@ -247,7 +249,7 @@ def test_volatile_alias_exposes_same_variable_from_second_module(
         ("integer :: x", False),
     ],
 )
-def test_volatile_statement_applies_to_host_variable_under_other_name(
+def test_asynchronous_statement_applies_to_host_variable_under_other_name(
     local, exposed
 ):
     source = dedent(f"""\
@@ -259,7 +261,7 @@ def test_volatile_statement_applies_to_host_variable_under_other_name(
         contains
           integer function width()
             {local}
-            !$ volatile :: x
+            !$ asynchronous :: x
             width = size(1)
           end function
         end module
@@ -281,14 +283,16 @@ def test_volatile_statement_applies_to_host_variable_under_other_name(
         ("relay", "expose", "integer :: x", False),
     ],
 )
-def test_block_sees_volatile_alias_until_hidden(host, block, local, exposed):
+def test_block_sees_asynchronous_alias_until_hidden(
+    host, block, local, exposed
+):
     source = dedent(f"""\
         module expose
           integer :: sensor(1) = [1]
         end module
         module relay
           use expose, only: x => sensor
-          !$ volatile :: x
+          !$ asynchronous :: x
         end module
         module m
           use {host}
@@ -311,7 +315,9 @@ def test_block_sees_volatile_alias_until_hidden(host, block, local, exposed):
 
 
 def test_only_public_aliases_expose_original_declaration():
-    source = (RESIDENT / "change_summaries/volatile_aliases.f90").read_text()
+    source = (
+        RESIDENT / "change_summaries/asynchronous_aliases.f90"
+    ).read_text()
     summaries = summarize_changes([source])
     assert summaries.may_access_external_state("m::width")
     assert not summaries.may_access_external_state("m::restricted")
@@ -345,11 +351,11 @@ def test_block_save_hiding_dummy_or_result_prevents_repeated_calls(name):
             assert reading[routine].changes_nothing()
 
 
-def test_volatile_read_in_block_accesses_state_without_changing_variables():
+def test_asynchronous_read_in_block_accesses_state_without_changing_variables():
     source = dedent("""\
         module expose
           integer :: sensor(1) = [1]
-          !$ volatile :: sensor
+          !$ asynchronous :: sensor
         end module
         module m
         contains
@@ -477,7 +483,7 @@ def test_array_constructor_call_changes_counter_through_wrapper(constructor):
 def test_implied_do_call_with_associate_name_changes_counter(selector, exposed):
     source = dedent(f"""\
         module expose
-          integer, volatile :: size(1) = [1]
+          integer, asynchronous :: size(1) = [1]
         end module
         module lines
           implicit none
@@ -2505,44 +2511,6 @@ def test_routine_end_runs_outside_code_where_it_may_finalize_object(
     assert (Variable("settings", "flag") in summary.variables) == finalized
 
 
-@pytest.mark.parametrize(
-    ("declaration", "finalized"),
-    [
-        pytest.param("type(handle) :: h", True, id="local with FINAL"),
-        pytest.param("integer :: k", False, id="intrinsic local"),
-    ],
-)
-def test_routine_end_runs_final_binding_where_it_may_finalize_object(
-    declaration, finalized
-):
-    source = dedent("""\
-        module m
-          implicit none
-          integer :: finalized = 0
-          type :: handle
-            integer :: id = 0
-          contains
-            final :: close_handle
-          end type
-        contains
-          subroutine close_handle(h)
-            type(handle), intent(inout) :: h
-            finalized = finalized + 1
-          end subroutine
-          subroutine s()
-            {declaration}
-          end subroutine
-        end module
-        """).format(declaration=declaration)
-
-    summary = summarize_changes([source])["m::s"]
-
-    assert (
-        Reason("m::s", ReasonKind.UNRESOLVED_CALL, "may run a FINAL binding")
-        in summary.reasons
-    ) == finalized
-
-
 # Generic bindings of `operator(+)`, which takes two objects of `base`, and
 # of assignment of an integer to one.
 BASE_WITH_OPERATIONS = dedent("""\
@@ -2697,207 +2665,6 @@ SEPARATE_SETTINGS = dedent("""\
     """)
 
 
-def test_separate_module_body_changes_module_variable():
-    source = dedent("""\
-        module settings
-          integer :: mode
-          interface
-            module subroutine set()
-            end subroutine
-          end interface
-        end module
-
-        submodule (settings) impl
-        contains
-          module procedure set
-            mode = 1
-          end procedure set
-        end submodule
-        """)
-
-    summaries = summarize_changes([source])
-
-    assert set(summaries) == {"settings::set"}
-    assert summaries["settings::set"].is_known()
-    assert summaries["settings::set"].variables == {
-        Variable("settings", "mode")
-    }
-
-
-@pytest.mark.parametrize(
-    ("opening", "closing"),
-    [
-        ("module subroutine set()", "end subroutine"),
-        ("module procedure set", "end procedure set"),
-    ],
-)
-def test_routine_of_submodule_is_summarized_under_its_module(opening, closing):
-    submodule = dedent(f"""\
-        submodule (settings) settings_impl
-          implicit none
-        contains
-          {opening}
-            mode = 2
-          {closing}
-        end submodule
-        """)
-
-    summaries = summarize_changes([SEPARATE_SETTINGS + submodule])
-
-    assert summaries["settings::set"].is_known()
-    assert summaries["settings::set"].variables == {
-        Variable("settings", "mode")
-    }
-    assert summaries["settings::step"].is_known()
-    assert summaries["settings::step"].variables == {
-        Variable("settings", "mode")
-    }
-
-
-@pytest.mark.parametrize(
-    ("opening", "closing"),
-    [
-        ("module subroutine set()", "end subroutine"),
-        ("module procedure set", "end procedure"),
-    ],
-)
-def test_routine_of_submodule_of_submodule_in_other_source_is_summarized(
-    opening, closing
-):
-    submodules = dedent(f"""\
-        submodule (settings) settings_base
-          implicit none
-          integer :: step_mode = 2
-        end submodule
-        submodule (settings:settings_base) settings_impl
-          implicit none
-        contains
-          {opening}
-            mode = step_mode
-          {closing}
-        end submodule
-        """)
-
-    summaries = summarize_changes([submodules, SEPARATE_SETTINGS])
-
-    assert summaries["settings::set"].is_known()
-    assert summaries["settings::set"].variables == {
-        Variable("settings", "mode")
-    }
-    assert summaries["settings::step"].is_known()
-    assert summaries["settings::step"].variables == {
-        Variable("settings", "mode")
-    }
-
-
-def test_separate_bodies_inherit_arguments_and_function_result():
-    module = dedent("""\
-        module settings
-          implicit none
-          integer :: mode, saved, answer
-          interface
-            module subroutine set(value, target)
-              integer, intent(in) :: value
-              integer, intent(out) :: target
-            end subroutine
-            module function next_mode(x) result(answer)
-              integer, intent(in) :: x
-              integer :: answer
-            end function
-          end interface
-        contains
-          subroutine step()
-            call set(target=mode, value=next_mode(x=saved))
-          end subroutine
-        end module
-        """)
-    explicit_header = dedent("""\
-        submodule (settings) impl
-        contains
-          module subroutine set(value, target)
-            integer, intent(in) :: value
-            integer, intent(out) :: target
-            integer :: local
-            local = value
-            target = local
-          end subroutine
-          module function next_mode(x) result(answer)
-            integer, intent(in) :: x
-            integer :: answer
-            answer = x + 1
-          end function
-        end submodule
-        """)
-    inherited_header = dedent("""\
-        submodule (settings) impl
-        contains
-          module procedure set
-            integer :: local
-            ! Keep a copy of the input.
-            local = value
-            target = local
-          end procedure
-          module procedure next_mode
-            answer = x + 1
-          end procedure next_mode
-        end submodule
-        """)
-
-    expected = summarize_changes([module, explicit_header])
-    summaries = summarize_changes([inherited_header, module])
-
-    for name in ("settings::set", "settings::next_mode", "settings::step"):
-        assert summaries[name].is_known()
-        assert summaries[name] == expected[name]
-
-    assert summaries["settings::set"].changed_dummies == {"target"}
-    assert summaries["settings::next_mode"].variables == set()
-    assert summaries["settings::step"].variables == {
-        Variable("settings", "mode")
-    }
-
-
-def test_calls_within_submodule_run_its_routines():
-    source = dedent("""\
-        module settings
-          implicit none
-          integer :: mode = 1
-          interface
-            module subroutine set()
-            end subroutine
-            module function next_mode() result(r)
-              integer :: r
-            end function
-          end interface
-        end module
-        submodule (settings) settings_impl
-          implicit none
-          integer :: counter = 0
-        contains
-          module subroutine set()
-            mode = next_mode()
-          end subroutine
-          module function next_mode() result(r)
-            integer :: r
-            call bump()
-            r = counter
-          end function
-          subroutine bump()
-            counter = counter + 1
-          end subroutine
-        end submodule
-        """)
-
-    summaries = summarize_changes([source])
-
-    assert summaries["settings::set"].is_known()
-    assert summaries["settings::set"].variables == {
-        Variable("settings", "mode"),
-        Variable("settings:settings_impl", "counter"),
-    }
-    assert "settings:settings_impl::bump" in summaries
-
-
 def test_generic_interface_calls_separate_body_in_declaring_module():
     source = dedent("""\
         module settings
@@ -2928,24 +2695,6 @@ def test_generic_interface_calls_separate_body_in_declaring_module():
 
     assert summary.is_known()
     assert summary.variables == {Variable("settings", "mode")}
-
-
-def test_external_interface_cannot_supply_separate_module_header():
-    source = dedent("""\
-        module settings
-          interface
-            subroutine set()
-            end subroutine
-          end interface
-        end module
-        submodule (settings) impl
-        contains
-          module procedure set
-          end procedure
-        end submodule
-        """)
-
-    assert not summarize_changes([source])
 
 
 PROCEDURE_DECLARATIONS = dedent("""\
@@ -2986,33 +2735,6 @@ def test_described_outside_code_of_procedure_declaration_is_handed_arguments():
     assert summary.is_known()
     assert summary.handed.may_keep(Variable("m", "buf"), False)
     assert not summary.may_change(Variable("m", "buf"), aliased=False)
-
-
-def test_binding_of_type_of_submodule_runs_its_routine():
-    submodule = dedent("""\
-        submodule (settings) settings_impl
-          implicit none
-          type :: setter
-          contains
-            procedure, nopass :: apply
-          end type
-        contains
-          subroutine apply()
-            mode = 2
-          end subroutine
-          module subroutine set()
-            type(setter) :: s
-            call s%apply()
-          end subroutine
-        end submodule
-        """)
-
-    summary = summarize_changes([SEPARATE_SETTINGS + submodule])[
-        "settings::set"
-    ]
-
-    assert summary.is_known()
-    assert summary.variables == {Variable("settings", "mode")}
 
 
 # Namelist objects that the scope of their group does not declare, and names
@@ -4078,30 +3800,6 @@ def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
             id="routine_end_without_derived_objects_runs_no_outside_code",
         ),
         pytest.param(
-            [
-                dedent("""\
-                    module settings
-                      integer :: mode
-                      interface
-                        module subroutine set(value)
-                          integer :: value, mode
-                        end subroutine
-                      end interface
-                    end module
-                    submodule (settings) impl
-                    contains
-                      module procedure set
-                        mode = value
-                      end procedure
-                    end submodule
-                    """)
-            ],
-            "settings::set",
-            {Variable("settings", "mode")},
-            (),
-            id="only_arguments_and_result_are_inherited_from_interface",
-        ),
-        pytest.param(
             [PROCEDURE_DECLARATIONS],
             "m::s_work",
             {Variable("m", "k")},
@@ -4136,7 +3834,12 @@ def test_known_changes(sources, routine, expected, outside_code):
                     "$external::jump",
                     ReasonKind.UNRECOGNIZED_STATEMENT,
                     "has a statement that the summary does not recognize: GO TO 10",
-                )
+                ),
+                Reason(
+                    "$external::jump",
+                    ReasonKind.UNRECOGNIZED_STATEMENT,
+                    "has a branch to a label, which is not accepted",
+                ),
             },
             (),
             id="unrecognized_statement_gives_reason",
@@ -4301,40 +4004,6 @@ def test_known_changes(sources, routine, expected, outside_code):
                 dedent("""\
                     module m
                       implicit none
-                      integer :: finalized = 0
-                      type :: handle
-                        integer :: id = 0
-                      contains
-                        final :: close_handle
-                      end type
-                    contains
-                      subroutine close_handle(h)
-                        type(handle), intent(inout) :: h
-                        finalized = finalized + 1
-                      end subroutine
-                      subroutine s()
-                        type(handle) :: h
-                        h%id = 1
-                      end subroutine
-                    end module
-                    """)
-            ],
-            "m::s",
-            {
-                Reason(
-                    "m::s",
-                    ReasonKind.UNRESOLVED_CALL,
-                    "may run a FINAL binding",
-                )
-            },
-            (),
-            id="finalizer_gives_reason",
-        ),
-        pytest.param(
-            [
-                dedent("""\
-                    module m
-                      implicit none
                     contains
                       subroutine apply(f)
                         external :: f
@@ -4422,106 +4091,13 @@ def test_known_changes(sources, routine, expected, outside_code):
             id="unknown_intrinsic_subroutine_gives_reason",
         ),
         pytest.param(
-            [
-                dedent("""\
-                    module bases
-                      implicit none
-                      type :: base
-                      end type
-                    end module
-                    module extensions
-                      use bases
-                      implicit none
-                      integer :: finalized = 0
-                      type, extends(base) :: extension
-                      contains
-                        final :: finish
-                      end type
-                    contains
-                      subroutine finish(x)
-                        type(extension), intent(inout) :: x
-                        finalized = finalized + 1
-                      end subroutine
-                    end module
-                    module users
-                      use bases
-                      implicit none
-                    contains
-                      subroutine drop(x)
-                        class(base), allocatable, intent(inout) :: x
-                        deallocate(x)
-                      end subroutine
-                    end module
-                    """)
-            ],
-            "users::drop",
-            {
-                Reason(
-                    "users::drop",
-                    ReasonKind.UNRESOLVED_CALL,
-                    "may run a FINAL binding",
-                )
-            },
-            (),
-            id="final_binding_of_extension_gives_reason_wherever_base_is",
-        ),
-        pytest.param(
-            [
-                dedent("""\
-                    module bases
-                      implicit none
-                      type :: base
-                      end type
-                    end module
-                    module parts
-                      implicit none
-                      type :: part
-                      contains
-                        final :: finish
-                      end type
-                    contains
-                      subroutine finish(x)
-                        type(part), intent(inout) :: x
-                      end subroutine
-                    end module
-                    module extensions
-                      use bases
-                      use parts
-                      implicit none
-                      type, extends(base) :: extension
-                        type(part) :: piece
-                      end type
-                    end module
-                    module users
-                      use bases
-                      implicit none
-                    contains
-                      subroutine drop(x)
-                        class(base), allocatable, intent(inout) :: x
-                        deallocate(x)
-                      end subroutine
-                    end module
-                    """)
-            ],
-            "users::drop",
-            {
-                Reason(
-                    "users::drop",
-                    ReasonKind.UNRESOLVED_CALL,
-                    "may run a FINAL binding",
-                )
-            },
-            (),
-            id="final_binding_of_component_of_extension_gives_reason",
-        ),
-        pytest.param(
             [SEPARATE_SETTINGS],
             "settings::step",
             {
                 Reason(
                     "settings::step",
                     ReasonKind.UNRESOLVED_CALL,
-                    "calls set, which no source defines",
+                    "calls set, which has an interface but no body in the sources",
                 )
             },
             (),

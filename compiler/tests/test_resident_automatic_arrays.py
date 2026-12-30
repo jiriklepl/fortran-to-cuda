@@ -728,29 +728,13 @@ def test_other_meaning_of_routine_name_is_no_call(tmp_path, other):
     check_kept(tmp_path, source, ["w"])
 
 
-def test_arrays_of_routine_with_entry_statement_stay():
-    # A call of `again` runs none of the statements before it, where the
-    # arrays would be allocated.
-    source = write_scaling("real(8) :: w(n, 1)").replace(
-        "end subroutine\n",
-        dedent("""\
-            return
-            entry again(a, n, n8)
-            w = 1
-            a(:, 2) = w(:, 1)
-            end subroutine
-            """),
-    )
-    assert keep_automatic_arrays(source, ["scaling::scale"]) == (source, [])
-
-
 @pytest.mark.parametrize(
     ("attributed", "named"),
     [
         ("real(8), dimension(n, 2:n) :: plane", "real(8) :: plane(n, 2:n)"),
         (
-            "real(8), volatile, dimension(0:n+1) :: az",
-            "real(8), volatile :: az(0:n+1)",
+            "real(8), asynchronous, dimension(0:n+1) :: az",
+            "real(8), asynchronous :: az(0:n+1)",
         ),
     ],
 )

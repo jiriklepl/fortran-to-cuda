@@ -92,44 +92,6 @@ def make_package(tmp_path, *, rejected=()):
     }
 
 
-@pytest.mark.parametrize("prefix", ["", "k=47; ", "print *, 'a;b'; "])
-def test_branch_to_rank_access_on_shared_line(tmp_path, prefix):
-    source = tmp_path / "example.f90"
-    text = dedent(f"""\
-        subroutine fill(x, k)
-          real :: x(..)
-          integer :: k
-          select rank (v => x)
-          rank (1)
-            go to 20
-            {prefix}20 v(1)=v(1)+1
-          end select
-        end subroutine
-        """)
-    source.write_text(text)
-    package = {
-        "source_inputs": {str(source): sha256(source.read_bytes()).hexdigest()},
-        "entries": [],
-        "rejected": [],
-    }
-    host = {
-        "source": str(source),
-        "first_line": 7,
-        "last_line": 7,
-        "access_label": 20,
-        "arrays": [],
-        "publish": True,
-    }
-    directory = tmp_path / "generated"
-    splice_resident_entries([package], directory, host=[host])
-    output = (directory / source.name).read_text()
-    before, after = output.split("20 continue")
-    if prefix:
-        assert prefix.removesuffix("; ") in before
-    assert after.index("call resident%publish()") < after.index("v(1)=v(1)+1")
-    assert "20 v(" not in after
-
-
 def test_compiled_span_becomes_guarded_entry_call_with_original_as_fallback(
     tmp_path,
 ):
@@ -525,9 +487,8 @@ def test_only_variables_that_need_target_gain_it_in_each_scope(tmp_path):
     text = dedent("""\
         module m
         implicit none
-        integer :: w(3), size_w = size(w), v, c
+        integer :: w(3), size_w = size(w), v
         dimension :: v(2)
-        common /shared/ c(2)
         contains
         subroutine show(p, q, n)
         integer, intent(in) :: p(:), q(:), n
@@ -549,9 +510,8 @@ def test_only_variables_that_need_target_gain_it_in_each_scope(tmp_path):
         implicit none
         INTEGER, TARGET :: w(3)
         INTEGER :: size_w = SIZE(w)
-        INTEGER, TARGET :: v, c
+        INTEGER, TARGET :: v
         dimension :: v(2)
-        common /shared/ c(2)
         contains
         subroutine show(p, q, n)
         INTEGER, INTENT(IN) :: p(:)
@@ -676,21 +636,6 @@ def test_callback_agrees_with_interface_that_declares_it_differently(
 
 # Sources whose interface bodies must agree with another declaration of ``a``.
 DESCRIBED_ROUTINES = {
-    "separate module procedure": dedent("""\
-        module m
-        interface
-        module subroutine work(a)
-        integer, intent(in) :: a(:)
-        end subroutine
-        end interface
-        end module
-        submodule (m) details
-        contains
-        module subroutine work(a)
-        integer, intent(in) :: a(:)
-        end subroutine
-        end submodule
-        """),
     "callback": write_callback_module(
         write_interface("work_i", INTENT_FORMS["inline"]),
         INTENT_FORMS["inline"],
@@ -987,18 +932,6 @@ def test_implicit_none_beside_include_line_hides_type_of_host():
     )
 
 
-def test_dummy_of_entry_statement_gets_target(tmp_path):
-    text = write_callback_module(
-        write_interface("work_i", INTENT_FORMS["inline"]),
-        "real, intent(in) :: a(:)\ninteger, intent(in) :: n, b(:)\n"
-        "entry other(b, n)",
-        passed="other",
-    )
-    changed = make_arrays_addressable(text)
-    assert "INTEGER, INTENT(IN), TARGET :: b(:)" in changed
-    check_changed(tmp_path, changed)
-
-
 def test_allocatable_result_typed_by_its_header_gets_target(tmp_path):
     text = write_declaring_module().replace(
         "end module",
@@ -1056,49 +989,6 @@ def test_implicit_type_comes_from_nearest_scope(tmp_path):
         end module
         """)
     check_changed(tmp_path, changed)
-
-
-def test_arrays_of_submodule_and_unnamed_program_get_target(tmp_path):
-    module = dedent("""\
-        module m
-        interface
-        module subroutine work()
-        end subroutine
-        end interface
-        end module
-        """)
-    submodule = dedent("""\
-        submodule (m) details
-        real :: kept(3)
-        contains
-        module procedure work
-        real :: local(3)
-        real, allocatable :: scratch(:)
-        end procedure
-        end submodule
-        """)
-    program = dedent("""\
-        use m
-        real :: kept(3)
-        call work()
-        end
-        """)
-    changed = [
-        make_arrays_addressable(text) for text in (module, submodule, program)
-    ]
-    assert changed == [
-        module,
-        submodule.replace("real :: kept(3)", "REAL, TARGET :: kept(3)").replace(
-            "real, allocatable :: scratch(:)",
-            "REAL, ALLOCATABLE, TARGET :: scratch(:)",
-        ),
-        program.replace("real :: kept(3)", "REAL, TARGET :: kept(3)"),
-    ]
-    assert make_arrays_addressable(submodule, own=False) == submodule
-    check_syntax(
-        tmp_path,
-        dict(zip(("m.f90", "details.f90", "main.f90"), changed, strict=True)),
-    )
 
 
 def test_local_of_separate_module_procedure_is_no_module_array():

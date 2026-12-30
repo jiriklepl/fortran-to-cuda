@@ -260,23 +260,6 @@ def test_receiver_reads_type_from_scope_that_declares_it():
     ]
 
 
-@pytest.mark.parametrize("routine", ["parent::run", "parent::make"])
-def test_module_procedure_reads_receiver_type_from_interface(routine):
-    # Its body gives the name of the type another meaning.
-    source = (RESIDENT / "receivers/module_procedure.f90").read_text()
-    assert resolve_in(routine, BOXES, source).routines == ["boxes::plane_fill"]
-
-
-def test_module_procedure_reads_type_of_local_from_body():
-    source = (RESIDENT / "receivers/module_procedure.f90").read_text()
-    source = source.replace(
-        "call p%fill()", "type(plane) :: local\ncall local%fill()"
-    )
-    assert resolve_in("parent::run", BOXES, source).routines == [
-        "boxes::record_fill"
-    ]
-
-
 @pytest.mark.parametrize(
     ("uses", "parent", "outside_code"),
     [

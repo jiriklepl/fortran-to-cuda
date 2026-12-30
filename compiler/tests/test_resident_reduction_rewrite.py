@@ -1499,12 +1499,12 @@ HALF = """\
     ids=["value", "extent"],
 )
 @pytest.mark.parametrize("direct", [True, False])
-def test_reduction_calls_helper_reading_volatile_import_once(
+def test_reduction_calls_helper_reading_asynchronous_import_once(
     tmp_path, declaration, value, direct
 ):
     expose = dedent("""\
         module expose
-          integer, volatile :: size(1) = [1]
+          integer, asynchronous :: size(1) = [1]
         end module
         """)
     source = _edit(
@@ -1714,7 +1714,6 @@ def test_function_that_only_computes_its_result_may_be_called_where_nest_is_spli
             for storage in (
                 "save uses",
                 "data uses /0d0/",
-                "common /counts/ uses",
             )
         ),
         # A counted DO assigns its variable, a variable of the module here.
@@ -1815,39 +1814,6 @@ def test_function_that_only_computes_its_result_may_be_called_where_nest_is_spli
                         calls = calls + 1
                         counter_next = k
                       end function
-                    end module solve
-                    """),
-            ),
-        ],
-        # A local of a type whose final subroutine counts: the function calls
-        # it when it returns.
-        [
-            (
-                "  integer :: nx, ny, nz, calls = 0\n",
-                """\
-  integer :: nx, ny, nz, calls = 0
-  type tally
-    integer :: n = 0
-  contains
-    final :: drop
-  end type
-""",
-            ),
-            (
-                HALF,
-                """\
-      real(8), intent(in) :: x
-      type(tally) :: kept
-      half = x / 2
-""",
-            ),
-            (
-                "end module solve\n",
-                dedent("""\
-                      subroutine drop(t)
-                        type(tally), intent(inout) :: t
-                        calls = calls + 1
-                      end subroutine
                     end module solve
                     """),
             ),
@@ -2184,52 +2150,6 @@ def test_split_requires_fixed_binding_of_polymorphic_dummy(indirect):
     )
 
 
-@pytest.mark.parametrize("release", ["", "deallocate(local)"])
-def test_split_requires_known_finalization_of_local(release):
-    # The caller can supply an extension whose FINAL routine counts calls.
-    text = _edit(
-        _write_polymorphic_call(),
-        [
-            ("o%scaled(abs(b(i,j,k)))", "half(abs(b(i,j,k)))"),
-            (
-                "half = x / 2",
-                dedent(f"""\
-                    class(scaler), allocatable :: local
-                    allocate(local, source=o)
-                    half = local%f * x + calls
-                    {release}"""),
-            ),
-        ],
-    )
-    extension = dedent("""\
-        module user
-          use solve
-          type, extends(scaler) :: child
-          contains
-            procedure, nopass :: noop
-            !$ final :: counting
-          end type
-        contains
-          subroutine noop()
-          end subroutine
-          subroutine counting(self)
-            type(child) :: self
-            calls = calls + 1
-          end subroutine
-        end module
-        """)
-    assert not _is_split(text)
-    assert not _is_split(text, [extension])
-    fixed = _edit(
-        text,
-        [
-            ("class(scaler), intent(in) :: o", "type(scaler), intent(in) :: o"),
-            ("class(scaler), allocatable", "type(scaler), allocatable"),
-        ],
-    )
-    assert _is_split(fixed)
-
-
 @pytest.mark.parametrize(
     ("binding", "value", "split"),
     [
@@ -2503,12 +2423,12 @@ def test_split_checks_conditional_internal_routines(following):
 
 
 @pytest.mark.parametrize("value", ["t + sensor", "half(t + sensor)"])
-def test_split_keeps_volatile_read_in_expression(value):
+def test_split_keeps_asynchronous_read_in_expression(value):
     text = INNER.replace("half(t)", value)
     assert _is_split(text.replace("integer :: nx", "integer :: sensor, nx"))
     assert not _is_split(
         text.replace(
-            "integer :: nx", "integer, volatile :: sensor\n  integer :: nx"
+            "integer :: nx", "integer, asynchronous :: sensor\n  integer :: nx"
         )
     )
 
@@ -2839,25 +2759,6 @@ module solve
                 "          bnorm = max(bnorm, t)",
                 "          bnorm = max(bnorm, u)",
             ),
-        ],
-        # A COMMON block shares t, and i, with every routine that names it.
-        [
-            (
-                "    real(8) :: t\n",
-                """\
-    real(8) :: t
-    common /work/ t
-""",
-            )
-        ],
-        [
-            (
-                "    integer :: i, j, k\n",
-                """\
-    integer :: i, j, k
-    common /loops/ i
-""",
-            )
         ],
     ],
 )

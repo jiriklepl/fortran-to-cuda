@@ -366,39 +366,6 @@ def replace_closing(source, counter, replacement):
     return source.replace(f"\n{indent}end do", f"\n{indent}{replacement}", 1)
 
 
-@pytest.mark.parametrize("counter", ["j", "bi"])
-def test_keep_branch_to_end_of_points_or_strip_loop(sweep, counter):
-    source = sweep.replace(
-        "if (t(", "if (i == 1) go to 100\n              if (t("
-    )
-    text = serialize(replace_closing(source, counter, "100 end do"))
-    assert join_strips(text, ROUTINES) == (text, [])
-
-
-@pytest.fixture(name="private_index_sweep")
-def add_private_index(sweep):
-    return sweep.replace("bi, bj, bk", "bi, bj, bk, li").replace(
-        "private(i,", "private(li,i,"
-    )
-
-
-@pytest.mark.parametrize(
-    "target", ["100 li = i - bi", "li = i - bi; 100 continue"]
-)
-def test_keep_branch_target_on_unread_assignment_line(
-    private_index_sweep, target
-):
-    source = private_index_sweep.replace(
-        "if (t(",
-        dedent(f"""\
-            if (i == 1) go to 100
-            {target}
-            if (t("""),
-    )
-    text = serialize(source)
-    assert join_strips(text, ROUTINES) == (text, [])
-
-
 def test_keep_subscript_order_when_max_is_associated_array(tmp_path, sweep):
     source = (
         sweep.replace(

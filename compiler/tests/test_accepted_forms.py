@@ -92,6 +92,11 @@ SOURCE_FORMS = {
         "equivalence",
         module="integer :: c, d\nequivalence (c, d)",
     ),
+    "include in type": Form(
+        "an INCLUDE line in a derived type",
+        "type :: t",
+        module="type :: t\ninclude 'parts.inc'\nend type",
+    ),
     "component coarray": Form(
         "a coarray",
         "codimension",
@@ -152,8 +157,43 @@ ROUTINE_FORMS = {
         "select rank",
         statement="select rank (x)\nrank (1)\nx(1) = 1\nend select",
     ),
-    "unknown form": Form("Wait_Stmt", "wait", statement="wait (10)"),
+    "unknown form": Form(
+        "Type_Param_Def_Stmt",
+        "kind :: k",
+        declaration="type :: t(k)\ninteger, kind :: k\nend type",
+    ),
 }
+
+
+# A build with OpenMP compiles these lines, which are comments otherwise.
+HIDDEN_FORMS = {
+    "final": Form(
+        "a FINAL binding",
+        "!$ final",
+        module=FINAL_TYPE.replace("  final ::", "  !$ final ::"),
+    ),
+    "common": Form("COMMON", "!$ common", declaration="!$ common /shared/ c"),
+    "volatile": Form(
+        "VOLATILE", "!$ integer", declaration="!$ integer, volatile :: c"
+    ),
+    "entry": Form(
+        "an ENTRY statement", "!$ entry", statement="!$ entry second(x)"
+    ),
+    "goto": Form(
+        "a branch to a label",
+        "!$ if",
+        statement="!$ if (n > 1) go to 10\n10 continue",
+    ),
+}
+
+
+@pytest.mark.parametrize("form", HIDDEN_FORMS.values(), ids=HIDDEN_FORMS)
+def test_form_on_line_for_openmp_alone_stops_preparation(tmp_path, form):
+    place = re.escape(f"flow.f90:{form.find_line()}: ")
+    with pytest.raises(ValueError, match=f"{place}.*{re.escape(form.message)}"):
+        prepare_sources(
+            tmp_path, {"flow.f90": form.write_source()}, ("flow::other",)
+        )
 
 
 @pytest.mark.parametrize("form", SOURCE_FORMS.values(), ids=SOURCE_FORMS)
@@ -247,7 +287,8 @@ def test_accepted_forms_beside_refused_ones_are_prepared(tmp_path):
                 ),
                 statement=(
                     "goto = 1\ndo 10 i = 1, n\nx(i) = goto\n10 continue\n"
-                    "write (6, 20) x(1)\n20 format (f8.3)"
+                    "write (6, 20) x(1)\n20 format (f8.3)\n"
+                    "!$ goto = 2\n!$ call common(goto)\n!$ if (n > 2) volatile = 1"
                 ),
             )
         },
