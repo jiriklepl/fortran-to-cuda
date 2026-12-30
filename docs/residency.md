@@ -204,11 +204,10 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   generic name. To avoid this, let the threads call that one by its specific name. An assignment or operation
   that FTC sees to take numbers alone counts for none.
 - **Opaque calls** include those of a Routine with a [refused form](../compiler/README.md#refused-forms), by any
-  of its names. Selected routines that its statements call stay on the host as usual. A construct that stands in
-  such a Routine counts as making one.
-- **Opaque calls** also include `INCLUDE` lines among the statements that threads run, and conditional lines
-  of fixed form whose label follows the sentinel, as in `C$10`. If a source declares a `FINAL` binding,
-  defined input or output or an OpenMP reduction, FTC takes every construct to make one.
+  of its names. Selected routines that its statements call stay on the host as usual. FTC also takes a construct
+  to make an Opaque call if it stands in such a Routine, or if a source declares defined input or output
+  or an OpenMP reduction. The same goes for a conditional line of fixed form whose label follows
+  the sentinel, as in `C$10`, and for a refused form on a `C$` line or in what an edit writes.
 - **Constructs** without an end directive count up to the end of their Routine, unless a DO loop shows
   where they end.
 - **Host access** happens at the call. FTC does not follow a Routine that threads may call, even one
@@ -216,7 +215,7 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
 - **Helpers.** An Entry can still take in such a Routine, unless its own OpenMP directives go beyond `simd`.
 - **The run-time check** uses `omp_in_parallel()`. It also stops calls inside `single`, `master` and
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
-- **Not covered** are threads that C code starts and constructs in files that `INCLUDE` lines name.
+- **Not covered** are threads that C code starts.
 
 ### Dummy arrays and `TARGET`
 

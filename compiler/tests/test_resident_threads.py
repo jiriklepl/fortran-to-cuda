@@ -202,34 +202,38 @@ def test_construct_covers_statements_that_threads_run(statements, kept):
 
 
 @pytest.mark.parametrize(
-    ("start", "found"),
+    ("line", "entries", "checks"),
     [
-        (" " * 6, True),
-        ("C$    ", True),
-        ("*$ 20 ", True),
+        ("      call column(q(:,j), n)", 0, 0),
+        ("C$    call column(q(:,j), n)", 0, 0),
+        ("*$ 20 call column(q(:,j), n)", 0, 0),
+        ("C$    q(1,j) = 1", 1, 0),
         # A line whose label follows its sentinel is not read.
-        ("c$20  ", False),
+        ("c$20  call column(q(:,j), n)", 1, 1),
+        # On a line that starts with `!$`, these would stop the preparation.
+        ("C$    include 'more.inc'", 1, 1),
+        ("C$    goto 10", 1, 1),
+        ("C$    else", 1, 1),
     ],
 )
-def test_construct_of_fixed_form_counts(tmp_path, start, found):
+def test_construct_of_fixed_form_counts(tmp_path, line, entries, checks):
     sweep = dedent("""\
               subroutine sweep(q, m, n)
               use columns
               integer m, n, j
               real*8 q(n,m)
-        C$OMP PARALLEL DO PRIVATE(j),
-        C$OMP+ SHARED(q)
+        C$OMP PARALLEL DO PRIVATE(j)
               do 10 j = 1, m
                 if (n .lt. 0) q(1,j) = 0
-        {start}call column(q(:,j), n)
+        {line}
          10   continue
               end
-        """).format(start=start)
+        """).format(line=line)
     prepared, texts = prepare_sources(
         tmp_path, {"columns.f90": COLUMNS, "sweep.f": sweep}, COLUMN
     )
-    assert prepared["selection"]["entries"] == (not found)
-    assert (CHECK in texts["columns.f90"]) == (not found)
+    assert prepared["selection"]["entries"] == entries
+    assert texts["columns.f90"].count(CHECK) == checks
 
 
 # Routines that can be called in several ways, each with an automatic array.
@@ -680,6 +684,26 @@ def test_construct_of_edit_counts(tmp_path, directive):
     assert prepared["selection"]["entries"] == (not directive)
 
 
+def test_included_file_of_edit_may_hold_construct(tmp_path):
+    _, texts = prepare_sources(
+        tmp_path,
+        {
+            "columns.f90": COLUMNS,
+            "sweeps.f90": write_sweep("!$omp simd\n" + CALLS),
+        },
+        COLUMN,
+        project_options={
+            "edit": lambda texts: {
+                path: text.replace(
+                    "!$omp simd", "include 'more.inc'\n!$omp simd"
+                )
+                for path, text in texts.items()
+            }
+        },
+    )
+    assert CHECK in texts["columns.f90"]
+
+
 def test_rejection_names_construct_behind_selected_one(tmp_path):
     # Threads of `sweep` run `through`, which keeps its own construct.
     columns = COLUMNS.replace(
@@ -930,15 +954,6 @@ UNREAD = {
     "refused": write_sweep(
         "if (n < 0) goto 10\n!$omp parallel\nprint *, 1\n!$omp end parallel\n10 continue"
     ),
-    "included": write_sweep(
-        "!$omp parallel\ninclude 'more.inc'\n!$omp end parallel"
-    ),
-    # The compiler for OpenMP reads an ELSE without its IF here.
-    "unparsed": write_sweep(
-        "!$omp parallel do\ndo j = 1, m\n  q(1,j) = 0\n  !$ else\nend do"
-    ),
-    # An included file could hold whole units, so the program gets no name.
-    "unnamed": "include 'more.inc'\n!$omp parallel\nprint *, 1\n!$omp end parallel\nend\n",
     # The combiner of a reduction can run any function.
     "reducing": write_sweep(
         "!$omp parallel\nprint *, 1\n!$omp end parallel",

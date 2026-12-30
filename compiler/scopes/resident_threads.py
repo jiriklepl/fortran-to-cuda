@@ -15,6 +15,7 @@ from typing import NamedTuple
 
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.accepted_forms import find_refusals
 from compiler.frontend.openmp import NAME, join_directive, read_openmp_line
 from compiler.frontend.syntax import (
     find_statement_of,
@@ -60,10 +61,10 @@ _OPENMP_ROUTINE = re.compile(r"(?i)omp_\w+")
 
 _C_FUNLOC = Callee(INTRINSIC + "c_funloc")
 
-# A line that may hold a call that is not read: an INCLUDE line, or one that
-# only OpenMP reads, where the source does not parse with it, or where fixed
-# form puts a digit after the sentinel.
-_UNREAD = re.compile(r"(?i)\s*(?:include\s*['\"]|!\$(?:[\s&\d]|omp\d|$))")
+# A line that only OpenMP reads and that may hold a call that is not read:
+# where the source does not parse with it, or where fixed form puts a digit
+# after the sentinel.
+_UNREAD = re.compile(r"(?i)\s*!\$(?:[\s&\d]|omp\d|$)")
 
 
 def unify_sentinels(text: str) -> str:
@@ -283,13 +284,11 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     of ``sweeps::sweep``, threads run ``columns::column`` and whatever it
     calls: ``{"columns::column": ["sweeps::sweep"]}``.
     What is not certain counts as run by threads.
-    A C library may start threads of its own, and a file that an INCLUDE line
-    names may hold a whole construct: neither is looked for.
+    Threads that a C library starts are not looked for.
     """
     model = facts.get_call_model()
     places: dict[str, _Lines] = {}
     constructs: list[tuple[str, _Lines]] = []
-    opaque = False
     for text, tree in zip(
         facts.analysis.texts, facts.analysis.trees, strict=True
     ):
@@ -310,19 +309,24 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
                 continue
 
             # An internal routine stands inside the lines of its host.
+            # Outside every routine stand declarations alone, such as a
+            # DECLARE VARIANT that names a construct.
             holder = max(
                 (name for name in inside if inside[name].holds(number)),
                 key=lambda name: inside[name].first,
                 default=None,
             )
             if holder is None:
-                opaque = True
                 continue
 
             last = _find_last_line(number, inside[holder], nodes[holder])
             constructs.append(
                 (holder, inside[holder]._replace(first=number, last=last))
             )
+
+    # A form that would stop the preparation can still stand on a ``C$`` line
+    # or in what the project's edit writes.
+    opaque = any(find_refusals(tree).source for tree in facts.analysis.trees)
 
     # These run routines that no statement names.
     routines = model.routines
