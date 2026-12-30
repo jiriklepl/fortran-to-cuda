@@ -208,7 +208,8 @@ def test_more_on_host_or_new_way_off_device_is_worse_and_reverse_is_better():
     assert compare(before, before, {}) == Comparison([], [], [], [], totals, [])
 
     # A statement that ends the stay as it did, with another text, costs what
-    # it did. It shows, though not as the statement it was.
+    # it did.
+    # It shows, though not as the statement it was.
     reworded: Yield = {
         **before,
         "leaves": [make_exit("m::step", "CALL finish(a, rows)")],

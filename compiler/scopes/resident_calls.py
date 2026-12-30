@@ -260,7 +260,8 @@ def _is_scalar_input(
     name = str(value).lower()
     declared = names.find(name)
     # No declaration is known where a separate statement shapes or stores
-    # the variable. VOLATILE and ASYNCHRONOUS expose it, however given.
+    # the variable.
+    # VOLATILE and ASYNCHRONOUS expose it, however given.
     if (
         declared is None
         or _POINTER_OR_ALLOCATABLE.search(normalize(declared.attributes))
@@ -603,8 +604,9 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                         proven.setdefault(key, set()).add(designator)
 
     # Every reference must be a call that passes a proven routine or forwards
-    # a dummy. Then drop each dummy that a dropped one forwards to, until none
-    # is left: a cycle stays complete only where every call into it is proven.
+    # a dummy.
+    # Then drop each dummy that a dropped one forwards to, until none is left:
+    # a cycle stays complete only where every call into it is proven.
     complete = {
         key
         for key in proven.keys() | forwarded.keys()

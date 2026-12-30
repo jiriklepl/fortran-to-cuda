@@ -20,10 +20,15 @@ The head's compiler checks the inputs before either preparation and compares
 the results. The base checks the inputs it needs against its own description.
 The gate prepares the base first, then the head. It builds nothing.
 It reuses completed preparations in $XDG_CACHE_HOME/ftc/check-elmm
-(default ~/.cache/ftc/check-elmm) when the commit, description, variant,
-input revisions and files, and preprocessor match. It prepares afresh
-when it cannot identify the inputs. Comparisons sharing a cache folder
-prepare one side at a time. Reuse does not wait for the preparation lock.
+(default ~/.cache/ftc/check-elmm), also those of other commits, when
+everything that a preparation can read is the same: the committed files other
+than tests, docs and scripts, the description, the variant, the files of the
+inputs, the preprocessor, and the versions of Python, fparser and islpy. The
+path of an input counts if the compiler reads it in place. Only the same commit
+is reused if a path beside the description contains `..`. It prepares afresh
+when it cannot identify all of these; docs/verification.md lists the cases.
+Comparisons sharing a cache folder prepare one side at a time. Reuse does not
+wait for the preparation lock.
 
 It prints the two commits and the report's folder. Then it says how many
 generated .f90, .cu and .hpp files it compared, how many changed and how many
@@ -79,6 +84,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -88,11 +94,18 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple
 
 from elmm_expectations import check_expectations, read_expectations
-from git_tools import SetupError, export_commit, find_root, resolve_commit
+from git_tools import (
+    SetupError,
+    export_commit,
+    find_root,
+    resolve_commit,
+    run_git,
+)
 
 # Import the head's compiler only after use_compiler_of selects its export.
 if TYPE_CHECKING:
@@ -103,6 +116,24 @@ if TYPE_CHECKING:
 
 DESCRIPTION = Path("benchmarks/elmm/master.toml")
 VARIANT = "dp"
+
+# Folders of the repository that no preparation reads, unless its description
+# lies there.
+# Any other file counts, so an unknown one cannot be missed.
+SKIPPED_FOLDERS = (
+    ".github",
+    "compiler/tests",
+    "containers",
+    "docs",
+    "scripts",
+)
+
+# `..` as a folder of a path, but not `...` or `1..n`.
+PARENT_FOLDER = re.compile(rb"(?<![\w.])\.\.(?![\w.])")
+
+# The packages that the compiler imports, as in the `compiler` group of
+# pyproject.toml.
+COMPILER_PACKAGES = ("fparser", "islpy")
 
 # The exit statuses.
 SAME = 0
@@ -288,6 +319,9 @@ def check_description(
 class PreparationOptions(NamedTuple):
     """Settings shared by both revisions of the compiler."""
 
+    # The repository that holds both commits.
+    root: Path
+
     description: Path
     variant: str
     inputs: Mapping[str, Path]
@@ -408,12 +442,72 @@ def lock_preparation() -> Generator[int | None]:
             yield lock.fileno()
 
 
+def identify_committed_files(
+    side: Side, options: PreparationOptions
+) -> list[str]:
+    """
+    List the committed files that a preparation can read.
+
+    Each comes with its mode and hash, as `git ls-tree` writes it. The folder
+    of the description counts in full, since sources can include other files.
+    The commit stands for all files if a path may lead out of that folder.
+    """
+    folder = options.description.parent
+    if any(
+        PARENT_FOLDER.search(path.read_bytes())
+        for path in (side.export / folder).rglob("*")
+        if path.is_file()
+    ):
+        return [side.commit]
+
+    def can_be_read(file: str) -> bool:
+        _, _, name = file.partition("\t")
+        path = PurePosixPath(name)
+        return path.is_relative_to(folder) or not (
+            path.suffix == ".md"
+            or any(map(path.is_relative_to, SKIPPED_FOLDERS))
+        )
+
+    files = run_git(
+        options.root,
+        "ls-tree",
+        "-r",
+        "-z",
+        side.commit,
+        errors="surrogateescape",
+    )
+    return list(filter(can_be_read, files.split("\0")))
+
+
+def identify_input(path: Path) -> tuple[str, str]:
+    """
+    Hash the checkout that an input lies in, and name its folder there.
+
+    Sources read in place can include files beside that folder.
+    """
+    top = Path(
+        run_git(
+            path, "rev-parse", "--show-toplevel", errors="surrogateescape"
+        ).removesuffix("\n")
+    )
+
+    # Git variables such as GIT_WORK_TREE can name another checkout.
+    if not path.is_relative_to(top):
+        raise OSError(f"Cannot identify {path}")
+    return hash_tree(top), str(path.relative_to(top))
+
+
 def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
-    """Locate matching preparations if the inputs can be identified."""
+    """Locate matching preparations if all they read can be identified."""
     # Those search paths can supply headers or tools outside the inputs.
     if any(
         os.getenv(name)
-        for name in ("CPATH", "GCC_EXEC_PREFIX", "COMPILER_PATH")
+        for name in (
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "GCC_EXEC_PREFIX",
+            "COMPILER_PATH",
+        )
     ):
         return None
 
@@ -427,36 +521,46 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             executable,
             hash_file(Path(executable)),
         )
-        sources = [
-            (name, str(path), resolve_commit(path, "HEAD"), hash_tree(path))
+        packages = [version(name) for name in COMPILER_PACKAGES]
+        committed = identify_committed_files(side, options)
+
+        # `accepts_inputs` checks the commits and paths of the inputs.
+        inputs = [
+            (name, identify_input(path))
             for name, path in sorted(options.inputs.items())
         ]
-    except (OSError, SetupError):
-        # A description can accept inputs without an identifiable checkout.
+    except (OSError, PackageNotFoundError, SetupError):
         return None
 
     key = json.dumps(
         [
-            side.commit,
+            committed,
             str(options.description),
             options.variant,
             preprocessor,
-            sources,
+            platform.python_version(),
+            packages,
+            inputs,
         ]
     )
     return get_cache_root() / hashlib.sha256(key.encode()).hexdigest()
 
 
 def make_completion_record(side: Side) -> str:
-    """Detect moved or damaged output, even outside the comparison records."""
+    """
+    Name the prepared commit and detect moved or damaged output.
+
+    The hashes also cover files outside the comparison records.
+    """
     output = side.preparation.resolve()
     return json.dumps(
-        [
-            str(output),
-            hash_tree(output),
-            hash_file(side.log),
-            hash_tree(side.export),
-        ]
+        {
+            "commit": side.commit,
+            "output": str(output),
+            "preparation": hash_tree(output),
+            "log": hash_file(side.log),
+            "export": hash_tree(side.export),
+        }
     )
 
 
@@ -469,7 +573,11 @@ def link_preparation(side: Side, folder: Path) -> None:
 def accepts_inputs(
     side: Side, options: PreparationOptions, cached: Side
 ) -> bool:
-    """Recheck the inputs used by this preparation with its own compiler."""
+    """
+    Recheck the inputs used by this preparation with its own compiler.
+
+    An input that the preparation read in place must have the same path.
+    """
     if not options.inputs:
         return True
 
@@ -484,8 +592,19 @@ from compiler.resident.application import check_inputs, load
 
 application = load(Path(sys.argv[1]))
 paths = {name: Path(path) for name, path in json.load(sys.stdin).items()}
-needed = json.loads(Path(sys.argv[2]).read_text())["inputs"]
-check_inputs(application, paths, needed)
+prepared = Path(sys.argv[2])
+used = {
+    name: Path(path)
+    for name, path in json.loads(prepared.read_text())["inputs"].items()
+}
+check_inputs(application, paths, used)
+
+# The preparation holds the copies of all other inputs.
+if any(
+    path != paths[name] and not path.is_relative_to(prepared.parent)
+    for name, path in used.items()
+):
+    sys.exit("An input used in place has moved")
 """
     result = subprocess.run(
         [
@@ -493,7 +612,7 @@ check_inputs(application, paths, needed)
             "-c",
             validate,
             str(options.description),
-            str(cached.preparation / "prepared.json"),
+            str(cached.preparation.resolve() / "prepared.json"),
         ],
         input=json.dumps(options.inputs, default=str),
         cwd=side.export,
@@ -512,20 +631,25 @@ def reuse_preparation(
         return None
 
     for marker in cache.glob("*/complete"):
-        cached = side._replace(folder=marker.parent)
         try:
-            if marker.read_text() != make_completion_record(cached):
+            record = marker.read_text()
+            cached = side._replace(
+                commit=json.loads(record)["commit"], folder=marker.parent
+            )
+            if record != make_completion_record(cached):
                 continue
             result = read_preparation(cached)
-        except (OSError, SetupError, UnicodeError):
+        except (KeyError, OSError, SetupError, TypeError, ValueError):
             continue
 
         if not accepts_inputs(side, options, cached):
-            break
+            continue
 
         link_preparation(side, cached.folder)
         print(
-            f"Reusing {side.describe()} from {cached.preparation}", flush=True
+            f"Reusing {side.describe()}, prepared from commit {cached.commit} "
+            f"in {cached.preparation}",
+            flush=True,
         )
         return result
     return None
@@ -1168,6 +1292,9 @@ def check(arguments: argparse.Namespace) -> int:
                 f"the description {description} lies outside the repository"
             ) from None
 
+    # Its folder decides which files count for the cache.
+    description = Path(os.path.normpath(description))
+
     base_commit = resolve_commit(root, arguments.base)
     head_commit = resolve_commit(root, arguments.head)
     label = "HEAD" if arguments.head == "HEAD" else f"Head {arguments.head}"
@@ -1186,6 +1313,7 @@ def check(arguments: argparse.Namespace) -> int:
         export_commit(root, base.commit, base.export)
 
         options = PreparationOptions(
+            root,
             description,
             arguments.variant,
             inputs,

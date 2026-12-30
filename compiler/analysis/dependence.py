@@ -2104,7 +2104,8 @@ def _interchange(
     )
 
     # The host snapshots skipped loops before evaluating the next mapped
-    # header. It has no row coordinate for a skipped loop with varying bounds.
+    # header.
+    # It has no row coordinate for a skipped loop with varying bounds.
     if any(
         index not in outer and effects.depends_on_outer(loops, index)
         for index in range(max(outer, default=0))

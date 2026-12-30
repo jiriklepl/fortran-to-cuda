@@ -345,8 +345,8 @@ class _Caller:
             or kind_of(item).startswith("Cpp_")
             for item in walk(unit)
         )
-        # Multiple modules may each extend a generic intrinsic. An unknown
-        # origin cannot prove that the intrinsic will be selected.
+        # Multiple modules may each extend a generic intrinsic.
+        # An unknown origin cannot prove that the intrinsic will be selected.
         return named or self.names.find_named(name) is not None
 
 

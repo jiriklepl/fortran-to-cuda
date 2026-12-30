@@ -53,7 +53,8 @@ class HostExit(TypedDict):
     text: str
 
     # Where it does not end the stay: such as ``cb is bump`` for a call
-    # through ``cb``. None where it always does.
+    # through ``cb``.
+    # None where it always does.
     unless: str | None
 
 
@@ -408,13 +409,13 @@ class Comparison(NamedTuple):
     added_sequential: list[str]
 
     # How much host code ends the stay on the device or brings every value
-    # back, on each side, and where it changed by routine. Notes that grade
-    # nothing.
+    # back, on each side, and where it changed by routine.
+    # Notes that grade nothing.
     host_code: list[str]
 
     # The **Nests** on the host of each routine where they changed, on each
-    # side, noting those that lie inside one of before. Notes that grade
-    # nothing.
+    # side, noting those that lie inside one of before.
+    # Notes that grade nothing.
     host_nests: list[str]
 
     entries: EntryChanges | None = None

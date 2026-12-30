@@ -59,6 +59,9 @@ TINY_DATA = Path(__file__).parent / "tiny"
 # Relative to the temporary directory used by the repository fixture.
 PREPARATION_LOCK = Path("cache/ftc/check-elmm/prepare.lock")
 
+# Variables that name folders where the preprocessor looks for headers.
+HEADER_PATHS = ("CPATH", "C_INCLUDE_PATH")
+
 # Seconds to wait for progress and between checks of a running comparison.
 PROGRESS_TIMEOUT = 60
 POLL_INTERVAL = 0.05
@@ -1855,7 +1858,7 @@ def make_repository(folder: Path) -> Repository:
 
 @pytest.fixture
 def repository(tmp_path: Path, monkeypatch) -> Repository:
-    for name in ("CPATH", "GCC_EXEC_PREFIX", "COMPILER_PATH"):
+    for name in (*HEADER_PATHS, "GCC_EXEC_PREFIX", "COMPILER_PATH"):
         monkeypatch.delenv(name, raising=False)
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -1979,9 +1982,8 @@ def test_changed_multiplier_in_cuda_names_file_and_exits_0(
     assert f"HEAD yields what base {base} does, with the same entries." in out
 
 
-@needs_fortran
-def test_added_and_lost_entries_report_files_of_one_side(repository, tmp_path):
-    one = repository.run_git("rev-parse", "HEAD")
+def add_nest(repository):
+    """Add a second nest to the tiny application."""
     end = "    !$omp end parallel do\n"
     repository.replace(
         TINY_SOURCE,
@@ -1996,6 +1998,17 @@ def test_added_and_lost_entries_report_files_of_one_side(repository, tmp_path):
             !$omp end parallel do
             """),
     )
+
+
+def keep_added_nest_on_host(repository):
+    """Print in the second nest, which the compiler then rejects."""
+    repository.replace(TINY_SOURCE, "a(i) + 1\n", "a(i) + 1\n  print *, i\n")
+
+
+@needs_fortran
+def test_added_and_lost_entries_report_files_of_one_side(repository, tmp_path):
+    one = repository.run_git("rev-parse", "HEAD")
+    add_nest(repository)
     two = repository.commit_all("Add a nest")
     out = check_application(
         repository, tmp_path / "added", base=one, status=OTHER_ENTRIES
@@ -2004,8 +2017,7 @@ def test_added_and_lost_entries_report_files_of_one_side(repository, tmp_path):
     assert f"0 only in base {one}, 4 only in HEAD\n" in out
     assert f"Entries added (1):\n  {added}\n" in out
 
-    # The statement keeps the second nest on the host.
-    repository.replace(TINY_SOURCE, "a(i) + 1\n", "a(i) + 1\n  print *, i\n")
+    keep_added_nest_on_host(repository)
     repository.commit_all("Print in the added nest")
     out = check_application(
         repository, tmp_path / "lost", base=two, status=WORSE
@@ -2311,7 +2323,7 @@ def test_waiter_reuses_only_published_preparation(
             ) as second:
                 out = second.wait_for_progress("Waiting")
                 assert str(tmp_path / PREPARATION_LOCK) in out
-                repository.run_git("commit", "--allow-empty", "-m", "Move main")
+                repository.commit_file("tiny/new.inc", "", "Move main")
                 fcntl.flock(hold, fcntl.LOCK_UN)
                 if not kill_driver:
                     first.finish()
@@ -2335,7 +2347,7 @@ def test_only_uncached_sides_in_shared_cache_wait(
         with run_in_background(repository, tmp_path / "cached") as cached:
             assert "Waiting" not in cached.finish()
 
-        repository.run_git("commit", "--allow-empty", "-m", "New head")
+        repository.commit_file("tiny/new.inc", "", "New head")
         with run_in_background(
             repository, tmp_path / "mixed", base=base
         ) as mixed:
@@ -2372,6 +2384,16 @@ def test_unavailable_lock_warns_and_preserves_exit_status(repository, tmp_path):
         assert "failed with exit status" in check.finish(CANNOT_COMPARE)
 
 
+def read_result(out, base):
+    """
+    Read the counts of generated files and all from the totals of `base` on.
+
+    The files listed between them have hashes that depend on the output folder.
+    """
+    (counts,) = re.findall("^Generated files: .*", out, re.MULTILINE)
+    return counts, out[out.index(f"base {base}:") :]
+
+
 @needs_fortran
 def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     base = repository.run_git("rev-parse", "HEAD")
@@ -2403,23 +2425,216 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty"))
     fresh = check_application(repository, tmp_path / "fresh", base=base)
-    totals = f"base {base}:"
-    assert out[out.index(totals) :] == fresh[fresh.index(totals) :]
+    assert read_result(out, base) == read_result(fresh, base)
 
 
-def add_input(repository, description, source):
+@needs_fortran
+def test_skipped_files_keep_preparation_of_earlier_commit(
+    repository, tmp_path, monkeypatch
+):
+    # These dots lead to no other folder.
+    repository.replace(TINY_SOURCE, "\n", "\n! Loop over 1..n.\n")
+    add_nest(repository)
+    prepared = repository.commit_all("Add a comment and a nest")
+    skipped = (
+        ".github/workflows/check.yml",
+        "README.md",
+        "compiler/README.md",
+        "compiler/tests/test_new.py",
+        "containers/run.py",
+        "docs/data.toml",
+        "scripts/new.py",
+    )
+    same = repository.commit(**dict.fromkeys(skipped, "New\n"))
+    first = tmp_path / "first"
+    out = check_application(repository, first, base=prepared)
+    assert f"Preparing base {prepared}" in out
+    assert f"Reusing HEAD ({same}), prepared from commit {prepared}" in out
+    assert "Preparing HEAD" not in out
+    assert not (first / "base/export/docs").exists()
+    for path in skipped:
+        assert (first / "head/export" / path).is_file()
+
+    keep_added_nest_on_host(repository)
+    repository.commit_all("Keep the nest on the host")
+    options = {"base": same, "status": WORSE}
+    out = check_application(repository, tmp_path / "second", **options)
+    assert (
+        f"Reusing base {same} ({same}), prepared from commit {prepared}" in out
+    )
+    assert "Preparing HEAD" in out
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty"))
+    fresh = check_application(repository, tmp_path / "fresh", **options)
+    assert "Reusing" not in fresh
+    assert read_result(out, same) == read_result(fresh, same)
+
+
+def lead_to_skipped_file(repository, way):
+    """Make a skipped file one of the sources; return its path."""
+    skipped = "docs/tiny.f90"
+    source = repository.folder / TINY_SOURCE
+    (repository.folder / "docs").mkdir()
+    if way == "include":
+        repository.write(skipped, "! Included\n")
+        repository.replace(TINY_SOURCE, "\n", f'\n#include "../../{skipped}"\n')
+        return skipped
+
+    source.rename(repository.folder / skipped)
+    if way == "description":
+        repository.replace(TINY, "src/tiny.f90", f"../{skipped}")
+    else:
+        source.symlink_to(f"../../{skipped}")
+    return skipped
+
+
+@needs_fortran
+@pytest.mark.parametrize("way", ["description", "include", "link"])
+def test_change_of_skipped_file_that_is_read_prepares_again(
+    repository, tmp_path, way
+):
+    skipped = lead_to_skipped_file(repository, way)
+    base = repository.commit_all("Read a skipped file")
+    with (repository.folder / skipped).open("a") as file:
+        file.write("! Changed\n")
+    repository.commit_all("Change that file")
+    out = check_application(repository, tmp_path / "report", base=base)
+    assert "Preparing HEAD" in out
+
+
+# Files that a preparation can read.
+# Only the last one is new.
+READ_FILES = {
+    "compiler source": "compiler/resident/yields.py",
+    "runtime header": "compiler/runtime/scoped_entry.hpp",
+    "runtime template": "compiler/emission/common/templates/common_functions.cuh",
+    "description": TINY,
+    "source": TINY_SOURCE,
+    "included file": "tiny/src/values.inc",
+    "file in new folder": "new/module.py",
+}
+
+
+@needs_fortran
+@pytest.mark.parametrize("path", READ_FILES.values(), ids=READ_FILES)
+def test_change_of_file_that_can_be_read_prepares_again(
+    repository, tmp_path, path
+):
+    repository.write("tiny/src/values.inc", "! Included\n")
+    repository.replace(TINY_SOURCE, "\n", '\n#include "values.inc"\n')
+    base = repository.commit_all("Include a file")
+    (repository.folder / path).parent.mkdir(exist_ok=True)
+    with (repository.folder / path).open("a") as file:
+        file.write("\n")
+    repository.commit_all("Change a file")
+    out = check_application(repository, tmp_path / "report", base=base)
+    assert "Preparing HEAD" in out
+
+
+@needs_fortran
+@pytest.mark.parametrize("prefix", ["", "docs/../"])
+def test_description_in_skipped_folder_counts(repository, tmp_path, prefix):
+    folder = "scripts/tests/tiny"
+    description = f"{prefix}{folder}/tiny.toml"
+    shutil.copytree(TINY_DATA, repository.folder / folder)
+    base = repository.commit_all("Move the description")
+    options = {"description": description, "base": base}
+
+    repository.commit_file("scripts/tests/new.py", "")
+    out = check_application(repository, tmp_path / "beside", **options)
+    assert "Reusing HEAD" in out
+
+    repository.replace(f"{folder}/src/tiny.f90", "\n", "\n! Changed\n")
+    repository.commit_all("Change its source")
+    out = check_application(repository, tmp_path / "inside", **options)
+    assert "Preparing HEAD" in out
+
+
+@needs_fortran
+@pytest.mark.parametrize(
+    "name", ["input ", "m\udcfcller"], ids=["trailing space", "not UTF-8"]
+)
+def test_unusual_input_path_names_right_checkout(repository, tmp_path, name):
+    checkout = add_input(repository, TINY, tmp_path / name)
+    repository.commit_all("Take the sources from a checkout")
+    shutil.copytree(checkout.folder, tmp_path / "input")
+    options = ("--input", f"input={checkout.folder}")
+    check_application(repository, tmp_path / "first", *options)
+    again = check_application(repository, tmp_path / "again", *options)
+    assert "Reusing base" in again
+
+    checkout.replace("src/tiny.f90", "\n", "\n! Local edit.\n")
+    edited = check_application(repository, tmp_path / "edited", *options)
+    assert "Preparing base" in edited
+
+
+@needs_fortran
+def test_file_beside_input_folder_counts(repository, tmp_path):
+    checkout = add_input(repository, TINY, tmp_path / "input", use="in place")
+    checkout.replace("src/tiny.f90", "\n", '\n#include "../values.inc"\n')
+    checkout.commit_file("values.inc", "! Included\n")
+
+    # The input is only one folder of its checkout.
+    repository.replace(TINY, '"input:src/', '"input:')
+    repository.commit_all("Take the sources from a folder of a checkout")
+    options = ("--input", f"input={checkout.folder / 'src'}")
+    check_application(repository, tmp_path / "first", *options)
+    again = check_application(repository, tmp_path / "again", *options)
+    assert "Reusing base" in again
+
+    checkout.write("values.inc", "! Changed\n")
+    out = check_application(repository, tmp_path / "changed", *options)
+    assert "Preparing base" in out
+
+
+@needs_fortran
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        # Python runs this file first.
+        # It turns 3.14 into 3.914.
+        (
+            "sitecustomize.py",
+            'import sys\nsys.version = sys.version.replace(".", ".9", 1)\n',
+        ),
+        ("fparser-0.dist-info/METADATA", "Name: fparser\nVersion: 0\n"),
+        ("islpy-0.dist-info/METADATA", "Name: islpy\nVersion: 0\n"),
+    ],
+    ids=["Python", "fparser", "islpy"],
+)
+def test_other_version_prepares_again(
+    repository, tmp_path, monkeypatch, path, text
+):
+    check_application(repository, tmp_path / "first")
+
+    # Python looks here before the installed packages.
+    file = tmp_path / "packages" / path
+    file.parent.mkdir(parents=True)
+    file.write_text(text)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "packages"))
+    out = check_application(repository, tmp_path / "second")
+    assert "Preparing base" in out
+
+
+def add_input(repository, description, source, *, use="copied"):
     """
     Point `description` at a separate checkout, in `source`, of the `src`
     folder beside it.
+
+    The compiler reads a copy, or the checkout itself if it is used `in place`.
+    If it is `unread`, the description names it but takes no source from it.
     """
     checkout = Repository(make_other_checkout(source))
     sources = (repository.folder / description).parent / "src"
     shutil.copytree(sources, source / "src")
     pin = checkout.commit_all("Add the sources")
 
-    repository.replace(description, '"src/', '"input:src/')
+    if use != "unread":
+        repository.replace(description, '"src/', '"input:src/')
     with (repository.folder / description).open("a") as file:
-        file.write(f'\n[inputs.input]\nrevision = "{pin}"\ncopy = ["src"]\n')
+        file.write(f'\n[inputs.input]\nrevision = "{pin}"\n')
+        if use == "copied":
+            file.write('copy = ["src"]\n')
     return checkout
 
 
@@ -2437,8 +2652,8 @@ def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
     assert "Reusing HEAD" in again
 
     checkout.run_git("commit", "--allow-empty", "-m", "Descendant")
-    changed = check_application(repository, tmp_path / "descendant", *options)
-    assert "Preparing base" in changed
+    same = check_application(repository, tmp_path / "descendant", *options)
+    assert "Reusing base" in same
 
     checkout.replace("src/tiny.f90", "\n", "\n! Local edit.\n")
     edited = check_application(repository, tmp_path / "edited", *options)
@@ -2462,6 +2677,40 @@ def test_reuse_checks_input_revision_and_local_sources(repository, tmp_path):
 
 
 @needs_fortran
+@pytest.mark.parametrize(
+    ("use", "outcome"),
+    [
+        ("copied", "Reusing base"),
+        ("in place", "Preparing base"),
+        ("unread", "Reusing base"),
+    ],
+)
+def test_checkouts_share_preparation_unless_used_in_place(
+    repository, tmp_path, use, outcome
+):
+    checkout = add_input(repository, TINY, tmp_path / "input", use=use)
+    repository.commit_all("Take the sources from a checkout")
+    first = ("--input", f"input={checkout.folder}")
+    check_application(repository, tmp_path / "first", *first)
+
+    other = Repository(tmp_path / "other")
+    shutil.copytree(checkout.folder, other.folder)
+    other.run_git("commit", "--allow-empty", "-m", "Descendant")
+    options = ("--input", f"input={other.folder}")
+    out = check_application(repository, tmp_path / "other-report", *options)
+    assert outcome in out
+
+    # Checkouts used in place each keep their own preparation.
+    for name, given in (("one", first), ("two", options)):
+        again = check_application(repository, tmp_path / name, *given)
+        assert "Reusing base" in again
+
+    other.replace("src/tiny.f90", "\n", "\n! Local edit.\n")
+    edited = check_application(repository, tmp_path / "edited", *options)
+    assert "Preparing base" in edited
+
+
+@needs_fortran
 def test_changed_preprocessor_at_same_path_prevents_reuse(repository, tmp_path):
     wrapper = tmp_path / "fortran"
     wrapper.write_text('#!/bin/sh\nexec gfortran "$@"\n')
@@ -2477,15 +2726,26 @@ def test_changed_preprocessor_at_same_path_prevents_reuse(repository, tmp_path):
     assert "Reusing" not in out
 
 
+def remove_source(preparation):
+    """Leave all four comparison records readable."""
+    (source,) = (preparation / "resident/configured").glob("*_tiny.f90")
+    source.unlink()
+
+
+def damage_marker(preparation):
+    """Leave valid JSON that is no completion record."""
+    (preparation.parent / "complete").write_text("null")
+
+
 @needs_fortran
-def test_incomplete_cached_output_is_prepared_again(repository, tmp_path):
+@pytest.mark.parametrize("damage", [remove_source, damage_marker])
+def test_incomplete_cached_output_is_prepared_again(
+    repository, tmp_path, damage
+):
     first = tmp_path / "first"
     check_application(repository, first)
     original = (first / "base/preparation").resolve()
-
-    # Leave all four comparison records readable.
-    source = next((original / "resident/configured").glob("*_tiny.f90"))
-    source.unlink()
+    damage(original)
 
     second = tmp_path / "second"
     out = check_application(repository, second)
@@ -2547,12 +2807,13 @@ def test_unavailable_cache_keeps_output_in_report(repository, tmp_path):
 
 
 @needs_fortran
+@pytest.mark.parametrize("variable", HEADER_PATHS)
 def test_changed_external_header_prevents_reuse(
-    repository, tmp_path, monkeypatch
+    repository, tmp_path, monkeypatch, variable
 ):
     header = tmp_path / "options.h"
     header.touch()
-    monkeypatch.setenv("CPATH", str(tmp_path))
+    monkeypatch.setenv(variable, str(tmp_path))
     repository.replace(TINY_SOURCE, "\n", "\n#include <options.h>\n")
     repository.commit_all("Include an external header")
     check_application(repository, tmp_path / "first")
@@ -2560,8 +2821,21 @@ def test_changed_external_header_prevents_reuse(
     check_application(repository, tmp_path / "second", status=CANNOT_COMPARE)
 
 
+def stage_edit(checkout):
+    """Keep the commit and the files, but leave the index dirty."""
+    checkout.replace("src/tiny.f90", "\n", "\n! Staged edit\n")
+    checkout.run_git("add", "src/tiny.f90")
+    checkout.run_git("restore", "--source=HEAD", "src/tiny.f90")
+
+
+def commit_nothing(checkout):
+    """Leave the pinned commit, but keep the files."""
+    checkout.run_git("commit", "--allow-empty", "-m", "Descendant")
+
+
 @needs_fortran
-def test_cached_base_still_requires_clean_input(repository, tmp_path):
+@pytest.mark.parametrize("change", [stage_edit, commit_nothing])
+def test_cached_base_still_requires_clean_input(repository, tmp_path, change):
     source = tmp_path / "input"
     checkout = add_input(repository, TINY, source)
     with (repository.folder / TINY).open("a") as file:
@@ -2572,10 +2846,7 @@ def test_cached_base_still_requires_clean_input(repository, tmp_path):
     options = ("--input", f"input={source}")
     check_application(repository, tmp_path / "first", *options, base=base)
 
-    # Same commit and working files, but the index is dirty.
-    checkout.replace("src/tiny.f90", "\n", "\n! Staged edit\n")
-    checkout.run_git("add", "src/tiny.f90")
-    checkout.run_git("restore", "--source=HEAD", "src/tiny.f90")
+    change(checkout)
     check_application(
         repository,
         tmp_path / "second",

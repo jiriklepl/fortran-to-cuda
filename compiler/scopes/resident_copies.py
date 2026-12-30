@@ -828,7 +828,8 @@ def find_copied_calls(
             continue
 
         # Preserve a copy if no Entry can run through the untracked
-        # component. Identical calls can name different routines in a BLOCK.
+        # component.
+        # Identical calls can name different routines in a BLOCK.
         if record["arguments"] and not previous["arguments"]:
             calls[key] = record
         if "untracked" in previous or "untracked" in record:

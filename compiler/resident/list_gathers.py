@@ -2045,8 +2045,9 @@ def _collect_helper_plan(
         return None
 
     callee_names = Names(callee, root_names.modules)
-    # The version indexes the starts with the dummy. Its actual argument
-    # can differ between calls as well as between iterations of the nest.
+    # The version indexes the starts with the dummy.
+    # Its actual argument can differ between calls as well as between
+    # iterations of the nest.
     callee_varying = set(
         list_dummy_names(callee.node)
     ) | collect_assigned_names([execution], loops=DO_STATEMENT)
@@ -2564,8 +2565,8 @@ def _write_refresh_block(
                 f"if (.not. allocated({table['name']})) {routine}_cacheable = .false."
             )
 
-    # The gather can run outside a stay or publish the domain. Store its
-    # final key only for copies that a later call may reuse.
+    # The gather can run outside a stay or publish the domain.
+    # Store its final key only for copies that a later call may reuse.
     block = dedent("""\
         block
           use, intrinsic :: iso_c_binding, only: {imports}
