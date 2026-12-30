@@ -90,20 +90,13 @@ function choose()
 procedure(column), pointer :: choose
 choose => column
 end function
-! FTC refuses the forms of these two.
+! FTC refuses this one for its GOTO.
 subroutine jump(q, n)
 integer, intent(in) :: n
 real(8), contiguous, intent(inout) :: q(:)
 if (n < 2) goto 10
 q(2) = 0
 10 continue
-end subroutine
-subroutine first(q, n)
-integer, intent(in) :: n
-real(8), contiguous, intent(inout) :: q(:)
-q(1) = 0
-entry second(q, n)
-q(n) = 0
 end subroutine
 ! Runs what it is handed, and passes it on.
 subroutine run(work, q, n)

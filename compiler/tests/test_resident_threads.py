@@ -61,23 +61,28 @@ def write_epoch(statements: str) -> str:
         """).format(statements=dedent(statements).rstrip())
 
 
-LOOP = "do j = 1, 8\n  call double(q(:,j))\nend do"
+SECTIONS = dedent("""\
+    !$omp parallel sections private(j)
+    !$omp section
+    do j = 1, 8
+      call double(q(:,j))
+    end do
+    !$omp end parallel sections""")
 
 
 def test_sections_of_main_program_get_one_host_access(tmp_path):
-    construct = f"!$omp parallel sections private(j)\n!$omp section\n{LOOP}\n!$omp end parallel sections"
     prepared, text = prepare_sources(
         tmp_path,
         {
             "fields.f90": FIELDS,
-            "main.f90": write_epoch(f"call fill(q, 8, 4)\n{construct}"),
+            "main.f90": write_epoch(f"call fill(q, 8, 4)\n{SECTIONS}"),
         },
         ("fields::fill",),
     ).select_source("main.f90")
     assert prepared["selection"]["entries"] == 1
 
     # The host takes the array before the threads start.
-    before, _, after = text.partition(construct)
+    before, _, after = text.partition(SECTIONS)
     assert before.count("resident%held(q)") == 1
     assert after.count("resident%held(q)") == 0
     check_prepared_fortran(tmp_path, prepared)
@@ -346,7 +351,15 @@ class CallForm(NamedTuple):
 
 FIELD = "type(field) :: fields(8)"
 
-ASSIGNING = "interface assignment(=)\n  procedure set_field\nend interface"
+ASSIGNING = dedent("""\
+    interface assignment(=)
+      procedure set_field
+    end interface""")
+
+NEGATING = dedent("""\
+    interface operator(-)
+      procedure scale_field
+    end interface""")
 
 CALL_FORMS = {
     "direct": CallForm("call column(q(:,j), n)", {"column"}),
@@ -419,7 +432,7 @@ CALL_FORMS = {
     "redefined operator in clause": CallForm(
         "q(1,j) = 0",
         {"scale_field"},
-        f"interface operator(-)\n  procedure scale_field\nend interface\n{FIELD}",
+        f"{NEGATING}\n{FIELD}",
         clause="num_threads(int(-fields(1)))",
     ),
     # Threads make no call of a routine of the module.
@@ -456,7 +469,12 @@ SHARED = (RESIDENT / "threads/shared.f90").read_text()
 PLAIN = SHARED.replace("!$omp", "!")
 
 # One team for each column.
-TEAMS = "do j = 1, m\n  !$omp parallel\n  call column(q(:,j), n)\n  !$omp end parallel\nend do"
+TEAMS = dedent("""\
+    do j = 1, m
+      !$omp parallel
+      call column(q(:,j), n)
+      !$omp end parallel
+    end do""")
 
 MAIN = RESIDENT / "threads/main.f90"
 
@@ -556,10 +574,12 @@ def test_rejection_names_construct_that_keeps_nest_on_host(tmp_path):
 
 
 def test_rejection_names_every_construct(tmp_path):
-    main = MAIN.read_text().replace(
-        "!$fort close",
-        "!$fort close\n!$omp task\ncall column(q(:,1), n)\n!$omp end task",
-    )
+    task = dedent("""\
+        !$fort close
+        !$omp task
+        call column(q(:,1), n)
+        !$omp end task""")
+    main = MAIN.read_text().replace("!$fort close", task)
     prepared, _ = prepare_sources(
         tmp_path,
         {
@@ -682,57 +702,17 @@ def test_routine_on_host_can_be_helper(tmp_path, directive):
     ] * (not helps)
 
 
-# Threads of `apply_all` run the internal routine that `outer` hands it.
-INTERNAL = dedent("""\
-    module nested
-    implicit none
-    contains
-    subroutine outer(q, m, n)
-    integer, intent(in) :: m, n
-    real(8), contiguous, intent(inout) :: q(:,:)
-    integer :: i, j
-    !$omp parallel do
-    do j = 1, m
-      do i = 1, n
-        q(i,j) = q(i,j) + 1
-      end do
-    end do
-    call apply_all(inner, m)
-    contains
-    subroutine inner(j)
-    integer, intent(in) :: j
-    integer :: i
-    !$omp simd
-    do i = 1, n
-      q(i,j) = 2*q(i,j)
-    end do
-    end subroutine
-    end subroutine
-    subroutine apply_all(work, m)
-    interface
-    subroutine work(j)
-    integer, intent(in) :: j
-    end subroutine
-    end interface
-    integer, intent(in) :: m
-    integer :: j
-    !$omp parallel do
-    do j = 1, m
-      call work(j)
-    end do
-    end subroutine
-    end module
-    """)
+NESTED = RESIDENT / "threads/nested.f90"
 
 
 @pytest.mark.parametrize("routines", ["nested::outer", "nested::outer*"])
 def test_internal_routine_that_threads_run_stays_as_written(tmp_path, routines):
     prepared, text = prepare_sources(
-        tmp_path, {"nested.f90": INTERNAL}, (routines,)
+        tmp_path, (NESTED,), (routines,)
     ).select_source("nested.f90")
     assert prepared["selection"]["entries"] == 1
     assert read_routine_text(text, "inner") == read_routine_text(
-        INTERNAL, "inner"
+        NESTED.read_text(), "inner"
     )
     host = read_routine_text(text, "outer").partition("contains")[0]
     assert "!$omp" not in host
@@ -790,14 +770,15 @@ def test_line_of_edit_that_is_not_read_may_hold_call(tmp_path, line):
 
 def test_rejection_names_construct_behind_selected_one(tmp_path):
     # Threads of `sweep` run `through`, which keeps its own construct.
-    columns = COLUMNS.replace(
-        "call column(q, n)", "!$omp task\ncall column(q, n)\n!$omp end task"
-    )
+    task = dedent("""\
+        !$omp task
+        call column(q, n)
+        !$omp end task""")
     prepared, _ = prepare_sweeps(
         tmp_path,
         CONSTRUCTS["through"],
         ("columns::*",),
-        columns=columns,
+        columns=COLUMNS.replace("call column(q, n)", task),
     )
     rejected = prepared["selection"]["rejected"]
     assert {item["routine"] for item in rejected} == {
@@ -810,12 +791,17 @@ def test_rejection_names_construct_behind_selected_one(tmp_path):
 
 
 def test_rejection_asks_for_no_selection_of_refused_routine(tmp_path):
-    columns = COLUMNS.replace(
-        "call column(q, n)",
-        "if (n < 0) goto 10\n!$omp parallel\ncall column(q, n)\n!$omp end parallel\n10 continue",
-    )
+    parallel = dedent("""\
+        if (n < 0) goto 10
+        !$omp parallel
+        call column(q, n)
+        !$omp end parallel
+        10 continue""")
     prepared, _ = prepare_sweeps(
-        tmp_path, CONSTRUCTS["serial"], ("columns::*",), columns=columns
+        tmp_path,
+        CONSTRUCTS["serial"],
+        ("columns::*",),
+        columns=COLUMNS.replace("call column(q, n)", parallel),
     )
     assert {item["reason"] for item in prepared["selection"]["rejected"]} == {
         "threads of an OpenMP construct in columns::through may run this routine"
