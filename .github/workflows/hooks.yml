@@ -1,10 +1,10 @@
-# Runs scripts/pre-commit and scripts/pre-push and type-checks scripts and tests.
+# Runs scripts/pre-commit and every test, and type-checks scripts and tests.
 # Pull requests also type-check the compiler and its tests.
 #
 # The versions are pinned so that a run can be repeated: the runner image, Python,
 # pip, the actions (by commit) and the packages (pyproject.toml pins each).
-# .github/actions/hooks-environment sets up what the hooks run in.
-# The pre-push job installs nvcc.
+# .github/actions/hooks-environment sets up what the hooks and tests run in.
+# The test jobs install nvcc.
 # Tests that need a GPU still skip.
 name: Hooks
 
@@ -38,22 +38,34 @@ jobs:
       - name: Type-check scripts and their tests
         run: .venv/bin/python -m pyright --project pyright-scripts.json
 
-  pre-push:
-    name: pre-push (tests)
+  tests:
+    name: tests (${{ matrix.name }})
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    strategy:
+      # The scripts' tests need no compiler result, and the other way round.
+      fail-fast: false
+      matrix:
+        include:
+          - name: compiler
+            folders: compiler/tests containers/tests
+          - name: scripts
+            folders: scripts/tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/hooks-environment
         with:
           compilers: "true"
-      - name: Run the pre-push hook
+      - name: Run the tests
         run: |
-          # Git hands the hook one line per pushed ref: here the checked-out commit.
-          # Without a remote, the hook tests the commit whatever files it changes.
-          commit=$(git rev-parse HEAD)
-          echo "refs/heads/ci $commit refs/heads/ci 0000000000000000000000000000000000000000" |
-            scripts/pre-push
+          .venv/bin/python -m pytest -n "$(nproc)" -p scripts.ftc_pre_push_report \
+            -q -rfE --durations=20 --junit-xml=durations.xml ${{ matrix.folders }}
+      - name: Keep the duration of every test
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: durations-${{ matrix.name }}
+          path: durations.xml
 
   pyright:
     name: pyright (compiler and tests)
