@@ -2041,12 +2041,8 @@ FLIPPED = dedent("""\
     module flipped
     implicit none
     contains
-    integer function flip(k)
+    integer function int(k)
       integer, intent(in) :: k
-      integer :: int
-      flip = 4 - k
-      return
-    entry int(k)
       int = 4 - k
     end function
     end module
@@ -2204,7 +2200,7 @@ def test_call_whose_array_directive_names_otherwise_stays():
         (
             "#define points spare_points",
             "#undef points",
-            "walls::sample has an INCLUDE line or a line of the preprocessor",
+            "walls::sample has a line of the preprocessor",
         ),
     ],
 )
@@ -2233,16 +2229,6 @@ def test_call_in_routine_with_line_that_no_check_reads_stays(
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
-        # Another way into the routine, whose dummy is the same.
-        (
-            """\
-  real(8) :: negative
-  r = p%dist * f(p%xi, p%yj, p%zk)
-  return
-entry negative(p, f)
-  negative = -p%dist""",
-            "walls::weighted has an ENTRY statement",
-        ),
         # A count of the calls, which a version would keep apart.
         (
             """\
@@ -2323,7 +2309,7 @@ end function; function unused() result(r)
 #define points(k) mine
   r = p%dist * f(p%xi, p%yj, p%zk) + 0 * mine%dist
 #undef points""",
-            "walls::weighted has an INCLUDE line or a line of the preprocessor",
+            "walls::weighted has a line of the preprocessor",
         ),
         # A statement function whose dummy argument has the dummy's name.
         (

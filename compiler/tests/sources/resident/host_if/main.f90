@@ -19,9 +19,8 @@ program main
 
   w = -1
   call fill(w, 2)
-  if (total == 9) goto 20
-  total = -1
-20 if (total < 0) deallocate(w)
+  if (total /= 9) total = -1
+  if (total < 0) deallocate(w)
   if (first_w() < 0) deallocate(w)
   print '(i0)', w(1)
   !$fort leave

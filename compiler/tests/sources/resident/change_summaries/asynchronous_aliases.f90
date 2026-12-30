@@ -3,7 +3,7 @@ module expose
 end module
 module relay
   use expose, only: x => sensor
-  volatile :: x
+  asynchronous :: x
 end module
 module forwarded
   use relay

@@ -403,9 +403,9 @@ class DecidedBranches:
         return None
 
     def must_keep_calls(self, statements: Iterable[Base]) -> bool:
-        """Keep calls that reach Entries or use assumed-rank data."""
+        """Keep calls that reach Entries."""
         return any(
-            name in self.launching or name in self.facts.rank_dependent
+            name in self.launching
             for statement in statements
             for name in list_callees(self.facts, self.routine, statement)
         )
@@ -453,8 +453,8 @@ class DecidedBranches:
         Take the branches out of the parse tree, through ``edits``.
 
         ``headers`` are the statements that open them. Returns their conditions.
-        Keep branches that call what may come to an entry or depend on
-        assumed rank so that the host runs the surrounding loop.
+        Keep branches that call what may come to an entry so that the host runs
+        the surrounding loop.
         """
         conditions: list[str] = []
         for header in headers:

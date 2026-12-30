@@ -296,8 +296,7 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
         source = unify_sentinels(text).splitlines()
         directives = dict(_list_directives(source))
         nodes = {
-            routine.qualified: routine.node
-            for routine in list_routines(tree, model.units)
+            routine.qualified: routine.node for routine in list_routines(tree)
         }
         inside = {
             name: _Lines(source, directives, *read_line_span(node))
@@ -328,9 +327,7 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     # These run routines that no statement names.
     routines = model.routines
     opaque |= bool(constructs) and (
-        routines.defines_final
-        or routines.defines_io
-        or routines.declares_reductions
+        routines.defines_io or routines.declares_reductions
     )
 
     @cache

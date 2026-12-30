@@ -92,7 +92,7 @@ Check both reports before timing.
 
 Use `--compare out/elmm` with a **new** output directory. Any Routine with a worse yield fails the comparison.
 To compare committed revisions without a GPU, run
-[`scripts/check_elmm.py`](../docs/verification.md#elmm-preparation-versus-builds).
+[`scripts/check_elmm.py`](../docs/elmm-comparison.md).
 The [node report](../containers/README.md#validation) shows transfers during execution.
 
 ## PolyBench/Fortran

@@ -34,8 +34,7 @@ with the loops and the IF constructs that they leave empty:
 
 An emptied construct stays where its condition or its bounds call a function,
 or it holds a directive that does not go with a loop. A loop that goes takes
-its directives with it. Labels stay on CONTINUE statements, since a GOTO may
-name them.
+its directives with it.
 
 The array is an allocatable INTEGER or LOGICAL array of default kind that the
 routine declares for itself and that is no dummy argument. It stays where
@@ -77,7 +76,6 @@ from compiler.frontend.syntax import (
     get_parent,
     get_reference_name,
     kind_of,
-    list_children,
     list_written_in,
     require_part,
     walk_ancestors,
@@ -886,14 +884,6 @@ def _fold(
 
     changes: list[tuple[int, int, str]] = []
 
-    # What takes the place of the labelled lines of constructs that go.
-    label_lines = {
-        read_line_span(item)[0]: f"{label} continue\n"
-        for node in gone.values()
-        for item in list_children(node)
-        if (label := get_label(item)) is not None
-    }
-
     masked = _mask_split_names(code)
     for array in arrays:
         assert array.constant is not None
@@ -942,9 +932,9 @@ def _fold(
             first,
             last,
             [
-                label_lines.get(number, line)
+                line
                 for number, line in enumerate(code.write_lines(), first)
-                if number not in removed or number in label_lines
+                if number not in removed
             ],
         )
     ]

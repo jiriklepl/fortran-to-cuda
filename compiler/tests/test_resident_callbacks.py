@@ -255,33 +255,6 @@ def test_saved_c_function_pointer_keeps_uncertainty(
         assert "resident%end_epoch()" in before
 
 
-def test_branch_can_keep_default_callback(tmp_path):
-    assignment = dedent("""\
-        if (size(a) > 0) go to 10
-        obj%cb => touch
-        10 continue
-        """)
-    alternate = dedent("""\
-        subroutine alternate()
-          a(1) = a(1) + 1
-        end subroutine
-        subroutine step()
-        """)
-    source = (
-        write_work("component")
-        .replace("nopass :: cb", "nopass :: cb => alternate")
-        .replace("obj%cb => touch", assignment)
-        .replace("subroutine step()", alternate)
-    )
-    report, _ = prepare_sources(
-        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
-    )
-    assert len(report["audit"]) == 2
-    for finding in report["audit"]:
-        assert {"work::touch", "work::alternate"} <= set(finding["calls"])
-        assert finding["access"] == "leave"
-
-
 def write_pointer_expression(interface):
     """Pass an expression with a C function pointer as one alternative."""
     source = write_work("funloc", repeat=True).replace(

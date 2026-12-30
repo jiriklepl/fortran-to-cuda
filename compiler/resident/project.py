@@ -60,6 +60,7 @@ from compiler.resident.reductions import (
     lower_scattered_sums,
     write_original_marker,
 )
+from compiler.resident.refusals import list_refused_forms
 from compiler.resident.routines import (
     Selected,
     collect_unit_names,
@@ -176,6 +177,17 @@ class SelectionSummary(TypedDict):
     descended: NotRequired[list[dict[str, Any]]]
 
 
+class RefusedRoutine(TypedDict):
+    """A **Routine** with a form that is not accepted."""
+
+    routine: str
+    source: str
+    line: int
+
+    # Such as ``a branch to a label`` (see ``accepted_forms``).
+    form: str
+
+
 class AuditFinding(TypedDict):
     """A host statement that touches an array an entry binds."""
 
@@ -225,6 +237,7 @@ class PreparedProject(_PassReport):
     sources: list[ResidentSource]
     entries: list[str]
     selection: SelectionSummary
+    refused: list[RefusedRoutine]
     directives: int
     audit: list[AuditFinding]
     inlined: list[InlineRecord]
@@ -296,6 +309,17 @@ class Selection:
     outside_code: tuple[str, ...] = ()
     threaded: Mapping[str, str] = field(default_factory=lambda: {})
 
+    def collect_named(self) -> Selected:
+        """Collect the patterns of every option that name a routine."""
+        return Selected.make(
+            (
+                *self.selected.patterns,
+                *self.inline,
+                *self.reach,
+                *self.reorder_sums,
+            )
+        ).keep_names()
+
     @property
     def selected(self) -> Selected:
         """
@@ -331,8 +355,8 @@ class ResidentProject:
     - ``native(rejected, original)`` may return the replacement for a rejected
       nest instead of the default, which publishes the device values first.
       The record names original lines, as the report does.
-    - ``addressable`` lists the sources whose own arrays (those of modules,
-      submodules and main programs, and allocatable locals) get the TARGET
+    - ``addressable`` lists the sources whose own arrays (those of modules
+      and main programs, and allocatable locals) get the TARGET
       attribute a binding needs, as paths or, where a file name is unique, as
       names; None means every source. Dummy arrays in any source get it where
       a binding or a matching interface needs it.
@@ -824,6 +848,44 @@ class _Sources:
             original: path.read_text() for original, path in self.files.items()
         }
         self.changed: set[Path] = set()
+
+        # The routines that are not accepted (see ``check_forms``).
+        self.refused: list[RefusedRoutine] = []
+
+    def check_forms(self, selection: Selection) -> None:
+        """
+        Refuse the forms of the sources that are not accepted.
+
+        Lists each **Routine** with such a form in ``refused``. Raises
+        ``ValueError`` for a form that concerns a whole source, and for a
+        refused routine that ``selection`` names rather than matches.
+        """
+        problems: list[str] = []
+        named = selection.collect_named()
+        for original, text in self.texts.items():
+            for form, place, routine in list_refused_forms(
+                text, self.line_maps[original]
+            ):
+                where = f"{place.path}:{place.line}"
+                if routine is None:
+                    problems.append(f"{where}: FTC does not accept {form}")
+                    continue
+
+                self.refused.append(
+                    {
+                        "routine": routine,
+                        "source": place.path,
+                        "line": place.line,
+                        "form": form,
+                    }
+                )
+                if routine in named:
+                    problems.append(
+                        f"{where}: {routine} has {form}, which FTC does not"
+                        " accept"
+                    )
+        if problems:
+            raise ValueError("\n".join(problems))
 
     def update(self, original: Path, text: str) -> None:
         """
@@ -1944,6 +2006,9 @@ def prepare(
       original itself when nothing changed);
     - ``entries``: the directories of the compiled entries;
     - ``selection``: what the selection compiled;
+    - ``refused``: the routines with a form that is not accepted, each with its
+      place. They are not selected or followed, and a call of one is an
+      **Opaque call**;
     - ``audit``: host statements touching bound arrays (see ``HostAudit``);
     - ``inlined``: the calls the selection asked to replace by the callee's
       statements, each ``inlined`` or with the ``reason`` it stays a call;
@@ -2132,6 +2197,7 @@ def prepare(
             for item in package["entries"]
         ],
         "selection": summary,
+        "refused": sources.refused,
         "directives": directives,
         "audit": [
             cast(AuditFinding, _locate_span(item, sources.locate))
@@ -2353,6 +2419,7 @@ def _configure(
         sources.update(original, text)
 
     _refuse_modules_held_twice(sources.texts)
+    sources.check_forms(project.selection)
     return sources
 
 
@@ -2826,7 +2893,7 @@ def _write_sources(
     for path, (text, _) in expanded.items():
         # Include calls and pointer assignments that only OpenMP compiles.
         # Removing the sentinel for analysis keeps original line locations.
-        active = write_openmp_source(text) or text
+        active = write_openmp_source(text)
         locate = name_lines(path, text)
         ordinary = (
             None

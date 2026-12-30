@@ -25,7 +25,6 @@ from compiler.resident.change_summaries import write_openmp_source
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
-    find_rank_dependent_routines,
     list_call_sites,
     list_called,
 )
@@ -45,7 +44,6 @@ from compiler.scopes.resident_export import (
     make_host_statement_id,
 )
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_finalization import collect_finalizations
 from compiler.scopes.resident_followed import (
     HostRecord,
     Stays,
@@ -208,7 +206,7 @@ def list_threaded_routines(
         paths: list[Path] = []
         for number, text in enumerate(texts):
             path = Path(directory, f"source{number}.f90")
-            path.write_text(write_openmp_source(text) or text)
+            path.write_text(write_openmp_source(text))
             paths.append(path)
 
         analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
@@ -327,13 +325,13 @@ def _resolve_routines(
     analysis: SourceEffects, routines: Iterable[str] | None
 ) -> list[str]:
     """
-    Resolve names or glob patterns to the routines they select.
+    Resolve names or glob patterns to the accepted routines they select.
 
     The routines come in the order of the selection, each once, and all of them
     without ``routines``. Raises ``CompilationError`` for a name that is no
-    routine, and for a pattern that matches none.
+    accepted routine, and for a pattern that matches no routine at all.
     """
-    available = sorted(analysis.routines)
+    available = sorted(analysis.routines.keys() - analysis.refused.keys())
     if routines is None:
         return available
 
@@ -342,10 +340,17 @@ def _resolve_routines(
         pattern = spec.lower()
         if any(character in pattern for character in _GLOB):
             matches = [name for name in available if fnmatchcase(name, pattern)]
-            if not matches:
+            if not matches and not any(
+                fnmatchcase(name, pattern) for name in analysis.refused
+            ):
                 raise CompilationError(
                     "Resident routine pattern matched no routines: " + spec
                 )
+        elif pattern in analysis.refused:
+            raise CompilationError(
+                f"Resident routine {spec} has {analysis.refused[pattern].form},"
+                " which is not accepted"
+            )
         elif pattern in analysis.routines:
             matches = [pattern]
         else:
@@ -451,8 +456,6 @@ def export_resident_entries(
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
     requested = _resolve_routines(analysis, routines)
-    facts.finalizations = collect_finalizations(facts)
-    facts.rank_dependent = find_rank_dependent_routines(facts)
 
     # PURE Routines cannot call the resident runtime.
     # Report their Nests but handle their effects at the caller.
@@ -491,7 +494,10 @@ def export_resident_entries(
         for name in facts.get_call_model().scopes
         if name not in asking and not _PROGRAM.fullmatch(name)
     }
-    facts.unguarded_reentry = bool(unguarded - analysis.routines.keys()) or any(
+    # So can a routine that is not accepted, whose body nothing relies on.
+    facts.unguarded_reentry = bool(
+        analysis.refused or unguarded - analysis.routines.keys()
+    ) or any(
         site.call.callees.reason
         or not asking.isdisjoint(site.list_source_targets())
         or bool(facts.callbacks.get(id(site.node)))

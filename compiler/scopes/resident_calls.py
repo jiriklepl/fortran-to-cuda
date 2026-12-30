@@ -23,7 +23,6 @@ from compiler.frontend.call_bindings import (
     matches_generic_arguments,
 )
 from compiler.frontend.component_bindings import (
-    find_assumed_rank_reference,
     find_member,
     find_source_scope,
 )
@@ -66,7 +65,7 @@ from compiler.resident.callees import (
 from compiler.resident.calls import find_reason_in_caller
 from compiler.resident.names import VisibleNames
 from compiler.resident.routines import list_dummy_names, normalize
-from compiler.scopes.reach import compute_closure, invert_edges
+from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_facts import CallSite, ExportFacts
 from compiler.scopes.resident_records import CallbackTest
 from compiler.scopes.resident_syntax import (
@@ -261,7 +260,7 @@ def _is_scalar_input(
     declared = names.find(name)
     # No declaration is known where a separate statement shapes or stores
     # the variable.
-    # VOLATILE and ASYNCHRONOUS expose it, however given.
+    # ASYNCHRONOUS exposes it, however given.
     if (
         declared is None
         or _POINTER_OR_ALLOCATABLE.search(normalize(declared.attributes))
@@ -360,11 +359,7 @@ def find_testable_callback(
     facts: ExportFacts, routine: Routine, node: Base
 ) -> CallbackTest | None:
     """Find a callback whose known targets can be tested at dispatch."""
-    if (
-        kind_of(node) != "Call_Stmt"
-        or id(node) in facts.finalizations
-        or id(node) in facts.callbacks
-    ):
+    if kind_of(node) != "Call_Stmt" or id(node) in facts.callbacks:
         return None
 
     sites = list(list_call_sites(facts, routine, node))
@@ -435,7 +430,6 @@ class BoundActual(NamedTuple):
 
     value: Base
     dummy: Binding | None
-    assumed_rank: bool
 
 
 def bind_actuals(
@@ -446,14 +440,12 @@ def bind_actuals(
     """Look up each actual argument's dummy binding, including unknown calls."""
     dummies = callee.arguments if callee is not None else ()
     for value, name in pair_call_arguments(dummies, actuals, target):
-        if callee is None or name is None:
-            yield BoundActual(value, None, False)
-        else:
-            yield BoundActual(
-                value,
-                callee.scope.bindings.get(name),
-                name in callee.scope.assumed_rank,
-            )
+        yield BoundActual(
+            value,
+            None
+            if callee is None or name is None
+            else callee.scope.bindings.get(name),
+        )
 
 
 def may_change_actual(
@@ -532,8 +524,6 @@ def _has_only_direct_calls(
     short = name.rsplit("::", 1)[-1]
     for node in walk_nodes(routine.hosts[0]):
         kind = kind_of(node)
-        if kind in {"Entry_Stmt", "Include_Stmt"}:
-            return False
         if kind == "Comment" and str(node).lstrip().startswith(("!$ ", "!$\t")):
             return False
         if kind != "Name" or str(node).lower() != short:
@@ -787,43 +777,13 @@ def list_called(facts: ExportFacts, name: str) -> list[str]:
     return list(list_callees(facts, routine))
 
 
-def find_rank_dependent_routines(facts: ExportFacts) -> set[str]:
-    """Find Routines that use assumed rank directly or through calls."""
-    analysis = facts.analysis
-    routines = analysis.numerical_helpers
-    direct = [
-        name
-        for name, routine in routines.items()
-        if routine.scope.assumed_rank
-        or (
-            routine.execution is not None
-            and find_assumed_rank_reference(
-                analysis, routine.scope, routine.execution
-            )
-            is not None
-        )
-    ]
-    if not direct:
-        return set()
-
-    # Functions as well as subroutines can forward the dependency.
-    callers = invert_edges(
-        {
-            name: list_callees(facts, routine)
-            for name, routine in routines.items()
-            if routine.execution is not None
-        }
-    )
-    return set(compute_closure(direct, lambda name: callers.get(name, ())))
-
-
 def is_followable(analysis: SourceEffects, name: str) -> bool:
     """
     Tell whether the statements of a routine that selected code calls can be
     looked at where they stand.
 
-    They can in a routine of a module or inside one, with statements, that may
-    call the residency domain, including IMPURE ELEMENTAL Routines.
+    They can in an accepted routine of a module or inside one, with statements,
+    that may call the residency domain, including IMPURE ELEMENTAL Routines.
     """
     routine = analysis.routines.get(name)
     if (
@@ -831,6 +791,7 @@ def is_followable(analysis: SourceEffects, name: str) -> bool:
         or routine.execution is None
         or routine.source_kind == "external"
         or name.startswith("$")
+        or name in analysis.refused
     ):
         return False
 

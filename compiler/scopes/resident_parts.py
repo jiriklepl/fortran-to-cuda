@@ -327,7 +327,6 @@ def find_fixed_sections(
                     "pointer",
                     "optional",
                     "parameter",
-                    "volatile",
                     "asynchronous",
                     "value",
                 }
