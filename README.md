@@ -59,5 +59,6 @@ python -m pytest -n auto -p scripts.ftc_pre_push_report
 
 Pre-commit checks formatting, lint, [glossary](GLOSSARY.md) and [coding standards](CODING_STANDARDS.md).
 Pre-push tests committed revisions. You can keep editing while it runs.
+Post-merge names the worktrees whose commits the merge brought in, so you can remove those you no longer use.
 Read the [verification guide](docs/verification.md) for focused checks, type checking,
 hook logs and skipped tests. Check the CUDA skip count before assuming a passing run exercised the GPU.
