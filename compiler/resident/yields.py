@@ -472,7 +472,7 @@ def compute_yield(
     gather_accesses: Counter[str] = Counter()
     for finding in audit:
         routine = _drop_module(finding["routine"])
-        if finding["access"] in {"leave", "publish"}:
+        if finding["access"] in {"leave", "publish", "release"}:
             continue
 
         if (owner := _read_gather_owner(routine)) is not None:
@@ -605,12 +605,12 @@ def _collect_access_statements(
     audit: Iterable[Mapping[str, Any]], *, gather: bool
 ) -> dict[str, list[str]]:
     """
-    Collect non-``leave``, non-``publish`` host statements that take arrays from
-    the device, either for generated gather routines or for all other routines.
+    Collect the host statements that take arrays from the device, either for
+    generated gather routines or for all other routines.
     """
     statements: dict[str, list[str]] = {}
     for finding in audit:
-        if finding["access"] in {"leave", "publish"}:
+        if finding["access"] in {"leave", "publish", "release"}:
             continue
 
         routine = _drop_module(finding["routine"])

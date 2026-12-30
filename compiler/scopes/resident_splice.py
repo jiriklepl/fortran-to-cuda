@@ -121,7 +121,7 @@ _RELEASING = frozenset(
 
 # The kinds of statements that end a routine or a BLOCK construct.
 # CONTAINS ends the statements of a routine.
-_CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
+CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
 
 # The kinds of host statements that open a construct: their access goes before
 # it.
@@ -2057,7 +2057,7 @@ def write_host_access_block(
     # still needs.
     # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
     kind = str(code.get("kind"))
-    closing = _CLOSING.fullmatch(kind) is not None
+    closing = CLOSING.fullmatch(kind) is not None
     if inner is None and kind not in _RELEASING and not closing:
         tested = (
             code.get("allocation_test")

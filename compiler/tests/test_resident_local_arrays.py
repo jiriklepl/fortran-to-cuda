@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.resident.yields import collect_statements
 from compiler.tests.resident_application_support import (
     prepare_sources,
     read_routine_text,
@@ -84,6 +85,16 @@ def test_domain_forgets_array_before_its_storage_ends(resident_text, row):
     assert any(
         line.strip().startswith(row.released_before) for line in following
     )
+
+
+def test_release_takes_no_arrays_from_device(prepared):
+    ends = [
+        finding
+        for finding in prepared.project["audit"]
+        if finding["text"].lower().startswith(("end", "contains"))
+    ]
+    assert {finding["access"] for finding in ends} == {"release"}
+    assert collect_statements(ends) == {}
 
 
 def test_epoch_ends_before_host_routine_hands_on_its_own_array(prepared):
