@@ -67,6 +67,7 @@ from compiler.scopes.resident_temporaries import _list_temporaries
 from compiler.scopes.resident_threads import (
     ThreadedRoutines,
     find_threaded_routines,
+    unify_sentinels,
 )
 
 __all__ = [
@@ -199,7 +200,7 @@ def list_threaded_routines(
     The texts are read as a compiler with OpenMP reads them, so a call on a
     ``!$`` line counts. The routines of the OpenMP library call nothing back.
     """
-    texts = list(texts)
+    texts = list(map(unify_sentinels, texts))
     if not any("$omp" in text.lower() for text in texts):
         return ThreadedRoutines({}, opaque=False)
 

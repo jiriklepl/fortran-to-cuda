@@ -24,7 +24,6 @@ from compiler.frontend.syntax import (
     list_reference_parts,
 )
 from compiler.resident.callees import resolve_name_at
-from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
@@ -33,8 +32,9 @@ from compiler.scopes.resident_calls import (
 )
 from compiler.scopes.resident_facts import ExportFacts
 
-# How fixed form also writes the start of a directive.
-_FIXED_SENTINEL = re.compile(r"(?i)^[c*](?=\$omp)")
+# How fixed form also starts a line that OpenMP reads.
+# No line of free form starts so.
+_FIXED_SENTINEL = re.compile(r"(?im)^[c*](?=\$)")
 
 # What opens or ends a construct whose statements a team runs, or whichever of
 # its threads takes up a task.
@@ -44,7 +44,18 @@ _THREADING = re.compile(r"(?i)(?!cancel).*(?:parallel|teams|\btask(?:loop)?\b)")
 # The name of a construct that holds one DO loop, and may go without an end.
 _HOLDING_LOOP = re.compile(r"(?i)[a-z\s]*(?:do|simd|loop|distribute)\b")
 
-_INCLUDE = re.compile(r"(?i)\s*include\s*['\"]")
+# A line that may hold a call that is not read: an INCLUDE line, or one that
+# only OpenMP reads, where the source does not parse with it, or where fixed
+# form puts a digit after the sentinel.
+_UNREAD = re.compile(r"(?i)\s*(?:include\s*['\"]|!\$(?:[\s&\d]|omp\d|$))")
+
+
+def unify_sentinels(text: str) -> str:
+    """
+    Start each line that OpenMP reads as free form does: ``!$omp`` for
+    ``C$OMP``, and ``!$`` for ``C$``.
+    """
+    return _FIXED_SENTINEL.sub("!", text)
 
 
 class ThreadedRoutines(NamedTuple):
@@ -82,9 +93,7 @@ class _Calls(NamedTuple):
 
 def _list_directives(lines: Sequence[str]) -> Iterator[tuple[int, str]]:
     """List the OpenMP directives of a source, each with its first line."""
-    remaining = iter(
-        enumerate((_FIXED_SENTINEL.sub("!", line) for line in lines), 1)
-    )
+    remaining = iter(enumerate(lines, 1))
     for number, line in remaining:
         opening = read_openmp_line(line)
         if opening is not None:
@@ -145,12 +154,7 @@ def _read_calls(
         )
     ]
 
-    # An included file is not read, nor is a line that only OpenMP compiles
-    # where the source does not parse with it.
-    opaque = any(
-        _INCLUDE.match(line) or OPENMP_ONLY_LINE.match(line)
-        for line in lines.source[lines.first - 1 : lines.last]
-    )
+    opaque = any(map(_UNREAD.match, lines.source[lines.first - 1 : lines.last]))
     for site in list_direct_sites(facts, name):
         line = get_first_line(find_statement_of(site.node))
         if line is not None and not lines.holds(line):
@@ -215,7 +219,7 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     for text, tree in zip(
         facts.analysis.texts, facts.analysis.trees, strict=True
     ):
-        source = text.splitlines()
+        source = unify_sentinels(text).splitlines()
         directives = dict(_list_directives(source))
         nodes = {
             routine.qualified: routine.node

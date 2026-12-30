@@ -211,8 +211,9 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   it may stand for. A Selected routine can lose its Entries because threads call another Routine of the same
   generic name. To avoid this, let the threads call that one by its specific name. An assignment or operation
   that FTC sees to take numbers alone counts for none.
-- **Opaque calls** also include `INCLUDE` lines among the statements that threads run. If a source declares
-  a `FINAL` binding, defined input or output or an OpenMP reduction, FTC takes every construct to make one.
+- **Opaque calls** also include `INCLUDE` lines among the statements that threads run, and conditional lines
+  of fixed form whose label follows the sentinel, as in `C$10`. If a source declares a `FINAL` binding,
+  defined input or output or an OpenMP reduction, FTC takes every construct to make one.
 - **Constructs** without an end directive count up to the end of their Routine, unless a DO loop shows
   where they end.
 - **Host access** happens at the call. FTC does not follow a Routine that threads may call, even one

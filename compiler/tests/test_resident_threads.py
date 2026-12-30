@@ -201,7 +201,17 @@ def test_construct_covers_statements_that_threads_run(statements, kept):
     assert [record["array"] for record in records] == ["f"] * kept
 
 
-def test_construct_of_fixed_form_counts(tmp_path):
+@pytest.mark.parametrize(
+    ("start", "found"),
+    [
+        (" " * 6, True),
+        ("C$    ", True),
+        ("*$ 20 ", True),
+        # A line whose label follows its sentinel is not read.
+        ("c$20  ", False),
+    ],
+)
+def test_construct_of_fixed_form_counts(tmp_path, start, found):
     sweep = dedent("""\
               subroutine sweep(q, m, n)
               use columns
@@ -210,14 +220,16 @@ def test_construct_of_fixed_form_counts(tmp_path):
         C$OMP PARALLEL DO PRIVATE(j),
         C$OMP+ SHARED(q)
               do 10 j = 1, m
-                call column(q(:,j), n)
+                if (n .lt. 0) q(1,j) = 0
+        {start}call column(q(:,j), n)
          10   continue
               end
-        """)
-    prepared, _ = prepare_sources(
+        """).format(start=start)
+    prepared, texts = prepare_sources(
         tmp_path, {"columns.f90": COLUMNS, "sweep.f": sweep}, COLUMN
     )
-    assert prepared["selection"]["entries"] == 0
+    assert prepared["selection"]["entries"] == (not found)
+    assert (CHECK in texts["columns.f90"]) == (not found)
 
 
 # Routines that can be called in several ways, each with an automatic array.
