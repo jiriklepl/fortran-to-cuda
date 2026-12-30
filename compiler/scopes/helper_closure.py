@@ -21,6 +21,7 @@ from compiler.frontend.arguments import (
     MisplacedArgument,
     match_actuals_to_dummies,
 )
+from compiler.frontend.component_bindings import find_source_scope
 from compiler.frontend.source_effects import (
     Binding,
     Routine,
@@ -55,9 +56,11 @@ def find_helper_of(
     """
     Find the helper that a name of a routine calls, where it can call only one.
 
-    Returns None for any other name.
+    Returns None for any other name. A BLOCK around the name may give it another
+    meaning than the routine does.
     """
-    candidates = analysis._list_candidates(routine.scope, name)
+    scope = find_source_scope(analysis, name, routine.scope)
+    candidates = analysis._list_candidates(scope, name)
     if len(candidates) != 1:
         return None
     return analysis.numerical_helpers.get(candidates[0])

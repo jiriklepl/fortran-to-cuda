@@ -96,6 +96,10 @@ _MODULE = dedent("""\
       integer, intent(out) :: values(:)
       values = 3
     end subroutine
+    subroutine set_value(value)
+      integer, intent(out) :: value
+      value = 3
+    end subroutine
     subroutine set_some(n, values)
       integer, intent(in) :: n
       integer, intent(out) :: values(n)
@@ -273,6 +277,14 @@ READ = {
           call set_some(1, w)
         end do
         """),
+    "routine_that_block_names": Example("""\
+        PLAIN
+        block
+          use numbers
+          call set_value(p)
+        end block
+        y(1) = p
+        """),
     # These assignments add to what ``p`` holds.
     "defined_assignment": Example(
         """\
@@ -337,6 +349,15 @@ UNREAD = {
         10 p = 3
         HISTOGRAM
         p = 3
+        y(1) = p
+        """,
+        y=3,
+        launches=1,
+    ),
+    "routine_that_sets_scalar": Example(
+        """\
+        PLAIN
+        call set_value(p)
         y(1) = p
         """,
         y=3,

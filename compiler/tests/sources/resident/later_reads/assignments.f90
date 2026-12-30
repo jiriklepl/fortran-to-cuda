@@ -24,7 +24,7 @@ contains
   end function
 end module
 
-! The pick of another module.
+! Other routines of the names ``pick`` and ``set_value``.
 module numbers
   implicit none
   interface pick
@@ -35,6 +35,11 @@ contains
     integer, intent(in) :: given
     pick_number = given
   end function
+
+  subroutine set_value(value)
+    integer, intent(inout) :: value
+    if (value < 0) value = 3
+  end subroutine
 end module
 
 ! No assignment to an INTEGER scalar calls one of these.
