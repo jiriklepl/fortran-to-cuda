@@ -11,36 +11,21 @@ If the target differs, confirm it with the user before proceeding.
 
 ## Scope
 
-1. Identify the rule behind the example.
-2. Check equivalent inputs, other paths that make the same decision and code that uses the result.
+1. Check that a benchmark description needs the Fortran form. If none does,
+   propose to [refuse the form](../adr/0001-supported-fortran.md) and stop here.
+2. Identify the rule behind the example and the one place that decides it.
 3. Look for a nearby case the change should leave alone.
 4. Choose the smallest scope that satisfies the rule.
 
-In the **triage recommendations**, summarize the results of these four checks alongside the category and state.
-If the issue or PR already has an agent brief, flag any gaps in its
-acceptance criteria.
-
-> **Example — Adding `TARGET` to arrays**
->
-> Suppose preparation adds `TARGET` to both arrays below. The second line makes `p` a pointer,
-> and Fortran forbids combining `POINTER` and `TARGET`.
->
-> ```fortran
-> integer, intent(in) :: p(:), q(:)
-> pointer :: p
-> ```
->
-> - (DON'T) **Fix the reported error only.** Skip the whole declaration. The error disappears,
->   but `q` loses the `TARGET` it needs.
-> - (DO) **Apply the rule.** Decide for each variable using all its declarations in the same scope.
->   Only `q` gains `TARGET`, just as it would if the arrays were declared separately.
+In the **triage recommendations**, summarize these checks alongside the category, state and
+[origin](triage-labels.md#origin). Flag gaps in the acceptance criteria of an existing agent brief.
 
 - **Issues, specs and agent briefs** — Describe the rule and its limits. For bugs, reproduce representative
   cases and distinguish confirmed failures from suspected ones.
 - **Tickets** — Give each ticket independently testable acceptance criteria. When splitting work,
   check that the tickets together cover the rule and its limits.
-- **Findings** — Prefer one issue per rule. If an open issue covers the rule, add the case
-  to its body, and to its agent brief if it has one.
+- **Findings** — Handle those from work on a PR [in that PR](review-rounds.md#handle-each-finding),
+  without a new issue. Otherwise prefer one issue per rule and add new cases to its body.
 - **PRs** — Check the diff and tests against the agreed scope. Flag missing cases and unrelated changes.
 
 ## Writing issues, agent briefs and PR descriptions
@@ -56,8 +41,7 @@ Give the input or setup once, then compare the results in a table.
 | Enhancement | Current / Proposed | Find a Nest's rejection reason in JSON or see it directly in the CLI. |
 | PR | Before / After | For that fix, show `0` on the base revision and `-2` on the PR. |
 
-In PRs, summarize checks, results and gaps. Link each known limit or gap to its open issue,
-or say that it has none. Search for these issues right before opening the PR, since others may have filed one meanwhile.
+In PRs, summarize checks, results and gaps. Link the open issue of a gap if there is one.
 For refactors, explain what became simpler and how you verified unchanged behavior.
 Refresh the description when the diff or results change.
 
@@ -73,7 +57,7 @@ Keep what helps reproduce, scope, implement, review or verify the change.
 | `gh issue view 42 --json number,title,body,labels,comments` | Read body and brief |
 | `gh issue list --state open --label needs-triage --json number,title,body,labels,comments` | Find candidates |
 | `gh issue create --title "..." --body-file -` | Create from a heredoc |
-| `gh issue edit 42 --remove-label needs-triage --add-label needs-info` | Update [labels](triage-labels.md) |
+| `gh issue edit 42 --remove-label needs-triage --add-label needs-info,found:review` | Update [labels](triage-labels.md) |
 | `gh issue comment 42 --body "..."` then `gh issue close 42` | Explain, then close |
 
 Outside a terminal, `--comments` alone omits the body.
