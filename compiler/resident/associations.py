@@ -97,7 +97,6 @@ from compiler.frontend.syntax import (
     get_association_header,
     get_counted_variable,
     get_keyword_argument,
-    get_label,
     get_namelist_group,
     get_reference_name,
     is_inside,
@@ -1713,8 +1712,7 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
     its selector.
 
     Return each replacement line under its source line number, in order.
-    ASSOCIATE and END ASSOCIATE disappear except for any labels, which
-    stay on CONTINUE statements.
+    ASSOCIATE and END ASSOCIATE disappear.
     The selectors of an inner construct are written out too:
 
         associate(p => points(j))
@@ -1756,13 +1754,6 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
 
     written: dict[int, str] = {}
 
-    def keep_label(statement: Base) -> None:
-        """Leave a branch target where the original statement stood."""
-        if (label := get_label(statement)) is not None:
-            written[read_line_span(statement)[0]] = f"{label} continue\n"
-
-    keep_label(get_association_header(construct))
-
     # A character constant may go on over the lines of a statement, which all
     # see the same names.
     for hiding, group in groupby(
@@ -1775,7 +1766,6 @@ def _write_out(construct: Base, lines: Sequence[str]) -> dict[int, str]:
             lines[numbers[0] - 1 : numbers[-1]], partial(pattern.sub, replace)
         )
         written.update(zip(numbers, changed, strict=True))
-    keep_label(construct.content[-1])
     return written
 
 

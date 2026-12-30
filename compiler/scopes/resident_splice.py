@@ -24,7 +24,6 @@ from pathlib import Path
 from textwrap import dedent, indent
 from typing import Any, NamedTuple
 
-from compiler.resident.editing import read_code, separate_statements
 from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import (
     CONSTRUCT_HEADERS,
@@ -2267,9 +2266,6 @@ class _Edit(NamedTuple):
     # None for other statements.
     action: str | None
 
-    # A branch to this statement must run its Host access or Entry decision.
-    access_label: int | None = None
-
 
 def _has_statements(block: str) -> bool:
     """
@@ -2302,8 +2298,7 @@ def _collect_edits(
                 Path(statement["source"]).read_text().splitlines(),
             )
             if not _is_alone(
-                lines[statement["first_line"] - 1 : statement["last_line"]],
-                statement.get("access_label"),
+                lines[statement["first_line"] - 1 : statement["last_line"]]
             ):
                 # The access cannot go inside the condition: the lines that
                 # would be written anew hold more.
@@ -2327,7 +2322,6 @@ def _collect_edits(
                     block,
                     None,
                     statement.get("action"),
-                    statement.get("access_label"),
                 )
             )
 
@@ -2341,7 +2335,6 @@ def _collect_edits(
                     write_entry_call_block(entry_nests, item["entry"], bound),
                     None,
                     None,
-                    entry_nests.get("host_code", {}).get("access_label"),
                 )
             )
 
@@ -2358,7 +2351,6 @@ def _collect_edits(
                         block or ORIGINAL + "\n",
                         rejected,
                         rejected.get("action"),
-                        rejected.get("access_label") if block else None,
                     )
                 )
 
@@ -2372,43 +2364,11 @@ _LITERAL = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 _LABEL = re.compile(r"\s*\d+")
 
 
-def _is_alone(lines: Sequence[str], label: int | None) -> bool:
-    """
-    Check that rewriting the IF loses no other statement or label.
-
-    A recorded label moves to a CONTINUE before the IF.
-    """
+def _is_alone(lines: Sequence[str]) -> bool:
+    """Check that rewriting the IF loses no other statement or label."""
     # The code of each line before its comment, with its literals emptied.
     code = " ".join(_LITERAL.sub("''", line).split("!", 1)[0] for line in lines)
-    return ";" not in code and (label is not None or not _LABEL.match(code))
-
-
-def _move_access_label(lines: list[str], first: int, label: int) -> str:
-    """
-    Move the target before Host access or the Entry decision.
-
-    Preparation already separates statements, but a manual splice can
-    encounter a line like k=47; 20 v(1)=v(1)+1. Keep k=47 before the
-    target so a jump skips it and still reaches the publication.
-    """
-    parts = separate_statements(lines[first - 1]).splitlines(keepends=True)
-    for index, part in enumerate(parts):
-        match = _LABEL.match(part)
-        if match and int(match.group()) == label:
-            parts[index] = part[match.end() :]
-            lines[first - 1] = "".join(parts[index:])
-            # In "10&" followed by "& do", the continuation belongs
-            # to the label.
-            # Keep any intervening comments in place.
-            if read_code(parts[index]).strip() == "&":
-                lines[first - 1] = lines[first - 1].replace("&", "", 1)
-                for row in range(first, len(lines)):
-                    if read_code(lines[row]).strip():
-                        lines[row] = re.sub(r"^(\s*)&", r"\1 ", lines[row])
-                        break
-            return "".join(parts[:index]) + f"{label} continue\n"
-
-    raise ValueError(f"No statement with label {label} on line {first}")
+    return ";" not in code and not _LABEL.match(code)
 
 
 def splice_resident_entries(
@@ -2470,12 +2430,6 @@ def splice_resident_entries(
                 if rejected is not None and native is not None
                 else None
             )
-
-            if custom is None and edit.access_label is not None:
-                code = (
-                    _move_access_label(lines, first, edit.access_label) + code
-                )
-                original = "".join(lines[first - 1 : last])
 
             if action is not None:
                 code = code.replace(ACTION, "      " + action)

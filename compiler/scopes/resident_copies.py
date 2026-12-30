@@ -52,14 +52,12 @@ from compiler.frontend.source_effects import (
 )
 from compiler.frontend.syntax import (
     find_statement_of,
-    get_actual_value,
     get_assignment_target,
     get_item_span,
     get_parent,
     get_pointer_target,
     is_declared_pure,
     kind_of,
-    list_actual_arguments,
     list_children,
     list_reference_parts,
     parse_alone,
@@ -908,11 +906,6 @@ def _build_call_record(
         leave.append("a defined assignment hands them")
     elif kind_of(node) != "Call_Stmt":
         leave.append("a function reference hands them")
-    elif any(
-        kind_of(get_actual_value(item)) == "Alt_Return_Spec"
-        for item in list_actual_arguments(node)
-    ):
-        leave.append("the call has alternate returns")
 
     for position, item in sorted(handed.items()):
         binding, whole = item.actual.binding, not item.actual.section

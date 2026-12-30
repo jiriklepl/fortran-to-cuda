@@ -10,8 +10,6 @@ A version is a copy of a **Routine**'s text under a name of its own, which a
 call names in place of the routine's (see ``rename_in_copy``).
 It computes what the routine computes only where:
 
-- the routine has no ENTRY statement, which the copy would define a second
-  time;
 - neither it nor its internal routines have variables that keep values between
   calls, which the original and the copy would keep apart;
 - it has no INCLUDE line, whose file may hold either;
@@ -60,7 +58,6 @@ from compiler.resident.routines import (
     Routine,
     TypeDeclaration,
     find_line_span,
-    has_entry_statement,
     read_header,
     read_line_span,
 )
@@ -71,7 +68,7 @@ def find_reason_against_version(
 ) -> str | None:
     """
     Find why a copy of a routine would not compute what the routine computes:
-    ``walls::weighted has an ENTRY statement``.
+    ``walls::weighted keeps values between calls``.
 
     ``kept`` are the ``(routine, array)`` pairs of the automatic arrays that
     ``storage.keep_automatic_arrays`` kept.
@@ -81,9 +78,6 @@ def find_reason_against_version(
     routine by its name, such as an edit, may not reach its copy.
     Returns None where the copy would.
     """
-    if has_entry_statement(routine.node):
-        return f"{routine.qualified} has an ENTRY statement"
-
     # The copy has internal routines of its own.
     if keeps_values(routine.node) or any(
         keeps_values(

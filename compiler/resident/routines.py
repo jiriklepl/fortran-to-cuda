@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
 from typing import Any, NamedTuple, TypedDict
 
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base
 
 from compiler.frontend.accepted_forms import find_refusals
 from compiler.frontend.resolver import list_specification_statements
@@ -404,11 +404,6 @@ def read_routine_name(node: Base) -> str:
     return get_routine_name(read_header(node))
 
 
-def has_entry_statement(node: Base) -> bool:
-    """Tell whether a routine has an ENTRY statement."""
-    return any(kind_of(item) == "Entry_Stmt" for item in walk(node))
-
-
 def list_dummy_names(node: Base) -> tuple[str, ...]:
     """
     List the lower-case names of the dummy arguments of a routine.
@@ -653,18 +648,6 @@ def list_accepted_routines(tree: Base) -> Iterator[Routine]:
     refused = find_refusals(tree).routines
     return (
         scope for scope in list_routines(tree) if id(scope.node) not in refused
-    )
-
-
-def find_unnamed_program(text: str) -> Base | None:
-    """Find the main program of a source that has no PROGRAM statement."""
-    return next(
-        (
-            unit
-            for unit in parse_fortran(text).content
-            if kind_of(unit) == "Main_Program0"
-        ),
-        None,
     )
 
 

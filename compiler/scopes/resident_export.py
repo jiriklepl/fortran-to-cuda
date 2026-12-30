@@ -33,8 +33,6 @@ from compiler.frontend.source_effects import Binding, PartRecord
 from compiler.frontend.syntax import (
     get_condition,
     get_conditional_statement,
-    get_first_line,
-    get_label,
     get_parent,
     kind_of,
     list_children,
@@ -167,14 +165,6 @@ _OPENED_CONSTRUCTS = frozenset(
 Outer = tuple[tuple[int, int], ...]
 
 
-def _find_access_label(node: Base) -> int | None:
-    """Read the label of a statement or the opening of a construct."""
-    for item in walk_nodes(node):
-        if get_first_line(item) is not None:
-            return get_label(item)
-    return None
-
-
 def group_entry_nests(
     sequence: Sequence[Base], acknowledged: set[int]
 ) -> Iterator[Group]:
@@ -225,10 +215,6 @@ def group_entry_nests(
                 if kind_of(node) == "Comment"
             )
         ):
-            # A jump to this Nest must skip the preceding ones.
-            if pending and _find_access_label(group) is not None:
-                yield mark(tuple(pending))
-                pending = []
             pending.append(group)
             continue
 
@@ -682,9 +668,6 @@ class _RoutineScan:
                 ):
                     item["unnameable"] = True
 
-        if nodes and (label := _find_access_label(nodes[0])) is not None:
-            found["access_label"] = label
-
         if not needs_publication and (
             runs := self._write_runs_condition(nodes)
         ):
@@ -774,17 +757,6 @@ class _RoutineScan:
             first = min(self.spans(node)[0] for node in nodes)
             last = max(self.spans(node)[1] for node in nodes)
             text = " ".join(write_text_of(node) for node in nodes)
-
-            # A branch to a label left in place skips Host access.
-            if used.get("reentrant") and any(
-                (label := get_label(node)) is not None
-                and label != used.get("access_label")
-                for node in nodes
-            ):
-                raise ValueError(
-                    f"{self.routine.qualified}:{first}: label can bypass Host access "
-                    f"before re-entry or finalization in {text}"
-                )
 
             statement: HostStatement = {
                 "routine": self.routine.qualified,

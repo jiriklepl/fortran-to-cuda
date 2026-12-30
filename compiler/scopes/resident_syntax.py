@@ -108,8 +108,6 @@ ABSENT = frozenset(EXISTS)
 LEAVING = frozenset(
     {
         "Return_Stmt",
-        "Goto_Stmt",
-        "Computed_Goto_Stmt",
         "Stop_Stmt",
         "Error_Stop_Stmt",
         "Exit_Stmt",

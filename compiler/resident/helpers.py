@@ -166,7 +166,6 @@ from compiler.resident.routines import (
     declare,
     find_entity_bounds,
     find_local_candidate,
-    has_entry_statement,
     list_accepted_routines,
     list_dummy_names,
     list_routines,
@@ -917,7 +916,7 @@ def _write_counted_loop(
         body = inside
         trips = _find_trip_bound(statements, statement, body)
         if trips is None or any(
-            kind_of(item) in {"Cycle_Stmt", "Goto_Stmt", "Return_Stmt"}
+            kind_of(item) in {"Cycle_Stmt", "Return_Stmt"}
             for item in walk(statement)
         ):
             return "a loop without control whose iterations are not counted"
@@ -2572,17 +2571,6 @@ def _try_returns_rule(step: _Step) -> _Rewrite | None:
     execution = step.execution
     if execution is None or not _count_returns(execution):
         return None
-
-    # An ENTRY statement may stand in no branch, and the flag would not be set
-    # where a call enters there.
-    if has_entry_statement(step.scope.node):
-        return _Rewrite(
-            [],
-            {
-                "routine": step.scope.qualified,
-                "reason": "an ENTRY statement may stand in no branch",
-            },
-        )
 
     record: RewriteRecord = {"routine": step.scope.qualified, "returns": True}
     found = _take_out_return(list(execution.content), step.lines)

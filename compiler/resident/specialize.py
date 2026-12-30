@@ -136,9 +136,7 @@ _OPENING_TASK = re.compile(
 
 # The statements that may stand in the specification part as well as among
 # the executable ones.
-_STATEMENTS_OF_EITHER_PART = frozenset(
-    {"Entry_Stmt", "Format_Stmt", "Include_Stmt"}
-)
+_STATEMENTS_OF_EITHER_PART = frozenset({"Format_Stmt", "Include_Stmt"})
 
 
 class Decider(ABC):

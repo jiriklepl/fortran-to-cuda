@@ -31,7 +31,6 @@ from compiler.frontend.resolver import (
     Declared,
     Resolver,
     find_implicit_types,
-    list_entries,
     list_scope_statements,
     list_specification_statements,
     list_typing_scopes,
@@ -42,7 +41,6 @@ from compiler.frontend.syntax import (
     find_part,
     find_result_type_spec,
     get_bound_routine,
-    get_entry_names,
     get_initial_target,
     get_item_span,
     get_parent,
@@ -80,7 +78,6 @@ from compiler.resident.routines import (
     find_entity_initializer,
     find_entity_shape,
     find_line_span,
-    has_entry_statement,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
@@ -540,8 +537,6 @@ def keep_automatic_arrays(
     - those of a routine that may run twice at once, since each call needs its
       own: a RECURSIVE, PURE or ELEMENTAL one, or one that names itself (see
       ``_may_run_twice_at_once``);
-    - those of a routine with an ENTRY statement, where a call may begin after
-      the allocation;
     - those that the specifications need before it (see
       ``_collect_needed_names``);
     - those of a constant size that Fortran may need as a constant (see
@@ -554,10 +549,10 @@ def keep_automatic_arrays(
     lines, changes = rewrite.lines, rewrite.edits
     records: list[KeptArray] = []
     for scope, execution in rewrite.list_routines():
-        if (
-            kind_of(read_header(scope.node)) == "Program_Stmt"
-            or _may_run_twice_at_once(scope, constants.resolver)
-            or has_entry_statement(scope.node)
+        if kind_of(
+            read_header(scope.node)
+        ) == "Program_Stmt" or _may_run_twice_at_once(
+            scope, constants.resolver
         ):
             continue
 
@@ -935,8 +930,7 @@ _BINDABLE_TYPE = re.compile(
 )
 
 # The scopes that own their arrays for as long as the program runs.
-# ``Main_Program0`` is a main program without a PROGRAM statement.
-_LASTING_SCOPES = {"Module", "Main_Program", "Main_Program0"}
+_LASTING_SCOPES = {"Module", "Main_Program"}
 
 # The descriptions of routines in interface blocks.
 _BODIES = {"Subroutine_Body", "Function_Body"}
@@ -1015,17 +1009,10 @@ def _read_storage_attributes(scope: Base) -> dict[str, set[str]]:
 
 
 def collect_dummy_names(scope: Base) -> set[str]:
-    """
-    Collect the lower-case names of a scope's dummy arguments, with those of
-    its ENTRY statements.
-    """
+    """Collect the lower-case names of a scope's dummy arguments."""
     if kind_of(scope) not in _WITH_DUMMIES:
         return set()
-
-    found = set(list_dummy_names(scope))
-    for statement in list_entries(scope):
-        found.update(get_entry_names(statement).dummy_arguments)
-    return found
+    return set(list_dummy_names(scope))
 
 
 def _read_result_type(scope: Base) -> dict[str, str]:

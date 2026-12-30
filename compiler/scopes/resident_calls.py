@@ -528,7 +528,7 @@ def _has_only_direct_calls(
     short = name.rsplit("::", 1)[-1]
     for node in walk_nodes(routine.hosts[0]):
         kind = kind_of(node)
-        if kind in {"Entry_Stmt", "Include_Stmt"}:
+        if kind == "Include_Stmt":
             return False
         if kind == "Comment" and str(node).lstrip().startswith(("!$ ", "!$\t")):
             return False

@@ -334,7 +334,7 @@ class _Callee:
                     if kind_of(value := get_actual_value(argument)) == "Name"
                 )
 
-            if kind in {"Return_Stmt", "Stop_Stmt", "Goto_Stmt"}:
+            if kind in {"Return_Stmt", "Stop_Stmt"}:
                 self.reason = (
                     "it has a "
                     + kind.removesuffix("_Stmt").upper()

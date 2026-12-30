@@ -1665,29 +1665,9 @@ def list_namelist_groups(statement: Base) -> list[NamelistGroup]:
     ]
 
 
-class EntryNames(NamedTuple):
-    """
-    The lower-case names that an ENTRY statement gives: ``e``, ``["b"]`` and
-    ``z`` for ``entry e(b) result(z)``.
-    """
-
-    name: str
-    dummy_arguments: list[str]
-
-    # None without a RESULT clause.
-    result: str | None
-
-
-def get_entry_names(statement: Base) -> EntryNames:
-    """Read the names that an ENTRY statement gives (see ``EntryNames``)."""
-    name, dummies, suffix = statement.items
-    return EntryNames(
-        str(name).lower(),
-        [str(item).lower() for item in list_children(dummies)],
-        str(require_part(suffix, "Name")).lower()
-        if kind_of(suffix) == "Suffix"
-        else None,
-    )
+def get_entry_name(statement: Base) -> str:
+    """Read the lower-case name that an ENTRY statement gives."""
+    return str(statement.items[0]).lower()
 
 
 def list_enumerators(definition: Base) -> list[str]:

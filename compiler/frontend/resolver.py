@@ -44,7 +44,7 @@ from compiler.frontend.syntax import (
     find_part,
     get_access_spec,
     get_array_specs,
-    get_entry_names,
+    get_entry_name,
     get_generic_name,
     get_module_name,
     get_result_name,
@@ -407,15 +407,6 @@ def _list_interface_names(block: Base) -> Iterator[str]:
             yield get_routine_name(header)
 
 
-def list_entries(routine: Base) -> Iterator[Base]:
-    """List the ENTRY statements of a routine."""
-    return (
-        statement
-        for statement in list_scope_statements(routine)
-        if kind_of(statement) == "Entry_Stmt"
-    )
-
-
 def _list_header_names(node: Base) -> Iterator[str]:
     """
     List the lower-case names that a routine's **Header** gives: its **Dummy
@@ -644,12 +635,10 @@ def _read_scope_names(node: Base) -> ScopeNames:
         header = find_header(routine)
         if header is not None:
             not_variables.add(get_routine_name(header))
-        for entry in list_entries(routine):
-            not_variables.add(get_entry_names(entry).name)
-
-    for entry in map(get_entry_names, list_entries(node)):
-        named.update((entry.name, *entry.dummy_arguments))
-        named.update([entry.result] if entry.result is not None else [])
+        # Accepted code may call a refused routine at an ENTRY statement.
+        for statement in list_scope_statements(routine):
+            if kind_of(statement) == "Entry_Stmt":
+                not_variables.add(get_entry_name(statement))
 
     named |= not_variables
     return ScopeNames(

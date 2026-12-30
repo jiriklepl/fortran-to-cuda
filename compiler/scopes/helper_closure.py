@@ -116,10 +116,7 @@ _IMPURE = frozenset(
         "Allocate_Stmt",
         "Deallocate_Stmt",
         "Nullify_Stmt",
-        "Entry_Stmt",
         "Data_Stmt",
-        "Goto_Stmt",
-        "Computed_Goto_Stmt",
     }
 )
 

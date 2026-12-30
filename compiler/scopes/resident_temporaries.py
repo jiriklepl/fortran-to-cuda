@@ -45,7 +45,6 @@ _LENT_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
 
 # The statements by which control leaves a routine, or goes on elsewhere in it,
 # past a DEALLOCATE.
-_JUMPS = frozenset({"Return_Stmt", "Goto_Stmt", "Computed_Goto_Stmt"})
 
 # The inquiries that a pointer answers as the allocatable array it stands for
 # does.
@@ -154,7 +153,7 @@ def _list_temporaries(
     """
     node = routine.scope.node
     execution = routine.execution
-    if any(kind_of(item) in _JUMPS for item in walk(execution)):
+    if any(kind_of(item) == "Return_Stmt" for item in walk(execution)):
         return []
 
     # What the internal routines name of this one's: not what they declare

@@ -835,9 +835,6 @@ _PART_ENDS = frozenset(
     }
 )
 
-# What may go back to a statement before the nest.
-_JUMPS = frozenset({"Goto_Stmt", "Computed_Goto_Stmt", "Arithmetic_If_Stmt"})
-
 
 def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
     """
@@ -845,11 +842,8 @@ def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
     routine.
 
     None where that is not known: the nest stands in a loop, whose next
-    iteration runs what stands before it, or a jump may go back.
+    iteration runs what stands before it.
     """
-    if any(kind_of(item) in _JUMPS for item in walk(routine)):
-        return None
-
     found: list[Base] = []
     for node, parent in walk_parent_pairs(nest):
         if Loop.match(parent) is not None or not hasattr(parent, "content"):

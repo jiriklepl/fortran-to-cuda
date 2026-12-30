@@ -9,7 +9,6 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import find_sole_actual, pair_actuals
 from compiler.frontend.resolver import (
     Resolver,
-    list_entries,
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
@@ -24,7 +23,6 @@ from compiler.frontend.syntax import (
     get_assignment_target,
     get_declared_binding,
     get_designator,
-    get_entry_names,
     get_header_binding,
     get_initial_target,
     get_item_span,
@@ -313,38 +311,8 @@ class _Targets:
                     )
 
     def index_routines(self) -> None:
-        """Expose alternate ENTRY signatures to direct and generic calls."""
-        owners: dict[str, Scopes] = {}
-        dummies: dict[str, tuple[str, ...]] = {}
         for scopes in self.model.scopes.values():
-            routine = scopes.routine
-            self.index_routine(routine)
-            for entry in list_entries(routine.node):
-                names = get_entry_names(entry)
-                self.entries[id(entry)] = _Signature(
-                    names.name, names.dummy_arguments, routine.node
-                )
-                if routine.hosts:
-                    self.interfaces[
-                        ScopedName(id(routine.hosts[0]), names.name)
-                    ] = entry
-                    host, _ = routine.qualified.rsplit("::", 1)
-                    qualified = f"{host}::{names.name}"
-                    owners[qualified] = scopes
-                    dummies[qualified] = tuple(names.dummy_arguments)
-                else:
-                    other = self.external_interfaces.setdefault(
-                        names.name, entry
-                    )
-                    self.queue_match(other, entry)
-        if owners:
-            routines = self.model.routines
-            self.model = self.model._replace(
-                scopes={**self.model.scopes, **owners},
-                routines=routines._replace(
-                    dummy_names={**routines.dummy_names, **dummies}
-                ),
-            )
+            self.index_routine(scopes.routine)
 
     def index_routine(self, routine: Routine) -> None:
         """Link separate implementations to their declared interfaces."""
@@ -586,16 +554,13 @@ class _Targets:
         lookup = self.scopes[result.scope].look_at_header(result.name)
         declared = self.model.modules.read_scope(lookup.innermost)
         dtype = declared.type_specs.get(result.name)
-        if dtype is None and id(body) not in self.entries:
+        if dtype is None:
             dtype = str(find_result_type_spec(read_header(lookup.innermost)))
         name = read_derived_type_name(dtype)
         return self.types.find_type(name, lookup) if name else None
 
     def find_result_name(self, body: Base) -> ScopedName | None:
-        """Find the result variable of a function or its alternate ENTRY."""
-        if signature := self.entries.get(id(body)):
-            entry = get_entry_names(body)
-            return ScopedName(id(signature.scope), entry.result or entry.name)
+        """Find the result variable of a function."""
         header = read_header(body)
         if kind_of(header) != "Function_Stmt":
             return None

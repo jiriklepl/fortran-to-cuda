@@ -13,7 +13,6 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_actual_value,
     get_initial_target,
-    get_label,
     get_parent,
     get_pointer_target,
     get_reference_name,
@@ -134,9 +133,6 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
     # Only accept direct, unconditional pointer assignments.
     assigned = False
     for node in walk(routine.execution):
-        # A jump to a label or an alternate ENTRY can skip an assignment.
-        if get_label(node) is not None or kind_of(node) == "Entry_Stmt":
-            return False
         if node is value:
             # A later statement in a loop can change the next registration.
             return assigned and not any(
