@@ -68,6 +68,7 @@ from compiler.scopes.resident_loops import (
     is_around_nests,
     is_host_stated,
     is_over_parts_of_nests,
+    states_host,
     write_runs_condition,
 )
 from compiler.scopes.resident_parts import (
@@ -96,6 +97,7 @@ from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
     DO_CONSTRUCT,
     EXISTS,
+    GENERATED,
     OPAQUE,
     REENTRANT,
     make_module_alias,
@@ -174,6 +176,40 @@ def _find_access_label(node: Base) -> int | None:
         if get_first_line(item) is not None:
             return get_label(item)
     return None
+
+
+# What a directive names in parentheses, or at the start of a condition: both
+# names for ``!$fort observe(fort_red1_p1) if(fort_red1_base > 0)``.
+_DIRECTIVE_NAME = re.compile(r"\(\s*([a-z_]\w*)", re.IGNORECASE)
+
+
+def _is_about_added(directive: Base) -> bool:
+    """
+    Tell whether a residency directive names only what the compiler added, as
+    ``!$fort release(fort_sct1_p1)`` does.
+    """
+    names = _DIRECTIVE_NAME.findall(str(directive))
+    return bool(names) and all(
+        name.lower().startswith(GENERATED) for name in names
+    )
+
+
+def _manages_access(node: Base) -> bool:
+    """
+    Tell whether host code says by a directive that it takes care of its own
+    **Host access**.
+
+    Two directives in a loop say nothing of the loop's other arrays: one about
+    what the compiler added, and ``!$fort host`` in an inner loop, which speaks
+    of that loop alone.
+    """
+    return is_host_stated(node) or any(
+        is_residency_directive(item)
+        and not states_host(item)
+        and not _is_about_added(item)
+        for item in walk(node)
+        if kind_of(item) == "Comment"
+    )
 
 
 def group_entry_nests(
@@ -898,10 +934,10 @@ class _RoutineScan:
                 # into: recorded with the others.
                 continue
             else:
-                # A nest that carries a residency directive is host code that
-                # manages its own access.
                 self.record_host_statements(
-                    nodes, id(nodes[0]) in follows or carries, outer
+                    nodes,
+                    id(nodes[0]) in follows or any(map(_manages_access, nodes)),
+                    outer,
                 )
 
     def record_nests(

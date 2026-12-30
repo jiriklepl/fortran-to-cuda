@@ -391,6 +391,38 @@ UNREAD = {
         integer :: p
         """,
     ),
+    # The loop runs on the host, with sums that the first Nest left on the
+    # device.
+    "histogram_in_case": Example(
+        """\
+        HISTOGRAM
+        do trip = 1, 2
+          select case (k + 1)
+          case (2)
+            HISTOGRAM
+          end select
+        end do
+        y(1) = hist(5)
+        """,
+        y=3,
+        launches=1,
+    ),
+    "array_beside_maximum": Example(
+        """\
+        do i = 1, 5
+          x(i) = x(i) + 1
+        end do
+        do trip = 1, 2
+          associate (next => k + 1)
+            MAXIMUM
+            x(1) = x(1) + next
+          end associate
+        end do
+        y(1) = x(1)
+        """,
+        y=1,
+        launches=1,
+    ),
     # The host restores the variable, which only the bounds decide.
     "variable_of_loop": Example(
         """\

@@ -796,7 +796,11 @@ def _collect_private_scalars(
         if name not in private:
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
-            if not names.declares(name) or name in escaping:
+            if (
+                not names.declares(name)
+                or "save" in declaration.attributes
+                or name in escaping
+            ):
                 return f"{name} is not local to the routine and no private clause names it"
             if reads.may_be_hidden(name):
                 return f"{name} may be read elsewhere and no private clause names it"
@@ -4930,12 +4934,11 @@ class _RoutineReductions:
         indent = part["indent"]
         margin = read_indent(self.lines[first - 1])
 
-        def write_loops(
-            body: Sequence[str], first: Sequence[str] = ()
-        ) -> list[str]:
+        def write_loops(body: Sequence[str], host: bool = False) -> list[str]:
+            stated = _put(indent, 0, ["!$fort host"]) if host else []
             return [
-                *head,
-                *_put(indent, 0, [*first, f"{tag}list = {tag}list + 1"]),
+                *(line for opening in head for line in (opening, *stated)),
+                *_put(indent, 0, [f"{tag}list = {tag}list + 1"]),
                 *body,
                 *tail,
             ]
@@ -4943,9 +4946,7 @@ class _RoutineReductions:
         # Counting the arrays is the host's: no nest to try.
         replacement = _put(
             margin, 0, [f"{tag}lists = 0", f"{tag}list = 0"]
-        ) + write_loops(
-            _put(indent, 0, [f"{tag}lists = {tag}list"]), ["!$fort host"]
-        )
+        ) + write_loops(_put(indent, 0, [f"{tag}lists = {tag}list"]), host=True)
 
         for final in part["finals"]:
             replacement += _put(
@@ -5001,6 +5002,7 @@ class _RoutineReductions:
             ],
         )
 
+        # These loops take what they need from the device by themselves.
         replacement += write_loops(
             [
                 *_put(
@@ -5020,7 +5022,8 @@ class _RoutineReductions:
                 ),
                 *part["host"],
                 *advance,
-            ]
+            ],
+            host=True,
         )
 
         self.edits.append(Edit(first, last, replacement))
