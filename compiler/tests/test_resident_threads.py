@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.frontend.syntax import parse_fortran
 from compiler.resident.project import Assumption
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.scopes.resident_entries import list_threaded_routines
@@ -168,6 +169,16 @@ def test_threads_get_arrays_of_their_own(tmp_path, monkeypatch, construct):
         tmp_path, source, RESIDENT / "threads/main.f90", text, ["-fopenmp"]
     )
     assert before == after == ["0"]
+
+
+def test_passes_can_read_trees_of_thread_analysis():
+    # fparser ends the declarations of `sweep` with the directive.
+    source = COLUMNS + write_sweep(CONSTRUCTS["parallel do"])
+    tree = parse_fortran(source)
+    written = repr(tree)
+    assert "columns::column" in list_threaded_routines([source]).holders
+    assert parse_fortran(source) is tree
+    assert repr(tree) == written
 
 
 # Directives before a loop that calls `column`.

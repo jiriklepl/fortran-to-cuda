@@ -112,7 +112,10 @@ def _list_programs(routines: Iterable[str]) -> tuple[str, ...]:
 
 
 def _build_analysis(
-    paths: Sequence[Path], programs: Sequence[str]
+    paths: Sequence[Path],
+    programs: Sequence[str],
+    *,
+    shares_trees: bool = False,
 ) -> SourceEffects:
     """
     Build the analysis of the sources that an export looks at the routines of,
@@ -121,7 +124,9 @@ def _build_analysis(
     A main program is analysed as a routine only when it, or a routine inside
     it, is asked for by name.
     """
-    analysis = SourceEffects(paths, program_roots=tuple(programs))
+    analysis = SourceEffects(
+        paths, program_roots=tuple(programs), shares_trees=shares_trees
+    )
 
     # The body of a module function holds nests like any subroutine's.
     for name, routine in analysis.numerical_helpers.items():
@@ -208,7 +213,10 @@ def list_threaded_routines(
             path.write_text(write_openmp_source(text))
             paths.append(path)
 
-        analysis = _build_analysis(paths, sorted(_read_program_names(paths)))
+        # The passes read these sources next.
+        analysis = _build_analysis(
+            paths, sorted(_read_program_names(paths)), shares_trees=True
+        )
     return find_threaded_routines(
         ExportFacts(analysis, (*outside_code, "omp_*"))
     )
