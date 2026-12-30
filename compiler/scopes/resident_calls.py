@@ -64,6 +64,7 @@ from compiler.resident.callees import (
     resolve_name_at,
 )
 from compiler.resident.calls import find_reason_in_caller
+from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.names import VisibleNames
 from compiler.resident.routines import list_dummy_names, normalize
 from compiler.scopes.reach import compute_closure, invert_edges
@@ -260,7 +261,8 @@ def _is_scalar_input(
     name = str(value).lower()
     declared = names.find(name)
     # No declaration is known where a separate statement shapes or stores
-    # the variable. VOLATILE and ASYNCHRONOUS expose it, however given.
+    # the variable.
+    # VOLATILE and ASYNCHRONOUS expose it, however given.
     if (
         declared is None
         or _POINTER_OR_ALLOCATABLE.search(normalize(declared.attributes))
@@ -484,7 +486,7 @@ def list_writable_actuals(
             yield actual.value
 
 
-def _list_calls(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
+def list_sites_at(facts: ExportFacts, name: str, node: Base) -> list[CallSite]:
     """Resolve this node in its own lexical scope, including implicit calls."""
     model = facts.get_call_model()
     scopes = model.scopes[name]
@@ -515,12 +517,25 @@ def list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
             [
                 site
                 for node in walk_nodes(execution)
-                for site in _list_calls(facts, name, node)
+                for site in list_sites_at(facts, name, node)
             ]
             if execution is not None
             else []
         )
     return facts.direct_sites[name]
+
+
+def hides_statement(node: Base) -> bool:
+    """
+    Tell whether a line may hold a statement that the parser does not show.
+
+    ``include 'calls.inc'`` may, and so may a line that only OpenMP compiles,
+    such as ``!$ call save(p)``.
+    """
+    return kind_of(node) == "Include_Stmt" or (
+        kind_of(node) == "Comment"
+        and OPENMP_ONLY_LINE.match(str(node)) is not None
+    )
 
 
 def _has_only_direct_calls(
@@ -531,9 +546,7 @@ def _has_only_direct_calls(
     short = name.rsplit("::", 1)[-1]
     for node in walk_nodes(routine.hosts[0]):
         kind = kind_of(node)
-        if kind in {"Entry_Stmt", "Include_Stmt"}:
-            return False
-        if kind == "Comment" and str(node).lstrip().startswith(("!$ ", "!$\t")):
+        if kind == "Entry_Stmt" or hides_statement(node):
             return False
         if kind != "Name" or str(node).lower() != short:
             continue
@@ -603,8 +616,9 @@ def _collect_given(facts: ExportFacts) -> dict[DummyRoutine, Callees]:
                         proven.setdefault(key, set()).add(designator)
 
     # Every reference must be a call that passes a proven routine or forwards
-    # a dummy. Then drop each dummy that a dropped one forwards to, until none
-    # is left: a cycle stays complete only where every call into it is proven.
+    # a dummy.
+    # Then drop each dummy that a dropped one forwards to, until none is left:
+    # a cycle stays complete only where every call into it is proven.
     complete = {
         key
         for key in proven.keys() | forwarded.keys()
@@ -730,7 +744,7 @@ def list_call_sites(
     # The cached sites cover executable statements only.
     if part is not None and kind_of(part) in SPECIFICATION_EXPRESSIONS:
         for node in walk_nodes(part):
-            for site in _list_calls(facts, name, node):
+            for site in list_sites_at(facts, name, node):
                 yield _resolve_site_arguments(facts, routine, site)
         return
 
@@ -745,6 +759,16 @@ def list_call_sites(
     elif sites:
         nodes = {id(node) for node in walk_nodes(part)}
         yield from (site for site in sites if id(site.node) in nodes)
+
+
+def list_sites(facts: ExportFacts, name: str) -> Iterable[CallSite]:
+    """List the calls of a routine, also of one without array analysis."""
+    routine = facts.analysis.routines.get(name)
+    return (
+        list_call_sites(facts, routine)
+        if routine is not None
+        else list_direct_sites(facts, name)
+    )
 
 
 def find_expression_call(

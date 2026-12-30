@@ -151,6 +151,10 @@ class ExportFacts:
     # See ``resident_addresses.get_address_proof``.
     address_proof: AddressProof | None = None
 
+    # What C may run because calls hand it over.
+    # See ``resident_followed``.
+    run_by_c: set[str] | None = None
+
     # The names in C_F_POINTER calls of the pointers that stand for those
     # objects (``resident_addresses.bind_objects``).
     associated_names: set[int] = field(default_factory=set)

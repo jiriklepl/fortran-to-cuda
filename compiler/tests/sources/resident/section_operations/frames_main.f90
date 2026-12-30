@@ -2,9 +2,12 @@ program main
   use frames
   implicit none
   integer, parameter :: n = 3
-  type(frame) :: d
+  type(frame), target :: d
   real(8), allocatable :: u(:,:,:)
   allocate(d%u(-1:4,n,n), d%surface(0:3,n,n,2), d%in%u(2:5,n,n), u(6,n,n))
+
+  ! `scale` changes its own factor.
+  d%factor => d%u(-1,2,2)
 
   call reset
   !$fort enter
@@ -89,6 +92,12 @@ program main
   call shift(d, n)
   !$fort leave
   call show('shift')
+
+  call reset
+  !$fort enter
+  call scale(d, n)
+  !$fort leave
+  call show('scale')
   !$fort close
 contains
   subroutine reset

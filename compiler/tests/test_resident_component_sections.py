@@ -25,17 +25,17 @@ FRAMES_MAIN = RESIDENT / "section_operations/frames_main.f90"
 
 # The routines whose assignment becomes loops, with its line.
 LOOPS = {
-    "fill_whole": 18,
-    "fill_part": 29,
-    "fill_fixed": 40,
-    "double": 51,
-    "copy_in": 63,
-    "copy_out": 75,
-    "fill_nested": 86,
-    "fill_associate": 98,
-    "fill_type": 110,
-    "fill_surface": 121,
-    "fill_plain_part": 154,
+    "fill_whole": 19,
+    "fill_part": 30,
+    "fill_fixed": 41,
+    "double": 52,
+    "copy_in": 64,
+    "copy_out": 76,
+    "fill_nested": 87,
+    "fill_associate": 99,
+    "fill_type": 111,
+    "fill_surface": 122,
+    "fill_plain_part": 155,
 }
 
 # The routines whose assignment the front end takes as it stands.
@@ -52,8 +52,13 @@ RECORDS = [
     ),
     {
         "routine": "frames::shift",
-        "line": 165,
+        "line": 166,
         "reason": "it reads other elements of d % u than it assigns",
+    },
+    {
+        "routine": "frames::scale",
+        "line": 177,
+        "reason": "d % factor is a pointer and may share storage with another array: d % u",
     },
 ]
 
@@ -64,11 +69,11 @@ def test_component_sections_become_one_entry_each(tmp_path):
         {**record, "source": str(FRAMES)} for record in RECORDS
     ]
 
-    # Only the overlapping copy stays on the host.
+    # What loops would give other values for stays on the host.
     assert prepared["selection"]["entries"] == len(LOOPS) + len(KEPT)
     assert [
         record["routine"] for record in prepared["selection"]["rejected"]
-    ] == ["frames::shift"]
+    ] == ["frames::shift", "frames::scale"]
 
 
 # The array that each routine changes, and what then stands in it at
@@ -89,6 +94,7 @@ CHANGED = {
     "fill_plain": ("u", [0, 0, 0, 0, 0, 0]),
     "fill_plain_part": ("u", [0, 0, 0, 128, 129, 130]),
     "shift": ("d%u", [25, 26, 27, 27, 28, 30]),
+    "scale": ("d%u", [625, 650, 675, 700, 725, 750]),
 }
 
 
@@ -138,19 +144,26 @@ def test_device_gives_component_values_host_gives(tmp_path, resident_builder):
     check_changed_columns(output)
 
 
+# The line of the first statement that `write_frame_source` takes.
+FIRST_STATEMENT = 28
+
+
 def write_frame_source(statements):
-    """Write a module whose nest runs `statements`, the first at line 25."""
+    """Write a module whose nest runs `statements`."""
     return dedent("""\
         module frames
           implicit none
           type cell
             real(8), allocatable :: u(:,:,:)
+            real(8), pointer :: factor
           end type cell
           type, extends(cell) :: frame
             real(8), allocatable :: v(:,:,:)
             integer, allocatable :: k(:,:,:)
             real(8), pointer :: p(:,:,:)
+            integer, pointer :: m
             type(cell) :: in
+            type(cell), allocatable :: maybe
             type(cell), pointer :: far
             type(cell) :: parts(3,8,8)
             real(8) :: scale
@@ -169,6 +182,14 @@ def write_frame_source(statements):
               end do
             end do
           end subroutine step
+          elemental real(8) function halve(x)
+            real(8), intent(in) :: x
+            halve = x / 2
+          end function halve
+          integer function count_ones(d)
+            class(frame), intent(in) :: d
+            count_ones = count(d%k == 1)
+          end function count_ones
         end module frames
         """).format(body=indent(dedent(statements), "        "))
 
@@ -181,7 +202,11 @@ def check_kept_section(statements, place, reason):
     source = write_frame_source(statements)
     text, records = lower_section_operations(source, ["frames::step"])
     assert records == [
-        {"routine": "frames::step", "line": 24 + place, "reason": reason}
+        {
+            "routine": "frames::step",
+            "line": FIRST_STATEMENT + place - 1,
+            "reason": reason,
+        }
     ]
     assert text == source
 
@@ -230,12 +255,58 @@ def check_kept_section(statements, place, reason):
             "the intrinsic matmul is not applied element by element: d % u",
         ),
         (
+            "d%u(:,i,j) = halve(d%u(:,i,j))",
+            "it may call a function: halve(d % u(:, i, j))",
+        ),
+        (
             "10 d%u(:,i,j) = 0",
             "it is labelled or shares its line with another statement: d % u",
         ),
     ],
 )
 def test_unsafe_component_section_stays_and_is_named(statement, reason):
+    check_kept_section(statement, 1, reason)
+
+
+POINTED = "is a pointer and may share storage with another array"
+
+
+@pytest.mark.parametrize(
+    ("statement", "reason"),
+    [
+        # In the value.
+        ("d%u(:,i,j) = d%u(:,i,j) * d%factor", f"d % factor {POINTED}: d % u"),
+        ("u(:,i,j) = u(:,i,j) * d%factor", f"d % factor {POINTED}"),
+        (
+            "d%u(:,i,j) = min(u(:,i,j), -d%factor)",
+            f"d % factor {POINTED}: d % u",
+        ),
+        (
+            "d%u(:,i,j) = d%factor * sum(u(:,i,j))",
+            f"d % factor {POINTED}: d % u",
+        ),
+        ("d%u(:,i,j) = d%in%factor", f"d % in % factor {POINTED}: d % u"),
+        ("d%u(:,i,j) = d%maybe%factor", f"d % maybe % factor {POINTED}: d % u"),
+        ("d%u(:,i,j) = e%factor", f"e % factor {POINTED}: d % u"),
+        # In a subscript.
+        ("d%k(:,d%m,j) = 0", f"d % m {POINTED}: d % k"),
+        ("d%k(:,i,j) = int(u(:,d%m,j))", f"d % m {POINTED}: d % k"),
+        # In a bound or a step.
+        ("d%k(d%m:n,2:n,j) = 0", f"d % m {POINTED}: d % k"),
+        ("d%k(1:d%m,2:n,j) = 0", f"d % m {POINTED}: d % k"),
+        ("d%k(1:n:d%m,2:n,j) = 0", f"d % m {POINTED}: d % k"),
+        ("d%k(1:n,2:n,j) = int(u(d%m:n,2:n,j))", f"d % m {POINTED}: d % k"),
+        # A function may read them as well.
+        (
+            "d%k(1:count_ones(d),2:n,j) = 0",
+            "it may call a function: count_ones(d): d % k",
+        ),
+    ],
+)
+def test_component_section_stays_beside_read_of_changed_value(
+    statement, reason
+):
+    # The loops would read a value again after they have changed it.
     check_kept_section(statement, 1, reason)
 
 
@@ -308,7 +379,9 @@ def test_front_end_keeps_assignment_it_takes(statement):
 def test_component_operands_keep_their_places(tmp_path, statement, loops):
     source = write_frame_source(statement)
     text, records = lower_section_operations(source, ["frames::step"])
-    assert records == [{"routine": "frames::step", "line": 25, "loops": loops}]
+    assert records == [
+        {"routine": "frames::step", "line": FIRST_STATEMENT, "loops": loops}
+    ]
 
     before, after = run_before_and_after(
         tmp_path,

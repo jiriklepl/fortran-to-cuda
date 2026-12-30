@@ -40,6 +40,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.resolver import list_specification_statements
 from compiler.frontend.source_effects import Routine
 from compiler.frontend.syntax import (
+    ASSOCIATION_HEADERS,
     collect_other_names,
     find_parent_begun_by,
     find_parent_of_kind,
@@ -50,15 +51,19 @@ from compiler.frontend.syntax import (
     get_declared_binding,
     get_designator,
     get_header_binding,
+    get_pointer_target,
     get_reference_name,
     get_routine_name,
     is_header,
     is_separate_module_procedure,
     kind_of,
+    list_associations,
+    list_children,
     list_declared_names,
     require_header,
     unwrap_parentheses,
     walk_ancestors,
+    walk_parent_pairs,
     walk_variable_names,
 )
 from compiler.frontend.uses import read_use_statement
@@ -66,6 +71,7 @@ from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
     INTRINSIC,
     INTRINSIC_ROUTINES,
+    TRANSFERRING,
     Callee,
     list_calls,
     list_value_dummies,
@@ -76,20 +82,25 @@ from compiler.resident.callees import (
 )
 from compiler.resident.names import (
     DERIVED_TYPE,
+    ELEMENTWISE_OPERATIONS,
     VisibleNames,
     is_interoperable_pointer,
 )
 from compiler.resident.routines import (
     Declaration,
+    collect_escaping_names,
     list_interface_bodies,
     normalize,
 )
 from compiler.resident.source_types import SourceType
+from compiler.scopes.reach import walk_closure
 from compiler.scopes.resident_calls import (
+    hides_statement,
     list_call_sites,
-    list_direct_sites,
+    list_sites,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_handed_routines import read_routine_address
 
 # How the parser reads a reference with arguments.
 # A keyword argument makes one look like a constructor of a type.
@@ -100,11 +111,42 @@ _REFERENCES = frozenset(
 # What can name a Routine or a variable.
 _NAMES = frozenset({"Name", "Type_Name", "Intrinsic_Name"})
 
-# A line that only OpenMP compiles.
-_CONDITIONAL_LINE = re.compile(r"^\s*!\$\s")
+# A directive of any kind, and a line that only OpenMP compiles.
+_DIRECTIVE = re.compile(r"\s*!\$")
 
-# A directive of any kind, which may name a Routine.
-_DIRECTIVE = re.compile(r"^\s*!\$")
+# What shows that a line holds more than the parser or this line shows.
+_SHOWN_IN_PART = re.compile(r"(?i)&|\binclude\b")
+
+# What of such a line may stand in the middle of a name that goes on.
+_BETWEEN_PARTS = re.compile(r"!\$\w*|&|\s")
+
+
+# What designates a part of the variable it begins with.
+_DESIGNATORS = frozenset(
+    {
+        *("Data_Ref", "Part_Ref", "Array_Section", "Substring"),
+        *("Data_Pointer_Object", "Proc_Component_Ref"),
+    }
+)
+
+# The expressions that use the values of their operands and no addresses.
+_USING_VALUES = ELEMENTWISE_OPERATIONS | {
+    *("Level_3_Expr", "Array_Constructor", "Subscript_Triplet"),
+    "Intrinsic_Function_Reference",
+}
+
+# The statements that do so outside calls and pointer assignments.
+_STATEMENTS_USING_VALUES = TRANSFERRING | {
+    *("Assignment_Stmt", "Allocate_Stmt", "Deallocate_Stmt", "Nullify_Stmt"),
+    *("Open_Stmt", "Close_Stmt", "Inquire_Stmt"),
+    *("If_Stmt", "If_Then_Stmt", "Else_If_Stmt", "Select_Case_Stmt"),
+    *("Nonlabel_Do_Stmt", "Where_Stmt", "Where_Construct_Stmt"),
+}
+
+# The intrinsic Routines that keep no address of their arguments.
+_KEEPING_NOTHING = frozenset(
+    {INTRINSIC + "c_f_pointer", INTRINSIC + "move_alloc"}
+)
 
 
 class ObjectPointer(NamedTuple):
@@ -203,7 +245,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
         for name, scopes in model.scopes.items()
         if (found := _read_object_pointers(facts, name, scopes))
     }
-    if not pointers:
+    if not pointers or _may_hide_references(facts):
         return AddressProof()
 
     # The names that calls checked here give a callee, by identity.
@@ -211,7 +253,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
     handed: set[str] = set()
     passed: dict[int, PassedObject] = {}
     for caller, scopes in model.scopes.items():
-        for site in _list_sites(facts, caller):
+        for site in list_sites(facts, caller):
             for target in site.call.callees.routines:
                 if target.routine not in pointers:
                     continue
@@ -234,7 +276,7 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
                 passed.update(found)
                 _keep_dummies(pointers[callee], found.values())
 
-    for name in _list_other_references(facts, pointers, checked):
+    for name in list_other_references(facts, pointers, checked):
         pointers[name].clear()
 
     proven = {name: found for name, found in pointers.items() if found}
@@ -246,16 +288,6 @@ def _prove_addresses(facts: ExportFacts) -> AddressProof:
             for place, each in passed.items()
             if each.dummy in proven.get(each.callee, {})
         },
-    )
-
-
-def _list_sites(facts: ExportFacts, caller: str) -> Iterable[CallSite]:
-    """List the calls of a Routine, also of one without array analysis."""
-    routine = facts.analysis.routines.get(caller)
-    return (
-        list_call_sites(facts, routine)
-        if routine is not None
-        else list_direct_sites(facts, caller)
     )
 
 
@@ -292,19 +324,11 @@ def _read_object_pointers(
         or is_separate_module_procedure(require_header(routine.node))
         # The sources may not show another use, or another argument list.
         or any(
-            kind_of(node) in {"Entry_Stmt", "Include_Stmt"}
-            or (
-                kind_of(node) == "Comment"
-                and _CONDITIONAL_LINE.match(str(node))
-            )
+            kind_of(node) == "Entry_Stmt" or hides_statement(node)
             for node in walk(routine.node)
         )
     ):
         return {}
-
-    uses: dict[str, list[Base]] = {}
-    for node in walk_variable_names(routine.node):
-        uses.setdefault(str(node).lower(), []).append(node)
 
     associated = Callee(INTRINSIC + "c_f_pointer")
     sites = list(list_call_sites(facts, analyzed))
@@ -330,7 +354,7 @@ def _read_object_pointers(
             kind_of(address) != "Name"
             or kind_of(pointer) != "Name"
             or dummy not in addresses
-            or _list_later_uses(uses[dummy]) != [address]
+            or _list_later_uses(scopes, dummy) != [address]
             or scopes.is_associate_name(dummy, address)
         ):
             continue
@@ -341,8 +365,9 @@ def _read_object_pointers(
             and target in analyzed.scope.bindings
             and all(
                 use is pointer or _keeps_association(facts, use, sites)
-                for use in _list_later_uses(uses[target])
+                for use in _list_later_uses(scopes, target)
             )
+            and not _may_keep_address(facts, _Reached(name, target))
         ):
             found[dummy] = ObjectPointer(target, pointer, type_)
     return found
@@ -358,7 +383,10 @@ def _has_plain_declaration(scopes: Scopes, name: str) -> bool:
     own = scopes.names.scopes[0]
     return (
         name in own.declarations
-        and name not in own.attributed | own.arrays | own.exposures.keys()
+        and name
+        not in own.attributed
+        | own.separate_bounds.keys()
+        | own.exposures.keys()
         and sum(
             kind_of(node) == "Entity_Decl"
             and str(get_designator(node)).lower() == name
@@ -391,14 +419,29 @@ def _list_attributes(declared: Declaration) -> set[str]:
     return set(filter(None, normalize(declared.attributes).split(",")))
 
 
-def _list_later_uses(names: Iterable[Base]) -> list[Base]:
-    """Leave out where a **Header** and a declaration give the name."""
+def _list_later_uses(scopes: Scopes, name: str) -> list[Base]:
+    """List a variable's uses besides the **Header** and the declaration."""
     return [
-        name
-        for name in names
-        if find_parent_begun_by(name, "Entity_Decl") is None
-        and not is_header(find_statement_of(name))
+        node
+        for node in walk_variable_names(scopes.routine.node)
+        if str(node).lower() == name
+        and find_parent_begun_by(node, "Entity_Decl") is None
+        and not is_header(find_statement_of(node))
     ]
+
+
+def _is_own_pointer(scopes: Scopes, name: str) -> bool:
+    """Tell whether a variable is a pointer that ends with each call."""
+    own = scopes.names.scopes[0]
+    if not _has_plain_declaration(scopes, name):
+        return False
+
+    declared = own.declarations[name]
+    return (
+        "pointer" in _list_attributes(declared)
+        and not own.keeps_value(declared)
+        and name not in collect_escaping_names(scopes.routine.node)
+    )
 
 
 def _read_pointer_type(
@@ -409,16 +452,11 @@ def _read_pointer_type(
 
     None for a pointer that keeps its target between calls, CLASS and arrays.
     """
-    own = scopes.names.scopes[0]
-    if not _has_plain_declaration(scopes, name) or own.saves_all:
+    if not _is_own_pointer(scopes, name):
         return None
 
-    declared = own.declarations[name]
-    if (
-        declared.bounds is not None
-        or declared.initialized
-        or _list_attributes(declared) != {"pointer"}
-    ):
+    declared = scopes.names.scopes[0].declarations[name]
+    if declared.bounds is not None or _list_attributes(declared) != {"pointer"}:
         return None
 
     found = facts.get_call_model().routines.types.read_object_type(
@@ -444,38 +482,19 @@ def _keeps_association(
     ):
         return True
 
-    model = facts.get_call_model()
+    scopes = facts.get_call_model().scopes
     for site in sites:
-        values = [get_actual_value(item) for item in site.call.actuals]
-        if not any(value is name for value in values):
-            continue
-
-        callees = site.call.callees
-        if callees.reason or callees.outside or not callees.routines:
-            return False
-        for target in callees.routines:
-            given = (
-                match_arguments(
-                    site.call,
-                    model.routines.dummy_names[target.routine],
-                    target,
-                )
-                if target.routine in model.scopes
-                else None
-            )
-            dummies = [
-                dummy for dummy, value in (given or {}).items() if value is name
-            ]
-            if not dummies:
-                return False
-            own = model.scopes[target.routine].names.scopes[0]
-            if any(
-                dummy not in own.declarations
-                or dummy in own.pointers | own.allocatables
-                for dummy in dummies
-            ):
-                return False
-        return True
+        if _hands_on(site, name):
+            for dummy in _list_dummies_given(facts, site, name):
+                if dummy is None:
+                    return False
+                own = scopes[dummy.routine].names.scopes[0]
+                if (
+                    dummy.name not in own.declarations
+                    or dummy.name in own.pointers | own.allocatables
+                ):
+                    return False
+            return True
 
     reference = find_parent_past(name, {"Actual_Arg_Spec_List"})
     return (
@@ -483,6 +502,162 @@ def _keeps_association(
         and kind_of(reference) == "Intrinsic_Function_Reference"
         and get_reference_name(reference) == "associated"
     )
+
+
+class _Reached(NamedTuple):
+    """A name by which a Routine reaches an object or a part of it."""
+
+    # Its qualified name.
+    routine: str
+
+    name: str
+
+
+def _may_keep_address(facts: ExportFacts, reached: _Reached) -> bool:
+    """
+    Tell whether a part of what a name reaches may be reached after the call.
+
+    With ``d%u`` it may after ``kept => d%u`` and ``kept = c_loc(d%u)`` for a
+    ``kept`` of a module, and where **Outside code** gets the array.
+    ``part => d%u`` for a pointer that ends with the call is followed, as are
+    associate names and **Dummy arguments**.
+    """
+
+    def list_next(reached: _Reached | None) -> Iterable[_Reached | None]:
+        """List the names that get the address, and None if it may be kept."""
+        if reached is None:
+            return []
+
+        scopes = facts.get_call_model().scopes.get(reached.routine)
+        if scopes is None or any(
+            kind_of(node) == "Entry_Stmt" or hides_statement(node)
+            for node in walk(scopes.routine.node)
+        ):
+            return [None]
+
+        sites = list(list_sites(facts, reached.routine))
+        return [
+            following
+            for use in _list_later_uses(scopes, reached.name)
+            for following in _follow_use(facts, scopes, sites, use)
+        ]
+
+    return None in walk_closure([reached], list_next)
+
+
+def _follow_use(
+    facts: ExportFacts, scopes: Scopes, sites: Sequence[CallSite], use: Base
+) -> Iterator[_Reached | None]:
+    """
+    List the names that get the address of what a use of a name designates.
+
+    None stands for any place not recognized here, which may keep it.
+    """
+    # The whole designator: ``d%u(1)`` for ``d``.
+    reference = use
+    for above in walk_ancestors(use):
+        if (
+            kind_of(above) not in _DESIGNATORS
+            or list_children(above)[0] is not reference
+        ):
+            break
+        reference = above
+
+    handing = [
+        site
+        for site in sites
+        if site.node is reference or _hands_on(site, reference)
+    ]
+    for site in handing:
+        yield from _list_dummies_given(facts, site, reference)
+    if handing:
+        return
+
+    routines = facts.get_call_model().routines
+    for below, above in walk_parent_pairs(reference):
+        kind = kind_of(above)
+        if kind in _USING_VALUES:
+            return
+
+        if kind in _REFERENCES:
+            # A constructor such as ``view(d%u)`` looks like a reference.
+            if kind != "Part_Ref" or scopes.names.is_call(above):
+                yield None
+            return
+
+        if kind == "Pointer_Assignment_Stmt":
+            if below is get_pointer_target(above):
+                pointer = str(get_assignment_target(above)).lower()
+                yield (
+                    _Reached(scopes.routine.qualified, pointer)
+                    if _is_own_pointer(scopes, pointer)
+                    else None
+                )
+            return
+
+        if kind in ASSOCIATION_HEADERS.values():
+            for name, selector in list_associations(above):
+                if selector is reference:
+                    yield _Reached(scopes.routine.qualified, str(name).lower())
+            return
+
+        if kind.endswith("_Stmt"):
+            if kind not in _STATEMENTS_USING_VALUES or (
+                kind in TRANSFERRING and routines.defines_io
+            ):
+                yield None
+            return
+
+
+def _hands_on(site: CallSite, reference: Base) -> bool:
+    """Tell whether a call has a designator among its Actual arguments."""
+    return any(
+        value is reference
+        for value in site.list_argument_values(include_receiver=True)
+    )
+
+
+def _list_dummies_given(
+    facts: ExportFacts, site: CallSite, reference: Base
+) -> Iterator[_Reached | None]:
+    """
+    List the Dummy arguments that a call gives a designator.
+
+    None stands for what the sources do not show and for an intrinsic
+    Routine such as ``c_loc``, whose result can be kept.
+    """
+    callees = site.call.callees
+    if (
+        callees.reason
+        or callees.outside
+        or not callees.routines
+        or site.call.implicit_binding
+    ):
+        yield None
+        return
+
+    model = facts.get_call_model()
+    for target in callees.routines:
+        if target.routine in _KEEPING_NOTHING:
+            continue
+
+        given = (
+            match_arguments(
+                site.call, model.routines.dummy_names[target.routine], target
+            )
+            if target.routine in model.scopes
+            else None
+        )
+        if given is None:
+            yield None
+            continue
+
+        # ``d%area(1)`` is the call and names the object that it passes.
+        for dummy, value in given.items():
+            if value is reference or (
+                site.node is reference and dummy == target.passed
+            ):
+                yield _Reached(target.routine, dummy)
 
 
 def _find_passed_objects(
@@ -515,28 +690,32 @@ def _find_passed_objects(
     }
 
 
+class _HandedCallee(NamedTuple):
+    """A Routine whose address a call hands to **Outside code**."""
+
+    # Its name in ``c_funloc(save)``.
+    name: Base
+
+    # Its qualified name.
+    routine: str
+
+
 def _list_handed_callees(
     facts: ExportFacts, scopes: Scopes, site: CallSite
-) -> Iterator[tuple[Base, str]]:
-    """
-    List the Routines whose addresses a call hands to **Outside code**.
-
-    Each comes after its name in ``c_funloc(save)``.
-    """
+) -> Iterator[_HandedCallee]:
+    """List the Routines that a call hands over by ``c_funloc``."""
     if not site.call.callees.outside:
         return
 
     for value in site.call.actuals:
-        name = _read_intrinsic_argument(facts, scopes, value, "c_funloc")
-        if name is None or kind_of(name) != "Name":
-            continue
-        given = resolve_name_in(
-            str(name).lower(),
-            scopes.names.look_at(name),
-            facts.get_call_model().routines,
-        )
-        if given is not None and len(given.routines) == 1 and not given.reason:
-            yield name, given.routines[0].routine
+        address = read_routine_address(facts, scopes, get_actual_value(value))
+        if (
+            address is not None
+            and kind_of(address.argument) == "Name"
+            and len(address.routines) == 1
+        ):
+            (routine,) = address.routines
+            yield _HandedCallee(address.argument, routine)
 
 
 def _find_handed_object(
@@ -594,8 +773,8 @@ def _list_references_of(
     ]
 
 
-def _read_intrinsic_argument(
-    facts: ExportFacts, scopes: Scopes, value: Base, name: str
+def _read_located_object(
+    facts: ExportFacts, scopes: Scopes, value: Base
 ) -> Base | None:
     """Read ``x`` of an Actual argument that is surely ``c_loc(x)``."""
     reference = unwrap_parentheses(get_actual_value(value))
@@ -607,7 +786,7 @@ def _read_intrinsic_argument(
         return None
     (call,) = calls
     if (
-        call.callees.routines != (Callee(INTRINSIC + name),)
+        call.callees.routines != (Callee(INTRINSIC + "c_loc"),)
         or call.callees.outside
         or call.callees.reason
         or len(call.actuals) != 1
@@ -625,7 +804,7 @@ def _find_object(
     None for an array or its element, and for CLASS, which may hold an
     extension of the type.
     """
-    designator = _read_intrinsic_argument(facts, scopes, value, "c_loc")
+    designator = _read_located_object(facts, scopes, value)
     located = (
         scopes.locate_object(designator, designator)
         if designator is not None
@@ -646,11 +825,25 @@ def _find_object(
     return designator
 
 
-def _list_other_references(
+def _may_hide_references(facts: ExportFacts) -> bool:
+    """
+    Tell whether a line may name Routines that the parser does not show.
+
+    An included file may name each of them, and so may a statement of which
+    only OpenMP compiles some lines.
+    """
+    return any(
+        hides_statement(node) and _SHOWN_IN_PART.search(str(node))
+        for tree in facts.analysis.trees
+        for node in walk(tree)
+    )
+
+
+def list_other_references(
     facts: ExportFacts, callees: Collection[str], checked: Collection[int]
 ) -> set[str]:
     """
-    Find the callees that something besides the checked calls may refer to.
+    Find the callees that something besides the checked names may refer to.
 
     It may be ``f = c_funloc(save)``, ``p => save``, a type-bound ``save`` or
     an interface with its binding label. USE statements, generic interfaces
@@ -658,15 +851,13 @@ def _list_other_references(
     """
     found = _list_labelled(facts, callees)
     named = _map_local_names(facts, callees)
-    word = re.compile(rf"\b(?:{'|'.join(map(re.escape, named))})\b")
     places = _map_places(facts)
+    directives: list[str] = []
     for tree in facts.analysis.trees:
         for node in walk(tree):
             if kind_of(node) == "Comment":
-                text = str(node).lower()
-                if _DIRECTIVE.match(text):
-                    for name in word.findall(text):
-                        found |= named[name]
+                if _DIRECTIVE.match(str(node)):
+                    directives.append(str(node).lower())
             elif (
                 kind_of(node) in _NAMES
                 and (name := str(node).lower()) in named
@@ -675,6 +866,12 @@ def _list_other_references(
             ):
                 meant = _find_routines_named(facts, places, node)
                 found |= named[name] if meant is None else meant
+
+    # A name may go on in the next line of a directive.
+    text = _BETWEEN_PARTS.sub("", "".join(directives))
+    for name, meant in named.items():
+        if name in text:
+            found |= meant
     return found & set(callees)
 
 

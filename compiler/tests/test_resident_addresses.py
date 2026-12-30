@@ -456,6 +456,132 @@ def test_unproven_address_keeps_nest_on_host(tmp_path, case):
     assert "frame%u" in reason
 
 
+def add_component(component):
+    return (("  type frame\n", f"  type frame\n    {component}\n"),)
+
+
+# What can outlive a call of `save_p`.
+KEPT_PARTS = dedent("""\
+    type view
+      real(8), pointer :: p(:)
+    end type
+    real(8), pointer :: kept(:)
+    type(c_ptr) :: address
+    type(view) :: views
+    """)
+
+# Routines that take an array or the object, some of which keep an address.
+KEEPERS = dedent("""\
+    subroutine keep(x)
+      real(8), target :: x(:)
+      kept => x
+    end subroutine
+    subroutine keep_pointer(x)
+      real(8), pointer, intent(in) :: x(:)
+      kept => x
+    end subroutine
+    subroutine keep_part(o)
+      type(frame), target :: o
+      call keep(o%u)
+    end subroutine
+    function get_part(x) result(r)
+      real(8), target :: x(:)
+      real(8), pointer :: r(:)
+      r => x
+    end function
+    subroutine add(x)
+      real(8), target :: x(:)
+      real(8), pointer :: r(:)
+      r => x
+      r = r + 1
+    end subroutine
+    recursive subroutine add_twice(x, again)
+      real(8), target :: x(:)
+      logical, intent(in) :: again
+      call add(x)
+      if (again) call add_twice(x, .false.)
+    end subroutine
+    """)
+
+PART = "real(8), pointer :: part(:)"
+
+
+@pytest.mark.parametrize(
+    ("body", "entries"),
+    [
+        # The address outlives the call.
+        ("kept => d%u", 0),
+        ("kept(0:9) => d%u(1:10)", 0),
+        ("if (associated(d)) kept => d%u", 0),
+        ("views%p => d%u", 0),
+        ("d%w => d%u", 0),
+        ("address = c_loc(d%u(1))", 0),
+        ("views = view(d%u)", 0),
+        (f"block\n{PART}\npart => d%u\nkept => part\nend block", 0),
+        ("associate (x => d%u)\nkept => x\nend associate", 0),
+        ("associate (x => d%u(2:9))\nviews%p => x\nend associate", 0),
+        ("call keep(d%u)", 0),
+        ("call keep(x=d%u)", 0),
+        ("call keep_pointer(d%u)", 0),
+        ("print *, d%u\ncall keep_part(d)", 0),
+        ("kept => get_part(d%u)", 0),
+        # Outside code may keep it.
+        ("call consume(d%u)", 0),
+        ("call pcreate(c_null_funptr, c_loc(d%u))", 0),
+        # It uses values, or an address during the call alone.
+        ("d%u = d%u / 2 + size(d%u)", 1),
+        ("print *, [d%u, 1.0_8], d%u(1), sum(d%u)", 1),
+        ("d%w => null()\nif (associated(d%w)) nullify(d%w)", 1),
+        ("deallocate(d%u)\nallocate(d%u(8), source=1.0_8)", 1),
+        ("associate (x => d%u)\nprint *, x\nx = 0\nend associate", 1),
+        ("call add(d%u)", 1),
+        ("call add_twice(d%u, .true.)", 1),
+    ],
+)
+def test_callee_may_not_keep_address_of_array(tmp_path, body, entries):
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            THREAD,
+            body=body,
+            declarations=dedent("""\
+                {}
+                interface
+                  subroutine consume(x) bind(c)
+                    import
+                    real(c_double) :: x(*)
+                  end subroutine
+                end interface
+                """).format(KEPT_PARTS),
+            routines=KEEPERS,
+            edits=add_component("real(8), pointer :: w(:)"),
+        ),
+    )
+    assert prepared["selection"]["entries"] == entries
+
+
+@pytest.mark.parametrize(
+    ("declaration", "entries"),
+    [
+        (PART, 1),
+        ("real(8), pointer, contiguous :: part(:)", 1),
+        ("real(8), pointer, save :: part(:)", 0),
+        ("real(8), pointer :: part(:) => null()", 0),
+        (f"{PART}\nsave", 0),
+    ],
+)
+def test_callee_may_point_at_array_during_call(tmp_path, declaration, entries):
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            DIRECT,
+            body="part => d%u\nprint *, part\npart = part / 2",
+            edits=((POINTER, f"{POINTER}\n{declaration}"),),
+        ),
+    )
+    assert prepared["selection"]["entries"] == entries
+
+
 # A module that knows `save_p` under another name.
 ELSEWHERE = dedent("""\
     module elsewhere
@@ -520,6 +646,50 @@ def test_calls_outside_modules_count(tmp_path, unit, argument, entries):
     prepared, _ = prepare_case(
         tmp_path, Case(DIRECT, units=unit.format(argument, call))
     )
+    assert prepared["selection"]["entries"] == entries
+
+
+def write_caller(statements, declarations=""):
+    """Write a subroutine outside the module that keeps an address."""
+    return dedent("""\
+        subroutine run(q)
+          use m
+          type(c_ptr) :: q
+        {}
+        {}
+        end subroutine
+        """).format(declarations, statements)
+
+
+@pytest.mark.parametrize(
+    ("unit", "entries"),
+    [
+        # The parser shows no name in these lines.
+        (write_caller("include 'call.inc'"), 0),
+        (write_caller("", "include 'types.inc'"), 0),
+        (write_caller("contains\ninclude 'inner.inc'"), 0),
+        ("include 'units.inc'\n", 0),
+        (write_caller("!$ include 'call.inc'"), 0),
+        (write_caller("!$ call save_p(q)"), 0),
+        (write_caller("!$ call &\n!$ save_p(q)"), 0),
+        (write_caller("!$ call sav&\n!$ &e_p(q)"), 0),
+        (write_caller("!$ call sav& ! more\n\n! note\n!$&e_p(q)"), 0),
+        (write_caller("call &\n!$ & save_p(q); call &\nother()"), 0),
+        (write_caller("!$omp declare target(sav&\n!$omp& e_p)"), 0),
+        (write_caller("!$acc routine(save_p)"), 0),
+        # These lines name no Routine that takes an address.
+        (write_caller("!$ call other()"), 1),
+        (
+            write_caller(
+                "!$omp parallel do &\n!$omp& private(i)\ndo i = 1, 2\nend do",
+                "integer :: i",
+            ),
+            1,
+        ),
+    ],
+)
+def test_lines_without_parsed_names_count(tmp_path, unit, entries):
+    prepared, _ = prepare_case(tmp_path, Case(DIRECT, units=unit))
     assert prepared["selection"]["entries"] == entries
 
 
@@ -611,10 +781,6 @@ def test_module_object_may_be_kept_under_other_name(
     )
     assert prepared["selection"]["entries"] == 1
     assert list_accesses(prepared) == [("arrays", [array])]
-
-
-def add_component(component):
-    return (("  type frame\n", f"  type frame\n    {component}\n"),)
 
 
 @pytest.mark.parametrize(

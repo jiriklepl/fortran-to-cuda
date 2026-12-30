@@ -208,6 +208,76 @@ def test_c_funloc_keeps_known_target(tmp_path, expression):
         assert finding["access"] in {"arrays", "publish"}
 
 
+def test_registration_that_only_openmp_compiles_counts(tmp_path):
+    source = (
+        write_work("funloc", repeat=True)
+        .replace("use iso_c_binding", "use iso_c_binding, addr => c_funloc", 1)
+        .replace(
+            "call register(c_funloc(touch))", "!$ call register(addr(touch))"
+        )
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    (finding,) = report["audit"]
+    assert finding["text"] == "CALL finish"
+    assert "work::touch" in finding["calls"]
+    assert finding["access"] in {"arrays", "publish"}
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        dedent("""\
+            program main
+              use work
+              use iso_c_binding, only: c_funloc
+              call register(c_funloc(touch))
+              call step()
+            end program
+            """),
+        dedent("""\
+            integer function setup()
+              use work
+              use iso_c_binding, only: c_funloc
+              setup = 1
+              call register(c_funloc(touch))
+            end function
+            """),
+    ],
+    ids=["main program", "external function"],
+)
+def test_registration_outside_modules_counts(tmp_path, unit):
+    source = write_work("funloc").replace("call register(c_funloc(touch))", "")
+    report, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": source, "unit.f90": unit},
+        ("work::step",),
+        outside_code=OUTSIDE,
+    )
+    (finding,) = report["audit"]
+    assert finding["text"] == "CALL finish"
+    assert "work::touch" in finding["calls"]
+
+
+def test_function_of_missing_module_may_be_c_funloc(tmp_path):
+    source = (
+        write_work("funloc", repeat=True)
+        .replace(
+            "  implicit none", "  use missing, only: addr\n  implicit none"
+        )
+        .replace("c_funloc(touch)", "addr(touch)")
+        # Without the interface, nothing tells that it takes an address.
+        .replace("subroutine register(p) bind(c", "subroutine other(p) bind(c")
+    )
+    report, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
+    )
+    for finding in report["audit"]:
+        assert "work::touch" in finding["calls"]
+        assert finding["access"] == "leave"
+
+
 @pytest.mark.parametrize(
     ("declarations", "value"),
     [
