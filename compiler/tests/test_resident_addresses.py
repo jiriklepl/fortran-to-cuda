@@ -24,6 +24,13 @@ ASSOCIATE = "call c_f_pointer(p, d)"
 UNNAMED = "host code that the selection calls reaches fields the entry would"
 
 
+class Edit(NamedTuple):
+    """A text of the source, and what stands there instead."""
+
+    old: str
+    new: str
+
+
 class Case(NamedTuple):
     """A program whose Nest fills `d%u`, and what differs from the others."""
 
@@ -35,7 +42,7 @@ class Case(NamedTuple):
 
     # What `save_p` does with the object, and what its source says instead.
     body: str = "print *, d%u"
-    edits: tuple[tuple[str, str], ...] = ()
+    edits: tuple[Edit, ...] = ()
 
     # Further declarations of `step` and of the module, and Routines.
     locals: str = ""
@@ -263,7 +270,7 @@ START = dedent("""\
     """)
 
 # A second object that only `save_p` knows.
-LOCAL = (POINTER, f"{POINTER}\ntype(frame), target :: t")
+LOCAL = Edit(POINTER, f"{POINTER}\ntype(frame), target :: t")
 
 REFUSED = {
     # A call hands over something else.
@@ -312,7 +319,7 @@ REFUSED = {
     "other address of same name": Case(
         DIRECT,
         edits=(
-            (
+            Edit(
                 ASSOCIATE,
                 f"associate (p => kept)\n{ASSOCIATE}\nend associate",
             ),
@@ -320,20 +327,20 @@ REFUSED = {
         declarations="type(c_ptr) :: kept",
     ),
     "two pointers": Case(
-        DIRECT, edits=((ASSOCIATE, f"{ASSOCIATE}\n{ASSOCIATE}"),)
+        DIRECT, edits=(Edit(ASSOCIATE, f"{ASSOCIATE}\n{ASSOCIATE}"),)
     ),
     "array of objects": Case(
         DIRECT,
         body="print *, d(1)%u",
         edits=(
-            (POINTER, f"{POINTER}(:)"),
-            (ASSOCIATE, "call c_f_pointer(p, d, [2])"),
+            Edit(POINTER, f"{POINTER}(:)"),
+            Edit(ASSOCIATE, "call c_f_pointer(p, d, [2])"),
         ),
     ),
     "address by reference": Case(
         DIRECT,
         edits=(
-            (
+            Edit(
                 "save_p(p) bind(c)\n    type(c_ptr), value",
                 "save_p(p) bind(c)\n    type(c_ptr), intent(in)",
             ),
@@ -355,16 +362,16 @@ REFUSED = {
     ),
     "freed object": Case(DIRECT, body="print *, d%u\ndeallocate(d)"),
     "saved pointer": Case(
-        DIRECT, edits=((POINTER, "type(frame), pointer, save :: d"),)
+        DIRECT, edits=(Edit(POINTER, "type(frame), pointer, save :: d"),)
     ),
     "initialized pointer": Case(
-        DIRECT, edits=((POINTER, f"{POINTER} => null()"),)
+        DIRECT, edits=(Edit(POINTER, f"{POINTER} => null()"),)
     ),
-    "SAVE statement": Case(DIRECT, edits=((POINTER, f"{POINTER}\nsave"),)),
+    "SAVE statement": Case(DIRECT, edits=(Edit(POINTER, f"{POINTER}\nsave"),)),
     "second pointer": Case(
         DIRECT,
         body="e => d\nprint *, e%u",
-        edits=((POINTER, f"{POINTER}, e"),),
+        edits=(Edit(POINTER, f"{POINTER}, e"),),
     ),
     # Something else may run the callee.
     "kept Routine": Case(
@@ -390,7 +397,7 @@ REFUSED = {
     "binding": Case(
         DIRECT,
         edits=(
-            (
+            Edit(
                 "allocatable :: v(:)",
                 dedent("""\
                     allocatable :: v(:)
@@ -413,8 +420,8 @@ REFUSED = {
     "second argument for thread": Case(
         THREAD,
         edits=(
-            ("save_p(p) bind", "save_p(p, k) bind"),
-            (POINTER, f"{POINTER}\ninteger, value :: k"),
+            Edit("save_p(p) bind", "save_p(p, k) bind"),
+            Edit(POINTER, f"{POINTER}\ninteger, value :: k"),
         ),
     ),
     "two addresses for thread": Case(
@@ -457,7 +464,7 @@ def test_unproven_address_keeps_nest_on_host(tmp_path, case):
 
 
 def add_component(component):
-    return (("  type frame\n", f"  type frame\n    {component}\n"),)
+    return (Edit("  type frame\n", f"  type frame\n    {component}\n"),)
 
 
 # What can outlive a call of `save_p`.
@@ -576,7 +583,7 @@ def test_callee_may_point_at_array_during_call(tmp_path, declaration, entries):
         Case(
             DIRECT,
             body="part => d%u\nprint *, part\npart = part / 2",
-            edits=((POINTER, f"{POINTER}\n{declaration}"),),
+            edits=(Edit(POINTER, f"{POINTER}\n{declaration}"),),
         ),
     )
     assert prepared["selection"]["entries"] == entries
@@ -884,7 +891,7 @@ SAVE_F = dedent("""\
 PASSED = {
     "keywords": Case(
         "call save_p(p=c_loc(x=d))",
-        edits=((ASSOCIATE, "call c_f_pointer(fptr=d, cptr=p)"),),
+        edits=(Edit(ASSOCIATE, "call c_f_pointer(fptr=d, cptr=p)"),),
     ),
     "generic": Case(
         "call save(c_loc(d))",
@@ -1013,7 +1020,7 @@ def test_element_of_kept_array_is_published(tmp_path):
             declarations="type(frame), target :: objects(100)",
             edits=(
                 *add_component("real(8) :: w(4)"),
-                ("d%u(i) = a(i)", "objects(i)%w(2) = a(i)"),
+                Edit("d%u(i) = a(i)", "objects(i)%w(2) = a(i)"),
             ),
         ),
     )
