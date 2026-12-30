@@ -57,9 +57,10 @@ without it, such a scalar must be declared in the routine, and nothing may read
 the value that the nest leaves in it (see ``LaterReads``).
 
 A nest with the directive may accumulate scalars beside other assignments. It is
-split in two, each with the IFs around its statements
-(``_split_accumulations``). The accumulations go first where they read an
-element before the nest writes it, as here, and second otherwise:
+split in two, each with the IFs around its statements, where that lets one of
+the two leave the host (``_split_accumulations``). The accumulations go first
+where they read an element before the nest writes it, as here, and second
+otherwise:
 
     !$fort reduction(max: s)
     do i = 1, size(x)
