@@ -1308,7 +1308,7 @@ class _SelectedRoutine(_RoutineScan):
         shared = {
             item["resource"]
             for item in resources
-            if arrays.may_hold(self.routine, item)
+            if arrays.may_hold(self.analysis, self.routine, item)
         }
         if not shared:
             return

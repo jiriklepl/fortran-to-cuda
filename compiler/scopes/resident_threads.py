@@ -15,12 +15,14 @@ change the host copy. A Nest that may leave such an array alone cannot bind it.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from fparser.two.Fortran2003 import Data_Ref, Proc_Component_Ref
 from fparser.two.utils import Base, walk
 
+from compiler.frontend.component_bindings import find_component_declaration
 from compiler.frontend.source_effects import Routine, SourceEffects
 from compiler.frontend.syntax import (
     find_do_counter,
@@ -32,9 +34,7 @@ from compiler.frontend.syntax import (
     get_reference_name,
     kind_of,
     list_children,
-    list_declared_names,
     list_reference_parts,
-    require_part,
 )
 from compiler.resident.associations import Scopes, TypedPath
 from compiler.resident.names import CALL_REFERENCES, DEFINED_OPERATIONS
@@ -49,9 +49,15 @@ from compiler.scopes.resident_addresses import (
 )
 from compiler.scopes.resident_calls import list_sites
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_records import list_field_names
-from compiler.scopes.resident_syntax import DO_CONSTRUCT, INQUIRIES
+from compiler.scopes.resident_syntax import (
+    DERIVED_TYPE,
+    DO_CONSTRUCT,
+    INQUIRIES,
+)
 from compiler.scopes.segments import IF_PARTS
+
+# The subscripts in a resource such as ``m::faces(i, j)%points%flux``.
+_SUBSCRIPTS = re.compile(r"\([^()]*\)")
 
 # The statements after which the rest of their sequence may not run.
 _LEAVING = frozenset(
@@ -72,25 +78,27 @@ _CHOOSING = (
 class ThreadArrays(NamedTuple):
     """The arrays of the objects that calls hand to threads."""
 
-    # The names of the types of these objects, and of those that they extend
-    # or hold.
-    types: frozenset[str] = frozenset()
+    # The definitions, by identity, of the types of these objects and of those
+    # that they extend or hold.
+    definitions: frozenset[int] = frozenset()
 
     # The other names that may stand for such an array.
     # None among them stands for any Dummy argument and any pointer.
     names: frozenset[Reached | None] = frozenset()
 
-    def may_hold(self, routine: Routine, record: Mapping[str, Any]) -> bool:
+    def may_hold(
+        self,
+        analysis: SourceEffects,
+        routine: Routine,
+        record: Mapping[str, Any],
+    ) -> bool:
         """Tell whether a resource that an Entry binds may be one of them."""
-        if not self.types or not record["rank"]:
+        if not self.definitions or not record["rank"]:
             return False
 
         resource = record["resource"]
-        fields = list_field_names(record)
-        if fields:
-            return any(map(self.has_field, fields))
         if "%" in resource:
-            return True
+            return self._declares_part_of(analysis, routine, resource)
         if None in self.names and (
             resource.startswith("argument::")
             or "pointer" in record["attributes"]
@@ -106,14 +114,39 @@ class ThreadArrays(NamedTuple):
             for reached in self.names
         )
 
-    def has_field(self, field: str) -> bool:
+    def _declares_part_of(
+        self, analysis: SourceEffects, routine: Routine, resource: str
+    ) -> bool:
         """
-        Tell whether a field such as ``frame%u`` or ``m::frame%u`` is one.
+        Tell whether one of the types declares a component on a path.
 
-        A longer path such as ``run%last%u`` does not show its last type.
+        ``frame`` does so in ``m::runs(i)%last%u`` and ``argument::d%u``. True
+        as well where the sources do not show a type.
         """
-        owner, *path = field.split("%")
-        return len(path) > 1 or owner.rsplit("::", 1)[-1] in self.types
+        root, *path = _SUBSCRIPTS.sub("", resource).split("%")
+        qualifier, _, name = root.rpartition("::")
+        module = analysis.modules.get(qualifier)
+        owner = (
+            module.bindings.get(name)
+            if module is not None
+            else analysis._find_binding(routine.scope, name)
+        )
+        if owner is None:
+            return True
+
+        dtype, scope = owner.dtype, owner.declaring_scope or routine.scope
+        for component in path:
+            typename = DERIVED_TYPE.fullmatch(dtype.lower())
+            declared = find_component_declaration(
+                analysis,
+                scope,
+                typename[1] if typename is not None else None,
+                component,
+            )
+            if declared is None or id(declared.schema.node) in self.definitions:
+                return True
+            dtype, scope = declared.read_dtype(), declared.schema.scope
+        return False
 
 
 def get_thread_arrays(facts: ExportFacts) -> ThreadArrays:
@@ -148,13 +181,7 @@ def _find_thread_arrays(facts: ExportFacts) -> ThreadArrays:
         return ThreadArrays()
 
     return ThreadArrays(
-        frozenset(
-            name
-            for found in types
-            for name in list_declared_names(
-                require_part(found.derived.definition, "Derived_Type_Stmt")
-            )
-        ),
+        frozenset(id(found.derived.definition) for found in types),
         frozenset(walk_addresses(facts, _list_names_given(facts, types))),
     )
 

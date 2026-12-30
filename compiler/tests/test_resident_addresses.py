@@ -624,6 +624,12 @@ USERS = dedent("""\
       real(8), intent(in) :: x(:)
       call use_array(a, x, n)
     end subroutine
+    real(8) function pick_of(cell, y)
+      type(other), intent(in) :: cell
+      real(8), intent(in) :: y
+      pick_of = y
+      if (y > 0) pick_of = cell%x
+    end function
     real(8) function pick(x, y)
       real(8), intent(in) :: x, y
       pick = y
@@ -645,8 +651,9 @@ def prepare_nest_beside(tmp_path, call, statements, *routines):
             declarations=dedent("""\
                 type other
                   real(8), allocatable :: v(:)
+                  real(8) :: x
                 end type
-                type(other) :: other_grid
+                type(other) :: other_grid, cells(100)
                 real(8), allocatable :: plain(:)
                 real(8), pointer :: any_array(:)
                 """),
@@ -706,6 +713,8 @@ def prepare_nest_beside(tmp_path, call, statements, *routines):
         # The thread gets no such array.
         ("if (a(i) > 0) a(i) = other_grid%v(i)", None),
         ("if (a(i) > 0) a(i) = plain(i)", None),
+        ("if (a(i) > 0) a(i) = cells(i)%x", None),
+        ("a(i) = pick_of(cells(i), a(i))", None),
     ],
 )
 def test_nest_beside_thread_uses_array_in_each_iteration(tmp_path, body, array):
