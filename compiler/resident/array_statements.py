@@ -1965,8 +1965,8 @@ def _write_section_loops(
         if not _needs_loops(named, reductions):
             return None
 
-        # Known fault: plain sections alone skip this check and that of the
-        # subscripts below.
+        # Plain sections alone skip this check and that of the subscripts
+        # below, a known fault (#539).
         # The loops of ``k(1:n, k(1, 1)) = 2`` read ``k(1, 1)`` again after
         # they have changed it.
         if named.components:
