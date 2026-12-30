@@ -718,6 +718,41 @@ def test_entry_keeps_no_copy_of_value(value_calls, row):
     assert ("resident%end_epoch()" in call) is row.leaves
 
 
+@pytest.mark.parametrize("writes", ["", "print *, i"], ids=["entry", "host"])
+def test_epoch_ends_for_value_only_where_entry_runs(tmp_path, writes):
+    # As ELMM's `Solver = PoisFFT_Solver([Prnx, Prny, Prnz], ...)`, whose
+    # function has no Entry.
+    more = indent(
+        dedent(f"""\
+            real(8) function measure(x)
+              real(8), intent(in) :: x(:)
+              integer :: i
+              do i = 1, size(x)
+                shared(i, 1) = x(i)
+                {writes}
+              end do
+              measure = 1
+            end function
+            subroutine relate(y)
+              real(8), contiguous, intent(inout) :: y(:, :)
+              y(1, 1) = measure(2 * y(:, 1))
+            end subroutine"""),
+        "  ",
+    )
+    result, _ = prepare_work(
+        tmp_path,
+        "",
+        work=WORK.replace(
+            "pointer :: shared(:, :) => null()", "allocatable :: shared(:, :)"
+        ),
+        more=more,
+        routines=("work::measure", "work::relate"),
+    )
+    assert [row["leave"] for row in result["copies"]] == (
+        [] if writes else ["a function reference hands them"]
+    )
+
+
 class CopyCase(NamedTuple):
     target: str
     reasons: list[str]

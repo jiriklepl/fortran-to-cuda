@@ -2470,7 +2470,12 @@ def _apply_need(code: Mapping[str, Any], need: Need | None) -> dict[str, Any]:
 def _list_copied_calls(
     calls: Iterable[dict[str, Any]], judge: HostAudit
 ) -> list[dict[str, Any]]:
-    """End the stay for untracked components only where Entries can run."""
+    """
+    List the calls that manage copies of their own or end the stay.
+
+    For an untracked component, a section or a value, the stay ends only where
+    Entries can run: they alone keep a copy of it.
+    """
     result = []
     for call in calls:
         # An Opaque call can reach any Entry.
@@ -2480,7 +2485,11 @@ def _list_copied_calls(
         ):
             reason = "cannot track " + ", ".join(call["untracked"])
             result.append({**call, "leave": reason, "arguments": []})
-        elif call["arguments"]:
+        elif call["arguments"] and (
+            "leave" not in call
+            or any(item["whole"] for item in call["arguments"])
+            or any(judge.reaches(name) for name in call["callees"])
+        ):
             result.append(call)
     return result
 
