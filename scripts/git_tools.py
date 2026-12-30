@@ -1,4 +1,4 @@
-"""Git operations shared by checks that compare revisions."""
+"""Git operations for `check_elmm.py`."""
 
 import io
 import subprocess
@@ -10,18 +10,15 @@ class SetupError(Exception):
     """The check cannot run, for the reason the message gives."""
 
 
-def run_git(
-    root: Path, *arguments: str, check: bool = True, errors: str = "strict"
-) -> str:
+def run_git(root: Path, *arguments: str) -> str:
     """Run Git in `root` and return stdout."""
     result = subprocess.run(
         ["git", "-C", str(root), *arguments],
         capture_output=True,
         encoding="utf-8",
-        errors=errors,
         check=False,
     )
-    if check and result.returncode != 0:
+    if result.returncode != 0:
         raise SetupError(
             f"`git {' '.join(arguments)}` failed: {result.stderr.strip()}"
         )
@@ -49,17 +46,10 @@ def resolve_commit(root: Path, revision: str) -> str:
         ) from None
 
 
-def export_commit(
-    root: Path,
-    revision: str,
-    folder: Path,
-    *,
-    path: str | None = None,
-) -> None:
-    """Export a commit or one path in it."""
+def export_commit(root: Path, revision: str, folder: Path, *paths: str) -> None:
+    """Export a commit, or only what `paths` match in it."""
     command = ["git", "-C", str(root), "archive", "--format=tar", revision]
-    if path is not None:
-        command.extend(["--", path])
+    command += ["--", *paths]
 
     try:
         archive = subprocess.run(command, capture_output=True, check=False)
