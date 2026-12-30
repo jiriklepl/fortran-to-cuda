@@ -410,15 +410,18 @@ If only the comparison process is killed, its compiler holds the lock until it e
 | --- | --- |
 | Committed files | All except `.github/`, `compiler/tests/`, `containers/`, `docs/`, `scripts/` and Markdown. The description's folder always counts in full. |
 | Settings | Path of the description, variant and `--fortran` compiler |
-| Inputs | All files in each checkout, including local edits and build products. The commit does not count. The path counts only for inputs that are read in place, without a `copy` list in the description. |
+| Inputs | All files in each checkout, including local edits and build products. The commit does not count. The path counts only for inputs that the compiler reads in place, without a `copy` list in the description. |
 | Versions | Python, fparser and islpy |
 
 These always force `Preparing`:
 
 - `CPATH`, `C_INCLUDE_PATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` is set.
-- An input or the commit contains a symbolic link.
+- An input is an archive or lies outside a Git checkout.
+- An input's checkout contains a symbolic link.
 
-If a file in the description's folder contains `..`, only the same commit can be reused.
+The preparation of a commit that contains a symbolic link is never reused.
+If a file in the description's folder contains `..` as a folder, as in `../shared/flow.f90`,
+only the same commit can be reused.
 Inputs are checked against the description's revisions on every reuse.
 After reuse, `preparation/application/source-inputs.json` names the checkouts that were prepared first.
 

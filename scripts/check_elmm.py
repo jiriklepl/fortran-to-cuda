@@ -21,12 +21,14 @@ the results. The base checks the inputs it needs against its own description.
 The gate prepares the base first, then the head. It builds nothing.
 It reuses completed preparations in $XDG_CACHE_HOME/ftc/check-elmm
 (default ~/.cache/ftc/check-elmm), also those of other commits, when
-everything that a preparation reads is the same: the compiler, the
-description and the files beside it, the variant, the files of the inputs,
-the preprocessor, and the versions of Python, fparser and islpy. Tests, docs
-and scripts do not count. It prepares afresh when it cannot identify all of
-these. Comparisons sharing a cache folder prepare one side at a time. Reuse
-does not wait for the preparation lock.
+everything that a preparation can read is the same: the committed files other
+than tests, docs and scripts, the description, the variant, the files of the
+inputs, the preprocessor, and the versions of Python, fparser and islpy. The
+path of an input counts if the compiler reads it in place. Only the same commit
+is reused if a path beside the description contains `..`. It prepares afresh
+when it cannot identify all of these; docs/verification.md lists the cases.
+Comparisons sharing a cache folder prepare one side at a time. Reuse does not
+wait for the preparation lock.
 
 It prints the two commits and the report's folder. Then it says how many
 generated .f90, .cu and .hpp files it compared, how many changed and how many
@@ -116,7 +118,8 @@ DESCRIPTION = Path("benchmarks/elmm/master.toml")
 VARIANT = "dp"
 
 # Folders of the repository that no preparation reads, unless its description
-# lies there. Any other file counts, so an unknown one cannot be missed.
+# lies there.
+# Any other file counts, so an unknown one cannot be missed.
 SKIPPED_FOLDERS = (
     ".github",
     "compiler/tests",
@@ -125,8 +128,12 @@ SKIPPED_FOLDERS = (
     "scripts",
 )
 
-# `..` as part of a path, for `git grep`. It leaves out `...`.
-PARENT_FOLDER = r"(^|[^.])\.\.([^.]|$)"
+# `..` as a folder of a path, but not `...` or `1..n`.
+PARENT_FOLDER = re.compile(rb"(?<![\w.])\.\.(?![\w.])")
+
+# The packages that the compiler imports, as in the `compiler` group of
+# pyproject.toml.
+COMPILER_PACKAGES = ("fparser", "islpy")
 
 # The exit statuses.
 SAME = 0
@@ -435,7 +442,9 @@ def lock_preparation() -> Generator[int | None]:
             yield lock.fileno()
 
 
-def list_read_files(side: Side, options: PreparationOptions) -> list[str]:
+def identify_committed_files(
+    side: Side, options: PreparationOptions
+) -> list[str]:
     """
     List the committed files that a preparation can read.
 
@@ -444,19 +453,16 @@ def list_read_files(side: Side, options: PreparationOptions) -> list[str]:
     The commit stands for all files if a path may lead out of that folder.
     """
     folder = options.description.parent
-    if run_git(
-        options.root,
-        "grep",
-        "-lE",
-        PARENT_FOLDER,
-        side.commit,
-        "--",
-        str(folder),
-        check=False,
+    if any(
+        PARENT_FOLDER.search(path.read_bytes())
+        for path in (side.export / folder).rglob("*")
+        if path.is_file()
     ):
         return [side.commit]
 
-    def can_be_read(path: PurePosixPath) -> bool:
+    def can_be_read(file: str) -> bool:
+        _, _, name = file.partition("\t")
+        path = PurePosixPath(name)
         return path.is_relative_to(folder) or not (
             path.suffix == ".md"
             or any(map(path.is_relative_to, SKIPPED_FOLDERS))
@@ -470,11 +476,17 @@ def list_read_files(side: Side, options: PreparationOptions) -> list[str]:
         side.commit,
         errors="surrogateescape",
     )
-    return [
-        file
-        for file in files.split("\0")
-        if can_be_read(PurePosixPath(file.partition("\t")[2]))
-    ]
+    return list(filter(can_be_read, files.split("\0")))
+
+
+def identify_input(path: Path) -> tuple[str, str]:
+    """
+    Hash the checkout that an input lies in, and name its folder there.
+
+    Sources read in place can include files beside that folder.
+    """
+    top = run_git(path, "rev-parse", "--show-toplevel").strip()
+    return hash_tree(Path(top)), os.path.relpath(path, top)
 
 
 def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
@@ -501,15 +513,15 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             executable,
             hash_file(Path(executable)),
         )
-        packages = [version(name) for name in ("fparser", "islpy")]
+        packages = [version(name) for name in COMPILER_PACKAGES]
+        committed = identify_committed_files(side, options)
 
-        # Neither commits nor paths count. `accepts_inputs` checks them.
+        # `accepts_inputs` checks the commits and paths of the inputs.
         inputs = [
-            (name, hash_tree(path))
+            (name, identify_input(path))
             for name, path in sorted(options.inputs.items())
         ]
-        committed = list_read_files(side, options)
-    except (OSError, PackageNotFoundError, SetupError, ValueError):
+    except (OSError, PackageNotFoundError, SetupError):
         return None
 
     key = json.dumps(
@@ -527,16 +539,20 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
 
 
 def make_completion_record(side: Side) -> str:
-    """Detect moved or damaged output, even outside the comparison records."""
+    """
+    Name the prepared commit and detect moved or damaged output.
+
+    The hashes also cover files outside the comparison records.
+    """
     output = side.preparation.resolve()
     return json.dumps(
-        [
-            side.commit,
-            str(output),
-            hash_tree(output),
-            hash_file(side.log),
-            hash_tree(side.export),
-        ]
+        {
+            "commit": side.commit,
+            "output": str(output),
+            "preparation": hash_tree(output),
+            "log": hash_file(side.log),
+            "export": hash_tree(side.export),
+        }
     )
 
 
@@ -609,12 +625,13 @@ def reuse_preparation(
     for marker in cache.glob("*/complete"):
         try:
             record = marker.read_text()
-            commit, *_ = json.loads(record)
-            cached = side._replace(commit=commit, folder=marker.parent)
+            cached = side._replace(
+                commit=json.loads(record)["commit"], folder=marker.parent
+            )
             if record != make_completion_record(cached):
                 continue
             result = read_preparation(cached)
-        except (OSError, SetupError, ValueError):
+        except (KeyError, OSError, SetupError, TypeError, ValueError):
             continue
 
         if not accepts_inputs(side, options, cached):
@@ -1266,6 +1283,9 @@ def check(arguments: argparse.Namespace) -> int:
             raise SetupError(
                 f"the description {description} lies outside the repository"
             ) from None
+
+    # Its folder decides which files count for the cache.
+    description = Path(os.path.normpath(description))
 
     base_commit = resolve_commit(root, arguments.base)
     head_commit = resolve_commit(root, arguments.head)
