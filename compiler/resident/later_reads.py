@@ -145,6 +145,9 @@ def _read_effects(part: Base) -> Effects:
     """
     Read what a part of the flow does with the names that it writes: an
     assignment sets the scalar on its left side, and a counted DO its variable.
+
+    Any other statement counts as reading each scalar that it names, also one
+    that it only sets, as ``read (5, *) p`` does.
     """
     written = None
     if kind_of(part) == "Assignment_Stmt":

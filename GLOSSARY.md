@@ -65,6 +65,7 @@ application's description lists, such as an MPI routine that a source declares b
 changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
 call, as `MPI_Wait` completes an `MPI_Irecv`. A module that no source holds is taken to bring only names that the
 description's routine names and patterns match, such as `MPI_*`, and no name where the description lists none.
+`omp_lib` is an exception: FTC knows its names.
 _Avoid_: external routine (a routine outside any module, which the sources may hold), library (a static or shared
 library that the linker takes)
 

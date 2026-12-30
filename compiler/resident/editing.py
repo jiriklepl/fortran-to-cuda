@@ -530,11 +530,12 @@ def normalize_line_ends(text: str) -> str:
 
 def uncomment_openmp_line(line: str) -> str:
     """
-    Write a line as a compiler with OpenMP reads it.
+    Write a line that only OpenMP compiles without its sentinel, its columns
+    kept: ``!$ tid = 0`` becomes ``   tid = 0``.
 
-    A line that only OpenMP compiles loses its sentinel, its columns kept:
-    ``!$ tid = 0`` becomes ``   tid = 0``.
-    Any other line stays as it is.
+    Any other line stays as it is. So does each line of a source that a
+    preparation has configured (see ``replace_openmp_sentinels``): this is for
+    any other text.
     """
     if OPENMP_ONLY_LINE.match(line):
         return line.replace("!$", "  ", 1)
@@ -542,7 +543,10 @@ def uncomment_openmp_line(line: str) -> str:
 
 
 def uncomment_openmp_lines(text: str) -> str:
-    """Write each line of a text as ``uncomment_openmp_line`` does."""
+    """
+    Write each line of a text as ``uncomment_openmp_line`` does, which leaves
+    one that a preparation has configured as it is.
+    """
     return "".join(map(uncomment_openmp_line, text.splitlines(keepends=True)))
 
 

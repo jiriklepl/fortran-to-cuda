@@ -292,6 +292,9 @@ def _collect_replaced(
 
     It does for a variable that is whole the INTENT(OUT) dummy argument, both
     scalars or ``q(:)`` of its rank. ``q(n)`` may take a part of an array.
+    ``collect_later_reads`` needs this. Within a nest,
+    ``_collect_reads_and_sets`` counts any whole INTENT(OUT) or INTENT(INOUT)
+    argument as set, since the numerical frontend proves each element there.
     """
     helper, actuals = resolve_helper_actuals(
         analysis, routine, call, allow_omitted_optional=True
@@ -332,6 +335,10 @@ def collect_later_reads(
 
     ``nests`` run one after another. A variable counts as read where the flow
     of control is unknown. ``scopes`` are those of the routine.
+
+    Two kinds of reads are missed: by the associate name of a section, where the
+    ASSOCIATE stands around ``nests``, and in an internal routine that a generic
+    name or an operator calls.
     """
 
     def describe(part: Base) -> Effects:
@@ -350,8 +357,8 @@ def collect_later_reads(
         if kind == "Loop_Control" and (counter := find_do_counter(part)):
             return _describe_counter(analysis, routine, counter)
 
-        # Its writes may be conditional: they do not establish a subsequent
-        # definition.
+        # The writes of any other statement may be conditional: they do not
+        # establish a subsequent definition.
         return Effects(_collect_reads(analysis, routine, part))
 
     flow = ControlFlow(list_children(routine.execution))

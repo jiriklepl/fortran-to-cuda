@@ -326,8 +326,6 @@ def _includes_file(node: Base) -> bool:
     In its specification part, the file may declare any name, give any
     attribute and, in a module, make any name public or private.
     After its CONTAINS, the file may write a routine of any name.
-    The header ``omp_lib.h`` is left out, since it only declares names of the
-    OpenMP library.
     """
     written = (
         item
