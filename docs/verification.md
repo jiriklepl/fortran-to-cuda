@@ -25,7 +25,7 @@ For changes affecting GPU execution, run the affected CUDA tests on a device and
 | `git range-diff origin/main <old-tip> HEAD` | What a rebase changed. It leaves out merge commits, so check edits made in a merge yourself. |
 
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
-and [ELMM comparisons](#elmm-preparation-versus-builds).
+and [ELMM comparisons](elmm-comparison.md).
 
 ### When you need the full suite
 
@@ -38,7 +38,7 @@ Other changes need only their selected tests.
    Note the commit, which should match `git rev-parse HEAD`. The next push clears the log.
 4. **Fill any gap** — If the table asks for your own run, commit everything and run the [full suite](#local-verification).
    It tests your working files, so don't edit meanwhile. [Limit its workers](#worker-limits) on a busy machine.
-5. **Compare ELMM** — To see the effect on ELMM, [compare both precisions](#compare-both-precisions).
+5. **Compare ELMM** — Before merging a change to the compiler, run [one comparison](elmm-comparison.md).
 
 | Situation | Next step |
 | --- | --- |
@@ -223,175 +223,11 @@ python -m pytest compiler/tests/test_resident_change_summaries.py::test_elmm_ass
   Sources preprocessed with `PAR` also work.
 - `unset ELMM_CONFIGURED` skips this test again.
 
-## ELMM: preparation versus builds
+## ELMM
 
-Compare two committed revisions with GNU Fortran and the [pinned checkouts or descendants](../containers/README.md#prepare-dependencies).
-Each revision uses its own compiler and description. No GPU required.
-
-```bash
-python scripts/check_elmm.py --base main \
-    --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
-    --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver
-```
-
-| Override | Default |
-| --- | --- |
-| `--head my-branch` | `HEAD` |
-| `--description benchmarks/elmm/dev.toml` | `benchmarks/elmm/master.toml` |
-| `--variant sp` | `dp` |
-| `--jobs 4` | 2 |
-| `--fortran gfortran-15` | `gfortran` |
-| `--report out/comparison` | New temporary directory |
-
-| Exit | Result |
-| --- | --- |
-| `0` | Same Entries, no regression. Generated code [can still differ](#generated-files). |
-| `1` | Worse yield |
-| `2` | Changed Entries without regression |
-| `3` | Comparison failed |
-
-Both this check and `python -m compiler.resident --compare` list moved Entries separately.
-A move alone leaves the exit status at `0`.
-The comparisons pair equal numbers of identical Entry nests in source order within each Routine key.
-If source text is missing for a Routine, they use its line ranges.
-An unresolved removal keeps the Routine’s full sequential loop count in the comparison.
-Otherwise, loops in added Entries appear as costs beside those Entries.
-
-### Compare both precisions
-
-Look up both commits once so that `dp` and `sp` compare the same code even if a branch moves.
-
-```bash
-base=$(git merge-base origin/main HEAD)
-head=$(git rev-parse HEAD)
-for variant in dp sp; do
-    status=0
-    python scripts/check_elmm.py --base "$base" --head "$head" --variant "$variant" \
-        --input elmm=/path/to/elmm --input PoisFFT=/path/to/PoisFFT \
-        --input VkFFT=/path/to/VkFFT --input solver=/path/to/solver || status=$?
-    echo "$variant exited $status"
-done
-```
-
-Between runs, keep `XDG_CACHE_HOME` unchanged to [reuse preparations](#shared-runs-and-cache).
-
-### Check source Nests
-
-For ELMM `ddb426f`, the [diffusion expectations](elmm-diffusion.toml) cover both colours in each precision.
-Six momentum Nests compute `work` without a reduction. Six momentum updates and four scalar updates
-each split into a reduction and an update. All parts must map `i`, `j` and `k`.
-
-From the repository root, run the [loop for both precisions](#compare-both-precisions) with `base=0967eee3`
-and `head=e35b8888`. Add `--expectations docs/elmm-diffusion.toml` to its command.
-
-All 16 checks should pass on this head while the comparison still exits `1`.
-Momentum goes from six sequential source loops to 18 internal loops in the generated reductions.
-Each new reduction has two paths over source points and one loop combining partial results.
-An update may share an Entry with the next `work` Nest. Each has its own schedule.
-
-With `--expectations`, the command also lists removed and added refusals with their reasons.
-The head checks follow the ordinary comparison.
-
-| Exit | With expectations |
-| --- | --- |
-| `0`, `1`, `2` | All expectations passed. The usual comparison status applies. |
-| `3` | Invalid expectations file or comparison failed. |
-| `4` | At least one expectation failed. The report still shows any worse yield. |
-
-To check another revision, copy the TOML file and select the head's Routines and Nests.
-Use one table per lower-case Routine key, with a unique source file name and a nonempty `nests` list.
-Each row gives the following fields.
-
-- **`line`** — Original line of the outer `DO` of the point Nest, such as `do k` inside the strips.
-- **`update`** — Original line of a single-line assignment inside that Nest that survives preparation unchanged.
-  The checker pairs repeated assignments in file order, including those on the host. The counts must agree.
-- **`mapped`** — Expected set of lower-case loop names. Schedule order can differ.
-- **`reduction`** — Lower-case name of the scalar. Omit it for a whole Nest.
-  When present, both parts must compile and map the requested loops after the split.
-
-Use free-form counted loops with `end do`. A whole Nest must retain its statements, though strip joining can change loop bounds.
-The checker needs one Parallel region per Nest in an Entry.
-For both reduction paths, it checks the slot limits, strides, iteration count and how each slot computes the source indices.
-A launch over partial results alone cannot satisfy the check. Missing or ambiguous evidence fails the Nest.
-
-### Generated files
-
-For exits `0`, `1` and `2`, the report counts and lists the generated files that differ.
-A refactoring kept the generated code only if the report shows `0 changed` and `0 only in` for both sides.
-The exit status does not depend on these counts.
-
-```text
-Generated files: 9 compared, 1 changed, 0 only in base main, 0 only in HEAD
-Generated files changed (1):
-  resident/entries/5caa9937d2b7f2f3/shared_entry.cu (tiny::scale, lines 13-15)
-```
-
-- **Compared** — Every `.f90`, `.cu` and `.hpp` file under both `preparation/` folders, including copied inputs
-  with these suffixes. Other files, such as C sources, JSON records and build options, are not compared.
-  Neither is the separately built [runtime library](../compiler/runtime/), except the headers that each
-  `runtime.hpp` contains.
-- **Ignored in texts** — The path of the folder that holds `export/` and `preparation/`, also in expansions of `__FILE__`.
-  Hashes that the compiler writes in names, paths, trace records and the numerical build contract.
-  Graph IDs passed to `fort_scope_graph_enqueue_v1` and `fort_scope_graph_enqueue_members_v1`.
-- **Changed** — Any other difference, including a call that names another Entry than before.
-- **Paths** — Relative to `preparation/`, with the Routine and lines of an Entry that the compiler kept.
-  `old -> new` shows both sides when any of these differ.
-- **Pairing**
-  - Copies of a source pair by the path of that source.
-  - Entries pair by the hash in their path. When it differs, they pair by their Routine and lines
-    if the source that these lines refer to is the same on both sides.
-  - If that source differs, Entries of a Routine pair by equal source text of their Nests or equal code, in source order,
-    and then by their lines.
-    The report can then name the wrong one of several Entries with the same Nests or code,
-    or pair a new Entry with a rewritten one.
-  - Entries that the compiler rejected and modules of Nests without an Entry pair by their hash,
-    or with each other if the text of all their files is equal.
-  - Files without a partner are listed for their own side.
-
-### Shared runs and cache
-
-Run [the comparison command](#elmm-preparation-versus-builds) directly.
-It resolves both revisions before waiting. Worktrees sharing a cache folder prepare one side at a time,
-even for different revisions or when reuse is disabled.
-
-The command names `prepare.lock` in the cache folder when it has to wait.
-After waiting it checks again for a completed preparation. Cache hits and comparisons of prepared results
-do not take the lock. If the lock is unavailable, the command warns and continues without it.
-If only the comparison process is killed, its compiler holds the lock until it exits.
-
-- **Report** — Inspect `export/`, `preparation/` and `preparation.log` under `base/` and `head/`.
-  Treat linked files as read-only. Clearing the cache breaks report links.
-- **Cache** — Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-elmm`).
-  Prefix the command with `XDG_CACHE_HOME="$(mktemp -d)"` for a fresh cache.
-  Changing output paths can change Entry hashes through `__FILE__`.
-- **Reuse** — `Reusing` names the requested commit and the one that was prepared. They can differ
-  if [everything a preparation reads](#what-reuse-requires) is the same.
-
-#### What reuse requires
-
-| Same in both | Details |
-| --- | --- |
-| Committed files | All except `.github/`, `compiler/tests/`, `containers/`, `docs/`, `scripts/` and Markdown. The description's folder always counts in full. |
-| Settings | Path of the description, variant and `--fortran` compiler |
-| Inputs | All files in each checkout, including local edits and build products. The commit does not count. The path counts only for inputs that the compiler reads in place, without a `copy` list in the description. |
-| Versions | Python, fparser and islpy |
-
-These always force `Preparing`:
-
-- `CPATH`, `C_INCLUDE_PATH`, `GCC_EXEC_PREFIX` or `COMPILER_PATH` is set.
-- An input is an archive or lies outside a Git checkout.
-- An input's checkout contains a symbolic link.
-
-The preparation of a commit that contains a symbolic link is never reused.
-If a file in the description's folder contains `..` as a folder, as in `../shared/flow.f90`,
-only the same commit can be reused.
-Inputs are checked against the description's revisions on every reuse.
-After reuse, `preparation/application/source-inputs.json` names the checkouts that were prepared first.
-
-### GPU builds
-
-- [Build native and resident executables](../benchmarks/README.md#elmm) with CUDA.
-- [Compare both runs on a GPU node](../containers/README.md).
+- **Before a merge** — [Compare the preparations](elmm-comparison.md) of a change to the compiler with those of its base.
+- **GPU builds** — [Build native and resident executables](../benchmarks/README.md#elmm) with CUDA.
+- **GPU nodes** — [Compare both runs](../containers/README.md).
 
 ## Passed or skipped
 
