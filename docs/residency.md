@@ -282,8 +282,9 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
    Examples include function references, optional dummies, components and types outside REAL,
    INTEGER, LOGICAL and COMPLEX.
 5. A value such as `[first, w(1:n)]`, `2 * w` or `(w)` ends with the call. If the callee may run an Entry,
-   FTC keeps the value in a managed temporary. The epoch ends before the call instead if a function
-   returns the value, as in `call divide(p, add(v, w))`, or if FTC cannot tell its rank.
+   FTC keeps the value in a managed temporary. If FTC cannot tell its rank, or if it is the result of a function
+   as in `call divide(p, add(v, w))`, the epoch ends before the call. The target of a pointer that a function
+   returns lasts, so it goes to the callee as it stands.
 
 ### Temporary storage
 

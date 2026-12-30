@@ -123,5 +123,5 @@ def test_entry_gets_value_of_actual_argument(tmp_path, value_binaries, row):
         "values_main",
         tmp_path,
         row.form,
-        launches=0 if row.leaves else 3,
+        launches=0 if row.leaves else 3 * row.launches,
     )

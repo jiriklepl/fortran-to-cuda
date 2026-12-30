@@ -7,6 +7,11 @@ program values_main
   integer :: i, round
   call get_command_argument(1, form)
   allocate(p(n + 1), w(n), a(n, n))
+  allocate(series :: any_point)
+  select type (any_point)
+  type is (series)
+    any_point%w = spread([(1 + 0.5d0 * i, i = 1, n)], 2, 2)
+  end select
   a = reshape([(1 + 0.01d0 * i, i = 1, n * n)], [n, n])
   !$fort enter
   do round = 1, 3

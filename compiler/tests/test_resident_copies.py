@@ -658,6 +658,9 @@ class ValueForm(NamedTuple):
     temporary: bool = False
     leaves: bool = False
 
+    # The kernels that the call launches while the stay lasts.
+    launches: int = 1
+
 
 VALUE_FORMS = [
     # Values that no variable holds.
@@ -686,6 +689,8 @@ VALUE_FORMS = [
     ValueForm("whole array"),
     ValueForm("column"),
     ValueForm("slice"),
+    ValueForm("pointer function"),
+    ValueForm("guarded component", launches=2),
 ]
 
 

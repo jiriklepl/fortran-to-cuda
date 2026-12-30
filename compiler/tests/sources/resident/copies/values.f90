@@ -8,7 +8,11 @@ module values
   type grid
     type(point) :: points(n)
   end type
+  type, extends(point) :: series
+    real(8), allocatable :: w(:, :)
+  end type
   type(point) :: points(n)
+  class(point), allocatable :: any_point
   type(grid) :: nested
   real(8), allocatable, target :: a(:, :)
 contains
@@ -56,6 +60,11 @@ contains
     real(8) :: r(size(v))
     r = v + w
   end function
+  function find_column(k) result(r)
+    integer, intent(in) :: k
+    real(8), pointer :: r(:)
+    r => a(:, k)
+  end function
   subroutine step(form, p, w, first)
     character(*), intent(in) :: form
     real(8), intent(inout) :: p(:)
@@ -99,6 +108,14 @@ contains
       call divide(p, w)
     case ('column')
       call divide(p, a(:, 2))
+    case ('pointer function')
+      call divide(p, find_column(2))
+    case ('guarded component')
+      select type (any_point)
+      type is (series)
+        call divide(p, any_point%w(:, 2))
+        call double(any_point%w(:, 2))
+      end select
     case ('slice')
       call divide(p, w(2:n))
     end select

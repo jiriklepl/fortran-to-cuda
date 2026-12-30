@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
+from itertools import pairwise
 from typing import NamedTuple, NotRequired, TypedDict
 
 from fparser.two.Fortran2003 import (
@@ -63,12 +64,14 @@ from compiler.frontend.syntax import (
     get_parent,
     get_pointer_target,
     get_reference_name,
+    get_result_name,
     is_declared_pure,
     kind_of,
     list_actual_arguments,
     list_children,
     list_reference_parts,
     parse_alone,
+    require_header,
     unwrap_parentheses,
     walk_ancestors,
 )
@@ -77,11 +80,7 @@ from compiler.resident.callees import (
     OperandRanks,
     pair_call_arguments,
 )
-from compiler.resident.names import (
-    CALL_REFERENCES,
-    list_path_parts,
-    read_path,
-)
+from compiler.resident.names import CALL_REFERENCES
 from compiler.scopes.associate_names import (
     find_associated_array,
     find_leading_name,
@@ -402,14 +401,14 @@ def _find_value(
     value = _read_reference(value)
     text = write_text_of(value)
     ranks = OperandRanks(facts.get_routine_scopes(routine))
-    reads_field = _reads_element_field(ranks, value)
+    reads_field = _reads_element_field(facts.analysis, routine, value, ranks)
     leave = ""
-    if find_expression_call(facts, routine, value) is not None:
-        # It may be a pointer to an array that the device has newer values of.
+    if _runs_function(facts, routine, value):
         leave = f"a function returns {text}"
     elif reads_field and dummy.intent != "in":
         leave = f"the callee may change {text}"
     elif not reads_field and kind_of(value) in {
+        *CALL_REFERENCES,
         "Name",
         "Part_Ref",
         "Data_Ref",
@@ -437,25 +436,72 @@ def _find_value(
     )
 
 
-def _reads_element_field(ranks: OperandRanks, value: Base) -> bool:
-    """Tell whether a value is a component of several elements of an array."""
-    path = read_path(value)
-    if path is None or len(path) < 2:
+def _runs_function(facts: ExportFacts, routine: Routine, value: Base) -> bool:
+    """
+    Tell whether a value is the result of a function, which ends with the call.
+
+    The target of a pointer lasts. A component that only a type guard shows,
+    such as ``d%arr(2)``, looks like a function that no source holds.
+    """
+    site = find_expression_call(facts, routine, value)
+    if site is None:
         return False
 
-    *owners, _ = list_path_parts(value)
-    return any(
-        ranks.scopes.is_array(path[:place], value)
-        and (
-            kind_of(owner) != "Part_Ref"
+    if kind_of(value) == "Data_Ref" and not site.call.callees.routines:
+        return False
+    results = [
+        function.scope.bindings.get(
+            get_result_name(require_header(function.scope.node))
+        )
+        for target in site.list_source_targets()
+        if (function := find_routine(facts.analysis, target)) is not None
+        and kind_of(function.scope.node) == "Function_Subprogram"
+    ]
+    return not results or any(
+        result is None or "pointer" not in result.attributes
+        for result in results
+    )
+
+
+def _reads_element_field(
+    analysis: SourceEffects, routine: Routine, value: Base, ranks: OperandRanks
+) -> bool:
+    """
+    Tell whether a value is a component of several elements of an array.
+
+    False through an associate name, whose selector may be one element.
+    """
+    if (
+        kind_of(value) != "Data_Ref"
+        or follow_selectors(analysis, routine, value) is not None
+    ):
+        return False
+
+    scope = find_source_scope(analysis, value, routine.scope)
+    parts = list_reference_parts(value)
+    owner = analysis._find_binding(scope, find_leading_name(parts[0]))
+    if owner is None:
+        return False
+
+    rank, dtype = owner.rank, owner.dtype
+    scope = owner.declaring_scope or scope
+    for part, following in pairwise(parts):
+        if rank and (
+            kind_of(part) != "Part_Ref"
             or any(
                 kind_of(item) == "Subscript_Triplet"
                 or ranks.infer_rank(item).minimum
-                for item in list_subscripts_of(owner)
+                for item in list_subscripts_of(part)
             )
-        )
-        for place, owner in enumerate(owners, 1)
-    )
+        ):
+            return True
+
+        name = str(find_leading_name(following)).lower()
+        member = find_member(analysis, scope, dtype, name)
+        if member is None:
+            return False
+        rank, dtype, scope = member.rank, member.dtype, member.scope
+    return False
 
 
 def _find_handed_part(
