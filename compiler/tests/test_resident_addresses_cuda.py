@@ -24,6 +24,10 @@ def test_saved_object_has_latest_values_on_both_sides(
     )
     # The loop around the calls of `flush` stays on the host.
     assert prepared["selection"]["entries"] == 4
+    assert any(
+        record["reason"].startswith("a thread may still use")
+        for record in prepared["selection"]["rejected"]
+    )
 
     # Each of three steps fills two arrays, saves the frame and reads both.
     # Beside the thread another Nest runs.

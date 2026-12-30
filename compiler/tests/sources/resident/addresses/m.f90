@@ -8,6 +8,7 @@ module m
     real(8), allocatable :: extra(:)
   end type
   type(sframe), target :: last
+  logical :: waits
   interface
     integer(c_int) function pthread_create(thread, attributes, run, argument) bind(c)
       import
@@ -19,6 +20,10 @@ module m
       import
       integer(c_intptr_t), value :: thread
       type(c_ptr), value :: result
+    end function
+    integer(c_int) function usleep(microseconds) bind(c)
+      import
+      integer(c_int), value :: microseconds
     end function
   end interface
 contains
@@ -35,6 +40,7 @@ contains
     character(*), intent(in) :: action
     integer(c_intptr_t) :: thread
     integer :: i
+    waits = action == 'thread'
     do i = 1, n
       d%u(i) = a(i) + 1
     end do
@@ -62,6 +68,10 @@ contains
       do i = 1, n
         a(i) = a(i) + 4
       end do
+      ! This one uses no element before the thread is joined.
+      do i = 1, n
+        if (a(i) > 1d9) a(i) = d%u(i)
+      end do
       if (pthread_join(thread, c_null_ptr) /= 0) error stop
     end select
     do i = 1, n
@@ -80,7 +90,9 @@ contains
   recursive subroutine save(p) bind(c)
     type(c_ptr), value :: p
     type(frame), pointer :: d
+    integer(c_int) :: status
     call c_f_pointer(p, d)
+    if (waits) status = usleep(100000)
     print '(2f12.2)', d%u(1), sum(d%u)
     d%u = d%u / 2
   end subroutine
