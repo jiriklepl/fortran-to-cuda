@@ -423,6 +423,7 @@ def _find_value(
     if rank.is_scalar():
         # Another routine of a generic interface takes it.
         return None
+
     known = rank.read_exact()
     if known is None and all(
         kind_of(axis) == "Assumed_Shape_Spec" for axis in dummy.shape_nodes
@@ -453,6 +454,7 @@ def _runs_function(facts: ExportFacts, routine: Routine, value: Base) -> bool:
 
     if kind_of(value) == "Data_Ref" and not site.call.callees.routines:
         return False
+
     results = [
         function.scope.bindings.get(
             get_result_name(require_header(function.scope.node))
@@ -505,6 +507,7 @@ def _reads_element_field(
             )
         ):
             return True
+
         rank, dtype, scope = member.rank, member.dtype, member.scope
     return False
 
