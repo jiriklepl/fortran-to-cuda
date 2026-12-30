@@ -1215,6 +1215,28 @@ def test_construct_outside_known_routines_may_call_any(tmp_path):
     assert CHECK in texts["columns.f90"]
 
 
+@pytest.mark.parametrize("inside", [False, True])
+def test_included_lines_may_call_any(tmp_path, inside):
+    # The file is not read. One in the specifications calls nothing.
+    construct = "!$omp parallel\n{}\n!$omp end parallel"
+    include = "include 'more.inc'"
+    sweep = write_sweep(
+        construct.format(include if inside else ONE.replace("column", "other")),
+        contains=dedent("""\
+            contains
+            subroutine other(q, n)
+            include 'mpif.h'
+            integer :: n
+            real(8) :: q(n)
+            q(1) = 0
+            end subroutine"""),
+    )
+    _, texts = prepare_sources(
+        tmp_path, {"columns.f90": COLUMNS, "sweeps.f90": sweep}, COLUMN
+    )
+    assert (CHECK in texts["columns.f90"]) == inside
+
+
 @pytest.mark.parametrize("known", ["(:)", "(:,:)"])
 def test_generic_routine_without_source_may_call_any(tmp_path, known):
     # Threads give `near` a vector, which `clear` or `far` takes.

@@ -25,6 +25,7 @@ from compiler.frontend.openmp import (
     takes_loop,
 )
 from compiler.frontend.syntax import (
+    find_part,
     find_statement_of,
     get_actual_value,
     get_first_line,
@@ -150,6 +151,7 @@ class _Source(NamedTuple):
 
     lines: list[str]
     directives: list[_Directive]
+    node: Base
     span: _Span
 
 
@@ -210,6 +212,20 @@ def _find_construct(
     return None
 
 
+def _includes_lines(part: Base | None, spans: Collection[_Span]) -> bool:
+    """
+    Tell whether an INCLUDE line of a part of a routine stands in these lines.
+
+    The file it names is not read.
+    """
+    return any(
+        kind_of(node) == "Include_Stmt"
+        and (line := get_first_line(node)) is not None
+        and any(span.holds(line) for span in spans)
+        for node in walk(part)
+    )
+
+
 def _pick_named(handed: Callees, name: Base) -> Callees:
     """
     Pick the routine that a generic name hands on: its specific routine of the
@@ -252,13 +268,14 @@ class _ThreadedCalls:
         """Find the routines of a source and the constructs they hold."""
         lines = text.splitlines()
         directives = list(_list_directives(lines))
-        routines = {
-            routine.qualified: routine.node
-            for routine in list_routines(tree, self.model.units)
-        }
         sources = {
-            name: _Source(lines, directives, _Span(*read_line_span(node)))
-            for name, node in routines.items()
+            routine.qualified: _Source(
+                lines,
+                directives,
+                routine.node,
+                _Span(*read_line_span(routine.node)),
+            )
+            for routine in list_routines(tree, self.model.units)
         }
         self.sources |= sources
 
@@ -282,7 +299,7 @@ class _ThreadedCalls:
 
             # Without its end, any statement may stand in the construct.
             self.constructs.setdefault(holder, []).append(
-                _find_construct(directives, directive, routines[holder])
+                _find_construct(directives, directive, sources[holder].node)
                 or sources[holder].span
             )
 
@@ -296,7 +313,9 @@ class _ThreadedCalls:
         they handed it, which counts at that call. In statements of a call
         that threads did not make, any caller may have handed the routine.
         """
-        inside = self._read_calls(holder, self.constructs[holder])
+        spans = self.constructs[holder]
+        inside = self._read_calls(holder, spans)
+        inside.opaque |= _includes_lines(self.sources[holder].node, spans)
         supplied: dict[DummyRoutine, list[str]] = {}
         unknown = inside.dummies
         while True:
@@ -335,9 +354,14 @@ class _ThreadedCalls:
     def _read_called(self, name: str) -> _Calls:
         """Read what all statements of a routine call, once."""
         if name not in self._called:
-            self._called[name] = self._read_calls(
-                name, [self.sources[name].span]
+            source = self.sources[name]
+            called = self._read_calls(name, [source.span])
+
+            # A file for the specifications, such as ``mpif.h``, calls nothing.
+            called.opaque |= _includes_lines(
+                find_part(source.node, "Execution_Part"), [source.span]
             )
+            self._called[name] = called
         return self._called[name]
 
     def _read_calls(self, name: str, spans: Collection[_Span]) -> _Calls:
@@ -467,7 +491,8 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     A call counts wherever it may run a routine: as a function reference, by
     a generic or a type-bound name, and through a **Dummy argument** where
     threads hand the routine on.
-    A C library may start threads of its own, which are not looked for.
+    A C library may start threads of its own, and a file that an INCLUDE line
+    names may hold a whole construct: neither is looked for.
     ``facts`` have their finalizations collected, since FINAL bindings that
     threads run are calls, too.
     """
