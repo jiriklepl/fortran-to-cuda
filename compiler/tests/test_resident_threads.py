@@ -207,6 +207,9 @@ THREADED_STATEMENTS = [
     f"!$omp parallel\nif (n > 0) {ONE}\n!$omp end parallel",
     # What stands in a construct without an end is not known.
     f"{ONE}\n!$omp parallel\nn2 = 1",
+    # Nor is it where the compiler takes one of several directives.
+    f"!$omp metadirective when(user={{condition(m > 1)}}: parallel do) default(nothing)\n{CALLS}",
+    f"!$omp begin metadirective when(user={{condition(m > 1)}}: parallel)\n{ONE}\n!$omp end metadirective",
 ]
 
 SERIAL_STATEMENTS = [
@@ -216,6 +219,7 @@ SERIAL_STATEMENTS = [
     f"!$omp parallel do\ndo j = 1, m\nq(1,j) = 0\nend do\n!$omp end parallel do\nselect case (m)\ncase (1)\n{ONE}\nend select",
     f"!$omp task\nn2 = 1\n!$omp end task\n!$omp taskwait\n{ONE}",
     f"! !$omp parallel\n{ONE}\n! !$omp end parallel",
+    f"!$omp metadirective when(user={{condition(m > 1)}}: simd) default(nothing)\n{CALLS}",
 ]
 
 

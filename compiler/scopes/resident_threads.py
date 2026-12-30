@@ -8,6 +8,7 @@ therefore stays as it is written (see ``find_threaded_routines``).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
@@ -53,6 +54,12 @@ _THREADING = frozenset({"parallel", "teams", "task", "taskloop"})
 # The statements that open a DO loop.
 _OPENING_LOOPS = frozenset({"Nonlabel_Do_Stmt", "Label_Do_Stmt"})
 
+# A METADIRECTIVE names directives of which the compiler takes one.
+_METADIRECTIVE = re.compile(r"(?i)\s*(?:begin\s+)?metadirective\b")
+
+# How fixed form also writes the start of a directive.
+_FIXED_SENTINEL = re.compile(r"(?i)^[c*](?=\$omp)")
+
 # The clauses that combine the results of threads.
 _REDUCING = frozenset({"reduction", "in_reduction", "task_reduction"})
 
@@ -77,10 +84,11 @@ class _Directive(NamedTuple):
     text: str
 
     # The words that name its construct (see ``openmp.read_construct_name``).
+    # Of a METADIRECTIVE, those that make threads.
     name: str
 
-    # Whether all its lines were found.
-    ends: bool
+    # Whether all its lines were found, and it opens the construct it names.
+    known: bool
 
     def makes_threads(self) -> bool:
         """Tell whether it opens a construct whose statements threads run."""
@@ -95,7 +103,9 @@ def _list_directives(lines: Sequence[str]) -> Iterator[_Directive]:
     ``openmp.list_directives`` raises for one that it cannot read. Here such a
     directive still says which construct it opens.
     """
-    remaining = iter(enumerate(lines))
+    remaining = iter(
+        enumerate(_FIXED_SENTINEL.sub("!", line) for line in lines)
+    )
     for index, line in remaining:
         opening = read_openmp_line(line)
         if opening is None:
@@ -103,12 +113,17 @@ def _list_directives(lines: Sequence[str]) -> Iterator[_Directive]:
 
         whole = join_directive(index, opening, remaining)
         text = opening if whole is None else whole.text
+        chooses = _METADIRECTIVE.match(text) is not None
         yield _Directive(
             index + 1,
             (index if whole is None else whole.lines[-1]) + 1,
             text,
-            read_construct_name(text),
-            whole is not None,
+            " ".join(
+                sorted(word for word in _THREADING if word in text.lower())
+            )
+            if chooses
+            else read_construct_name(text),
+            known=whole is not None and not chooses,
         )
 
 
@@ -162,23 +177,23 @@ def _find_construct(
     directive, or to the end of the DO loop that a loop directive takes.
     Returns None where that is not found.
     """
-    if not opening.ends:
+    if not opening.known:
         return None
 
     if takes_loop(opening.name):
         following = min(
             (
-                (line, place, node)
-                for place, node in enumerate(walk(routine))
+                node
+                for node in walk(routine)
                 if kind_of(node).endswith("_Stmt")
-                and (line := get_first_line(node)) is not None
-                and line > opening.last
+                and (get_first_line(node) or 0) > opening.last
             ),
+            key=lambda node: get_first_line(node) or 0,
             default=None,
         )
-        if following is None or kind_of(following[-1]) not in _OPENING_LOOPS:
+        if following is None or kind_of(following) not in _OPENING_LOOPS:
             return None
-        _, last = read_line_span(get_parent(following[-1]))
+        _, last = read_line_span(get_parent(following))
         return _Span(opening.first, last)
 
     # A construct of the same name may nest in it.
