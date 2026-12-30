@@ -519,12 +519,11 @@ def list_direct_sites(facts: ExportFacts, name: str) -> list[CallSite]:
 
 def hides_statement(node: Base) -> bool:
     """
-    Tell whether a line may hold a statement that the parser does not show.
+    Tell whether only OpenMP compiles a line, such as ``!$ call save(p)``.
 
-    ``include 'calls.inc'`` may, and so may a line that only OpenMP compiles,
-    such as ``!$ call save(p)``.
+    The parser shows it as a comment.
     """
-    return kind_of(node) == "Include_Stmt" or (
+    return (
         kind_of(node) == "Comment"
         and OPENMP_ONLY_LINE.match(str(node)) is not None
     )

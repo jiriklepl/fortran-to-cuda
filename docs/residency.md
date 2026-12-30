@@ -192,8 +192,8 @@ ends at a call that hands over a Routine that may run one of its Entries.
 
 For `c_funloc(run)` with a Dummy argument `run`, the Routines count that known calls hand over. For a procedure
 pointer, those count that `run => note` gives it, in any Routine. Where FTC finds none, each Routine counts that
-something besides a call names. FTC does not look into files of `INCLUDE` lines. It assumes that any other
-library runs the [callbacks](#callbacks) it gets only during calls of that library, the first or a later one.
+something besides a call names. FTC assumes that any other library runs the [callbacks](#callbacks) it gets only
+during calls of that library, the first or a later one.
 
 ### Objects passed by C address
 
@@ -216,7 +216,7 @@ end subroutine
 | Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
 | Arrays | No address that outlives the call, as after `kept => d%u` or `call c_routine(d%u)` |
 | Every call | `c_loc(object)` for that argument, in the whole project |
-| Hidden calls | No `INCLUDE` line in the project, and no `!$` statement that names the routine or goes on in the next line |
+| Hidden calls | No `!$` statement in the project that names the routine or goes on in the next line |
 | Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
 | Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
 

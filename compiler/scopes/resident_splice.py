@@ -26,12 +26,11 @@ from typing import Any, NamedTuple
 
 from compiler.scopes.resident_records import list_field_names
 from compiler.scopes.resident_syntax import (
-    ALWAYS_LEAVING,
-    CLOSING,
     CONSTRUCT_HEADERS,
     GENERATED,
     HOST_C_IMPORTS,
     HOST_RUNTIME_IMPORT,
+    LEAVING,
 )
 
 # What stands in a generated block for the statements it replaces.
@@ -116,11 +115,11 @@ _BYTE = 8
 _ACCESSES = ("read", "write", "release")
 
 # The kinds of statements that surely replace or end what a release discards.
-_RELEASING = ALWAYS_LEAVING | {
-    "Assignment_Stmt",
-    "Call_Stmt",
-    "Deallocate_Stmt",
-}
+_RELEASING = LEAVING | {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt"}
+
+# The kinds of statements that end a routine or a BLOCK construct.
+# CONTAINS ends the statements of a routine.
+_CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
 
 # The kinds of host statements that open a construct: their access goes before
 # it.
@@ -2066,7 +2065,7 @@ def write_host_access_block(
     # The opening statements of a construct announce their **Host access**
     # before the construct, and no block can hold an END statement.
     kind = str(code.get("kind"))
-    opening = kind in _OPENING or CLOSING.fullmatch(kind) is not None
+    opening = kind in _OPENING or _CLOSING.fullmatch(kind) is not None
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
             arrays,
@@ -2143,7 +2142,7 @@ def _place_access(
     # still needs.
     # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
     kind = str(code.get("kind"))
-    if kind in _RELEASING or CLOSING.fullmatch(kind):
+    if kind in _RELEASING or _CLOSING.fullmatch(kind):
         return None, arrays
 
     tested = code.get("allocation_test") if kind == "If_Stmt" else None

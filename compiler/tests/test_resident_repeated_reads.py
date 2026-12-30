@@ -394,25 +394,6 @@ def test_assignment_stays_that_may_change_what_its_loops_read(
         assert lowered.text == write_source({"step": write(statement)})
 
 
-def test_included_file_can_make_variable_pointer():
-    source = dedent("""\
-        module work
-          include 'attributes.inc'
-          real(8) :: factor
-        contains
-          subroutine step(u)
-            real(8), intent(inout) :: u(:,:)
-            u(:,1) = u(:,1) * factor
-          end subroutine step
-        end module work
-        """)
-    text, records = lower_array_statements(source, ["work::step"])
-    assert [record.get("reason") for record in records] == [
-        "factor is not declared in the project's sources with all its attributes"
-    ]
-    assert text == source
-
-
 HIDDEN = "n has another meaning in a construct around it"
 
 

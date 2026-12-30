@@ -292,10 +292,6 @@ def _check_storage(
     if read.identity[0] == assigned.identity[0]:
         return
 
-    # An INCLUDE line may give the variable any attribute.
-    variable = scopes.find(read.path[0], at)
-    if isinstance(variable, Named) and not variable.attributes_known:
-        raise Unchanged(_explain_undeclared(read.path[0]))
     if scopes.may_designate_pointer(read.reference, at):
         raise Unchanged(
             f"{read.path[0]} is a pointer and may share storage with another array"

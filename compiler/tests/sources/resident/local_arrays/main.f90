@@ -26,8 +26,6 @@ program main
       call end_block(p, w)
     case ('end_exit')
       call end_exit(p, w)
-    case ('end_unless_error')
-      call end_unless_error(p, w)
     case ('end_object')
       call end_object(p, w)
     case ('hand_on')

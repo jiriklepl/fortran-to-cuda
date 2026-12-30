@@ -454,8 +454,6 @@ def _collect_handed_to_c(facts: ExportFacts) -> set[str]:
     A Dummy argument stands for the Routines that known calls give it, and a
     **Procedure pointer** for those that assignments do. Without any, each
     Routine counts that something besides a call names.
-    What an included file may do counts for nothing: a single
-    ``include 'mpif.h'`` would keep every Routine from being followed.
     """
     scopes_by_name = facts.get_call_model().scopes
     handed: set[str] = set()
