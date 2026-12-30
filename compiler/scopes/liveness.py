@@ -282,6 +282,41 @@ def _describe_counter(
     return Effects(reads, {index.root} if index else set())
 
 
+def _collect_replaced(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> set[str]:
+    """
+    Collect the variables of which a CALL surely gives every value anew.
+
+    It does for a variable that is whole the INTENT(OUT) dummy argument, both
+    scalars or ``q(:)`` of its rank. ``q(n)`` may take a part of an array.
+    """
+    helper, actuals = resolve_helper_actuals(
+        analysis, routine, call, allow_omitted_optional=True
+    )
+    if helper is None:
+        return set()
+
+    replaced: set[str] = set()
+    for dummy, actual in zip(helper.arguments, actuals, strict=True):
+        binding = helper.scope.bindings.get(dummy)
+        if (
+            binding is not None
+            and binding.intent == "out"
+            and kind_of(actual) == "Name"
+            and (
+                target := _find_defined_binding(analysis, routine, actual, call)
+            )
+            and target.rank == binding.rank
+            and all(
+                kind_of(axis) == "Assumed_Shape_Spec"
+                for axis in binding.shape_nodes
+            )
+        ):
+            replaced.add(target.root)
+    return replaced
+
+
 def collect_later_reads(
     analysis: SourceEffects,
     routine: Routine,
@@ -300,6 +335,8 @@ def collect_later_reads(
         """Describe a part of the routine (see ``control_flow.Describe``)."""
         if kind_of(part) in {"Assignment_Stmt", "Call_Stmt"}:
             reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
+            if kind_of(part) == "Call_Stmt":
+                sets = _collect_replaced(analysis, routine, part)
             return Effects(reads.keys(), sets)
 
         if kind_of(part) == "Loop_Control" and (

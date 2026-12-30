@@ -26,8 +26,8 @@ NESTS = {
         """,
     "PRIVATE_ARRAY": """\
         do i = 1, 5
-          w(1) = abs(x(i))
-          x(i) = w(1) + 1
+          w(2) = abs(x(i))
+          x(i) = w(2) + 1
         end do
         """,
     "MAXIMUM": """\
@@ -90,6 +90,15 @@ _MODULE = dedent("""\
     module m
     implicit none
     contains
+    subroutine set_all(values)
+      integer, intent(out) :: values(:)
+      values = 3
+    end subroutine
+    subroutine set_some(n, values)
+      integer, intent(in) :: n
+      integer, intent(out) :: values(n)
+      values = 3
+    end subroutine
     {}
     end module
     """)
@@ -117,7 +126,7 @@ _SHOW = dedent("""\
 READ = {
     "array_after_goto": Example("""\
         10 continue
-        y(1) = w(1)
+        y(1) = w(2)
         PRIVATE_ARRAY
         n = n + 1
         if (n < 2) goto 10
@@ -255,10 +264,28 @@ READ = {
         end block
         y(1) = p
         """),
+    "part_of_array": Example("""\
+        do trip = 1, 2
+          y(1) = w(2)
+          PRIVATE_ARRAY
+          call set_some(1, w)
+        end do
+        """),
 }
 
 # Nothing reads the values that these Nests leave.
 UNREAD = {
+    "whole_array": Example(
+        """\
+        do trip = 1, 2
+          y(1) = w(2)
+          PRIVATE_ARRAY
+          call set_all(w)
+        end do
+        """,
+        y=3,
+        launches=2,
+    ),
     "histogram_below_goto": Example(
         """\
         if (k == 1) goto 10
