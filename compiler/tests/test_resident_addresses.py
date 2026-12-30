@@ -654,11 +654,13 @@ def prepare_nest_beside(tmp_path, call, statements, *routines):
                   real(8) :: x
                 end type
                 type(other) :: other_grid, cells(100)
+                type(frame), target :: frames(100)
+                type(sframe), target :: longer(100)
                 real(8), allocatable :: plain(:)
                 real(8), pointer :: any_array(:)
                 """),
             routines=USERS if routines else "",
-            edits=add_component("type(grid) :: g"),
+            edits=add_component("type(grid) :: g\n    real(8) :: s, w(3)"),
         ),
         *routines,
     )
@@ -694,6 +696,11 @@ def prepare_nest_beside(tmp_path, call, statements, *routines):
         ("a(i) = merge(d%u(i), 0.0_8, a(i) > 0)", "d%u"),
         ("if (a(i) > 0 .and. d%u(i) > 0) a(i) = 1", "d%u"),
         ("a(i) = pick(d%u(i), a(i))", "d%u"),
+        # The thread's object may be another element.
+        ("frames(i)%s = a(i)", "frames%s"),
+        ("a(i) = frames(i)%s", "frames%s"),
+        ("a(i) = frames(i)%w(2)", "frames%w"),
+        ("a(i) = longer(i)%s", "longer%s"),
         # Every iteration uses it.
         ("a(i) = d%u(i)", None),
         ("d%u(i) = a(i)", None),
@@ -715,6 +722,8 @@ def prepare_nest_beside(tmp_path, call, statements, *routines):
         ("if (a(i) > 0) a(i) = plain(i)", None),
         ("if (a(i) > 0) a(i) = cells(i)%x", None),
         ("a(i) = pick_of(cells(i), a(i))", None),
+        ("a(i) = cells(i)%x", None),
+        ("a(i) = longer(i)%extra", None),
     ],
 )
 def test_nest_beside_thread_uses_array_in_each_iteration(tmp_path, body, array):

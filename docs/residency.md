@@ -239,8 +239,9 @@ Nests that fill such an object's arrays then stay on the host. The reason in `re
 
 **Join the thread before any Nest that names these arrays**, even one without iterations. FTC may take their values
 to the device there, and later Nests would then miss what the thread changes. A Nest that uses such an array only
-under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. Its reason starts with
-`a thread may still use`.
+under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. So does one over a component of an
+array of objects, as in `objs(k)%w(i) = 0`, if the thread's object may be or hold such an element: the device copy
+holds that component for all elements. The reason starts with `a thread may still use`.
 
 FTC publishes all values at a call where it cannot name every array of the object, such as a `PRIVATE`
 component of another module. It also does so before a call of a routine without its own Host access

@@ -1305,11 +1305,17 @@ class _SelectedRoutine(_RoutineScan):
     ) -> None:
         """Check that Nests use each array that a thread may use beside them."""
         arrays = get_thread_arrays(self.facts)
-        shared = {
-            item["resource"]
-            for item in resources
-            if arrays.may_hold(self.analysis, self.routine, item)
-        }
+        shared: set[str] = set()
+        for item in resources:
+            if not arrays.may_hold(self.analysis, self.routine, item):
+                continue
+            # One copy of the field stands for all elements of an array.
+            # The thread's object may be one that no iteration uses.
+            if "element_field" in item["attributes"]:
+                raise CompilationError(
+                    f"a thread may still use an element of {item['resource']}"
+                )
+            shared.add(item["resource"])
         if not shared:
             return
 
