@@ -3186,19 +3186,23 @@ def test_record_names_generic_that_caller_brings():
 
 
 @pytest.mark.parametrize(
-    "uses",
+    ("module", "reason"),
     [
-        pytest.param("  use foreign\n", id="module_of_no_source"),
-        pytest.param("  use omp_lib\n", id="intrinsic_module_of_openmp"),
+        # It may bring a routine `scaled` of its own.
+        (
+            "foreign",
+            "the sources do not show what scaled means in example::step",
+        ),
+        # The OpenMP library brings none.
+        ("omp_lib", None),
     ],
 )
-def test_caller_using_unseen_module_without_only_gets_no_pruned_copy(uses):
-    # The module may bring a routine `scaled` of its own.
-    text = _write_scaled_module("    a(i) = scaled(a(i))\n", PLAIN_SCALED, uses)
+def test_module_that_caller_uses_without_only_may_hide_helper(module, reason):
+    text = _write_scaled_module(
+        "    a(i) = scaled(a(i))\n", PLAIN_SCALED, f"  use {module}\n"
+    )
     _prepared, records = prepare_helpers(text, ["example::step"])
-    assert [record.get("reason") for record in records] == [
-        "the sources do not show what scaled means in example::step"
-    ]
+    assert [record.get("reason") for record in records] == [reason]
 
 
 def test_helper_with_include_line_gets_no_pruned_copy():

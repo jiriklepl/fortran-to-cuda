@@ -91,7 +91,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
     walk_nodes,
 )
-from compiler.frontend.uses import read_use_statement
+from compiler.frontend.uses import OPENMP_MODULE, read_use_statement
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import INTRINSICS
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
@@ -3560,7 +3560,15 @@ def _resolve_name(
                 _resolve_intrinsic(original, call, of_module=True)
                 for original in origins.intrinsic
             ),
-            Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
+            # The OpenMP library calls back nothing, as if the description
+            # named it.
+            Callees(
+                outside=(
+                    OutsideCode(described=origins.outside == {OPENMP_MODULE}),
+                )
+            )
+            if origins.outside
+            else Callees(),
             # Where no scope names it, those modules may bring no such name:
             # it is an intrinsic or an external routine.
             # Where none of them may bring it, it is one of those alone.

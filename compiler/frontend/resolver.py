@@ -69,6 +69,8 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.frontend.uses import (
+    OPENMP_MODULE,
+    OPENMP_PREFIXES,
     is_intrinsic_module,
     may_bring_intrinsic_name,
     may_mean_source,
@@ -322,6 +324,9 @@ def read_access(node: Base) -> Access:
     return Access(public=public, named=named)
 
 
+_OPENMP_HEADER = re.compile(r"(?i:include)\s*(['\"])omp_lib\.h\1")
+
+
 def _read_include_line(node: Base) -> str | None:
     """
     Read the first INCLUDE line of a scope's own, as written:
@@ -331,6 +336,8 @@ def _read_include_line(node: Base) -> str | None:
     In its specification part, the file may declare any name, give any
     attribute and, in a module, make any name public or private.
     After its CONTAINS, the file may write a routine of any name.
+    The header ``omp_lib.h`` is left out, since it only declares names of the
+    OpenMP library.
     """
     written = (
         item
@@ -342,6 +349,7 @@ def _read_include_line(node: Base) -> str | None:
             str(item)
             for item in (*walk(find_part(node, "Specification_Part")), *written)
             if kind_of(item) == "Include_Stmt"
+            and not _OPENMP_HEADER.fullmatch(str(item))
         ),
         None,
     )
@@ -1001,10 +1009,12 @@ class Resolver:
     def may_bring_any_name(self, used: UsedModule) -> bool:
         """
         Tell whether a USE statement without ONLY may bring any name: one of a
-        module that no source holds and that is no intrinsic module.
+        module that no source holds and whose names no standard fixes.
         """
-        return not self._uses_held(used) and not self.means_intrinsic_module(
-            used
+        return not (
+            self._uses_held(used)
+            or used.module == OPENMP_MODULE
+            or self.means_intrinsic_module(used)
         )
 
     def find_scope_names(self, node: Base) -> ScopeNames:
@@ -1183,7 +1193,8 @@ class Resolver:
             else:
                 found = (
                     Origins(outside_names=frozenset({brought}))
-                    if brought.listed or self._may_bring_outside(original)
+                    if brought.listed
+                    or self._may_bring_outside(module, original)
                     else _EMPTY
                 )
 
@@ -1205,11 +1216,13 @@ class Resolver:
                 listed = module, original
         return origins
 
-    def _may_bring_outside(self, name: str) -> bool:
+    def _may_bring_outside(self, module: str, name: str) -> bool:
         """
         Tell whether a USE statement that lists no names may bring ``name``
-        from a module that no source holds (see ``__init__``).
+        from ``module``, which no source holds (see ``__init__``).
         """
+        if module == OPENMP_MODULE:
+            return name.startswith(OPENMP_PREFIXES)
         return self._outside_patterns is None or any(
             fnmatchcase(name, pattern) for pattern in self._outside_patterns
         )
