@@ -22,8 +22,7 @@ For changes affecting GPU execution, run the affected CUDA tests on a device and
 | `python -m pytest -n auto -p scripts.ftc_pre_push_report` | Full suite with live failure reports. [Limit its workers](#worker-limits) on a busy machine. |
 | `python -m pyright` | [Compiler and test types](#types) |
 | `python -m pyright --project pyright-scripts.json` | [Script types](#types) |
-| `python scripts/check_rebase.py <old-tip>` | [Rebased branch](#rebases) |
-| `python scripts/check_open_prs.py` | [Files shared with open pull requests](#open-pull-requests) |
+| `git range-diff origin/main <old-tip> HEAD` | What a rebase changed. It leaves out merge commits, so check edits made in a merge yourself. |
 
 For external inputs, see [PolyBench](#supplying-inputs), [ELMM tests](#optional-elmm-test)
 and [ELMM comparisons](#elmm-preparation-versus-builds).
@@ -72,9 +71,9 @@ For example, 12 CPUs at load 49 with 7,000 MB available allow 3 workers by CPU a
 
 ## Pairwise tests
 
-Use [PairwiseCases](../compiler/tests/pairwise_support.py) when many forms of
-one input should behave alike. Define a `NamedTuple` with one hashable field
-per choice. Keep expected results separate from those fields.
+Use [PairwiseCases](../compiler/tests/pairwise_support.py) where a wrong decision about
+[a combination of properties](../CODING_STANDARDS.md#treat-equivalent-fortran-forms-alike) can give wrong results.
+Define a `NamedTuple` with one hashable field per choice. Keep expected results separate from those fields.
 
 1. Pass every valid row as `valid`. Filter out illegal combinations here.
    Pass an ordered table of common cases as `defaults` and name the family's
@@ -137,12 +136,17 @@ Every push clears it first, even when everything is up to date.
 
 - **Workers** scale with CPU load and available memory (1,500 MB per worker, minimum one).
   Set `PYTEST_XDIST_AUTO_NUM_WORKERS=4` to override both limits.
-- **Open pull requests** that share files with a pushed branch are [named first](#open-pull-requests).
-  This never stops the push.
 - `--no-verify` skips local hooks for one commit or push. Avoid it for routine work.
-- **[CI](../.github/workflows/hooks.yml)** runs both hooks on PRs and pushes to `main`.
-  The test jobs use GNU Fortran 15 by default and check array binding with versions 11 through 16.
-  They compile CUDA and run host-mode tests. Tests that need a GPU skip on these runners.
+
+### CI
+
+[CI](../.github/workflows/hooks.yml) runs pre-commit and every test on PRs and pushes to `main`.
+Tests that need a GPU skip there. After `main` changes, it also [tests open PRs merged with it](../.github/workflows/open-prs.yml).
+
+- **Jobs** — One runs the script tests, the other the compiler and container tests.
+- **Durations** — Each test job keeps the time of every test as an artifact, in JUnit XML.
+  Download them with `gh run download <run-id>`.
+- **Compilers** — GNU Fortran 15 by default, and versions 11 through 16 for array binding.
 
 ## Coding standards
 
@@ -158,6 +162,7 @@ Every push clears it first, even when everything is up to date.
 [The standards checker](../scripts/check_standards.py) reports every violation in staged files,
 including on lines you did not change. The options below check other files instead.
 When the glossary's terms or _Avoid_ words change, it also checks glossary terms in all other compiler modules.
+It exits with `1` for violations and `2` if it could not check a module.
 
 - `compiler/` — Comment and docstring length, one sentence per comment line, positional fparser reads,
   multiline Fortran and glossary terms.
@@ -193,68 +198,6 @@ Use [syntax parent readers](../CODING_STANDARDS.md#names-over-positions) even wh
 a read, such as `getattr(node, "parent")` or access through `Any`.
 
 Pylance uses the same rule. Local hooks check positional fparser reads only.
-
-## Rebases
-
-[Check for edits lost from merge commits](../scripts/check_rebase.py).
-Differences between `HEAD` and a plain merge of the old tip and `main` are informational.
-A push replacing commits runs the check as a warning.
-
-| Option | Use |
-| --- | --- |
-| `--base <parent>` | Compare a stacked branch against its parent |
-| `--each` | Run pre-commit and changed tests on each rebased commit. |
-
-### Exit codes for standards and rebases
-
-| Exit | Meaning |
-| --- | --- |
-| `0` | Clean |
-| `1` | Findings or failed tests |
-| `2` | Incomplete check |
-
-## Open pull requests
-
-[Find open pull requests](../scripts/check_open_prs.py) that change the same files as you, drafts included.
-It needs [`gh`](https://cli.github.com) and a login (`gh auth login`).
-
-| Command | When |
-| --- | --- |
-| `python scripts/check_open_prs.py compiler/frontend scripts/pre-push` | Before starting work on a branch, with the files or folders you plan to change |
-| `python scripts/check_open_prs.py` | Before a long test run, to compare the current branch's commits |
-
-Pre-push runs it for each pushed branch.
-
-```text
-overlap: 2 of 3 open pull requests into main share files
-#12 (draft) Rename tests
-    https://github.com/mntjams/ftc/pull/12
-    shares compiler/tests/test_language.py, scripts/pre-push
-    conflicts in: compiler/tests/test_language.py
-#15 Time each push
-    https://github.com/mntjams/ftc/pull/15
-    shares scripts/pre-push, merges cleanly
-```
-
-| First line | Exit | Meaning |
-| --- | --- | --- |
-| `no overlap` | `0` | Every pull request was compared. None shares files. |
-| `overlap` | `1` | Every pull request was compared. Agree on an order with the authors of those listed. |
-| `unavailable` | `2` | Nothing was compared, for example without `gh`, a login or a network. |
-| `incomplete` | `2` | Some pull requests were not fully compared. Others may share files too. |
-
-- `conflicts in` lists every conflict of a merge with your branch.
-  Some can come from `main` when either branch is behind it.
-- `conflicts not checked` appears for planned paths and after a failed fetch.
-- A renamed file counts under its old and new path.
-
-| Option | Default |
-| --- | --- |
-| `--base release` | Base of the branch's own open pull request, or `main` |
-| `--branch my-branch` | Name of the current branch, whose own pull request is left out. Pass the remote's name if it differs. |
-| `--tip my-branch` | `HEAD` |
-| `--remote upstream` | Remote chosen by `gh repo set-default`, or `origin` |
-| `--timeout 20` | 60 seconds for all network calls together |
 
 ## Supplying inputs
 
