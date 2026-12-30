@@ -270,9 +270,13 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
    A pointer's original target remains available for Copy-back.
 3. For sections, a simply contiguous slice of a contiguous array needs no copy. Read-only sections may
    use a managed temporary. A section that an Entry-bearing callee may change can end the epoch.
+   So can an Element field such as `points%x`, which any dummy array takes through a copy.
 4. Where no temporary is possible, the epoch ends on test failure or before an untestable call.
    Examples include function references, optional dummies, components and types outside REAL,
    INTEGER, LOGICAL and COMPLEX.
+5. A value such as `[first, w(1:n)]`, `2 * w` or `(w)` ends with the call. If the callee may run an Entry,
+   FTC keeps the value in a managed temporary. The epoch ends before the call instead if a function
+   returns the value, as in `call divide(p, add(v, w))`, or if FTC cannot tell its rank.
 
 ### Temporary storage
 

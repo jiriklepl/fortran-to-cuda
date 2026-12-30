@@ -18,12 +18,17 @@ import pytest
 
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_events,
     count_launches,
     run_twins,
 )
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_copies import write_two_bindings
+from compiler.tests.test_resident_copies import (
+    VALUE_FORMS,
+    VALUE_ROUTINES,
+    write_two_bindings,
+)
 
 pytestmark = pytest.mark.cuda
 
@@ -96,3 +101,27 @@ def test_host_replay_preserves_strided_write(tmp_path, resident_builder, calls):
     replay, native = run_twins(binaries, "strided", tmp_path)
     assert int(native.output) == 3
     assert replay.output == native.output
+
+
+@pytest.fixture(scope="module")
+def value_binaries(tmp_path_factory, resident_builder):
+    return build_programs(
+        tmp_path_factory.mktemp("values"),
+        resident_builder,
+        (RESIDENT / "copies/values.f90",),
+        {"values_main": RESIDENT / "copies/values_main.f90"},
+        VALUE_ROUTINES,
+    ).binaries
+
+
+@pytest.mark.parametrize("row", VALUE_FORMS, ids=lambda row: row.form)
+def test_entry_gets_value_of_actual_argument(tmp_path, value_binaries, row):
+    # The values change between three rounds.
+    # Freed storage of one round can come back in the next.
+    check_queue_modes(
+        value_binaries,
+        "values_main",
+        tmp_path,
+        row.form,
+        launches=0 if row.leaves else 3,
+    )

@@ -538,7 +538,7 @@ def test_section_only_read_by_routine_with_entries_is_copied_and_released(
             "CALL reader(w(1 : 11 : 2, :), total)",
             ["w(1 : 11 : 2, :)"],
             True,
-            "it hands sections alone",
+            "it hands no whole array",
         )
     ]
     sections = read_routine_text(text, "sections")
@@ -642,6 +642,75 @@ def test_where_no_temporary_can_stand_in_stay_ends_where_test_fails(
         ("IF (PRESENT(o)) CALL scale(o)", "leave", None),
     ]
     dump_compiled_tree(result, tmp_path, "work.f90")
+
+
+VALUE_ROUTINES = ("values::divide*", "values::double", "values::step")
+
+
+class ValueForm(NamedTuple):
+    """A case of `step` in `values.f90` and what stands in for its copy."""
+
+    form: str
+
+    # Whether the call manages a temporary, or the stay on the device ends
+    # before it.
+    # Neither where the callee gets the array itself.
+    temporary: bool = False
+    leaves: bool = False
+
+
+VALUE_FORMS = [
+    # Values that no variable holds.
+    ValueForm("constructor", temporary=True),
+    ValueForm("implied do", temporary=True),
+    ValueForm("operation", temporary=True),
+    ValueForm("parentheses", temporary=True),
+    ValueForm("intrinsic", temporary=True),
+    ValueForm("keywords", temporary=True),
+    ValueForm("explicit shape", temporary=True),
+    ValueForm("no intent", temporary=True, leaves=True),
+    ValueForm("mask", temporary=True),
+    #
+    # Element fields.
+    ValueForm("field", temporary=True),
+    ValueForm("field section", temporary=True),
+    ValueForm("nested field", temporary=True),
+    ValueForm("field by keyword", temporary=True),
+    #
+    # Copies that no temporary can stand in for.
+    ValueForm("function", leaves=True),
+    ValueForm("unknown rank", leaves=True),
+    ValueForm("changed field", leaves=True),
+    #
+    # Storage that lasts longer than the call.
+    ValueForm("whole array"),
+    ValueForm("column"),
+    ValueForm("slice"),
+]
+
+
+@pytest.fixture(scope="module")
+def value_calls(tmp_path_factory):
+    """Split the resident text of `step` by the form of its argument."""
+    directory = tmp_path_factory.mktemp("values")
+    result, text = prepare_sources(
+        directory,
+        [RESIDENT / "copies/values.f90", RESIDENT / "copies/values_main.f90"],
+        VALUE_ROUTINES,
+    ).select_source("values.f90")
+
+    # Any temporary has a type, kind and rank that a compiler accepts.
+    dump_compiled_tree(result, directory, "values.f90")
+
+    _, *branches = read_routine_text(text, "step").split("if (form == ('")
+    return dict(branch.split("')) then\n", 1) for branch in branches)
+
+
+@pytest.mark.parametrize("row", VALUE_FORMS, ids=lambda row: row.form)
+def test_entry_keeps_no_copy_of_value(value_calls, row):
+    call = value_calls[row.form]
+    assert ("resident%release(fort_copy" in call) is row.temporary
+    assert ("resident%end_epoch()" in call) is row.leaves
 
 
 class CopyCase(NamedTuple):
