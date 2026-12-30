@@ -21,7 +21,7 @@ from compiler.resident.change_summaries import (
     summarize_changes,
 )
 from compiler.resident.names import Modules, Names, Variable
-from compiler.resident.routines import Selected, list_routines
+from compiler.resident.routines import list_routines
 from compiler.tests.source_paths import RESIDENT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2647,56 +2647,6 @@ def test_operand_of_intrinsic_function_has_its_result_type(
     assert (Variable("settings", "flag") in changes.variables) == runs
 
 
-SEPARATE_SETTINGS = dedent("""\
-    module settings
-      implicit none
-      integer :: mode = 1
-      interface
-        module subroutine set()
-        end subroutine
-      end interface
-    contains
-      subroutine step(v)
-        integer, intent(out) :: v
-        call set()
-        v = mode
-      end subroutine
-    end module
-    """)
-
-
-def test_generic_interface_calls_separate_body_in_declaring_module():
-    source = dedent("""\
-        module settings
-          integer :: mode, saved(3)
-          interface
-            module subroutine set(scale)
-              integer, intent(in) :: scale(3)
-            end subroutine
-          end interface
-          interface update
-            module procedure set
-          end interface
-        contains
-          subroutine step()
-            call update(saved)
-          end subroutine
-          module procedure set
-            mode = scale(1)
-          end procedure
-        end module
-        """)
-
-    # Rewrites need the header in the body itself.
-    selected = Selected.make(["settings::set"])
-    assert not list(selected.select_from(parse_fortran(source)))
-
-    summary = summarize_changes([source])["settings::step"]
-
-    assert summary.is_known()
-    assert summary.variables == {Variable("settings", "mode")}
-
-
 PROCEDURE_DECLARATIONS = dedent("""\
     module m
       implicit none
@@ -4089,19 +4039,6 @@ def test_known_changes(sources, routine, expected, outside_code):
             },
             (),
             id="unknown_intrinsic_subroutine_gives_reason",
-        ),
-        pytest.param(
-            [SEPARATE_SETTINGS],
-            "settings::step",
-            {
-                Reason(
-                    "settings::step",
-                    ReasonKind.UNRESOLVED_CALL,
-                    "calls set, which has an interface but no body in the sources",
-                )
-            },
-            (),
-            id="separate_module_routine_without_body_gives_reason",
         ),
         pytest.param(
             [

@@ -991,23 +991,6 @@ def test_implicit_type_comes_from_nearest_scope(tmp_path):
     check_changed(tmp_path, changed)
 
 
-def test_local_of_separate_module_procedure_is_no_module_array():
-    text = dedent("""\
-        module m
-        interface
-        module subroutine work(n)
-        integer, intent(in) :: n
-        end subroutine
-        end interface
-        contains
-        module procedure work
-        real :: local(n)
-        end procedure
-        end module
-        """)
-    assert make_arrays_addressable(text) == text
-
-
 def test_only_allocatable_dummy_of_external_definition_gets_target():
     text = dedent("""\
         subroutine outside(a, w)

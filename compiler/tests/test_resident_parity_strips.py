@@ -393,6 +393,13 @@ def test_keep_function_calls_that_cancel_in_strip_bound(sweep, call):
     assert join_strips(text, ROUTINES) == (text, [])
 
 
+@pytest.fixture(name="private_index_sweep")
+def add_private_index(sweep):
+    return sweep.replace("bi, bj, bk", "bi, bj, bk, li").replace(
+        "private(i,", "private(li,i,"
+    )
+
+
 def test_keep_function_call_in_unread_assignment(private_index_sweep):
     source = private_index_sweep.replace(
         "integer :: n", "integer, external :: f\n  integer :: n"

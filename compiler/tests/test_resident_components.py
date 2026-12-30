@@ -732,7 +732,7 @@ def test_stay_ends_at_labelled_call_on_every_iteration(tmp_path):
     routine = prepare_solver_init(tmp_path, write_labelled_solver())
 
     in_loop = routine[
-        routine.index("do 11") : routine.index("call write_values")
+        routine.index("do i = 1, 2") : routine.index("call write_values")
     ]
     assert "call resident%end_epoch()" in in_loop
 

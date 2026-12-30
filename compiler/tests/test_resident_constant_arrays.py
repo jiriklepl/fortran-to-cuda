@@ -73,7 +73,7 @@ def test_reads_become_constant_and_what_made_array_goes():
 )
 def test_loop_directives_go_with_emptied_loop(above, below):
     source = FILLED_MASK.format(
-        jump=above,
+        first=above,
         above="! note",
         opening="do i = 1, 1",
         closing=f"end do\n{below}",
@@ -98,7 +98,7 @@ def test_loop_directives_go_with_emptied_loop(above, below):
 def test_loop_directive_keeps_clause_calls(tmp_path, clause, calls):
     directive = f"!$omp parallel do {clause}"
     source = FILLED_MASK.format(
-        jump="",
+        first="",
         above=directive,
         opening="do i = 1, n",
         closing="end do\n!$omp end parallel do",
@@ -130,7 +130,7 @@ def test_loop_directive_keeps_clause_calls(tmp_path, clause, calls):
 )
 def test_uncertain_directive_binding_keeps_loop(above, below):
     source = FILLED_MASK.format(
-        jump="", above=above, opening="do i = 1, 1", closing=f"end do\n{below}"
+        first="", above=above, opening="do i = 1, 1", closing=f"end do\n{below}"
     )
     text, records = fold(source, "m::step")
     assert text == source
@@ -150,7 +150,7 @@ def test_array_named_by_loop_directive_stays_only_with_loop(
     directive, other_work
 ):
     source = FILLED_MASK.format(
-        jump="! shared(use)",
+        first="! shared(use)",
         above=directive,
         opening=f"do i = 1, 1\n  {other_work}",
         closing="end do\n!$omp end parallel do",
@@ -167,7 +167,7 @@ def test_array_named_by_loop_directive_stays_only_with_loop(
 
 def test_split_name_in_directive_does_not_match_other_array():
     source = FILLED_MASK.format(
-        jump="",
+        first="",
         above="!$omp parallel do shared(u&\n!$omp&se)",
         opening="do i = 1, 1\n  a(i) = 0",
         closing="end do",
@@ -191,7 +191,7 @@ def test_split_name_in_directive_does_not_match_other_array():
 @pytest.mark.parametrize("before", [False, True])
 def test_loop_directives_pair_across_standalone_comments(marker, before):
     source = FILLED_MASK.format(
-        jump="!$omp parallel do",
+        first="!$omp parallel do",
         above=marker if before else "",
         opening="do i = 1, 1",
         closing=f"end do\n{'' if before else marker}\n!$omp end parallel do",
@@ -215,7 +215,7 @@ def test_directive_inside_emptied_construct_keeps_construct(
     opening, closing, inside
 ):
     source = FILLED_MASK.format(
-        jump="",
+        first="",
         above="!$fort publish",
         opening=f"{opening}\n  {inside}",
         closing=closing,
@@ -236,7 +236,7 @@ def test_directive_inside_emptied_construct_keeps_construct(
 )
 def test_directives_of_inner_loop_do_not_keep_outer_construct(opening, closing):
     source = FILLED_MASK.format(
-        jump="",
+        first="",
         above=opening,
         opening="!$omp parallel do\ndo i = 1, 1",
         closing=f"end do\n!$omp end parallel do\n{closing}",
@@ -249,7 +249,7 @@ def test_directives_of_inner_loop_do_not_keep_outer_construct(opening, closing):
 @pytest.mark.parametrize("inside", ["!$fort publish", "!$unknown", "! note"])
 def test_directive_inside_continued_assignment_stays(inside):
     source = FILLED_MASK.format(
-        jump="", above="", opening="if (n > 0) then", closing="end if"
+        first="", above="", opening="if (n > 0) then", closing="end if"
     ).replace("  use = 1", f"  use(1) = &\n  {inside}\n  1")
     text, records = fold(source, "m::step")
     if inside == "! note":
@@ -835,6 +835,7 @@ FILLED_MASK = dedent("""\
     integer :: i
     allocate(use(n))
     a(1) = 5
+    {first}
     {above}
     {opening}
       use = 1
@@ -875,7 +876,9 @@ FILLED_MASK_MAIN = dedent("""\
 def test_emptied_construct_stays_only_where_its_opening_calls_function(
     tmp_path, above, opening, closing, calls
 ):
-    source = FILLED_MASK.format(above=above, opening=opening, closing=closing)
+    source = FILLED_MASK.format(
+        first="i = 0", above=above, opening=opening, closing=closing
+    )
     text, records = fold(source, "m::step")
     assert records == [{"routine": "m::step", "array": "use", "constant": "1"}]
     assert (opening in text) == (calls > 0)
@@ -914,7 +917,7 @@ def test_emptied_construct_stays_only_where_its_opening_calls_function(
 )
 def test_array_stays_where_read_involves_function(read, outcome):
     source = FILLED_MASK.format(
-        jump="", above="", opening="if (n > 0) then", closing="end if"
+        first="", above="", opening="if (n > 0) then", closing="end if"
     )
     assert "if (use(i) /= 0)" in source
     source = source.replace("if (use(i) /= 0)", f"if ({read} > 0)")
@@ -928,7 +931,7 @@ def test_array_stays_where_read_involves_function(read, outcome):
 )
 def test_array_in_bounds_of_other_array_keeps_both(bound):
     source = FILLED_MASK.format(
-        jump="", above="", opening="if (n > 0) then", closing="end if"
+        first="", above="", opening="if (n > 0) then", closing="end if"
     )
     allocation = f"allocate(other({bound}))\n"
     for old, new in (
@@ -969,7 +972,7 @@ def test_emptied_construct_stays_where_operator_or_intrinsic_name_calls_function
 ):
     opening = opening.format(expression)
     source = FILLED_MASK.format(
-        jump="", above="! note", opening=opening, closing=closing
+        first="", above="! note", opening=opening, closing=closing
     )
     text, _ = fold(source, "m::step")
     assert (opening in text) == (calls > 0)
@@ -1082,7 +1085,7 @@ def test_one_line_if_allocates_and_deallocates_mask(tmp_path):
 @pytest.mark.parametrize("action", ["allocate(use(n))", "deallocate(use)"])
 def test_one_line_if_allocation_keeps_call_in_condition(action):
     source = FILLED_MASK.format(
-        jump="", above="", opening="", closing=""
+        first="", above="", opening="", closing=""
     ).replace(f"\n{action}", f"\nif (ask(n) > 0) {action}")
     text, records = fold(source, "m::step")
     assert text == source
@@ -1136,7 +1139,7 @@ def test_one_line_if_condition_reads_element_before_call():
 
 def test_one_line_if_assignment_keeps_call_in_condition(tmp_path):
     source = FILLED_MASK.format(
-        jump="", above="if (ask(n) > 0) use(1) = 1", opening="", closing=""
+        first="", above="if (ask(n) > 0) use(1) = 1", opening="", closing=""
     )
     text, records = fold(source, "m::step")
     assert text == source
