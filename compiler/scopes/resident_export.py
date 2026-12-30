@@ -1524,6 +1524,8 @@ class _SelectedRoutine(_RoutineScan):
             record["observed"] = sorted(
                 {*(arrays_named[root] for root in fixed), *extracted.valued}
             )
+        if extracted.own_valued:
+            record["observed_if_kept"] = dict(extracted.own_valued)
 
         mark_as_alternative(record, group.outer)
         return record

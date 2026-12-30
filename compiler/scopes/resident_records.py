@@ -422,6 +422,10 @@ class EntryNests(EntryNestsRecord):
     # there.
     observed: NotRequired[list[str]]
 
+    # The routine's own arrays of this kind, by resource.
+    # The host has their values unless another Entry may keep them.
+    observed_if_kept: NotRequired[dict[str, str]]
+
     alternative_of: NotRequired[LineSpans]
 
     # The body of the loop is exported as well, for the case that the loop does

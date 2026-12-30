@@ -23,6 +23,8 @@ program main
       call end_automatic(p, w)
     case ('end_fixed')
       call end_fixed(p, w)
+    case ('end_short')
+      call end_short(p, w)
     case ('end_block')
       call end_block(p, w)
     case ('end_exit')

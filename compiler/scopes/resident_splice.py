@@ -1278,15 +1278,23 @@ def write_entry_call_block(
         bound.add(dummy)
 
     registration = bound.registration
-    if entry_nests.get("observed"):
+    observed = [
+        *entry_nests.get("observed", ()),
+        *(
+            name
+            for resource, name in entry_nests.get(
+                "observed_if_kept", {}
+            ).items()
+            if may_be_kept(resource, kept)
+        ),
+    ]
+    if observed:
         # The call reads elements of these arrays on the host.
         # Should entries keep one on the device, its values come back first.
         registration.insert(
             0,
             "        call resident%observe(["
-            + ", ".join(
-                f"resident%held({name})" for name in entry_nests["observed"]
-            )
+            + ", ".join(f"resident%held({name})" for name in observed)
             + "])",
         )
 

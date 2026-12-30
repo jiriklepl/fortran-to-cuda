@@ -36,6 +36,7 @@ ENDINGS = [
     Ending("end_assigned", "end subroutine"),
     Ending("end_automatic", "end subroutine"),
     Ending("end_fixed", "contains"),
+    Ending("end_short", "end subroutine", launches=2),
     Ending("end_block", "end block"),
     Ending("end_exit", "exit"),
     Ending("end_object", "end subroutine"),

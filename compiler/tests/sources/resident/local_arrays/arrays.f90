@@ -57,6 +57,20 @@ contains
     subroutine idle()
     end subroutine
   end subroutine
+  ! The loop gets each element of so short an array by value.
+  subroutine end_short(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8) :: v(4)
+    integer :: i, k
+    v = w(1:4)
+    call double(v)
+    do i = 1, size(p)
+      do k = 1, 4
+        p(i) = p(i) / v(k)
+      end do
+    end do
+  end subroutine
   subroutine end_block(p, w)
     real(8), intent(inout) :: p(:)
     real(8), intent(in) :: w(:)
