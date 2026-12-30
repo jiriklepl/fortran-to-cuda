@@ -2407,6 +2407,28 @@ def test_next_head_reuses_only_base_in_place(repository, tmp_path, monkeypatch):
     assert out[out.index(totals) :] == fresh[fresh.index(totals) :]
 
 
+@needs_fortran
+@pytest.mark.parametrize("name", ["Python", "fparser", "islpy"])
+def test_other_version_prepares_again(repository, tmp_path, monkeypatch, name):
+    check_application(repository, tmp_path / "first")
+
+    # Python looks here before the installed packages.
+    folder = tmp_path / "packages"
+    metadata = folder / f"{name}-0.dist-info/METADATA"
+    metadata.parent.mkdir(parents=True)
+    if name == "Python":
+        (folder / "sitecustomize.py").write_text(
+            'import sys\n\nsys.version = sys.version.replace(".", ".9", 1)\n'
+        )
+    else:
+        metadata.write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 0\n"
+        )
+    monkeypatch.setenv("PYTHONPATH", str(folder))
+    out = check_application(repository, tmp_path / "second")
+    assert "Preparing base" in out
+
+
 def add_input(repository, description, source):
     """
     Point `description` at a separate checkout, in `source`, of the `src`

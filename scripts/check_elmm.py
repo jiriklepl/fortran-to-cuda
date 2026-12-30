@@ -21,9 +21,10 @@ the results. The base checks the inputs it needs against its own description.
 The gate prepares the base first, then the head. It builds nothing.
 It reuses completed preparations in $XDG_CACHE_HOME/ftc/check-elmm
 (default ~/.cache/ftc/check-elmm) when the commit, description, variant,
-input revisions and files, and preprocessor match. It prepares afresh
-when it cannot identify the inputs. Comparisons sharing a cache folder
-prepare one side at a time. Reuse does not wait for the preparation lock.
+input revisions and files, preprocessor, and versions of Python, fparser and
+islpy match. It prepares afresh when it cannot identify the inputs.
+Comparisons sharing a cache folder prepare one side at a time. Reuse does not
+wait for the preparation lock.
 
 It prints the two commits and the report's folder. Then it says how many
 generated .f90, .cu and .hpp files it compared, how many changed and how many
@@ -79,6 +80,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -88,6 +90,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -427,11 +430,12 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             executable,
             hash_file(Path(executable)),
         )
+        packages = [version(name) for name in ("fparser", "islpy")]
         sources = [
             (name, str(path), resolve_commit(path, "HEAD"), hash_tree(path))
             for name, path in sorted(options.inputs.items())
         ]
-    except (OSError, SetupError):
+    except (OSError, PackageNotFoundError, SetupError):
         # A description can accept inputs without an identifiable checkout.
         return None
 
@@ -441,6 +445,8 @@ def find_cache_folder(side: Side, options: PreparationOptions) -> Path | None:
             str(options.description),
             options.variant,
             preprocessor,
+            platform.python_version(),
+            packages,
             sources,
         ]
     )
