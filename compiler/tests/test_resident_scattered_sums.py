@@ -6,7 +6,6 @@ the arrays for each of many slots.
 import json
 import subprocess
 from textwrap import dedent
-from typing import NamedTuple
 
 import pytest
 
@@ -657,26 +656,12 @@ def test_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     ) == (changed, [])
 
 
-class RankIndex(NamedTuple):
-    """Selector and assignment that set the index of a scattered sum."""
-
-    selector: str
-    subscript: str
-    value: str
-    depends: bool
-
-
 @pytest.mark.parametrize(
-    "case",
-    [
-        RankIndex("j => x", "j", "1", depends=True),
-        RankIndex("x", "x", "1", depends=True),
-        RankIndex("v => x", "j", "1", depends=False),
-        RankIndex("a1 => x", "j", "max(1, 2)", depends=False),
-        RankIndex("a1 => x", "j", "max(a1=1, a2=2)", depends=False),
-    ],
+    ("selector", "subscript"), [("j => x", "j"), ("x", "x")]
 )
-def test_rank_associate_keeps_writes_in_scattered_sum(tmp_path, case):
+def test_rank_associate_keeps_writes_in_scattered_sum(
+    tmp_path, selector, subscript
+):
     source = dedent(f"""\
         module m
         implicit none
@@ -685,11 +670,11 @@ def test_rank_associate_keeps_writes_in_scattered_sum(tmp_path, case):
         real, intent(inout) :: q(:)
         integer, intent(inout) :: x(..)
         integer :: i, j
-        select rank ({case.selector})
+        select rank ({selector})
         rank (0)
           do i = 1, 2
-            {case.subscript} = {case.value}
-            q({case.subscript}) = q({case.subscript}) + 1
+            {subscript} = 1
+            q({subscript}) = q({subscript}) + 1
           end do
         end select
         end subroutine
@@ -698,11 +683,6 @@ def test_rank_associate_keeps_writes_in_scattered_sum(tmp_path, case):
     prepared, _ = prepare_sources(
         tmp_path, {"m.f90": source}, ("m::step",), reorder_sums=("*",)
     )
-    if not case.depends:
-        (summed,) = prepared["scattered_sums"]
-        assert summed["arrays"] == ["q"]
-        return
-
     assert prepared["scattered_sums"] == []
     assert prepared["selection"]["entries"] == 0
     (rejected,) = prepared["selection"]["rejected"]

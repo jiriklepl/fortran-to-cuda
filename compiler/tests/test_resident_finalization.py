@@ -36,6 +36,7 @@ JUMP_IN_BLOCK = (
     .replace(
         "if (k==1) return",
         dedent("""\
+            i = 0
             block
               type(token) :: obj
               obj%id = k
@@ -105,6 +106,9 @@ def prepare_step_report(
     """
     Prepare a step that runs the same increment before the statement under
     test.
+
+    Nothing reads the loop variable of the increment, wherever the statement may
+    branch to.
     """
     source = (
         FINAL.read_text()
@@ -114,7 +118,7 @@ def prepare_step_report(
         )
         .replace("type(token) :: obj", declaration)
         .replace("    obj%id = k", "")
-        .replace("if (k==1) return", action)
+        .replace("if (k==1) return", f"i = 0\n{action}")
         .replace("end module", extra + "end module")
     )
     report, _ = prepare_sources(

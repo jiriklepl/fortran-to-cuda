@@ -31,7 +31,7 @@ def test_branch_to_nest_precedes_dispatch_and_host_access(tmp_path):
             dispatch.index("resident%active")
             < dispatch.index("fort_device_run(")
             < dispatch.index("resident%host_takes(")
-            < dispatch.index("do i = 1, n")
+            < dispatch.rindex("do i = 1, n")
         )
 
 
