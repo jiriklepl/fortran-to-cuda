@@ -24,6 +24,7 @@ from compiler.frontend.syntax import (
     list_reference_parts,
 )
 from compiler.resident.callees import resolve_name_at
+from compiler.resident.names import read_generic_specs
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_calls import (
@@ -43,6 +44,9 @@ _THREADING = re.compile(r"(?i)(?!cancel).*(?:parallel|teams|\btask(?:loop)?\b)")
 
 # The name of a construct that holds one DO loop, and may go without an end.
 _HOLDING_LOOP = re.compile(r"(?i)[a-z\s]*(?:do|simd|loop|distribute)\b")
+
+# An operator, which may run a routine of a source.
+_OPERATOR = re.compile(r"\.[a-z]+\.|\*\*|//|[=/<>]=|[-+*/<>]")
 
 # A line that may hold a call that is not read: an INCLUDE line, or one that
 # only OpenMP reads, where the source does not parse with it, or where fixed
@@ -143,15 +147,23 @@ def _read_calls(
     """
     model = facts.get_call_model()
     scopes, routines = model.scopes[name], model.routines
-    found = [
-        callees
+    clauses = " ".join(
+        directive.lower()
         for number, directive in lines.directives.items()
         if lines.holds(number)
-        for written in NAME.findall(directive.lower())
+    )
+    found = [
+        callees
+        for written in NAME.findall(clauses)
         for callees in (
             routines.bindings.get(written),
             resolve_name_at(written, scopes.routine.node, scopes, routines),
         )
+    ]
+    found += [
+        routines.operators.get(spec)
+        for symbol in _OPERATOR.findall(clauses)
+        for spec in read_generic_specs(f"operator({symbol})")
     ]
 
     opaque = any(map(_UNREAD.match, lines.source[lines.first - 1 : lines.last]))

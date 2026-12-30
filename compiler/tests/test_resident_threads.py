@@ -299,6 +299,18 @@ CALL_FORMS = {
         {"count_large"},
         clause="num_threads(count_large(q(:,1), n))",
     ),
+    "operator in clause": CallForm(
+        "q(1,j) = 0",
+        {"scale_field"},
+        FIELD,
+        clause="num_threads(int(.scaled. fields(1)))",
+    ),
+    "redefined operator in clause": CallForm(
+        "q(1,j) = 0",
+        {"scale_field"},
+        f"interface operator(-)\n  procedure scale_field\nend interface\n{FIELD}",
+        clause="num_threads(int(-fields(1)))",
+    ),
     # Threads make no call of a routine of the module.
     "intrinsic": CallForm("call random_number(q(:,j))", set()),
     "OpenMP library": CallForm(
