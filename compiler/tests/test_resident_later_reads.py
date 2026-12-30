@@ -444,6 +444,29 @@ UNREAD = {
         y=1,
         launches=1,
     ),
+    # A CASE keeps its directive.
+    "observed_in_case": Example(
+        """\
+        do i = 1, 5
+          x(i) = x(i) + 1
+        end do
+        trip = 0
+        do while (trip < 2)
+          trip = trip + 1
+          select case (k)
+          case (1)
+            !$fort observe(x)
+            do i = 1, 5
+              !$fort host
+              hist(i) = hist(i) + x(i)
+            end do
+          end select
+        end do
+        y(1) = hist(5)
+        """,
+        y=12,
+        launches=1,
+    ),
     # The host restores the variable, which only the bounds decide.
     "variable_of_loop": Example(
         """\

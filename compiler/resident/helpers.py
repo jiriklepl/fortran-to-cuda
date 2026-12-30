@@ -2305,8 +2305,9 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
     condition: that is done where the selector is a variable or a component of
     one (``points(m)%component``). A CASE DEFAULT becomes the ELSE, wherever it
     stands, since no two cases share a value. A selector compared with LOGICAL
-    values is left as it is. Returns None where the routine has no construct
-    that can be written so.
+    values is left as it is, and so is a construct that would lose a
+    directive. Returns None where the routine has no construct that can be
+    written so.
     """
     execution = find_part(scope.node, "Execution_Part")
     for construct in walk(execution) if execution is not None else ():
@@ -2410,6 +2411,16 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
 
         if cases:
             output.append((last, f"{indent}end if\n"))
+
+        # The parser puts the comments above a loop into the loop, whose lines
+        # begin with its first statement.
+        # Losing a directive there would change what the loop means.
+        written = {number for number, _ in output}
+        if any(
+            line.lstrip().startswith("!$") and number not in written
+            for number, line in enumerate(lines[first - 1 : last], first)
+        ):
+            continue
         return Edit.replace_with_origins(first, last, output)
     return None
 
