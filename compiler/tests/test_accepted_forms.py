@@ -158,8 +158,8 @@ ROUTINE_FORMS = {
         statement="select rank (x)\nrank (1)\nx(1) = 1\nend select",
     ),
     "unknown form": Form(
-        "Type_Param_Def_Stmt",
-        "kind :: k",
+        "an unknown form (Type_Param_Name_List)",
+        "type :: t(k)",
         declaration="type :: t(k)\ninteger, kind :: k\nend type",
     ),
 }

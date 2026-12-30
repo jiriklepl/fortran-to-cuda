@@ -76,7 +76,12 @@ See [why](../docs/adr/0001-supported-fortran.md).
 | --- | --- |
 | `FINAL` binding, submodule, separate module procedure or main program without a `PROGRAM` statement | Preparation stops and names the line. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
-| `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray or assumed rank in a Routine | FTC doesn't select or follow the Routine and ends the epoch before a call to it. `refused` in `prepared.json` lists it. Preparation stops if the description names the Routine or if a stay may be open in it. |
+| `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray or assumed rank in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
+
+`refused` in `prepared.json` lists each refused Routine. Preparation stops if the description names one
+or if a stay may be open in it. A branch to a label includes alternate `RETURN` and `ERR=`, `END=` or `EOR=`.
+A labelled `DO` or `FORMAT` without a branch is accepted, and so is `EQUIVALENCE` in a Routine,
+though a Nest that uses such storage stays on the host.
 
 List the refused forms of a folder of sources without preparing them.
 

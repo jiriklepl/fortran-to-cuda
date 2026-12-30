@@ -291,7 +291,7 @@ def _name_refused_form(node: Base, kind: str) -> str | None:
     if kind.endswith("_Spec") and _is_branching_specifier(node):
         return _BRANCH
     if kind.removesuffix("_List") not in ACCEPTED:
-        return f"{kind}, a form it does not know"
+        return f"an unknown form ({kind})"
     return None
 
 
