@@ -412,7 +412,6 @@ def test_forms_that_resemble_refused_ones_are_accepted(tmp_path):
         ("use other, only: f => g", "integer :: i", True),
         ("implicit none", "integer :: f, i", False),
         ("integer :: f(9)", "integer :: f, i", False),
-        ("integer :: f", "integer :: i", False),
     ],
 )
 def test_first_assignment_to_element_is_told_from_statement_function(
@@ -441,15 +440,22 @@ def test_first_assignment_to_element_is_told_from_statement_function(
     )
 
 
-@pytest.mark.parametrize("implicit", ["", "implicit integer (f)"])
-def test_unclear_first_assignment_stops_preparation(tmp_path, implicit):
-    # The module may bring an array, but nothing shows it.
+@pytest.mark.parametrize(
+    ("host", "own"),
+    [
+        ("", "use other"),
+        ("implicit none", "implicit integer (f)"),
+        # The module may bring an array that hides the variable of the host.
+        ("integer :: f", "use other"),
+    ],
+)
+def test_unclear_first_assignment_stops_preparation(tmp_path, host, own):
     source = dedent(f"""\
         module flow
-          use other
+          {host}
         contains
           subroutine step()
-            {implicit}
+            {own}
             f(i) = 2*i
           end subroutine
         end module

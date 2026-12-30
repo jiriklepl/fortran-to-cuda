@@ -309,9 +309,10 @@ def _find_statement_function(routine: Base) -> Refusal | None:
     """
     Find the first statement function of a routine: ``half(x) = x/2``.
 
-    The parser reads it as an assignment to an array element, so the innermost
-    scope that shows what the name is decides.
-    An assignment to a name that no scope shows may be either.
+    The parser reads it as an assignment to an array element.
+    It is one if the routine declares the name, but no array.
+    A name that the routine does not declare may be either, unless IMPLICIT
+    NONE holds or a host shows an array.
     """
     statement = next(
         (
@@ -331,18 +332,18 @@ def _find_statement_function(routine: Base) -> Refusal | None:
         return None
 
     name = get_reference_name(target)
+    form = _STATEMENT_FUNCTION
     is_array = _shows_array(routine, name)
     if is_array is None:
         # A statement function has a type, so IMPLICIT NONE rules it out.
         if name[0] not in find_implicit_types(routine):
             return None
 
+        form = _UNCLEAR_FUNCTION
         hosts = (_shows_array(scope, name) for scope in walk_ancestors(routine))
-        is_array = next((shown for shown in hosts if shown is not None), None)
+        is_array = next((shown for shown in hosts if shown is not None), False)
     if is_array:
         return None
-
-    form = _UNCLEAR_FUNCTION if is_array is None else _STATEMENT_FUNCTION
     return Refusal(form, _read_first_line(statement))
 
 
