@@ -6,6 +6,7 @@ from typing import NamedTuple
 import pytest
 
 from compiler.tests.resident_application_support import (
+    fit_lines,
     prepare_sources,
     read_routine_text,
 )
@@ -56,9 +57,6 @@ class Case(NamedTuple):
 def write_source(case: Case) -> str:
     """Write the module of a case and its further program units."""
 
-    def fit(text: str, margin: int) -> str:
-        return indent(text, " " * margin).strip()
-
     source = dedent(f"""\
         module m
           use iso_c_binding
@@ -72,7 +70,7 @@ def write_source(case: Case) -> str:
           type, extends(frame) :: sframe
             integer :: extra = 0
           end type
-          {fit(case.declarations, 10)}
+          {fit_lines(case.declarations, 10)}
           interface
             subroutine pcreate(f, p) bind(c)
               import
@@ -87,24 +85,24 @@ def write_source(case: Case) -> str:
             integer, intent(in) :: n
             real(8), contiguous, intent(inout) :: a(:)
             {case.d}
-            {fit(case.locals, 12)}
+            {fit_lines(case.locals, 12)}
             integer :: i
             do i = 1, n
               d%u(i) = a(i)
             end do
-            {fit(case.statements, 12)}
+            {fit_lines(case.statements, 12)}
           end subroutine
           subroutine save_p(p) bind(c)
             type(c_ptr), value :: p
             type(frame), pointer :: d
             call c_f_pointer(p, d)
-            {fit(case.body, 12)}
+            {fit_lines(case.body, 12)}
           end subroutine
           subroutine save_d(d)
             type(frame) :: d
             print *, d%u
           end subroutine
-          {fit(case.routines, 10)}
+          {fit_lines(case.routines, 10)}
         end module
         """)
     for old, new in case.edits:

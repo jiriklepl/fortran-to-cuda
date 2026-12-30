@@ -9,6 +9,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     build_programs,
     check_queue_modes,
+    fit_lines,
     prepare_sources,
     read_routine_text,
 )
@@ -57,15 +58,17 @@ class Case(NamedTuple):
 def write_work(case: Case) -> str:
     """Write the module of a case and its further program units."""
 
-    def fit(text: str, margin: int) -> str:
-        return indent(text, " " * margin).strip()
-
     source = WORK.read_text()
     for old, new in (
-        Edit("  interface\n", f"  {fit(case.declarations, 2)}\n  interface\n"),
-        Edit("end module", f"  {fit(case.routines, 2)}\nend module"),
-        Edit("integer :: i\n", f"integer :: i\n    {fit(case.locals, 4)}\n"),
-        Edit(START, fit(case.start, 4)),
+        Edit(
+            "  interface\n",
+            f"  {fit_lines(case.declarations, 2)}\n  interface\n",
+        ),
+        Edit("end module", f"  {fit_lines(case.routines, 2)}\nend module"),
+        Edit(
+            "integer :: i\n", f"integer :: i\n    {fit_lines(case.locals, 4)}\n"
+        ),
+        Edit(START, fit_lines(case.start, 4)),
         *case.edits,
     ):
         assert source.count(old) == 1, old
@@ -106,18 +109,8 @@ def list_accesses(prepared):
         Case(),
         Case(START.replace("c_funloc", "address"), edits=(RENAMED_FUNCTION,)),
         Case(START.replace("save_p", "note"), edits=(RENAMED_ROUTINE,)),
-        # C runs what the Routine calls as well.
-        Case(
-            START.replace("save_p", "relay"),
-            routines=dedent("""\
-                recursive subroutine relay(p) bind(c)
-                  type(c_ptr), value :: p
-                  call save_p(p)
-                end subroutine
-                """),
-        ),
     ],
-    ids=["own names", "renamed c_funloc", "renamed Routine", "callee"],
+    ids=["own names", "renamed c_funloc", "renamed Routine"],
 )
 def test_routine_handed_to_c_asks_for_nothing(tmp_path, case, reach):
     prepared, texts = prepare_case(tmp_path, case, reach=reach)
@@ -126,6 +119,57 @@ def test_routine_handed_to_c_asks_for_nothing(tmp_path, case, reach):
     # The start of the thread, the direct call and the join.
     assert list_accesses(prepared) == [("work::step", "arrays", ["v"])] * 3
     assert "resident" not in read_routine_text(texts["saves.f90"], "save_p")
+
+
+# A Routine for C that calls another one.
+RELAY = dedent("""\
+    recursive subroutine relay(p) bind(c)
+      type(c_ptr), value :: p
+      call {}
+    end subroutine
+    """)
+
+
+def test_callee_of_handed_routine_asks_for_nothing(tmp_path):
+    prepared, texts = prepare_case(
+        tmp_path,
+        Case(
+            START.replace("save_p", "relay"),
+            routines=RELAY.format("save_p(p)"),
+        ),
+    )
+    assert prepared["selection"]["entries"] == 2
+    assert list_accesses(prepared) == [("work::step", "arrays", ["v"])] * 3
+    assert "resident" not in read_routine_text(texts["saves.f90"], "save_p")
+
+
+@pytest.mark.parametrize("calls", ["call double(n)", ""])
+def test_reach_selects_what_selection_also_calls(tmp_path, calls):
+    prepared, _ = prepare_case(
+        tmp_path,
+        Case(
+            f"{calls}\n{START.replace('save_p', 'relay')}",
+            routines=RELAY.format("double(size(v))")
+            + dedent("""\
+                subroutine double(n)
+                  integer, intent(in) :: n
+                  integer :: k
+                  do k = 1, n
+                    v(k) = 2 * v(k)
+                  end do
+                end subroutine
+                """),
+        ),
+        reach=True,
+    )
+    # An Entry may run in the thread, so the epoch ends before it starts.
+    assert prepared["selection"]["entries"] == (3 if calls else 2)
+    ends = [
+        finding["access"] == "leave"
+        for finding in prepared["audit"]
+        if "pthread_create" in finding["text"].lower()
+    ]
+    assert ends == [bool(calls)]
 
 
 # `step` calls the Routine of `others` that has the name `save_p` as well.
@@ -234,6 +278,19 @@ SETUP_INTERFACE = dedent("""\
     end interface
     """)
 
+# A Routine that has nothing to do with `v`, and one that runs what it gets.
+REPORT = dedent("""\
+    subroutine report(p) bind(c)
+      type(c_ptr), value :: p
+    end subroutine
+    """)
+APPLY = dedent("""\
+    subroutine apply(run)
+      procedure(save_p) :: run
+      call run(c_null_ptr)
+    end subroutine
+    """)
+
 HANDING = {
     "keyword": Case(START.replace("(save_p)", "(x=save_p)")),
     "kept address": Case(
@@ -322,6 +379,13 @@ HANDING = {
         locals="type(task) :: job",
         declarations=TASK,
     ),
+    "copy of pointer": Case(
+        f"first => save_p\nrun => first\n{START.replace('save_p', 'run')}",
+        locals=f"{POINTER}, first",
+    ),
+    "initial target": Case(
+        START.replace("save_p", "run"), locals=f"{POINTER} => save_p"
+    ),
     # The interface of `register` has BIND(C).
     "Routine itself": Case("call register(save_p)", locals=REGISTER),
     # The included file and the missing module may give a name any meaning.
@@ -370,26 +434,20 @@ def test_equivalent_forms_hand_routine_to_c(tmp_path, case):
 
 # What does not give C the Routine `save_p`.
 KEEPING = {
-    "other Routine": Case(
-        START.replace("save_p", "report"),
-        routines=dedent("""\
-            subroutine report(p) bind(c)
-              type(c_ptr), value :: p
-            end subroutine
-            """),
+    "other Routine": Case(START.replace("save_p", "report"), routines=REPORT),
+    "wrapper of other Routine": Case(
+        "call launch(report)\ncall apply(save_p)",
+        routines=LAUNCH + REPORT + APPLY,
+    ),
+    "pointer at other Routine": Case(
+        "run => report\ncall apply(save_p)\n" + START.replace("save_p", "run"),
+        locals=POINTER,
+        routines=REPORT + APPLY,
     ),
     "array of same name": Case(
         "i = address(save_i)", locals="integer :: address(3), save_i = 1"
     ),
-    "Routine of sources": Case(
-        "call apply(save_p)",
-        routines=dedent("""\
-            subroutine apply(run)
-              procedure(save_p) :: run
-              call run(c_null_ptr)
-            end subroutine
-            """),
-    ),
+    "Routine of sources": Case("call apply(save_p)", routines=APPLY),
     # A library runs what it gets while it is called.
     "library": Case("call solve(save_p)", locals="external :: solve"),
     "library with interface": Case(

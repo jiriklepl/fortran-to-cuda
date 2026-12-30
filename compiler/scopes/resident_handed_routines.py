@@ -207,6 +207,10 @@ def read_routine_argument(
             facts, scopes.names.look_at(value), str(value).lower()
         )
     ):
+        if REENTRANT in targets:
+            targets |= _get_pointer_targets(facts).get(
+                str(value).lower(), set()
+            )
         return targets
 
     # A data component can share a name with a pointer to a routine
@@ -329,6 +333,41 @@ def _get_pointer_components(facts: ExportFacts) -> dict[str, set[str]]:
     )
 
 
+def _get_pointer_targets(facts: ExportFacts) -> dict[str, set[str]]:
+    """Collect what ``run => save`` gives pointers of each name, once."""
+
+    def collect_targets() -> dict[str, set[str]]:
+        targets: dict[str, set[str]] = {}
+        for pointer, routines in _list_pointer_assignments(facts):
+            if kind_of(pointer) == "Name":
+                name = str(pointer).lower()
+                targets.setdefault(name, set()).update(routines)
+        return targets
+
+    return facts.answers("pointer targets", (), collect_targets)
+
+
+def _list_pointer_assignments(
+    facts: ExportFacts,
+) -> Iterator[tuple[Base, set[str]]]:
+    """
+    List each pointer that a statement assigns, with the Routines it gets.
+
+    None are listed for data, and for a target that no source shows.
+    """
+    for scopes in facts.get_call_model().scopes.values():
+        for node in walk(find_part(scopes.routine.node, "Execution_Part")):
+            if kind_of(node) != "Pointer_Assignment_Stmt":
+                continue
+            routines = _read_named_routine(
+                facts,
+                scopes.names.look_at(node),
+                str(get_pointer_target(node)).lower(),
+            )
+            for pointer in list_reassociated_objects(node):
+                yield pointer, routines
+
+
 def _collect_components(facts: ExportFacts) -> dict[str, set[str]]:
     """Collect all targets assigned to each pointer component by name."""
     model = facts.get_call_model()
@@ -352,23 +391,12 @@ def _collect_components(facts: ExportFacts) -> dict[str, set[str]]:
                     or {REENTRANT}
                 )
 
-    for scopes in model.scopes.values():
-        for node in walk(find_part(scopes.routine.node, "Execution_Part")):
-            if kind_of(node) != "Pointer_Assignment_Stmt":
-                continue
-            for obj in list_reassociated_objects(node):
-                if kind_of(obj) != "Data_Pointer_Object":
-                    continue
-                component = str(list_reference_parts(obj)[-1]).lower()
-                if component in components:
-                    components[component].update(
-                        _read_named_routine(
-                            facts,
-                            scopes.names.look_at(node),
-                            str(get_pointer_target(node)).lower(),
-                        )
-                        or {REENTRANT}
-                    )
+    for pointer, routines in _list_pointer_assignments(facts):
+        if kind_of(pointer) != "Data_Pointer_Object":
+            continue
+        component = str(list_reference_parts(pointer)[-1]).lower()
+        if component in components:
+            components[component].update(routines or {REENTRANT})
     return components
 
 

@@ -186,9 +186,10 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
 
 ### Routines handed to C
 
-C may run a Routine on a thread of its own. FTC therefore neither follows nor reaches a Routine that a call hands
-to C, nor what this Routine calls. They ask for no Host access, and their effects are handled at the calls of
-other Routines.
+C may run a Routine on a thread of its own. FTC therefore neither follows a Routine that a call hands to C, nor what
+this Routine calls. They ask for no Host access, and their effects are handled at the calls of other Routines.
+`reach` leaves out the Routine that is handed over, but selects what your selection calls as well. The epoch then
+ends at a call that hands over a Routine that may run one of its Entries.
 
 | Handed to C | Example |
 | --- | --- |
@@ -196,9 +197,10 @@ other Routines.
 | The Routine itself, to Outside code with `BIND(C)` | `call register(save)` |
 | The same in a line that only OpenMP compiles | `!$ call register(c_funloc(save))` |
 
-Where FTC cannot tell which Routine a procedure pointer or Dummy argument stands for, each Routine that one may
-stand for counts. It does not look into files of `INCLUDE` lines. Any other library is taken to run the
-[callbacks](#callbacks) it gets only while it is called.
+For `c_funloc(run)` with a Dummy argument `run`, the Routines count that known calls hand over. For a procedure
+pointer, those count that `run => note` gives it, in any Routine. Where FTC finds none, each Routine counts that
+something besides a call names. FTC does not look into files of `INCLUDE` lines. Any other library is taken to run
+the [callbacks](#callbacks) it gets only while it is called.
 
 ### Objects passed by C address
 
