@@ -1,6 +1,7 @@
 ! Each round allocates another array where the last local array may have stood.
 program main
   use arrays
+  use stores
   implicit none
   integer, parameter :: n = 24
   real(8), allocatable :: p(:), w(:), other(:)
@@ -36,6 +37,16 @@ program main
       call return_in_branch(p, w)
     case ('return_after_read')
       call return_after_read(p, w)
+    case ('hide_by_associate')
+      call hide_by_associate(p, w)
+    case ('hide_from_exit')
+      call hide_from_exit(p, w)
+    case ('hide_by_use')
+      call hide_by_use(p, w)
+    case ('hide_by_declaration')
+      call hide_by_declaration(p, w)
+    case ('hide_by_guard')
+      call hide_by_guard(p, w)
     case ('keep_saved')
       call keep_saved(p, w)
     case ('free_array')
@@ -49,5 +60,6 @@ program main
     deallocate(other)
   end do
   !$fort close
+  print '(4f12.6)', stored(1, 1), stored(n, 1), renamed(1, 1), renamed(n, 1)
   deallocate(p, w)
 end program

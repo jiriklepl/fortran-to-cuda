@@ -555,6 +555,19 @@ class _RoutineScan:
             item["object"] = item["name"].rsplit("%", 1)[0]
         return item
 
+    def _means_array(self, item: ArrayItem, at: Base) -> bool:
+        """Tell whether the name of an array means it at a statement."""
+        name, resource = item["name"], item["resource"]
+        scopes = self.facts.get_routine_scopes(self.routine)
+        return not scopes.is_associate_name(
+            name.split("%", 1)[0], at
+        ) and can_name_resource(
+            self.analysis,
+            find_source_scope(self.analysis, at, self.routine.scope),
+            name,
+            resource,
+        )
+
     def collect_uses(self, nodes: Sequence[Base]) -> HostCode:
         """
         Collect what host code uses.
@@ -643,6 +656,20 @@ class _RoutineScan:
             else:
                 item["access"] = "read"
                 found["arrays"].append(item)
+
+        # Control can leave where the name of an array that ends means something
+        # else, as in ``associate (v => w)``.
+        ending = {
+            binding.root
+            for node in nodes
+            for item in walk(node)
+            for binding in self.facts.ending_arrays.get(id(item), ())
+        }
+        for item in found["arrays"]:
+            if item["resource"] in ending and not self._means_array(
+                item, nodes[0]
+            ):
+                item["unnameable"] = True
 
         # A local declaration or USE can hide a different array
         # outside a BLOCK, also when a loop gets one Host access.

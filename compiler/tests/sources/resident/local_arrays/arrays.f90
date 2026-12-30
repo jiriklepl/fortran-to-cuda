@@ -1,5 +1,10 @@
+module stores
+  implicit none
+  real(8) :: stored(24, 2) = 1, renamed(24, 2) = 1
+end module
 ! Routines whose own array an Entry binds, by the way that the array ends.
 module arrays
+  use stores, only: stored
   implicit none
   logical :: early = .false.
   type box
@@ -131,6 +136,73 @@ contains
     v = 2 * w
     call double(v)
     if (v(1) > 0) return
+    p = p + v
+  end subroutine
+  ! The name of the array means something else where control leaves.
+  subroutine hide_by_associate(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8) :: v(24)
+    v = 2 * w
+    call divide(p, v)
+    associate (v => stored(:, 1))
+      call double(v)
+      if (early) return
+    end associate
+    p = p + v
+  end subroutine
+  subroutine hide_from_exit(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    part: block
+      real(8) :: v(24)
+      v = 2 * w
+      call divide(p, v)
+      associate (v => stored(:, 1))
+        call double(v)
+        if (early) exit part
+      end associate
+      p = p + v
+    end block part
+  end subroutine
+  subroutine hide_by_use(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8) :: v(24)
+    v = 2 * w
+    call divide(p, v)
+    block
+      use stores, only: v => renamed
+      call double(v(:, 1))
+      if (early) return
+    end block
+    p = p + v
+  end subroutine
+  subroutine hide_by_declaration(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8), allocatable :: v(:)
+    v = 2 * w
+    call divide(p, v)
+    block
+      integer :: v
+      v = size(w)
+      if (v > 3) return
+    end block
+    p = p + v
+  end subroutine
+  subroutine hide_by_guard(p, w)
+    real(8), intent(inout) :: p(:)
+    real(8), intent(in) :: w(:)
+    real(8), allocatable :: v(:)
+    class(*), allocatable :: any
+    allocate(any, source=size(w))
+    v = 2 * w
+    call divide(p, v)
+    select type (v => any)
+    type is (integer)
+      if (v > 3) return
+    end select
     p = p + v
   end subroutine
   subroutine double(v)
