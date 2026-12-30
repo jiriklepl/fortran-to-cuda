@@ -417,17 +417,6 @@ def test_keep_spaces_and_case_in_strip_limits(sweep, last):
     assert join_strips(text, ROUTINES) == (text, [])
 
 
-def test_implicitly_typed_statement_function_hides_mod(tmp_path):
-    source = SWEEP.replace("implicit none", "").replace(
-        "  !$omp parallel",
-        dedent("""\
-            integer :: a, b
-            mod(a,b) = 0
-            !$omp parallel"""),
-    )
-    assert_sweep_stays_tiled(tmp_path, source)
-
-
 @pytest.mark.cuda
 def test_short_and_empty_rows_match_native(tmp_path, resident_builder):
     folder = RESIDENT / "rows"

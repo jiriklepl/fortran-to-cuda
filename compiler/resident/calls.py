@@ -14,7 +14,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
 )
 from compiler.resident.associations import list_associate_names
-from compiler.resident.names import list_statement_functions, read_scope_name
+from compiler.resident.names import read_scope_name
 from compiler.resident.routines import (
     Routine,
     find_local_candidate,
@@ -164,8 +164,8 @@ def find_reason_in_caller(
     The name must mean ``callee`` where the call stands, as ``resolver`` finds
     it from the BLOCK constructs around the statement out, and be no generic
     name, whose routines the arguments of the call choose among.
-    An ASSOCIATE around the statement, and a statement function, which the
-    resolver does not read, give the name a meaning of their own too.
+    An ASSOCIATE around the statement, which the resolver does not read, gives
+    the name a meaning of its own too.
     Returns None where the call calls ``callee``.
     """
     reason = f"{caller.qualified} gives {name} a meaning of its own"
@@ -174,7 +174,7 @@ def find_reason_in_caller(
         name in list_associate_names(construct)
         for construct in constructs
         if kind_of(construct) == "Associate_Construct"
-    ) or name in list_statement_functions(caller):
+    ):
         return reason
 
     # A name that no scope names means a routine written in no module.

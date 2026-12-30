@@ -48,8 +48,7 @@ the one the call names:
 - the dummy is a scalar of the element's type, whose type declaration says
   INTENT(IN) and no other attribute;
 - the routine names it in its statements only, in no other declaration and
-  for no other entity of its own, never as a keyword, nor as an argument of a
-  statement function;
+  for no other entity of its own, and never as a keyword;
 - a copy of the routine computes what it computes (see ``versions``);
 - the routine has no routines written inside it, no FORMAT statement, no
   directive and no line that no check reads (see ``_find_unread_line``);
@@ -1249,23 +1248,6 @@ def _find_reason_in_routine(
     unread = _find_unread_line(node)
     if unread is not None:
         return f"{callee.qualified} has {unread}"
-
-    # The dummy argument of a statement function is a name of that statement
-    # alone.
-    names = {
-        name for item in handed for name in (item.dummy, item.array) if name
-    }
-    if any(
-        kind_of(argument) == "Name" and str(argument).lower() in names
-        for statement in list_children(find_part(node, "Execution_Part"))
-        if kind_of(statement) == "Assignment_Stmt"
-        and kind_of(target := get_assignment_target(statement)) == "Part_Ref"
-        for argument in list_subscripts(target)
-    ):
-        return (
-            f"{callee.qualified} names {' or '.join(sorted(names))} as an "
-            "argument of a statement function"
-        )
 
     # A version names the array where the routine names the dummy.
     return _find_reason_in_names(

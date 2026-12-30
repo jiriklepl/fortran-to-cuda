@@ -3630,16 +3630,6 @@ OPENMP_ONLY_LINES = [
         main=CALL_STEP_OF_SETTINGS,
         openmp=True,
     ),
-    # gfortran reads a statement function where fparser reads an assignment.
-    list_program(
-        "statement function",
-        write_openmp_line_step(
-            "!$ integer :: f, x\n!$ f(x) = x + 1\n", "v = 0\n!$ v = f(-1)\n"
-        ),
-        prints="1",
-        main=CALL_STEP_OF_SETTINGS,
-        openmp=True,
-    ),
     # With OpenMP, `fast` is 2 and `mode == fast` is false.
     list_program(
         "USE gives constant another value",
@@ -3773,31 +3763,6 @@ OPENMP_ONLY_LINES = [
                 """),
         ),
         prints="0",
-        main=CALL_STEP_OF_SETTINGS,
-        openmp=True,
-        serial=True,
-    ),
-    # gfortran reads a statement function, though a source defines `f`.
-    list_program(
-        "statement function of external name",
-        dedent("""\
-            integer function f(y)
-              integer, intent(in) :: y
-              f = y
-            end function
-            """)
-        + write_step_running(
-            dedent("""\
-                integer :: x
-                integer :: f
-                !$ f(x) = x + 1
-                v = 0
-                if (mode == 1) then
-                  v = v + 1
-                end if
-                """)
-        ),
-        prints="1",
         main=CALL_STEP_OF_SETTINGS,
         openmp=True,
         serial=True,

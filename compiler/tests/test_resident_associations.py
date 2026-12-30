@@ -440,6 +440,34 @@ INNER_CHANGE = indent(
             [{"routine": "lists::step", "line": 20, "names": ["w"]}],
             id="construct_of_internal_routine_reads_names_of_that_routine",
         ),
+        # The EXIT needs the name of the outer construct alone.
+        pytest.param(
+            """    do j = 1, n
+      outer: associate(p => a(j))
+        inner: associate(w => flux(j))
+          if (w > 0) exit outer
+          p = w
+        end associate inner
+      end associate outer
+    end do
+""",
+            """    do j = 1, n
+      outer: associate(p => a(j))
+          if (flux(j) > 0) exit outer
+          p = flux(j)
+      end associate outer
+    end do
+""",
+            [
+                {
+                    "routine": "lists::step",
+                    "line": 15,
+                    "reason": "an EXIT leaves the construct",
+                },
+                {"routine": "lists::step", "line": 16, "names": ["w"]},
+            ],
+            id="construct_that_exit_names_stays",
+        ),
     ],
 )
 def test_write_out_associations(body, expected_body, records):

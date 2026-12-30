@@ -73,6 +73,7 @@ from fparser.two.Fortran2003 import (
     Assignment_Stmt,
     Associate_Construct,
     Call_Stmt,
+    Exit_Stmt,
     Forall_Triplet_Spec,
     Name,
     Read_Stmt,
@@ -93,8 +94,10 @@ from compiler.frontend.syntax import (
     get_actual_value,
     get_assignment_target,
     get_association_header,
+    get_construct_name,
     get_counted_variable,
     get_keyword_argument,
+    get_left_construct_name,
     get_namelist_group,
     get_reference_name,
     is_inside,
@@ -379,6 +382,13 @@ def _find_reason_to_keep(
     ``lines`` those of its source. Returns None where the construct's
     associate names may be written out.
     """
+    given = get_construct_name(get_association_header(construct))
+    if given is not None and any(
+        get_left_construct_name(leave) == given.lower()
+        for leave in walk(construct, Exit_Stmt)
+    ):
+        return "an EXIT leaves the construct"
+
     associations = _list_construct_associations(construct)
     subscripted: set[str] = set()
     bases: set[str] = set()
