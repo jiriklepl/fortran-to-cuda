@@ -796,11 +796,7 @@ def _collect_private_scalars(
         if name not in private:
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
-            if (
-                not names.declares(name)
-                or "save" in declaration.attributes
-                or name in escaping
-            ):
+            if not names.declares(name) or name in escaping:
                 return f"{name} is not local to the routine and no private clause names it"
             if reads.may_be_hidden(name):
                 return f"{name} may be read elsewhere and no private clause names it"

@@ -1358,7 +1358,7 @@ def test_nest_without_elements_is_not_split_for_rejected_accumulation(body):
         "integer :: i\n", "integer :: i\n    real(8), save :: last, other\n"
     )
     _, (record,) = lower_reductions(source, ["sweep::step"])
-    assert "last is not local" in record.get("reason", "")
+    assert "last may be read elsewhere" in record.get("reason", "")
 
 
 @pytest.mark.parametrize("scalar", ["last", "p"])
