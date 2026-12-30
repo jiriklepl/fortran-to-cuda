@@ -177,7 +177,7 @@ class Case(NamedTuple):
     u: str = TWOS
 
     # Whether `lower_section_operations` considers it in a loop.
-    # The front end takes the other sections, and refuses each of these.
+    # It leaves whole and fixed sections there to the front end.
     considered: bool = True
 
 
@@ -304,7 +304,8 @@ def test_ordinary_assignments_become_entries(tmp_path):
         # A pointer component.
         ("k(1:g%px,1:2) = 0", f"g % px {POINTED}"),
         ("k(1:h%nx,1:2) = 0", f"h {POINTED}"),
-        # Objects can hold the array of another type's name.
+        # The caller can hand over `objects(:)%nx` for `k`, and one of these
+        # objects for `g`.
         ("k(1:g%nx,1:2) = 0", "g % nx may share storage with k"),
         # The first bound and the step of a section are read for each element.
         ("k(2:n,1) = int(a(p:n-1,1))", f"p {POINTED}"),
@@ -333,6 +334,25 @@ def test_assignment_stays_that_may_change_what_its_loops_read(
         lowered = lower_statement(write(statement))
         assert [record.get("reason") for record in lowered.records] == [reason]
         assert lowered.text == write_source({"step": write(statement)})
+
+
+def test_included_file_can_make_variable_pointer():
+    source = dedent("""\
+        module work
+          include 'attributes.inc'
+          real(8) :: factor
+        contains
+          subroutine step(u)
+            real(8), intent(inout) :: u(:,:)
+            u(:,1) = u(:,1) * factor
+          end subroutine step
+        end module work
+        """)
+    text, records = lower_array_statements(source, ["work::step"])
+    assert [record.get("reason") for record in records] == [
+        "factor is not declared in the project's sources with all its attributes"
+    ]
+    assert text == source
 
 
 HIDDEN = "n has another meaning in a construct around it"
