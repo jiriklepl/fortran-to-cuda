@@ -182,6 +182,7 @@ Preparation removes the directives of Selected routines, so their constructs do 
 
 `selection.rejected` lists the Nests of such a Routine, or its statements as a whole if it has no DO loop.
 Each reason names the Routines with the constructs. Select all of them too, and one thread runs the calls.
+A Routine with a [refused form](../compiler/README.md#refused-forms) can't be selected.
 
 ```fortran
 !$omp parallel do
@@ -197,16 +198,15 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   in a clause.
 - **Callbacks.** If threads call Outside code, every Routine counts as called that the sources hand anywhere to
   code they do not show or to `C_FUNLOC`. So does every Routine with `BIND(C)` or a
-  [refused form](../compiler/README.md#refused-forms), unless `outside_code` names the code that threads call.
-  The OpenMP library calls nothing back.
+  refused form, unless `outside_code` names the code that threads call. The OpenMP library calls nothing back.
 - **Shared names.** A call by a generic name, an operator or assignment counts for every specific routine that
   it may stand for. A Selected routine can lose its Entries because threads call another Routine of the same
   generic name. To avoid this, let the threads call that one by its specific name. An assignment or operation
   that FTC sees to take numbers alone counts for none.
-- **Opaque calls** include those of a Routine with a [refused form](../compiler/README.md#refused-forms), by any
-  of its names. Selected routines that its statements call stay on the host as usual. FTC also takes a construct
-  to make an Opaque call if it stands in such a Routine, or if a source declares defined input or output
-  or an OpenMP reduction. The same goes for a conditional line of fixed form whose label follows
+- **Opaque calls** include those of a Routine with a refused form. Selected routines that its statements call
+  stay on the host as usual, unless threads call it by the name of an `ENTRY` statement. FTC also takes
+  a construct to make an Opaque call if it stands in such a Routine, or if a source declares defined input
+  or output or an OpenMP reduction. The same goes for a conditional line of fixed form whose label follows
   the sentinel, as in `C$10`, and for a refused form on a `C$` line or in what an edit writes.
 - **Constructs** without an end directive count up to the end of their Routine, unless a DO loop shows
   where they end.
