@@ -13,13 +13,17 @@ from copy import copy
 
 from fparser.common.readfortran import FortranStringReader
 from fparser.two import Fortran2003 as F
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import kind_of, list_children, parse_alone
 from compiler.ir import CompilationError
+from compiler.scopes.helper_closure import collect_helper_closure
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
-from compiler.scopes.resident_syntax import is_whole_axis
+from compiler.scopes.resident_syntax import (
+    collect_inquired_arguments,
+    is_whole_axis,
+)
 
 # The most index variables the whole-array sections of one entry may need.
 _SECTION_VARIABLES = 32
@@ -46,6 +50,36 @@ _ELEMENTAL = frozenset(
 )
 
 
+def _reads_in_subscript(
+    analysis: SourceEffects, routine: Routine, assignment: Base, output: Binding
+) -> bool:
+    """
+    Tell whether a subscript of an assignment reads the array ``output``.
+
+    It may read it itself, as ``k(1, 1)`` does in ``k(:, k(1, 1)) = 2``, or
+    through a helper.
+    """
+    subscripts = [
+        subscript
+        for reference in walk(assignment, F.Part_Ref)
+        for subscript in list_children(reference.items[1])
+    ]
+    helpers = collect_helper_closure(analysis, routine, subscripts)
+    return any(
+        id(name) not in inquired
+        # A dummy argument of a helper may have the name of the array.
+        and (owner is routine or str(name).lower() not in owner.arguments)
+        and (binding := analysis._find_binding(owner.scope, name)) is not None
+        and binding.root == output.root
+        for owner, body in (
+            (routine, subscripts),
+            *((helper, [helper.execution]) for helper in helpers.values()),
+        )
+        for inquired in (collect_inquired_arguments(body),)
+        for name in walk(body, F.Name)
+    )
+
+
 def expand_full_sections(
     analysis: SourceEffects,
     routine: Routine,
@@ -67,6 +101,8 @@ def expand_full_sections(
     where it holds anything but scalars, sections with as many whole axes as
     the target's and elemental intrinsics, and where the entry would need
     more than ``_SECTION_VARIABLES`` loop variables.
+    Raises too where a subscript reads the target: the assignment reads it
+    before it assigns an element, and the loops would read it again.
 
     For ``a(:, j) = 2 * a(:, j)``:
 
@@ -108,6 +144,11 @@ def expand_full_sections(
     ):
         raise CompilationError(
             "nested array operation requires full section axes"
+        )
+
+    if _reads_in_subscript(analysis, routine, node, output):
+        raise CompilationError(
+            f"nested array operation reads {base} in a subscript while assigning to it"
         )
 
     iterators: list[str] = []

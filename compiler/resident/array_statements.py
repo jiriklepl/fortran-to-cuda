@@ -31,6 +31,9 @@ elements it also assigns, so a statement is rewritten only when
   (``a(-1:0,:,:) = a(n-1:n,:,:)``). Whether two sections share an element is
   asked of their bounds when the statement runs: the nest runs where they
   share none, and the statement as it stands where they may;
+* no other value that the nest reads again can change meanwhile: an element of
+  the assigned array in a subscript, as in ``k(:,k(1,1)) = 2``, or a variable
+  that may share its storage (see ``repeated_reads``);
 * the right-hand side combines scalars, whole arrays, array sections and array
   elements by operators and by intrinsic functions that apply element by
   element;
@@ -60,7 +63,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from itertools import takewhile
+from itertools import chain, takewhile
 from typing import NamedTuple, NotRequired
 
 from fparser.two import Fortran2003
@@ -70,7 +73,6 @@ from compiler.frontend.arguments import map_actual_arguments
 from compiler.frontend.syntax import (
     collect_other_names,
     find_parent_of_kind,
-    find_parent_past,
     find_statement_of,
     get_assignment_target,
     get_assignment_value,
@@ -112,16 +114,11 @@ from compiler.resident.routines import (
     read_line_span,
 )
 from compiler.scopes.resident_syntax import (
-    INQUIRIES,
     MANY_ASSIGNING,
     is_whole_axis,
 )
 
-from .component_names import (
-    NamedComponents,
-    check_components,
-    name_components,
-)
+from .component_names import NamedComponents, name_components
 from .forms import Form, parse_strict_form
 from .names import (
     ELEMENTAL,
@@ -131,6 +128,7 @@ from .names import (
     Unchanged,
     list_subscripts,
 )
+from .repeated_reads import check_repeated_reads
 from .specialize import Decider
 
 
@@ -240,11 +238,12 @@ def _collect_operands(
         if str(node).lower() not in reductions and names.read_rank(str(node)):
             found.append(node)
     elif kind == "Part_Ref":
+        if names.is_call(node) and not _is_section(node):
+            raise Unchanged("it may call a function: " + collapse_blanks(node))
+
         base = str(node.items[0])
         if not names.read_rank(base):
-            raise Unchanged(
-                f"{base} is not an array; a function result has no known shape"
-            )
+            raise Unchanged(f"{base} is not an array")
 
         if any(
             kind_of(item) == "Subscript_Triplet"
@@ -439,6 +438,8 @@ def write_nest(
     shaped: Collection[str] = (),
     otherwise: Sequence[str] | None = None,
     reductions: Collection[str] = (),
+    components: Mapping[str, str] | None = None,
+    at: Base | None = None,
 ) -> LoopNest | None:
     """
     Write the nest of one array assignment or WHERE statement.
@@ -463,6 +464,9 @@ def write_nest(
 
     ``reductions`` names the scalars that replace reductions in the value.
     Their declarations will be added only once the statement has its loops.
+    ``components`` gives the text of each name that replaces a component (see
+    ``name_components``), and the lines get it back.
+    With either, ``at`` is the statement as the source has it.
 
     ``shaped`` are the allocatable arrays whose shape no assignment changes.
     Any other allocatable array that is assigned as a whole may get the shape
@@ -480,6 +484,8 @@ def write_nest(
     would not repeat exactly.
     Without ``otherwise`` that includes the two cases above.
     """
+    components = components or {}
+    at = statement if at is None else at
     mask = None
     if kind_of(statement) == "Where_Stmt":
         mask, statement = statement.items
@@ -568,20 +574,24 @@ def write_nest(
     # One loop for each dimension, the last dimension outermost.
     # A nest that runs under a condition stands a level deeper.
     inner = indent + INDENT if reshaping or apart else indent
-    lines: list[str] = []
-    for depth, (variable, section) in enumerate(
-        reversed(list(zip(variables, ranges, strict=True)))
-    ):
-        lines += wrap_statement(
+    opening, *repeated = [
+        wrap_statement(
             f"do {variable} = {section.first}, {section.last}"
             + (f", {section.step}" if section.step else ""),
             inner + INDENT * depth,
         )
-    lines += wrap_statement(assigned, inner + INDENT * len(ranges))
-    lines += [
-        inner + INDENT * depth + "end do\n"
-        for depth in reversed(range(len(ranges)))
+        for depth, (variable, section) in enumerate(
+            reversed(list(zip(variables, ranges, strict=True)))
+        )
     ]
+    repeated.append(wrap_statement(assigned, inner + INDENT * len(ranges)))
+    repeated += [
+        [inner + INDENT * depth + "end do\n"]
+        for depth in reversed(range(1, len(ranges)))
+    ]
+    body = rename_in_lines(chain.from_iterable(repeated), components)
+    check_repeated_reads(body, at, names, {*variables, *reductions})
+    lines = [*rename_in_lines(opening, components), *body, inner + "end do\n"]
 
     if reshaping and otherwise is not None:
         flag = f"{prefix}{number}_fit"
@@ -1759,34 +1769,6 @@ def _list_section_numbers(source_names: Iterable[str]) -> set[int]:
     }
 
 
-def _check_subscripts(assignment: Base) -> None:
-    """
-    Check that no subscript reads the array that an assignment assigns.
-
-    The loops can evaluate the subscripts on either side again after a write.
-    """
-    name = read_base_name(get_assignment_target(assignment))
-    excluded = collect_other_names(assignment)
-    for reference in walk(assignment, Fortran2003.Part_Ref):
-        for node in walk(list_subscripts(reference), Fortran2003.Name):
-            if id(node) in excluded or str(node).lower() != name:
-                continue
-
-            holder = find_parent_past(
-                node, {"Actual_Arg_Spec", "Actual_Arg_Spec_List"}
-            )
-            if (
-                holder is not None
-                and kind_of(holder) == "Intrinsic_Function_Reference"
-                and get_reference_name(holder) in INQUIRIES
-            ):
-                continue
-
-            raise Unchanged(
-                f"it reads {name} in a subscript while assigning to it"
-            )
-
-
 def _check_names(statement: Base, names: Names) -> None:
     """
     Check the names of a section assignment with reductions.
@@ -1957,13 +1939,6 @@ def _write_section_loops(
         if not _needs_loops(named, reductions):
             return None
 
-        # Plain sections alone skip this check and that of the subscripts
-        # below, a known fault (#539).
-        # The loops of ``k(1:n, k(1, 1)) = 2`` read ``k(1, 1)`` again after
-        # they have changed it.
-        if named.components:
-            check_components(statement, named, reductions)
-
         made = write_nest(
             named.assignment,
             named.names,
@@ -1971,14 +1946,12 @@ def _write_section_loops(
             indent,
             prefix=Prefix.SECTION_LOOP,
             reductions=reductions,
+            components=named.components,
+            at=statement,
         )
         if made is None:
             raise Unchanged("it assigns no array of this file")
 
-        # The parentheses of a function call would look like subscripts here.
-        # ``write_nest`` takes no call in the value.
-        if named.components or reductions:
-            _check_subscripts(named.assignment)
         if reductions:
             _check_names(statement, names)
     except Unchanged as reason:
@@ -1988,7 +1961,7 @@ def _write_section_loops(
         )
         raise Unchanged(original.rstrip()) from reason
 
-    return made._replace(lines=rename_in_lines(made.lines, named.components))
+    return made
 
 
 def _write_section_statement(

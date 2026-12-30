@@ -236,7 +236,7 @@ def check_kept_section(statements, place, reason):
         ),
         (
             "d%u(:,i,j) = e%u(:,i,j)",
-            "e may share storage with d: d % u",
+            "e % u may share storage with d % u",
         ),
         (
             "d%p(:,i,j) = 0",
