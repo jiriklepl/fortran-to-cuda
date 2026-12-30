@@ -9,7 +9,7 @@ written (see ``find_threaded_routines``).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import cache
 from typing import NamedTuple
 
@@ -51,7 +51,7 @@ from compiler.scopes.resident_calls import (
     list_direct_sites,
     list_given_routines,
 )
-from compiler.scopes.resident_facts import CallSite, ExportFacts
+from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_syntax import is_do_construct
 
 # The words of each directive known to start no threads, up to its first
@@ -80,6 +80,9 @@ _PART = re.compile(r"%\s*(\w+)")
 
 _C_FUNLOC = Callee(INTRINSIC + "c_funloc")
 
+# What a procedure pointer or an operator that no source defines may run.
+_ANY_CALLEE = Callees(unresolved="may run any routine")
+
 # A routine of the OpenMP library, which calls nothing back.
 _OPENMP_ROUTINE = re.compile(r"(?i)omp_\w+")
 
@@ -97,7 +100,7 @@ class ThreadedRoutines(NamedTuple):
 class _Lines(NamedTuple):
     """Some lines of a source, counted from one."""
 
-    # The OpenMP directives of the routine that holds the lines.
+    # The OpenMP directives of the whole source.
     directives: Sequence[Directive]
 
     first: int
@@ -154,37 +157,26 @@ def _find_last_line(opening: Directive, routine: _Lines, node: Base) -> int:
     following = (
         (_get_line(directive), directive.words)
         for directive in routine.directives
-        if _get_line(directive) > first
+        if first < _get_line(directive) <= routine.last
     )
     end = find_construct_end(opening.words, following)
     return routine.last if end is None else end
 
 
-def _list_handed(
-    facts: ExportFacts, name: str, site: CallSite
+def _list_named(
+    values: Iterable[Base], scopes: Scopes, routines: SourceRoutines
 ) -> Iterator[tuple[str, Callees]]:
-    """List each routine that a call hands on, by name, with what may run."""
-    model = facts.get_call_model()
-    for value in map(get_actual_value, site.call.actuals):
+    """List the routines that arguments name, each with what may run."""
+    for value in map(get_actual_value, values):
         if kind_of(value) == "Name":
-            written = str(value).lower()
-            given = resolve_name_at(
-                written, value, model.scopes[name], model.routines
-            )
-            if given is not None:
-                yield written, given
+            name = str(value).lower()
+            found = resolve_name_at(name, value, scopes, routines)
+            if found is not None:
+                yield name, found
         elif kind_of(value) in {"Data_Ref", "Proc_Component_Ref"}:
-            yield from _list_pointers(
-                str(list_reference_parts(value)[-1]).lower(), model.routines
-            )
-
-
-def _list_pointers(
-    part: str, routines: SourceRoutines
-) -> Iterator[tuple[str, Callees]]:
-    """List the procedure pointer that a component of this name may be."""
-    if part in routines.pointer_components:
-        yield part, Callees(unresolved=f"calls the pointer {part}")
+            part = str(list_reference_parts(value)[-1]).lower()
+            if part in routines.pointer_components:
+                yield part, _ANY_CALLEE
 
 
 def _list_in_clauses(
@@ -201,7 +193,8 @@ def _list_in_clauses(
             yield name, found
 
     for part in _PART.findall(clauses):
-        yield from _list_pointers(part, routines)
+        if part in routines.pointer_components:
+            yield part, _ANY_CALLEE
         if part in routines.bindings:
             yield part, routines.bindings[part]
 
@@ -210,14 +203,7 @@ def _list_in_clauses(
         if spec in routines.operators:
             yield symbol, routines.operators[spec]
         elif _DEFINED_OPERATOR.fullmatch(symbol):
-            yield symbol, Callees(unresolved=f"runs the operator {symbol}")
-
-
-def _hands_on(callees: Callees) -> bool:
-    """Tell whether a call may hand its arguments to code no source shows."""
-    return bool(
-        callees.outside or callees.reason or _C_FUNLOC in callees.routines
-    )
+            yield symbol, _ANY_CALLEE
 
 
 def _read_addressed(facts: ExportFacts) -> _Calls:
@@ -232,37 +218,27 @@ def _read_addressed(facts: ExportFacts) -> _Calls:
     targets = set(model.routines.pointer_targets)
     opaque = False
     for name, scopes in model.scopes.items():
-        sites = list_direct_sites(facts, name)
-        called = {id(site.node) for site in sites}
-        values = [
-            value
-            for site in sites
-            if _hands_on(site.call.callees)
-            for value in site.call.actuals
-        ]
+        values: list[Base] = []
+        called: set[int] = set()
+        for site in list_direct_sites(facts, name):
+            called.add(id(site.node))
+            to = site.call.callees
+            if to.outside or to.reason or _C_FUNLOC in to.routines:
+                values += site.call.actuals
+
         for node in walk(find_part(scopes.routine.node, "Execution_Part")):
-            kind = kind_of(node)
-            if kind == "Pointer_Assignment_Stmt":
+            if kind_of(node) == "Pointer_Assignment_Stmt":
                 values.append(get_pointer_target(node))
 
             # A structure constructor may parse as an array element.
             elif (
-                kind in {"Part_Ref", "Structure_Constructor"}
+                kind_of(node) in {"Part_Ref", "Structure_Constructor"}
                 and id(node) not in called
                 and find_parent_of_kind(node, "Data_Ref") is None
             ):
                 values += list_actual_arguments(node)
 
-        for value in map(get_actual_value, values):
-            if kind_of(value) != "Name":
-                continue
-
-            given = resolve_name_at(
-                str(value).lower(), value, scopes, model.routines
-            )
-            if given is None:
-                continue
-
+        for _, given in _list_named(values, scopes, model.routines):
             targets.update(each.routine for each in given.routines)
             for dummy in given.dummies:
                 targets.update(list_given_routines(facts, *dummy))
@@ -280,18 +256,18 @@ def _read_calls(
     and each routine that it is handed.
     """
     model = facts.get_call_model()
-    routines = model.routines
+    scopes, routines = model.scopes[name], model.routines
     clauses = " ".join(
         directive.text.lower()
         for directive in lines.directives
         if lines.holds(_get_line(directive))
     )
-    found = list(_list_in_clauses(clauses, model.scopes[name], routines))
+    found = list(_list_in_clauses(clauses, scopes, routines))
     for site in list_direct_sites(facts, name):
         line = get_first_line(find_statement_of(site.node))
         if line is None or lines.holds(line):
             found.append((str(get_designator(site.node)), site.call.callees))
-            found += _list_handed(facts, name, site)
+            found += _list_named(site.call.actuals, scopes, routines)
 
     targets: set[str] = set()
     opaque = False
@@ -365,18 +341,10 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
         nodes = {
             routine.qualified: routine.node for routine in list_routines(tree)
         }
-        inside: dict[str, _Lines] = {}
-        for name, node in nodes.items():
-            first, last = read_line_span(node)
-            inside[name] = _Lines(
-                [
-                    each
-                    for each in directives
-                    if first <= _get_line(each) <= last
-                ],
-                first,
-                last,
-            )
+        inside = {
+            name: _Lines(directives, *read_line_span(node))
+            for name, node in nodes.items()
+        }
         places |= inside
 
         for directive in filter(_starts_threads, directives):
