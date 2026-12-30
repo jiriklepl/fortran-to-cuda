@@ -82,8 +82,8 @@ def collect_callbacks(
     described: set[str] = set()
     other: set[str] = set()
     sites: dict[int, bool] = {}
-    # The call model includes submodules, main programs and external functions
-    # even though the export cannot select or follow their Nests.
+    # The call model includes main programs and external functions even though
+    # the export cannot select or follow their Nests.
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         described |= read_hidden_routines(facts, scopes)

@@ -196,12 +196,6 @@ def test_receiver_excludes_unrelated_binding(declaration, receiver, use):
             True,
             id="extends outside type through another",
         ),
-        pytest.param(
-            "type(plane) :: p\ninclude 'more.inc'\ncall p%fill()",
-            "use boxes",
-            False,
-            id="include",
-        ),
     ],
 )
 def test_receiver_without_known_type_keeps_every_binding(body, use, outside):
@@ -214,8 +208,6 @@ def test_receiver_without_known_type_keeps_every_binding(body, use, outside):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("include 'more.inc'", EVERY_FILL),
-        ("!$ include 'more.inc'", EVERY_FILL),
         ("!$ type, extends(plane) :: shelf", EVERY_FILL),
         ("!$ use lib, only: plane", EVERY_FILL),
         ("!$ use omp_lib", ["boxes::plane_fill"]),
@@ -257,23 +249,6 @@ def test_receiver_reads_type_from_scope_that_declares_it():
     )
     assert resolve_in("$external::user", BOXES, user).routines == [
         "boxes::plane_fill"
-    ]
-
-
-@pytest.mark.parametrize("routine", ["parent::run", "parent::make"])
-def test_module_procedure_reads_receiver_type_from_interface(routine):
-    # Its body gives the name of the type another meaning.
-    source = (RESIDENT / "receivers/module_procedure.f90").read_text()
-    assert resolve_in(routine, BOXES, source).routines == ["boxes::plane_fill"]
-
-
-def test_module_procedure_reads_type_of_local_from_body():
-    source = (RESIDENT / "receivers/module_procedure.f90").read_text()
-    source = source.replace(
-        "call p%fill()", "type(plane) :: local\ncall local%fill()"
-    )
-    assert resolve_in("parent::run", BOXES, source).routines == [
-        "boxes::record_fill"
     ]
 
 

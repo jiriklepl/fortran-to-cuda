@@ -9,7 +9,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import find_sole_actual, pair_actuals
 from compiler.frontend.resolver import (
     Resolver,
-    list_entries,
+    list_scope_statements,
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
@@ -24,7 +24,7 @@ from compiler.frontend.syntax import (
     get_assignment_target,
     get_declared_binding,
     get_designator,
-    get_entry_names,
+    get_entry_name,
     get_header_binding,
     get_initial_target,
     get_item_span,
@@ -34,8 +34,6 @@ from compiler.frontend.syntax import (
     get_result_name,
     get_routine_interface,
     get_routine_name,
-    is_separate_module_body,
-    is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
     list_attributes,
@@ -154,7 +152,7 @@ class _Interface(NamedTuple):
 
 
 class _Signature(NamedTuple):
-    """The names and declaring scope of a routine or an alternate ENTRY."""
+    """The names and declaring scope of a routine."""
 
     name: str
     dummies: Sequence[str]
@@ -190,12 +188,13 @@ class _Targets:
         self.required: dict[ScopedName, _Binding] = {}
         self.dummies: dict[int, set[str]] = {}
         self.eligible: dict[int, set[str]] = {}
-        self.entries: dict[int, _Signature] = {}
-        self.inherited: dict[int, Base] = {}
         self.external_interfaces: dict[str, Base] = {}
         self.implicit_interfaces: dict[ScopedName, str | None] = {}
         self.types = model.routines.types
         self.unavailable_interfaces: set[ScopedName] = set()
+
+        # The names that ENTRY statements give refused routines of a module.
+        self.entries: set[ScopedName] = set()
         self.conflicts: dict[ScopedName, _Conflict] = {}
         self.edges: dict[ScopedName, set[ScopedName]] = defaultdict(set)
         self.matches: deque[_Match] = deque()
@@ -207,8 +206,6 @@ class _Targets:
         self.scopes: dict[int, VisibleNames] = {}
 
     def read_signature(self, body: Base) -> _Signature:
-        if signature := self.entries.get(id(body)):
-            return signature
         return _Signature(
             get_routine_name(read_header(body)), list_dummy_names(body), body
         )
@@ -290,7 +287,7 @@ class _Targets:
         )
         for body, header in list_interface_bodies(scope, abstract=False):
             name = get_routine_name(header)
-            if name in local or is_separate_module_procedure(header):
+            if name in local:
                 continue
             self.match_external(
                 name, body, header, get_header_binding(header), lookup
@@ -316,38 +313,18 @@ class _Targets:
                     )
 
     def index_routines(self) -> None:
-        """Expose alternate ENTRY signatures to direct and generic calls."""
-        owners: dict[str, Scopes] = {}
-        dummies: dict[str, tuple[str, ...]] = {}
         for scopes in self.model.scopes.values():
             routine = scopes.routine
             self.index_routine(routine)
-            for entry in list_entries(routine.node):
-                names = get_entry_names(entry)
-                self.entries[id(entry)] = _Signature(
-                    names.name, names.dummy_arguments, routine.node
+            if (
+                routine.hosts
+                and routine.qualified in self.model.routines.refused
+            ):
+                self.entries.update(
+                    ScopedName(id(routine.hosts[0]), get_entry_name(statement))
+                    for statement in list_scope_statements(routine.node)
+                    if kind_of(statement) == "Entry_Stmt"
                 )
-                if routine.hosts:
-                    self.interfaces[
-                        ScopedName(id(routine.hosts[0]), names.name)
-                    ] = entry
-                    host, _ = routine.qualified.rsplit("::", 1)
-                    qualified = f"{host}::{names.name}"
-                    owners[qualified] = scopes
-                    dummies[qualified] = tuple(names.dummy_arguments)
-                else:
-                    other = self.external_interfaces.setdefault(
-                        names.name, entry
-                    )
-                    self.queue_match(other, entry)
-        if owners:
-            routines = self.model.routines
-            self.model = self.model._replace(
-                scopes={**self.model.scopes, **owners},
-                routines=routines._replace(
-                    dummy_names={**routines.dummy_names, **dummies}
-                ),
-            )
 
     def index_routine(self, routine: Routine) -> None:
         """Link separate implementations to their declared interfaces."""
@@ -360,17 +337,6 @@ class _Targets:
 
         header = read_header(routine.node)
         name = get_routine_name(header)
-        if is_separate_module_body(routine.hosts[0], header):
-            owner, _ = routine.qualified.rsplit("::", 1)
-            interface = self.interfaces.get(
-                ScopedName(id(self.model.units[owner]), name)
-            )
-            if interface is not None:
-                self.queue_match(interface, routine.node)
-                if header is read_header(interface):
-                    self.inherited[id(routine.node)] = interface
-                return
-
         self.interfaces[ScopedName(id(routine.hosts[0]), name)] = routine.node
 
     def match_external(
@@ -456,16 +422,6 @@ class _Targets:
                             get_declared_binding(statement),
                             lookup,
                         )
-
-        # A MODULE PROCEDURE inherits the callback interface of each
-        # dummy, including an interface local to its ancestor declaration.
-        for scope, ancestor in self.inherited.items():
-            for name in self.dummies[scope]:
-                inherited = self.interfaces.get(ScopedName(id(ancestor), name))
-                if inherited is not None:
-                    key = ScopedName(scope, name)
-                    self.interfaces[key] = inherited
-                    self.unavailable_interfaces.discard(key)
 
         for initializer in initializers:
             self.read_initial_targets(*initializer)
@@ -610,16 +566,13 @@ class _Targets:
         lookup = self.scopes[result.scope].look_at_header(result.name)
         declared = self.model.modules.read_scope(lookup.innermost)
         dtype = declared.type_specs.get(result.name)
-        if dtype is None and id(body) not in self.entries:
+        if dtype is None:
             dtype = str(find_result_type_spec(read_header(lookup.innermost)))
         name = read_derived_type_name(dtype)
         return self.types.find_type(name, lookup) if name else None
 
     def find_result_name(self, body: Base) -> ScopedName | None:
-        """Find the result variable of a function or its alternate ENTRY."""
-        if signature := self.entries.get(id(body)):
-            entry = get_entry_names(body)
-            return ScopedName(id(signature.scope), entry.result or entry.name)
+        """Find the result variable of a function."""
         header = read_header(body)
         if kind_of(header) != "Function_Stmt":
             return None
@@ -850,6 +803,19 @@ class _Targets:
     ) -> None:
         """A missing pointer interface here means a known implicit one."""
         target = self.resolve_designator(lookup, value, node, scopes)
+        if (
+            target is None
+            and pointer is not None
+            and kind_of(value) == "Name"
+            and self.resolve(lookup, str(value).lower()) in self.entries
+        ):
+            self.record_target_conflict(
+                pointer,
+                node,
+                f"{node} names an ENTRY statement, which FTC does not accept",
+            )
+            return
+
         if target is None:
             # CALL can establish an external target without EXTERNAL.
             if kind_of(value) != "Name" or not self.is_implicit(

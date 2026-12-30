@@ -22,16 +22,6 @@ ARRAY_MAIN = dedent("""\
         ("associate (k => h)", "end associate", "n", "5 0", None),
         (
             dedent("""\
-                select rank (g => r)
-                rank (0)
-                """),
-            "end select",
-            "n",
-            "5 0",
-            "SELECT RANK",
-        ),
-        (
-            dedent("""\
                 select type (g => q)
                 type is (integer)
                 """),
@@ -87,9 +77,8 @@ def test_associate_around_call_can_hide_module_variable_or_intrinsic(
             integer, intent(in) :: n
             g = g + {value}
           end subroutine
-          subroutine step(n, r, q)
+          subroutine step(n, q)
             integer, intent(in) :: n
-            integer :: r(..)
             class(*) :: q
             {opening}
               call add(n)
@@ -101,7 +90,7 @@ def test_associate_around_call_can_hide_module_variable_or_intrinsic(
         program main
           use m
           integer :: target = 100
-          call step(5, h, target)
+          call step(5, target)
           print *, g, h, target
         end program
         """)

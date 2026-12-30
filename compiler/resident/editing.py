@@ -541,6 +541,11 @@ def uncomment_openmp_line(line: str) -> str:
     return line
 
 
+def uncomment_openmp_lines(text: str) -> str:
+    """Write each line of a text as ``uncomment_openmp_line`` does."""
+    return "".join(map(uncomment_openmp_line, text.splitlines(keepends=True)))
+
+
 def restore_openmp_lines(
     given: Iterable[str], written: Iterable[str]
 ) -> list[str]:

@@ -1,11 +1,9 @@
 """Routines outside modules are selected under prefixes of their own."""
 
-from pathlib import Path
 from textwrap import dedent
 
 import pytest
 
-from compiler.resident.configure import configure_sources
 from compiler.resident.reductions import lower_reductions
 from compiler.scopes.resident_entries import export_resident_entries
 from compiler.tests.resident_application_support import (
@@ -13,7 +11,6 @@ from compiler.tests.resident_application_support import (
     RELAX_SELECTION,
     find_fortran_compiler,
     prepare_sources,
-    require_fortran,
 )
 from compiler.tests.source_paths import RESIDENT
 
@@ -126,125 +123,6 @@ def test_main_program_with_its_time_loop_is_prepared(tmp_path):
     # The binding in damp requires TARGET on the definition and its interface.
     assert text.count("TARGET :: a(") == 2
     assert "ALLOCATABLE, TARGET :: u" in text
-
-
-def _configure_texts(directory, *texts):
-    """Preprocess source texts without the empty lines that begin the copies."""
-    sources = [
-        directory / f"source{number}.f90" for number in range(len(texts))
-    ]
-    for source, text in zip(sources, texts, strict=True):
-        source.write_text(text)
-    record = configure_sources(
-        sources, [], directory / "configured", fortran=require_fortran()
-    )
-    configured = [
-        Path(item["prepared"]["path"]).read_text().lstrip("\n")
-        for item in record["sources"]
-    ]
-    return configured, record
-
-
-def test_unnamed_main_programs_get_names_that_no_source_uses(tmp_path):
-    module = dedent("""\
-        module m
-        integer :: fort_main_1
-        end module ! m
-        """)
-    program = dedent("""\
-        ! Print a number.
-        use m
-        print *, 1; end
-        """)
-    texts, record = _configure_texts(tmp_path, module + program, program)
-    assert texts == [
-        before
-        + dedent("""\
-            program {name}
-            ! Print a number.
-            use m
-            print *, 1
-            end
-            """).format(name=name)
-        for before, name in ((module, "fort_main_2"), ("", "fort_main_3"))
-    ]
-
-    # The statement comes from the line it stands before.
-    places = record["sources"][1]["line_map"][-5:]
-    assert [place.line for place in places] == [1, 1, 2, 3, 3]
-
-
-@pytest.mark.parametrize(
-    "opening",
-    [
-        "!$ use omp_lib\nimplicit none\n",
-        "!$ use omp_lib\n\nimplicit none\n",
-        "!$omp parallel\nprint *, 1\n!$omp end parallel\n",
-        "!$fort enter\nprint *, 1\n!$fort leave\n",
-        "      print *, 1\n",
-    ],
-    ids=["conditional line", "blank line", "OpenMP", "residency", "indented"],
-)
-def test_program_statement_stands_before_first_line_of_program(
-    tmp_path, opening
-):
-    (text,), _ = _configure_texts(tmp_path, opening + "end\n")
-    indent = " " * (len(opening) - len(opening.lstrip()))
-    assert text == f"{indent}program fort_main_1\n{opening}end\n"
-
-
-def test_program_statement_stands_after_split_end_of_unit_before(tmp_path):
-    module = dedent("""\
-        module m
-        end module &
-        ! The name follows.
-        m
-        """)
-    program = "! Print a number.\nprint *, 1\nend\n"
-    (text,), _ = _configure_texts(tmp_path, module + program)
-    assert text == f"{module}program fort_main_1\n{program}"
-
-
-@pytest.mark.parametrize(
-    "opening",
-    [
-        "include 'units.inc'\n",
-        "!$ include 'units.inc'\n",
-        "!$ subroutine report\n!$ end subroutine\n",
-    ],
-    ids=["INCLUDE", "conditional INCLUDE", "conditional unit"],
-)
-def test_program_after_possible_units_stays_unnamed(tmp_path, opening):
-    # Whole units may stand in these lines, and end before the program.
-    text = opening + "print *, 1\nend\n"
-    assert _configure_texts(tmp_path, text)[0] == [text]
-
-
-@pytest.mark.parametrize("ending", ["end program p", "end"])
-def test_program_that_included_file_may_begin_stays_unnamed(tmp_path, ending):
-    # The file may hold the PROGRAM statement, and go on to CONTAINS.
-    text = dedent(f"""\
-        include 'start.inc'
-        subroutine report
-        end
-        {ending}
-        """)
-    assert _configure_texts(tmp_path, text)[0] == [text]
-
-
-@pytest.mark.parametrize(
-    "ending",
-    [
-        "end",
-        "10 END PROGRAM ! done",
-        "end pro&\n&gram",
-        "en&\n&d",
-        "print *, 1; &\n& end",
-    ],
-)
-def test_unnamed_main_program_with_any_end_gets_name(tmp_path, ending):
-    (text,), _ = _configure_texts(tmp_path, f"print *, 2\n{ending}\n")
-    assert text.startswith("program fort_main_1\nprint *, 2\n")
 
 
 def test_call_in_main_program_finds_its_routine(tmp_path):

@@ -115,10 +115,7 @@ _IMPURE = frozenset(
         "Allocate_Stmt",
         "Deallocate_Stmt",
         "Nullify_Stmt",
-        "Entry_Stmt",
         "Data_Stmt",
-        "Goto_Stmt",
-        "Computed_Goto_Stmt",
     }
 )
 
@@ -171,8 +168,12 @@ def is_pure(
     as in a PURE routine. Such a helper can be inlined like one declared PURE.
 
     ``visiting`` are the helpers whose calls led here: one that comes to
-    itself again, or that is reached too deep, is not taken for pure.
+    itself again, or that is reached too deep, is not taken for pure. Neither
+    is one with a form that is not accepted (see ``SourceEffects.refused``).
     """
+    if helper.qualified in analysis.refused:
+        return False
+
     if is_declared_pure(helper.scope.node):
         return True
 
@@ -219,9 +220,7 @@ def is_pure(
 
         child = find_helper_of(analysis, helper, node.items[0])
         if child is not None:
-            if child.scope.assumed_rank or not is_pure(
-                analysis, child, visiting
-            ):
+            if not is_pure(analysis, child, visiting):
                 return False
 
             # What the callee may change of what it is handed, the helper
@@ -487,8 +486,9 @@ def collect_helper_closure(
     Returns them by qualified name.
 
     Raises ``CompilationError`` for a CALL statement that names no helper,
-    for a helper that comes to call itself, for one that is not pure (see
-    ``is_pure``), and where the helpers are too many or call too deep.
+    for a helper with a form that is not accepted, for one that comes to call
+    itself, for one that is not pure (see ``is_pure``), and where the helpers
+    are too many or call too deep.
     """
     result: dict[str, Routine] = {}
 
@@ -514,10 +514,11 @@ def collect_helper_closure(
                     )
                 continue
 
-            if helper.scope.assumed_rank:
-                dummy = min(helper.scope.assumed_rank)
+            refusal = analysis.refused.get(helper.qualified)
+            if refusal is not None:
                 raise CompilationError(
-                    f"assumed-rank dummy requires host execution: {helper.qualified}::{dummy}"
+                    f"{helper.qualified} has {refusal.form}, which FTC does"
+                    " not accept"
                 )
 
             if helper.qualified in active:
@@ -541,8 +542,7 @@ def collect_helper_closure(
             visit(helper, helper.execution)
             active.pop()
 
-            # Report a nested assumed-rank dependency before the general
-            # purity check rejects the caller for an unknown argument.
+            # Report what a nested helper does before rejecting its caller.
             if not is_pure(analysis, helper):
                 raise CompilationError(
                     "inline numerical helper changes or keeps more than its own arguments and locals"

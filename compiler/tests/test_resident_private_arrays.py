@@ -1044,12 +1044,12 @@ def assert_two_width_calls(tmp_path, text, *flags):
     ],
     ids=["value", "extent"],
 )
-def test_bound_reads_volatile_import_once_per_column(
+def test_bound_reads_asynchronous_import_once_per_column(
     tmp_path, bound, name, declaration, value
 ):
     expose = dedent(f"""\
         module expose
-          integer, volatile :: {name}(1) = [1]
+          integer, asynchronous :: {name}(1) = [1]
         end module
         """)
     source = expose + write_counted_loop(
@@ -1072,20 +1072,20 @@ def test_bound_reads_volatile_import_once_per_column(
     assert text == source
     assert records[0].get("reason") == CALLING
 
-    stable = source.replace("integer, volatile", "integer")
+    stable = source.replace("integer, asynchronous", "integer")
     _, records = expand_private_arrays(stable, ["lines::smooth"])
     assert records[0].get("expanded")
 
 
 @pytest.mark.parametrize("name", ["size", "sensor"])
 @pytest.mark.parametrize("sentinel", ["", "!$ "], ids=["always", "openmp"])
-def test_bound_reads_volatile_actual_argument_once_per_column(
+def test_bound_reads_asynchronous_actual_argument_once_per_column(
     tmp_path, name, sentinel
 ):
     expose = dedent(f"""\
         module expose
           integer :: {name}(1) = [1]
-          {sentinel}volatile :: {name}
+          {sentinel}asynchronous :: {name}
         end module
         """)
     source = expose + write_counted_loop(
@@ -1110,14 +1110,14 @@ def test_bound_reads_volatile_actual_argument_once_per_column(
     flags = ["-fopenmp"] if sentinel else []
     assert_two_width_calls(tmp_path, text, *flags)
 
-    stable = source.replace(f"{sentinel}volatile :: {name}", "")
+    stable = source.replace(f"{sentinel}asynchronous :: {name}", "")
     _, records = expand_private_arrays(stable, ["lines::smooth"])
     assert records[0].get("expanded")
 
 
 @pytest.mark.parametrize("name", ["size", "sensor"])
 @pytest.mark.parametrize("sentinel", ["", "!$ "], ids=["always", "openmp"])
-def test_associate_bound_reads_host_array_made_volatile_in_routine(
+def test_associate_bound_reads_host_array_made_asynchronous_in_routine(
     tmp_path, name, sentinel
 ):
     expose = dedent(f"""\
@@ -1128,7 +1128,7 @@ def test_associate_bound_reads_host_array_made_volatile_in_routine(
     source = expose + write_counted_loop(
         "width(k)",
         "u(i,j) = line(i) * line(i)",
-        more=f"{sentinel}volatile :: {name}\n",
+        more=f"{sentinel}asynchronous :: {name}\n",
         first=dedent(f"""\
             associate (k => {name}(1))
             block
@@ -1157,7 +1157,7 @@ def test_associate_bound_reads_host_array_made_volatile_in_routine(
     flags = ["-fopenmp"] if sentinel else []
     assert_two_width_calls(tmp_path, text, *flags)
 
-    stable = source.replace(f"{sentinel}volatile :: {name}", "")
+    stable = source.replace(f"{sentinel}asynchronous :: {name}", "")
     _, records = expand_private_arrays(stable, ["lines::smooth"])
     assert records[0].get("expanded")
 
@@ -1308,7 +1308,7 @@ def test_bound_needs_stable_array_element(name):
     )
 
     assert_refused(
-        source.replace("integer ::", "integer, volatile ::", 1), CHANGING
+        source.replace("integer ::", "integer, asynchronous ::", 1), CHANGING
     )
     assert_refused(
         source.replace("u(i,j) = line(i)", f"{name}(1) = 2"), CHANGING
@@ -1330,16 +1330,16 @@ def test_bound_needs_stable_array_element(name):
             end associate
             """),
         dedent("""\
-            integer, volatile :: unused
+            integer, asynchronous :: unused
             width = 1
             """),
     ],
     ids=["keyword", "associate", "declaration"],
 )
-def test_bound_can_repeat_when_helper_leaves_volatile_storage_unused(body):
+def test_bound_can_repeat_when_helper_leaves_asynchronous_storage_unused(body):
     expose = dedent("""\
         module expose
-          integer, volatile :: dim = 1, sensor = 1
+          integer, asynchronous :: dim = 1, sensor = 1
         end module
         """)
     source = expose + write_counted_loop(
@@ -1364,10 +1364,10 @@ def test_bound_can_repeat_when_helper_leaves_volatile_storage_unused(body):
         ("use expose, only: probe => sensor", "probe"),
     ],
 )
-def test_bound_distinguishes_block_import_from_volatile_read(use, name):
+def test_bound_distinguishes_block_import_from_asynchronous_read(use, name):
     expose = dedent("""\
         module expose
-          integer, volatile :: sensor(1) = [1]
+          integer, asynchronous :: sensor(1) = [1]
         end module
         """)
     source = expose + write_counted_loop(
@@ -1389,10 +1389,10 @@ def test_bound_distinguishes_block_import_from_volatile_read(use, name):
     assert records[0].get("expanded")
 
 
-def test_bound_checks_component_subscript_for_volatile_read():
+def test_bound_checks_component_subscript_for_asynchronous_read():
     expose = dedent("""\
         module expose
-          integer, volatile :: sensor(1) = [1]
+          integer, asynchronous :: sensor(1) = [1]
           type box
             integer :: sensor(1) = [1]
           end type
@@ -1421,7 +1421,7 @@ def test_bound_checks_openmp_only_exposure_of_import():
     expose = dedent("""\
         module expose
           integer :: size(1) = [1]
-          !$ volatile :: size
+          !$ asynchronous :: size
         end module
         """)
     source = expose + write_counted_loop(
@@ -1854,10 +1854,9 @@ def test_bound_cannot_repeat_internal_function():
         ("s = 0", True),
         ("k = 2", False),
         ("call reset()", False),
-        ("call reset_common()", False),
     ],
 )
-def test_bound_function_requires_stable_arguments_module_and_common(
+def test_bound_function_requires_stable_arguments_and_module(
     statement, expanded
 ):
     source = write_counted_loop(
@@ -1872,11 +1871,6 @@ def test_bound_function_requires_stable_arguments_module_and_common(
             end function
             subroutine reset()
               nmod = 2
-            end subroutine
-            subroutine reset_common()
-              integer :: value
-              common /state/ value
-              value = 2
             end subroutine
             """),
     )
@@ -2018,78 +2012,6 @@ def test_loop_changes_implicit_or_block_bound(statement, block):
         source = source.replace("implicit none", "")
 
     assert_refused(source, CHANGING)
-
-
-def test_bound_cannot_repeat_volatile_read_in_common_block():
-    source = write_counted_loop(
-        "k",
-        "",
-        more=dedent("""\
-            integer, volatile :: k
-            common /state/ k
-            """),
-        first="k = 1\n",
-    )
-    assert_refused(source, CHANGING)
-
-
-@pytest.mark.parametrize("block", ["state", "", "other"])
-def test_loop_call_writes_common_bound_under_another_name(block):
-    source = write_counted_loop(
-        "k",
-        "call bump()",
-        more=dedent(f"""\
-            integer :: k
-            common /{block}/ k
-            """),
-        first="k = 1\n",
-        routine=dedent(f"""\
-            subroutine bump()
-              integer :: extent
-              common /{"STATE" if block else ""}/ extent
-              extent = 2
-            end subroutine
-            """),
-    )
-    if block == "other":
-        _, records = expand_private_arrays(source, ["lines::smooth"])
-        assert records[0].get("expanded")
-    else:
-        assert_refused(source, CHANGING)
-
-
-@pytest.mark.parametrize("changed", ["extent", "alias"])
-@pytest.mark.parametrize(
-    "storage",
-    [
-        dedent("""\
-            common /state/ extent
-            equivalence (alias, extent)
-            """),
-        dedent("""\
-            equivalence (alias, extent)
-            common /state/ extent
-            """),
-    ],
-)
-def test_bound_function_requires_unchanged_common_with_equivalence(
-    storage, changed
-):
-    source = write_counted_loop(
-        "width()",
-        "call reset()",
-        routine=dedent("""\
-            integer function width()
-              width = 4
-            end function
-            subroutine reset()
-              integer :: extent, alias
-              {storage}
-              {changed} = 2
-            end subroutine
-            """).format(storage=storage, changed=changed),
-    )
-    assert_refused(source, CALLING)
 
 
 @pytest.mark.parametrize(

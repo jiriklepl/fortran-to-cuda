@@ -34,8 +34,7 @@ from compiler.frontend.syntax import (
 from compiler.resident.routines import (
     collapse_blanks,
     collect_escaping_names,
-    has_entry_statement,
-    is_unit,
+    is_module,
     list_dummy_names,
     list_names_in,
     list_written_in,
@@ -362,7 +361,7 @@ def _is_dummy(name: str, names: Names) -> bool:
     return (
         found is not None
         and found.node is not None
-        and not is_unit(found.node)
+        and not is_module(found.node)
         and found.name in list_dummy_names(found.node)
     )
 
@@ -377,5 +376,4 @@ def _may_outlive_call(name: str, names: Names) -> bool:
         name not in names.own
         or name in names.dummies
         or names.keeps_value(names.own[name])
-        or has_entry_statement(names.node)
     )

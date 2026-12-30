@@ -109,8 +109,6 @@ ABSENT = frozenset(EXISTS)
 LEAVING = frozenset(
     {
         "Return_Stmt",
-        "Goto_Stmt",
-        "Computed_Goto_Stmt",
         "Stop_Stmt",
         "Error_Stop_Stmt",
         "Exit_Stmt",
@@ -187,7 +185,6 @@ CONDITIONAL = frozenset(
         "Forall_Construct",
         "Forall_Stmt",
         "Select_Type_Construct",
-        "Select_Rank_Construct",
     }
 )
 

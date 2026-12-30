@@ -237,9 +237,6 @@ class HostCode(HostUses, StatementForm):
 
     runs: NotRequired[str]
 
-    # Branch target that must precede Host access for these statements.
-    access_label: NotRequired[int]
-
 
 def is_described(host_code: HostCode | dict[str, Any]) -> TypeGuard[HostCode]:
     """
@@ -324,7 +321,6 @@ class Rejection(TypedDict, total=False):
     condition_names: list[str]
     allocation_test: str
     runs: str
-    access_label: int
 
 
 def mark_as_alternative(

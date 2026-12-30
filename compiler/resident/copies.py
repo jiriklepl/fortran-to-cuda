@@ -259,7 +259,7 @@ def place_copies(
             [node for node in nodes if normalize_text_of(node) == item["call"]]
         )
 
-    # Separate loop termination from the branch target before moving labels.
+    # Separate loop termination from the statement before moving labels.
     expanded = _expand_terminal_loops(lines, found) or _expand_conditions(
         lines, found
     )
@@ -418,14 +418,7 @@ def _rewrite_statement(
     ):
         why = "the statement cannot be written in a branch of its own"
 
-    if (
-        not why
-        and "leave" in item
-        and (
-            len(whole) < len(arguments)
-            or any(kind_of(part) == "Alt_Return_Spec" for part in walk(node))
-        )
-    ):
+    if not why and "leave" in item and len(whole) < len(arguments):
         why = item["leave"]
 
     test = (
@@ -606,9 +599,8 @@ def _move_label(
     statement: Base, lines: Sequence[str]
 ) -> tuple[list[str], Sequence[str]]:
     """
-    Move a statement label to a CONTINUE before its generated code.
-
-    Branches to ``10 call scale(y)`` reach ``10 continue`` first.
+    Move a statement label to a CONTINUE before its generated code, which may
+    repeat the statement.
     """
     first, last = get_item_span(statement)
     body = lines[first - 1 : last]

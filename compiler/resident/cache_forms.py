@@ -1311,7 +1311,7 @@ def _list_unread_assignments(
 
 
 def _can_replace_statement(statement: Base, lines: Sequence[str]) -> bool:
-    """Keep branch targets, construct names and adjacent statements intact."""
+    """Keep the ends of labelled loops, construct names and neighbours."""
     if get_label(statement) is not None or get_construct_name(statement):
         return False
 
@@ -1366,8 +1366,6 @@ def _join(
                 top, execution, read_private_names(lines[opening - 1]), scopes
             )
 
-            # A branch to a points END DO could skip later strips even
-            # when the target itself survives the rewrite.
             boundaries = [
                 statement
                 for item in (*strips, *points)

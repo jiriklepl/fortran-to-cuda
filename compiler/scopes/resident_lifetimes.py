@@ -26,18 +26,31 @@ from compiler.frontend.syntax import (
     find_part,
     get_result_name,
     kind_of,
+    list_children,
 )
-from compiler.resident.routines import has_entry_statement
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_finalization import (
-    find_fallthrough,
-    list_block_exits,
-)
 from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
+    LEAVING,
     is_dummy_resource,
+    leaves_inner_construct,
 )
 from compiler.scopes.resident_temporaries import _list_temporaries
+
+
+def find_fallthrough(node: Base) -> Base:
+    """Find the statement before which the routine finishes executing."""
+    internal = find_part(node, "Internal_Subprogram_Part")
+    if internal is not None:
+        return list_children(internal)[0]
+    return list_children(node)[-1]
+
+
+def list_host_nodes(facts: ExportFacts, routine: Routine) -> tuple[Base, ...]:
+    """List a routine's statements, with its fallthrough if it ends an array."""
+    nodes = tuple(list_children(routine.execution))
+    end = find_fallthrough(routine.scope.node)
+    return (*nodes, end) if id(end) in facts.ending_arrays else nodes
 
 
 def collect_ending_arrays(facts: ExportFacts) -> dict[int, list[Binding]]:
@@ -50,11 +63,6 @@ def collect_ending_arrays(facts: ExportFacts) -> dict[int, list[Binding]]:
     """
     found: dict[int, list[Binding]] = {}
     for routine in facts.analysis.routines.values():
-        # An argument of ENTRY looks like a variable of the routine's own.
-        # So every array of such a routine is left out.
-        if has_entry_statement(routine.scope.node):
-            continue
-
         # Each call of the routine deallocates these on its own.
         freed = {
             item["resource"]
@@ -90,7 +98,19 @@ def _list_scopes(
             scope = find_source_scope(
                 facts.analysis, declarations, routine.scope
             )
-            yield scope, list(list_block_exits(node))
+            yield scope, list(_list_block_exits(node))
+
+
+def _list_block_exits(block: Base) -> Iterator[Base]:
+    """List the statements of a BLOCK that leave it, and its END BLOCK."""
+    for node in walk(block):
+        kind = kind_of(node)
+        if kind in LEAVING and not (
+            kind in {"Exit_Stmt", "Cycle_Stmt"}
+            and leaves_inner_construct(node, block)
+        ):
+            yield node
+    yield list_children(block)[-1]
 
 
 def _list_own_arrays(facts: ExportFacts, scope: Scope) -> Iterator[Binding]:

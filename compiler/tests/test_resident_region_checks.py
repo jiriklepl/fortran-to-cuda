@@ -73,7 +73,9 @@ def test_reason_names_first_scalar_of_another_owner_in_alphabetical_order(
 def test_reason_names_first_uncertain_private_array_in_alphabetical_order(
     tmp_path,
 ):
-    local = "real(8), volatile :: " + ", ".join(f"{name}(2)" for name in NAMES)
+    local = "real(8), asynchronous :: " + ", ".join(
+        f"{name}(2)" for name in NAMES
+    )
     body = (
         "do i = 1, n\n"
         + "".join(f"{name}(1) = a(i)\n" for name in NAMES)
