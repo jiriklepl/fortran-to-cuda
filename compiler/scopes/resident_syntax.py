@@ -147,6 +147,34 @@ def read_storage_family(type_spec: str) -> str | None:
     return None if found is None else found[1] or "real"
 
 
+class Reachable(NamedTuple):
+    """How another name can stand for a variable while a routine runs."""
+
+    is_target: bool
+    is_dummy: bool
+
+    # Whether the variable may exist before the call.
+    # A **Dummy argument** can stand for no other.
+    outlives_call: bool
+
+
+def may_share_storage(one: Reachable, other: Reachable) -> bool:
+    """
+    Tell whether two variables may be one, where neither is a pointer.
+
+    A **Dummy argument** can stand for the other variable, or both for one of
+    the caller's: ``t`` is an element of ``u`` after ``call scale(u, u(1, 1))``.
+    Two variables of modules are apart.
+    """
+    return (
+        one.is_target
+        and other.is_target
+        and one.outlives_call
+        and other.outlives_call
+        and (one.is_dummy or other.is_dummy)
+    )
+
+
 # The constructs and statements under which a statement runs only where a
 # condition holds.
 CONDITIONAL = frozenset(

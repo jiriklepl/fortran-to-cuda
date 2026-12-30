@@ -225,8 +225,7 @@ def replace_with_scalars(
                     binding.dtype,
                     binding.kind,
                     0,
-                    attributes=binding.attributes & {"target"}
-                    | {"fixed_element"},
+                    element_of=binding,
                 )
             )
 

@@ -35,6 +35,7 @@ HEAD = dedent("""\
       integer :: width = 4
       real(8), allocatable :: plain(:,:)
       real(8), allocatable, target :: pointed(:,:)
+      real(8), target :: fixed(4,2), other(4,2)
     contains
     """)
 
@@ -49,11 +50,12 @@ ROUTINE = """\
     real(8), pointer :: s
     integer, pointer :: p
     type(grid), pointer :: h
-    real(8), target :: own
+    real(8), target :: own, row(4)
     integer :: j
     s => u(1,1)
     p => k(1,1)
     own = 3
+    row(1) = 3
 {statement}
   end subroutine {name}
 """
@@ -253,15 +255,25 @@ def test_assignment_stays_that_changes_what_its_loops_read(
     [
         ("u({},j) * t", True),
         ("u({},j) * v(1,1)", True),
+        ("u({},j) * other(1,1)", True),
+        ("fixed({},j) * t", True),
+        ("fixed({},j) * v(1,1)", True),
+        # The array of the routine's own comes with the call.
         ("u({},j) * own", False),
+        ("u({},j) * row(1)", False),
+        ("fixed({},j) * row(1)", False),
+        # Two variables of modules are apart.
+        ("fixed({},j) * other(1,1)", False),
+        # Only `t` is a target.
         ("a({},j) * t", False),
+        ("a({},j) * v(1,1)", False),
         ("u({},j) + n", False),
     ],
 )
 @pytest.mark.parametrize("section", [":", "1:n"])
 def test_one_rule_for_whole_and_other_sections(tmp_path, section, value, kept):
     # The front end writes the loops of whole sections.
-    target = "a" if value.startswith("a") else "u"
+    target = value.split("(", 1)[0]
     statement = f"{target}({section},j) = {value.format(section)}"
     prepared, _ = prepare_sources(
         tmp_path,
@@ -282,7 +294,8 @@ def test_one_rule_for_whole_and_other_sections(tmp_path, section, value, kept):
     ]
     assert prepared["selection"]["entries"] == (not kept)
     assert (
-        any("may share storage with u" in reason for reason in reasons) is kept
+        any(f"may share storage with {target}" in reason for reason in reasons)
+        is kept
     )
 
 

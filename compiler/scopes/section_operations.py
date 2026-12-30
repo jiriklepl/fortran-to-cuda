@@ -21,10 +21,12 @@ from compiler.ir import CompilationError
 from compiler.scopes.helper_closure import collect_helper_closure
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
 from compiler.scopes.resident_syntax import (
+    Reachable,
     collect_inquired_arguments,
     is_dummy_resource,
     is_whole_axis,
     list_subscripts_of,
+    may_share_storage,
     read_storage_family,
 )
 
@@ -91,49 +93,37 @@ def _find_shared_read(
 
     ``t`` may be an element of ``u`` in ``u(:, j) = u(:, j) * t`` where both
     are TARGET. The assignment reads it before it changes ``u``, and its loops
-    read it again afterwards. ``repeated_reads`` has the same rule for the
-    loops that preparation writes.
+    read it again afterwards. ``repeated_reads`` finds the same for the loops
+    that preparation writes.
     """
-    if not _may_have_other_name(routine, output):
-        return None
-
     inquired = collect_inquired_arguments([assignment])
     family = read_storage_family(output.dtype)
     for name in walk(assignment, F.Name):
         binding = analysis._find_binding(routine.scope, name)
+        if binding is None or id(name) in inquired:
+            continue
+
+        # An element that is one value for the Entry is a scalar by now.
+        read = binding.element_of or binding
         if (
-            binding is not None
-            and id(name) not in inquired
-            and binding.root != output.root
-            and _may_have_other_name(routine, binding)
-            # Two variables of modules are apart.
-            # An element that is one value for the Entry has lost its array.
-            and (
-                "fixed_element" in binding.attributes
-                or any(
-                    is_dummy_resource(each.root) for each in (binding, output)
-                )
+            read.root != output.root
+            and read_storage_family(read.dtype) in {family, None}
+            and may_share_storage(
+                _read_reachable(routine, read),
+                _read_reachable(routine, output),
             )
-            and read_storage_family(binding.dtype) in {family, None}
         ):
-            return (
-                "an element of another array"
-                if "fixed_element" in binding.attributes
-                else str(name)
-            )
+            return str(name) if read is binding else read.name
     return None
 
 
-def _may_have_other_name(routine: Routine, binding: Binding) -> bool:
-    """
-    Tell whether a **Dummy argument** may stand for a variable, or is one.
-
-    It may for a TARGET that exists before the call of the routine. The scalar
-    that holds an element for the Entry does not tell whose element it is.
-    """
-    return "target" in binding.attributes and (
-        not binding.root.startswith(routine.qualified + "::")
-        or bool(binding.attributes & {"save", "fixed_element"})
+def _read_reachable(routine: Routine, binding: Binding) -> Reachable:
+    """Read how another name can stand for a variable in a routine."""
+    return Reachable(
+        is_target="target" in binding.attributes,
+        is_dummy=is_dummy_resource(binding.root),
+        outlives_call="save" in binding.attributes
+        or not binding.root.startswith(routine.qualified + "::"),
     )
 
 

@@ -43,7 +43,9 @@ from compiler.resident.routines import (
     read_routine_name,
 )
 from compiler.scopes.resident_syntax import (
+    Reachable,
     collect_inquired_arguments,
+    may_share_storage,
     read_storage_family,
 )
 
@@ -336,22 +338,21 @@ def _may_be_one(read: _Read, assigned: _Read, at: Base, scopes: Scopes) -> bool:
     """
     Tell whether a variable may share storage with the assigned array.
 
-    The variable is no pointer, so both have to be targets, unless the array
-    belongs to the target of one.
-    Then a dummy argument stands for the other variable, or both stand for one
-    of the caller's.
+    The variable is no pointer. The array may belong to the target of one.
     """
-    names = scopes.names
-    if not scopes.may_designate_target(read.reference, at):
-        return False
+    found = _read_reachable(read, at, scopes)
     if scopes.may_designate_pointer(assigned.reference, at):
-        return True
-    if not scopes.may_designate_target(assigned.reference, at):
-        return False
+        return found.is_target
+    return may_share_storage(found, _read_reachable(assigned, at, scopes))
 
-    variables = [read.path[0], assigned.path[0]]
-    return any(_is_dummy(name, names) for name in variables) and all(
-        _may_outlive_call(name, names) for name in variables
+
+def _read_reachable(one: _Read, at: Base, scopes: Scopes) -> Reachable:
+    """Read how another name can stand for a variable."""
+    name = one.path[0]
+    return Reachable(
+        is_target=scopes.may_designate_target(one.reference, at),
+        is_dummy=_is_dummy(name, scopes.names),
+        outlives_call=_may_outlive_call(name, scopes.names),
     )
 
 
