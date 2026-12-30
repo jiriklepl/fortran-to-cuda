@@ -539,6 +539,65 @@ def test_pattern_that_matches_only_refused_routine_reports_it(tmp_path):
     assert [item["routine"] for item in report["refused"]] == ["legacy::old"]
 
 
+HALF_JOINED = dedent("""\
+    module m
+      implicit none
+      real(8), allocatable :: a(:), b(:), c(:)
+      logical :: verbose
+    contains
+      subroutine step(n)
+        integer, intent(in) :: n
+        integer :: i
+        !$ if (verbose) then
+        do i = 1, n
+          b(i) = 2*a(i)
+        end do
+        !$ end if
+        do i = 1, n
+          c(i) = b(i) + 1
+        end do
+      end subroutine
+    end module
+    """)
+
+HALF_PRUNED = dedent("""\
+    module m
+      implicit none
+      real(8), allocatable :: a(:), b(:)
+    contains
+      subroutine step(n)
+        integer, intent(in) :: n
+        call fill(n)
+      end subroutine
+      subroutine fill(n, w)
+        integer, intent(in) :: n
+        real(8), intent(in), optional :: w
+        integer :: j
+        if (.not. present(w)) then
+          !$omp parallel do
+          do j = 1, n
+            b(j) = 2*a(j)
+          end do
+        !$ else
+        !$  b(1) = 0
+        end if
+      end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "source", [HALF_JOINED, HALF_PRUNED], ids=["joined nests", "pruned copy"]
+)
+def test_rewrite_that_halves_construct_of_openmp_lines_is_prepared(
+    tmp_path, source
+):
+    # An **Entry** of both nests, or a copy without the IF, keeps only one of
+    # the lines that open, divide and close the construct.
+    report, _ = prepare_sources(tmp_path, {"m.f90": source}, ("m::*",))
+    assert report["selection"]["entries"] > 0
+
+
 def test_source_that_openmp_build_cannot_read_stops_preparation(tmp_path):
     source = FLOW.format(
         module="!$ use omp_lib",

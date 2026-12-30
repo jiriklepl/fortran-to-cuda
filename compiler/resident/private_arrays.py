@@ -112,7 +112,6 @@ from compiler.resident.editing import (
     read_comment,
     read_indent,
     shares_lines,
-    uncomment_openmp_lines,
     wrap_statement,
 )
 from compiler.resident.routines import (
@@ -148,6 +147,7 @@ from .change_summaries import (
     list_explicit_calls,
     list_referenced_variables,
     summarize_changes,
+    write_openmp_source,
 )
 from .forms import counts_by_one
 from .names import (
@@ -441,7 +441,7 @@ def _read_openmp_loops(
     if openmp is summaries:
         return {}
 
-    rewrite = Rewrite(uncomment_openmp_lines(text), selected)
+    rewrite = Rewrite(write_openmp_source(text), selected)
     found: dict[tuple[int, int], _OpenMPLoop] = {}
     for routine, _, marked in _list_selected_loops(rewrite):
         scopes = Scopes(routine, Names(routine, openmp.modules))
