@@ -144,12 +144,14 @@ def write_components():
 
 
 @pytest.mark.cuda
-def test_component_maxima_stay_distinct(tmp_path, resident_builder):
+@pytest.mark.parametrize("real", ["real(8)", "real(4)"])
+def test_component_maxima_stay_distinct(tmp_path, resident_builder, real):
+    main = (RESIDENT / "diffusion/components.f90").read_text()
     project, binaries = build_programs(
         tmp_path,
         resident_builder,
-        {"m.f90": write_components()},
-        {"main": RESIDENT / "diffusion/components.f90"},
+        {"m.f90": write_components().replace("real(8)", real)},
+        {"main": main.replace("real(8)", real)},
         ROUTINES,
     )
     records = project["reductions"]

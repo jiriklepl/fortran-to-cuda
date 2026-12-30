@@ -68,6 +68,9 @@ SEARCH_PATHS = {
     "COMPILER_PATH",
 }
 
+# Git's mode of a symbolic link.
+LINK = "120000 "
+
 # The exit statuses.
 SAME = 0
 WORSE = 1
@@ -164,11 +167,20 @@ def identify_input(name: str, path: Path) -> str:
     """
     Return the Git tree of an input.
 
-    Refuse local changes, which the tree would not show. Ignored files count
-    too, since the compiler can read them.
+    Refuse what the tree would not show: local changes, ignored files among
+    them, and what a symbolic link leads to. The compiler can read all of it.
     """
     try:
-        changes = run_git(path, "status", "--porcelain", "--ignored")
+        changes = run_git(
+            path,
+            "status",
+            "--porcelain",
+            "--ignored",
+            # The user's settings may hide these.
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        )
+        files = run_git(path, "ls-tree", "-r", "HEAD").splitlines()
         tree = run_git(path, "rev-parse", "HEAD^{tree}").strip()
     except SetupError as error:
         raise SetupError(f"input {name} is no Git checkout: {error}") from None
@@ -179,6 +191,14 @@ def identify_input(name: str, path: Path) -> str:
             f"input {name} has files that are not committed, such as `{first}`;"
             f" give a clean checkout, for example a new worktree of {path}"
         )
+
+    for file in files:
+        if file.startswith(LINK):
+            link = file.partition("\t")[2]
+            raise SetupError(
+                f"input {name} holds a symbolic link, {link}: a change of the"
+                " file that it leads to would go unnoticed"
+            )
     return tree
 
 
@@ -443,8 +463,15 @@ def check(arguments: argparse.Namespace) -> int:
 
     # The compiler of the head compares the two.
     sys.path.insert(0, str(head.export))
-    compare_files(base, head)
-    return compare_yields(base, head)
+    try:
+        compare_files(base, head)
+        return compare_yields(base, head)
+    except (ImportError, KeyError, TypeError, ValueError) as error:
+        # A commit from before the current records, or a damaged one.
+        raise SetupError(
+            f"cannot compare {base.folder} with {head.folder}:"
+            f" {type(error).__name__}: {error}"
+        ) from error
 
 
 def main() -> int:

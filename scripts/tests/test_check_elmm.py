@@ -178,6 +178,31 @@ def test_added_cost_fails_comparison(repository, old, new, loss):
 
 
 @needs_fortran
+def test_added_sequential_loop_fails_comparison(repository):
+    loop = dedent("""\
+        do i = 1, n
+          a(i) = a(i) + 1
+        end do
+        """)
+    nested = dedent("""\
+        do i = 1, n
+          do j = 1, 3
+            a(i) = a(i) + a(i) / j
+          end do
+        end do
+        """)
+    repository.replace(TINY_SOURCE, "integer :: i\n", "integer :: i, j\n")
+    repository.replace(TINY_SOURCE, NEST_END, NEST_END + loop)
+    base = repository.commit_all("Add a nest")
+    repository.replace(TINY_SOURCE, loop, nested)
+    repository.commit_all("Add a loop to the nest")
+
+    out = repository.check("--base", base, status=WORSE)
+    loss = "scale: entries run 1 loops one iteration after another, 0 before"
+    assert f"Worse than base:\n  {loss}" in out
+
+
+@needs_fortran
 def test_changed_and_added_files_are_listed_with_their_entry(repository):
     # Every Entry of the head computes with another constant.
     repository.replace(
@@ -274,6 +299,9 @@ def test_changed_input_of_preparation_changes_its_key(repository, tmp_path):
 )
 def test_input_with_local_changes_is_refused(repository, tmp_path, path):
     checkout = write_input(tmp_path / "input")
+
+    # A user can hide untracked files from `git status`.
+    checkout.run_git("config", "status.showUntrackedFiles", "no")
     checkout.write(path, "stop\nend\n")
 
     out = repository.check(
@@ -281,6 +309,46 @@ def test_input_with_local_changes_is_refused(repository, tmp_path, path):
     )
     assert "input input has files that are not committed" in out
     assert "Preparing" not in out
+
+
+def test_input_with_symbolic_link_is_refused(repository, tmp_path):
+    checkout = write_input(tmp_path / "input")
+    (tmp_path / "body.inc").write_text("stop\n")
+    (checkout.folder / "src/body.inc").symlink_to(tmp_path / "body.inc")
+    checkout.commit_all("Link to a file outside")
+
+    out = repository.check(
+        "--input", f"input={checkout.folder}", status=CANNOT_COMPARE
+    )
+    assert "input input holds a symbolic link, src/body.inc" in out
+    assert "Preparing" not in out
+
+
+@needs_fortran
+def test_preparation_runs_without_outside_search_paths(
+    repository, tmp_path, monkeypatch
+):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside/extra.h").write_text("integer :: extra\n")
+    monkeypatch.setenv("CPATH", str(tmp_path / "outside"))
+    repository.replace(
+        TINY_SOURCE, "implicit none\n", "implicit none\n#include <extra.h>\n"
+    )
+    repository.commit_all("Include a file from outside")
+
+    out = repository.check(status=CANNOT_COMPARE)
+    assert "extra.h" in out
+
+
+@needs_fortran
+def test_damaged_record_cannot_be_compared(repository, tmp_path):
+    repository.check()
+    for folder in list_kept(tmp_path):
+        (folder / "preparation/packages.json").write_text("{")
+
+    out = repository.check(status=CANNOT_COMPARE)
+    assert "cannot compare" in out
+    assert "Traceback" not in out
 
 
 @needs_fortran

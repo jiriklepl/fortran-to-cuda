@@ -49,7 +49,8 @@ jobs:
           BASE: ${{ inputs.base }}
         run: |
           # The extra day covers a run that starts late.
-          base=${BASE:-$(git rev-list -1 --before="8 days ago" HEAD)}
+          # Without --first-parent, the commit could be one of a branch that merged later.
+          base=${BASE:-$(git rev-list -1 --first-parent --before="8 days ago" HEAD)}
           status=0
           .venv/bin/python scripts/check_elmm.py --base "$base" --variant sp \
             --fortran gfortran-15 --jobs "$(nproc)" \

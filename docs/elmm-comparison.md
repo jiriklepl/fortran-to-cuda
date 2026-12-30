@@ -33,9 +33,12 @@ Inputs are clean checkouts at the [pinned revisions or descendants](../container
 Yield is worse if a Routine has more of any of these:
 
 - Nests on the host
-- Sequential loops, leaving out those of added Entries
-- host statements that take arrays from the device
+- Sequential loops. Those of added Entries count only if the Routine also lost an Entry.
+- host statements that take arrays from the device. Those that FTC writes to gather Lists don't count
+  if the Routine gained an Entry. They appear as `Gather cost`.
 - host statements that bring every value back or end the stay on the device
+
+It is also worse if such a statement did so under a condition before and now always does.
 
 **Generated files** — `Generated files: 3460 equal, 1 only in the base, 1 only in the head` counts the
 `.f90`, `.cu` and `.hpp` files. A changed file is listed for both sides.
@@ -54,7 +57,7 @@ Worktrees share `$XDG_CACHE_HOME/ftc/check-elmm` (default `~/.cache/ftc/check-el
 - the path and version of the preprocessor
 - the versions of Python, fparser and islpy
 
-A preparation can read no other file of the repository. An input with local changes is refused.
+A preparation can read no other file of the repository. An input with local changes or a symbolic link is refused.
 
 Each folder holds `export/`, `preparation/` and `preparation.log`, about 200 MB for ELMM.
 Delete folders to free space.

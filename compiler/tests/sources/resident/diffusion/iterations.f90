@@ -1,6 +1,9 @@
 ! The Nests of ELMM's implicit diffusion, from its revision ddb426f:
-! - ImplicitDiffusion_Iterations in momentum_diffusion.f90, for U alone
+! - ImplicitDiffusion_Iterations in momentum_diffusion.f90, for U alone and with
+!   averages of two values of nu in place of four
 ! - ScalarDiffusion_implicit in scalar_diffusion.f90
+!
+! test_component_maxima_stay_distinct covers three components in one region.
 !
 ! Each sweeps one colour of the grid, so that a point's neighbours stay as they
 ! are meanwhile. OpenMP runs the sweeps in blocks of tn points a side.
