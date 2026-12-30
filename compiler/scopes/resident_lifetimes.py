@@ -27,6 +27,7 @@ from compiler.frontend.syntax import (
     get_result_name,
     kind_of,
 )
+from compiler.resident.routines import has_entry_statement
 from compiler.scopes.resident_facts import ExportFacts
 from compiler.scopes.resident_finalization import (
     find_fallthrough,
@@ -48,6 +49,10 @@ def collect_ending_arrays(facts: ExportFacts) -> dict[int, list[Binding]]:
     """
     found: dict[int, list[Binding]] = {}
     for routine in facts.analysis.routines.values():
+        # An argument of ENTRY looks like a variable of the routine's own.
+        if has_entry_statement(routine.scope.node):
+            continue
+
         # Each call of the routine deallocates these on its own.
         freed = {
             item["resource"]

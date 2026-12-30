@@ -5,6 +5,7 @@ Otherwise queued work would read freed storage, or write old values into the
 array that stands there next.
 """
 
+from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
@@ -91,3 +92,29 @@ def test_epoch_ends_before_host_routine_hands_on_its_own_array(prepared):
         for finding in prepared.project["audit"]
         if finding["access"] == "leave"
     } == {("leave", "CALL hand_on(p, w)")}
+
+
+def test_argument_of_entry_statement_is_not_released(tmp_path):
+    # No argument stands for `v` in a call of `first`.
+    source = dedent("""\
+        module steps
+        contains
+          subroutine first(p)
+            real(8), intent(inout) :: p(:)
+            real(8), intent(inout) :: v(:)
+            p = 2 * p
+            return
+          entry second(v)
+            call double(v)
+          end subroutine
+          subroutine double(v)
+            real(8), intent(inout) :: v(:)
+            integer :: i
+            do i = 1, size(v)
+              v(i) = 2 * v(i)
+            end do
+          end subroutine
+        end module
+        """)
+    _, texts = prepare_sources(tmp_path, {"m.f90": source}, ("steps::*",))
+    assert "resident%release" not in texts["m.f90"]
