@@ -184,6 +184,12 @@ ROUTINE_FORMS = {
         declaration="real(8) :: half, y",
         statement="half(y) = y/2\nx(1) = half(x(1))",
     ),
+    "statement function on OpenMP line": Form(
+        "a statement function",
+        "!$ twice(z) =",
+        declaration="integer :: twice, z",
+        statement="!$ twice(z) = 2 * z\nx(1) = 2",
+    ),
     "unknown form": Form(
         "an unknown form (Type_Param_Name_List)",
         "type :: t(k)",

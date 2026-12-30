@@ -61,6 +61,17 @@ CASES = {
         """,
         launches=0,
     ),
+    "exits_construct": Case(
+        """\
+        part: associate (next => k)
+          PLAIN
+          !$ if (k == 1) exit part
+          p = 3
+        end associate part
+        y(1) = p
+        """,
+        launches=0,
+    ),
     "sets_value": Case("""\
         PLAIN
         !$ p = 3; y(1) = p

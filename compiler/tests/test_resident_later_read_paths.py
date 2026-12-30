@@ -43,7 +43,7 @@ NESTS = {
 }
 
 # How many Entries a visit of each Nest runs if nothing reads ``{p}`` later.
-# The compiler splits none in a BLOCK or a loop with a CYCLE.
+# The compiler splits none in a BLOCK, an ASSOCIATE or a loop with a CYCLE.
 WHOLE = dict.fromkeys(NESTS, 1) | {"reduction and update": 0}
 SPLIT = WHOLE | {"reduction and update": 2}
 
@@ -159,6 +159,19 @@ PATHS = {
           if (k == 1) exit part
           ASSIGN_ON_SOME_PATHS
         end block part
+        ASSIGN_ON_EVERY_PATH
+        y(1) = {p}
+        """,
+        launches=WHOLE,
+    ),
+    # The EXIT keeps the construct in the prepared source.
+    "exit from associate": PathToRead(
+        """\
+        part: associate (next => n)
+          NEST
+          if (k == 1) exit part
+          ASSIGN_ON_SOME_PATHS
+        end associate part
         ASSIGN_ON_EVERY_PATH
         y(1) = {p}
         """,
