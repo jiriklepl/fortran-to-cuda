@@ -106,8 +106,11 @@ def _find_last_line(opening: int, routine: _Lines, node: Base) -> int:
             for loop in walk(node)
             if kind_of(loop).endswith("_Do_Construct")
         ]
+
+        # Where several loops start on that line, the outermost ends last.
         return min(
             (span for span in spans if span[0] > opening),
+            key=lambda span: (span[0], -span[1]),
             default=(opening, routine.last),
         )[1]
 

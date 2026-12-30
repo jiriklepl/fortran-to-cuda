@@ -165,6 +165,8 @@ THREADED_STATEMENTS = [
     "!$omp parallel loop\n" + CALLS,
     "!$omp taskloop\n" + CALLS,
     "!$omp parallel do\ndo 10 j = 1, m\ncall column(q(:,j), n)\n10 continue",
+    # The outer loop of two on a line holds the call.
+    f"!$omp parallel do\ndo j = 1, m; do n2 = 1, 1\nq(n2,j) = 0\nend do\n{ONE}\nend do",
     f"!$omp parallel master\n{ONE}\n!$omp end parallel master",
     f"!$omp parallel\n!$omp parallel\nn2 = 2\n!$omp end parallel\n{ONE}\n!$omp end parallel",
     f"!$omp task\n{ONE}\n!$omp end task",
