@@ -157,7 +157,8 @@ Other expressions and sections count as uses.
 
 FTC avoids following unknown, `PURE` and `ELEMENTAL` Routines, calls inside unsplit host loops,
 Routines that [threads may call](#threads), incompatible OpenMP contexts and callees reached through
-those paths. Their effects are handled at the call. A host OpenMP construct in a Followed routine normally gets one access around it.
+those paths. Their effects are handled at the call. A host OpenMP construct in a Followed routine
+normally gets one access around it.
 
 - Include module and host-associated arrays reached through callees. Generated blocks can import visible
   module arrays. Private, hidden or unresolved effects can force publication.
@@ -192,8 +193,10 @@ Preparation removes the directives of Selected routines, so their constructs do 
 | May call a Selected routine, directly or through other Routines | The Routine stays on the host as if it were not selected: no Entry, no kept array, and its OpenMP directives stay. |
 | Make an Opaque call | Selected routines keep their Entries. The program stops if one with an Entry or a kept array is called in a parallel region, and names it. |
 
-`selection.rejected` lists every Nest of such a Routine. Each reason names the Routines with the
-constructs. Select all of them too, and one thread runs the calls.
+`selection.rejected` lists every Nest of such a Routine, including array statements that would have
+become Nests. Each reason names the Routines with the constructs. Select all of them too, and one
+thread runs the calls. The reason leaves out this advice where it would not help: a selection cannot
+name the Routine, as in a submodule, or your project's edit writes the construct.
 
 ```fortran
 !$omp parallel do
@@ -206,14 +209,18 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
 
 - **Calls** count by any name, including function references, generic names, type-bound names and calls from
   internal Routines. A Routine passed as an argument counts as called.
-- **Opaque calls** also include statements that may run a `FINAL` binding or defined input or output.
+- **Shared names.** Of a generic name, an operator or assignment, only the specific routines that can
+  take the arguments count. All of them count where FTC does not know an argument's type, as for an
+  `ASSOCIATE` name of an array section.
+- **Opaque calls** also include statements that may run a `FINAL` binding or defined input or output,
+  and `INCLUDE` lines among the statements that threads run.
 - **Host access** happens at the call. FTC does not follow a Routine that threads may call, even one
   that is not selected.
 - **Helpers.** An Entry can still take in such a Routine, unless its own OpenMP directives go beyond `simd`.
 - **The run-time check** uses `omp_in_parallel()`. It also stops calls inside `single`, `master` and
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
 - **PURE Routines** keep nothing between calls and need no check.
-- Threads that C code starts are not covered.
+- **Not covered** are threads that C code starts and constructs in files that `INCLUDE` lines name.
 
 ### Dummy arrays and `TARGET`
 
