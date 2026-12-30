@@ -656,39 +656,6 @@ def test_nest_whose_additions_depend_on_each_other_is_not_split(old, new):
     ) == (changed, [])
 
 
-@pytest.mark.parametrize(
-    ("selector", "subscript"), [("j => x", "j"), ("x", "x")]
-)
-def test_rank_associate_keeps_writes_in_scattered_sum(
-    tmp_path, selector, subscript
-):
-    source = dedent(f"""\
-        module m
-        implicit none
-        contains
-        subroutine step(q, x)
-        real, intent(inout) :: q(:)
-        integer, intent(inout) :: x(..)
-        integer :: i, j
-        select rank ({selector})
-        rank (0)
-          do i = 1, 2
-            {subscript} = 1
-            q({subscript}) = q({subscript}) + 1
-          end do
-        end select
-        end subroutine
-        end module
-        """)
-    prepared, _ = prepare_sources(
-        tmp_path, {"m.f90": source}, ("m::step",), reorder_sums=("*",)
-    )
-    assert prepared["scattered_sums"] == []
-    assert prepared["selection"]["entries"] == 0
-    (rejected,) = prepared["selection"]["rejected"]
-    assert "assumed-rank" in rejected["reason"]
-
-
 def test_scattered_split_leaves_nest_with_masked_addition_whole():
     masked = SOURCES.replace(
         "  q(xi+1,yj,zk) =", "  if (xi > 0) q(xi+1,yj,zk) ="

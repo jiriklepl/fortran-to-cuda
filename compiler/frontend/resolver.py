@@ -44,12 +44,11 @@ from compiler.frontend.syntax import (
     find_part,
     get_access_spec,
     get_array_specs,
-    get_entry_names,
+    get_entry_name,
     get_generic_name,
     get_module_name,
     get_result_name,
     get_routine_name,
-    is_separate_module_body,
     kind_of,
     list_access_names,
     list_attributes,
@@ -98,14 +97,10 @@ _LISTING = frozenset(
     }
 )
 
-# The statements that may give an entity of an outer scope an attribute in
-# this one (Fortran 2018, 8.5.4 and 8.5.20): a name that only they mention
-# means what the sources do not show.
-_UNDECIDING = frozenset({"Asynchronous_Stmt", "Volatile_Stmt"})
-
-# The statements that give names an array spec or storage, which
-# ``syntax.get_array_specs`` reads.
-SHAPING = ARRAY_ATTRIBUTES | {"Common_Stmt"}
+# The statement that may give an entity of an outer scope an attribute in this
+# one (Fortran 2018, 8.5.4): a name that only it mentions means what the
+# sources do not show.
+_UNDECIDING = frozenset({"Asynchronous_Stmt"})
 
 # The statements whose names are no variables.
 _NO_VARIABLES = frozenset(
@@ -125,7 +120,7 @@ _ATTRIBUTING = frozenset(
         "Equivalence_Stmt",
         "Parameter_Stmt",
         *(_LISTING - {"Contiguous_Stmt"}),
-        *(SHAPING - {"Dimension_Stmt"}),
+        *(ARRAY_ATTRIBUTES - {"Dimension_Stmt"}),
     }
 )
 
@@ -324,15 +319,10 @@ def read_access(node: Base) -> Access:
     return Access(public=public, named=named)
 
 
-_OPENMP_HEADER = re.compile(r"(?i:include)\s*(['\"])omp_lib\.h\1")
-
-
-def _read_include_line(node: Base) -> str | None:
+def _includes_file(node: Base) -> bool:
     """
-    Read the first INCLUDE line of a scope's own, as written:
-    ``INCLUDE 'shared.inc'``.
+    Tell whether a scope has an INCLUDE line of its own.
 
-    Returns None where it has none.
     In its specification part, the file may declare any name, give any
     attribute and, in a module, make any name public or private.
     After its CONTAINS, the file may write a routine of any name.
@@ -344,14 +334,9 @@ def _read_include_line(node: Base) -> str | None:
         for part in ("Internal_Subprogram_Part", "Module_Subprogram_Part")
         for item in list_children(find_part(node, part))
     )
-    return next(
-        (
-            str(item)
-            for item in (*walk(find_part(node, "Specification_Part")), *written)
-            if kind_of(item) == "Include_Stmt"
-            and not _OPENMP_HEADER.fullmatch(str(item))
-        ),
-        None,
+    return any(
+        kind_of(item) == "Include_Stmt"
+        for item in (*walk(find_part(node, "Specification_Part")), *written)
     )
 
 
@@ -395,7 +380,7 @@ def _list_named_by(statement: Base) -> Iterator[str]:
         yield from map(_read_first_name, list_data_objects(statement))
     elif kind == "Enum_Def":
         yield from list_enumerators(statement)
-    elif kind in SHAPING:
+    elif kind in ARRAY_ATTRIBUTES:
         yield from get_array_specs(statement)
     elif kind == "Equivalence_Stmt":
         yield from map(_read_first_name, list_equivalence_objects(statement))
@@ -414,15 +399,6 @@ def _list_interface_names(block: Base) -> Iterator[str]:
         header = find_header(body)
         if header is not None:
             yield get_routine_name(header)
-
-
-def list_entries(routine: Base) -> Iterator[Base]:
-    """List the ENTRY statements of a routine."""
-    return (
-        statement
-        for statement in list_scope_statements(routine)
-        if kind_of(statement) == "Entry_Stmt"
-    )
 
 
 def _list_header_names(node: Base) -> Iterator[str]:
@@ -456,7 +432,7 @@ def list_scope_statements(
             continue
 
         for statement in list_children(part):
-            # PARAMETER and ENTRY statements can stand among IMPLICIT ones.
+            # PARAMETER statements can stand among IMPLICIT ones.
             if kind_of(statement) == "Implicit_Part":
                 yield from list_children(statement)
             else:
@@ -556,7 +532,7 @@ class ScopeNames(NamedTuple):
     # storage, such as ``k`` after ``save :: k`` or ``data k /1/``.
     attributed: frozenset[str]
 
-    # The names that only VOLATILE and ASYNCHRONOUS statements mention: they
+    # The names that only ASYNCHRONOUS statements mention: they
     # may be those of an outer scope or the scope's own, so what they mean the
     # sources do not show.
     undecided: frozenset[str]
@@ -574,14 +550,8 @@ class ScopeNames(NamedTuple):
 
     imports: list[Import]
 
-    # The first INCLUDE line of its own (see ``_read_include_line``).
-    # None where it has none.
-    include: str | None
-
-    @property
-    def includes(self) -> bool:
-        """Tell whether the scope includes a file."""
-        return self.include is not None
+    # Whether it has an INCLUDE line of its own (see ``_includes_file``).
+    includes: bool
 
     def mentions(self, name: str) -> bool:
         """
@@ -650,17 +620,13 @@ def _read_scope_names(node: Base) -> ScopeNames:
             generics.add(generic)
 
     for routine in list_written_in(node):
-        # The body of a separate module procedure names nothing: its name is
-        # that of the interface body that a module or submodule declares.
         header = find_header(routine)
-        if header is not None and not is_separate_module_body(node, header):
+        if header is not None:
             not_variables.add(get_routine_name(header))
-        for entry in list_entries(routine):
-            not_variables.add(get_entry_names(entry).name)
-
-    for entry in map(get_entry_names, list_entries(node)):
-        named.update((entry.name, *entry.dummy_arguments))
-        named.update([entry.result] if entry.result is not None else [])
+        # Accepted code may call a refused routine at an ENTRY statement.
+        for statement in list_scope_statements(routine):
+            if kind_of(statement) == "Entry_Stmt":
+                not_variables.add(get_entry_name(statement))
 
     named |= not_variables
     return ScopeNames(
@@ -678,7 +644,7 @@ def _read_scope_names(node: Base) -> ScopeNames:
         listed=frozenset(listed - named - undecided),
         namelists=namelists,
         imports=read_imports(node),
-        include=_read_include_line(node),
+        includes=_includes_file(node),
     )
 
 
@@ -1110,7 +1076,7 @@ class Resolver:
         Where they do not, that name hides what a scope around declares (see
         ``Origins.hidden``).
         Returns None where the sources do not show what it may mean: an INCLUDE
-        line, a VOLATILE statement, or a name that a USE statement lists
+        line, an ASYNCHRONOUS statement, or a name that a USE statement lists
         where its module offers none.
         """
         origins = _EMPTY

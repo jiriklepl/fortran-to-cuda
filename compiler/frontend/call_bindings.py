@@ -29,7 +29,6 @@ from compiler.frontend.component_bindings import (
     list_type_hierarchy,
 )
 from compiler.frontend.kinds import PLAIN_TYPES, is_double_literal
-from compiler.frontend.resolver import SHAPING
 from compiler.frontend.source_scopes import (
     Binding,
     ComponentSchema,
@@ -38,6 +37,7 @@ from compiler.frontend.source_scopes import (
     make_schema_lookup,
 )
 from compiler.frontend.syntax import (
+    ARRAY_ATTRIBUTES,
     find_part,
     get_array_specs,
     get_header_binding,
@@ -93,7 +93,6 @@ _DESCRIPTOR_ATTRIBUTES = frozenset(
         "value",
         "contiguous",
         "asynchronous",
-        "volatile",
     }
 )
 
@@ -824,7 +823,7 @@ def _find_separate_shape(scope: Scope, name: str) -> Base | None:
     """Find bounds supplied outside the type declaration."""
     spec = find_part(scope.node, "Specification_Part")
     for statement in list_children(spec):
-        if kind_of(statement) in SHAPING:
+        if kind_of(statement) in ARRAY_ATTRIBUTES:
             shape = get_array_specs(statement).get(name)
             if shape is not None:
                 return shape

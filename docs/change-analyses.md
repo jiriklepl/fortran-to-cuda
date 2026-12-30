@@ -28,7 +28,7 @@ Call these in order.
 | Through which Dummy arguments can a call change its Actual arguments? | `resident.callees.list_changed_dummies` | A Routine or interface body. A Dummy argument with attributes in a separate statement counts. |
 
 - **Reach** — `Names.find_reach` may return `CALLS` or `ANYTHING` without following calls.
-- **Exposure and aliasing** — `find_exposure`, `find_include`, `read_aliasing` and `may_redefine`.
+- **Exposure and aliasing** — `find_exposure`, `read_aliasing` and `may_redefine`.
 - **Specialization** — `associations.calls_function` and `list_given_names`.
 
 ## Decisions during preparation
@@ -103,7 +103,7 @@ by name and excludes locals that live for one call.
 A call must have known targets, change nothing observable and avoid I/O, stops,
 synchronization and external state. The split passes also protect the names another
 Nest writes, including those captured by internal routines. Private array expansion
-checks what the loop can change, including module and `COMMON` variables.
+checks what the loop can change, including module variables.
 
 ### Which Routines can a call reach?
 
@@ -145,17 +145,14 @@ A call keeps every binding of the name, plus Outside code where a missing module
 
 - no declaration in the sources gives the Receiver a derived type, as for `class(*)`;
 - its type extends, at some step, a type that no source defines;
-- any source has an `INCLUDE` line, whose file could declare an extension or other bindings;
 - `ASSOCIATE` or `SELECT TYPE` binds the name that the Receiver starts from;
 - any type has a procedure pointer component of the name;
 - the sources show no routine for the binding in the types above.
 
 ### Which effects are easy to miss?
 
-- **Finalization** — `resolve_end` summarizes possible finalization over a whole Routine.
-  Export uses the same declarations to distinguish local objects at scope exit from
-  `INTENT(OUT)` arguments and function results at the caller. It checks assignment and
-  deallocation against the destination type, including components and parents.
+- **Finalization** — A type from a module that the sources don't hold can have a finalizer.
+  `resolve_end` counts it as Outside code. Types in the sources [can't have one](../compiler/README.md#refused-forms).
 - **Defined operations** can retain an operand through a pointer.
 - **Outside code** can change Actual arguments and invoke Routines passed to it.
   The `outside_code` patterns describe names brought in by missing modules. An unmatched
@@ -164,5 +161,5 @@ A call keeps every binding of the name, plus Outside code where a missing module
   With `default(private)`, account for referenced variables unless a clause preserves them.
 
 **Unknown summaries include a reason.** Check for missing bodies, dummy Routines, procedure pointers,
-`FINAL` bindings, unsupported intrinsics, unknown or call-capable OpenMP directives,
-unmatched constructs and `INCLUDE` lines in a Routine's specification part.
+[refused forms](../compiler/README.md#refused-forms), unsupported intrinsics, unknown or call-capable OpenMP directives,
+and unmatched constructs.

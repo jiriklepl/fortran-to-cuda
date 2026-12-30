@@ -197,7 +197,6 @@ def _write_helper(module: str, name: str) -> str:
     [
         ("observe.f90",),
         ("observe_sibling.f90",),
-        ("observe_sibling.f90", "include/lib.f90"),
         ("observe_diamond.f90",),
     ],
 )

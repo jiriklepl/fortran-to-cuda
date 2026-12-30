@@ -462,12 +462,6 @@ def _collect_reads_and_sets(
                     # define.
                     continue
 
-                if dummy in helper.scope.assumed_rank:
-                    # An assumed-rank argument may read the actual, but
-                    # cannot capture unrelated locals like a callback.
-                    expose(_collect_reads(analysis, routine, actual), node)
-                    continue
-
                 binding = helper.scope.bindings.get(dummy)
                 if binding is None:
                     # Native continuations can take routine arguments.

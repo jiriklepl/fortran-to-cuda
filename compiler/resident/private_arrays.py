@@ -435,17 +435,13 @@ def _read_openmp_loops(
     Read marked loops by source span, keeping lines that only OpenMP compiles.
 
     Use the current source, which may have changed since specialization.
-    Leave the table empty where either reading suffices or parsing failed.
+    Leave the table empty where both readings are the same.
     """
     openmp = summaries.with_openmp
-    if openmp is summaries or openmp.unreadable_lines:
+    if openmp is summaries:
         return {}
 
-    source = write_openmp_source(text)
-    if source is None:
-        return {}
-
-    rewrite = Rewrite(source, selected)
+    rewrite = Rewrite(write_openmp_source(text), selected)
     found: dict[tuple[int, int], _OpenMPLoop] = {}
     for routine, _, marked in _list_selected_loops(rewrite):
         scopes = Scopes(routine, Names(routine, openmp.modules))
@@ -514,12 +510,12 @@ class _LoopChanges:
             return True
 
         # Summaries do not list what a function reads.
-        # It may read any module or COMMON variable and its actual arguments.
+        # It may read any module variable and its actual arguments.
         if functions and (
             self.unknown
             or self.stores_aliased
             or any(
-                self.summaries.is_module_or_common(variable)
+                self.summaries.belongs_to_module(variable)
                 for variable in self.variables
             )
             or self.may_change_bound(bound)
@@ -560,10 +556,8 @@ class _LoopChanges:
 
     def may_change(self, bound: Change) -> bool:
         """Tell whether the loop may change what this name stands for."""
-        # A COMMON block has its own check below, by block name.
         name = bound.name
-        lookup = self.names.look_at(bound.at)
-        if lookup.find_exposure(name, include_common=False) is not None:
+        if self.names.look_at(bound.at).find_exposure(name) is not None:
             return True
 
         variable = find_variable_at(name, bound.at, self.scopes)
@@ -574,15 +568,6 @@ class _LoopChanges:
             return name in _collect_changed_names(
                 (self.loop,), self.scopes.routine, self.names
             )
-
-        # Two routines may name the same COMMON storage differently.
-        if isinstance(variable, Variable):
-            block = self.summaries.find_common_block(variable)
-            if block is not None and any(
-                self.summaries.find_common_block(changed) == block
-                for changed in self.variables
-            ):
-                return True
 
         return variable in self.variables or (
             self.unknown

@@ -541,6 +541,11 @@ def uncomment_openmp_line(line: str) -> str:
     return line
 
 
+def uncomment_openmp_lines(text: str) -> str:
+    """Write each line of a text as ``uncomment_openmp_line`` does."""
+    return "".join(map(uncomment_openmp_line, text.splitlines(keepends=True)))
+
+
 # The sentinel of a line that only OpenMP compiles, on the first line of a
 # statement and on one that continues it.
 _SENTINEL = re.compile(r"[ \t]*!\$\s")

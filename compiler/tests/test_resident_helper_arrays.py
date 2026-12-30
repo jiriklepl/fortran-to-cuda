@@ -111,29 +111,3 @@ def test_embedded_helper_keeps_contiguous_statement(tmp_path):
     written = read_entry_source(entry)
     assert "CONTIGUOUS :: x" in written
     assert "implicit none (external)" in written.lower()
-
-
-def test_later_assumed_rank_call_keeps_independent_entry(tmp_path):
-    source = dedent("""\
-        module m
-        implicit none
-        contains
-        subroutine fill(x, a)
-          real, intent(in) :: x(..)
-          real, intent(out) :: a(:)
-          a(1) = size(x)
-        end subroutine
-        subroutine step(x, y, a)
-          real, intent(inout) :: x(:), y(:)
-          real, intent(out) :: a(:)
-          integer :: i
-          do i = 1, size(x)
-            x(i) = 4
-          end do
-          call fill(y, a)
-        end subroutine
-        end module
-        """)
-    prepared, _ = prepare_sources(tmp_path, {"m.f90": source}, ("m::step",))
-    assert prepared["selection"]["rejected"] == []
-    assert prepared["selection"]["entries"] == 1

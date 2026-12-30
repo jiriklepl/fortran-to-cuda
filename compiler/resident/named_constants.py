@@ -144,8 +144,7 @@ class IntegerConstants:
         A name whose value is not known stands for no constant, and hides the
         name of an outer scope all the same: a variable, a constant whose value
         is no literal, a name that two USE statements bring from two entities,
-        one that a module which no source holds may bring, or one that an
-        included file may declare.
+        or one that a module which no source holds may bring.
         """
         return _SeenValues(self, routine.chain)
 

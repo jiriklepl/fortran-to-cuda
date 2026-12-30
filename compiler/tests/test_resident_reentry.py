@@ -779,16 +779,6 @@ OPEN_SCALARS = {
                 call callback(x, m)"""),
         ),
     ],
-    "volatile statement": [
-        (
-            "    call callback(x, n)",
-            dedent("""\
-                integer :: m
-                volatile :: m
-                m = n
-                call callback(x, m)"""),
-        ),
-    ],
     "asynchronous statement": [
         (
             "    call callback(x, n)",

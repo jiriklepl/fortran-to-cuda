@@ -31,7 +31,6 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import INTRINSIC_KINDS
 from compiler.frontend.resolver import (
-    SHAPING,
     UNKNOWN,
     Declared,
     Import,
@@ -46,6 +45,7 @@ from compiler.frontend.resolver import (
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
+    ARRAY_ATTRIBUTES,
     declares_routine_pointers,
     find_header,
     find_kind_selector,
@@ -67,11 +67,9 @@ from compiler.frontend.syntax import (
     get_routine_name,
     kind_of,
     list_children,
-    list_common_blocks,
     list_declared_names,
     list_entity_names,
     list_equivalence_objects,
-    list_equivalence_sets,
     list_parts,
     list_prefix_specs,
     list_procedure_statement_names,
@@ -86,7 +84,7 @@ from compiler.resident.routines import (
     Declaration,
     Routine,
     collect_escaping_names,
-    is_unit,
+    is_module,
     list_dummy_names,
     list_names_in,
     list_written_in,
@@ -96,9 +94,7 @@ from compiler.resident.routines import (
     read_header,
     read_routine_name,
     read_separate_attributes,
-    read_unit_name,
 )
-from compiler.scopes.reach import compute_closure
 
 # Intrinsic functions whose result for arrays is the function of each element.
 ELEMENTAL = frozenset(
@@ -165,7 +161,7 @@ ELEMENTWISE_OPERATIONS = frozenset(
 )
 
 # Statements that give a name a shape or storage outside its type declaration.
-ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
+ELSEWHERE = ARRAY_ATTRIBUTES | {"Equivalence_Stmt"}
 
 # The generic spec of an operator or of assignment, as an interface, a
 # binding or a USE statement writes it: ``operator(+)`` or ``assignment(=)``.
@@ -191,23 +187,18 @@ _POINTED = re.compile(r"\b(pointer|target)\b")
 # The attributes by which code may reach a variable without naming it, as a
 # type declaration writes them, and what each makes the variable.
 _EXPOSING_ATTRIBUTES = {
-    "volatile": "VOLATILE",
     "asynchronous": "ASYNCHRONOUS",
     "bind": "BIND(C)",
-    "codimension": "a coarray",
 }
 
 # One of those attributes in the attributes of a type declaration.
 _EXPOSING_ATTRIBUTE = re.compile(rf"\b({'|'.join(_EXPOSING_ATTRIBUTES)})\b")
 
-# The statements that give those attributes, or that give the storage of the
-# variables they name other names, and what each makes the variables.
+# The statements that give those attributes, and what each makes the variables
+# it names.
 _EXPOSING_STATEMENTS = {
-    "Volatile_Stmt": "VOLATILE",
     "Asynchronous_Stmt": "ASYNCHRONOUS",
     "Bind_Stmt": "BIND(C)",
-    "Common_Stmt": "in COMMON",
-    "Equivalence_Stmt": "in EQUIVALENCE",
 }
 
 # The type of an object of a derived type, as a normalized declaration writes
@@ -272,7 +263,7 @@ class Named(NamedTuple):
     type_spec: str | None = None
 
     # Whether the declaring scope's specifications show all attributes of this
-    # variable (False for UNKNOWN, non-variables, or a scope with INCLUDE).
+    # variable (False for UNKNOWN and non-variables).
     attributes_known: bool = False
 
     is_pointer: bool = False
@@ -305,7 +296,7 @@ class Reach(Enum):
     CALLS = "calls"
 
     # A call, or another name of its storage: a pointer, a target, a variable
-    # in COMMON or EQUIVALENCE, or one that no type declaration shows.
+    # in EQUIVALENCE, or one that no type declaration shows.
     ANYTHING = "anything"
 
 
@@ -444,33 +435,6 @@ def keeps_values(node: Base, automatic: Collection[str] = ()) -> bool:
     )
 
 
-class StorageAssociation(NamedTuple):
-    """Names sharing storage in one scope and the block they may extend."""
-
-    scope: int
-    aliases: frozenset[str]
-
-    # Empty for blank COMMON and None outside COMMON.
-    common_block: str | None
-
-    # A name listed in COMMON, as opposed to a view via EQUIVALENCE.
-    common_member: bool
-
-    def may_overlap(self, other: StorageAssociation) -> bool:
-        """Compare two distinct variables that use shared storage."""
-        if self.scope == other.scope:
-            if self.aliases == other.aliases:
-                return True
-            if self.common_member and other.common_member:
-                return False
-        # An EQUIVALENCE view can span consecutive COMMON members.
-        # Another scope can partition the same block differently.
-        return (
-            self.common_block is not None
-            and self.common_block == other.common_block
-        )
-
-
 class _Scope(NamedTuple):
     """
     What a module, a routine or a BLOCK construct declares and brings.
@@ -522,11 +486,8 @@ class _Scope(NamedTuple):
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
 
-    storage_associations: Mapping[str, StorageAssociation]
-
-    # The first INCLUDE line of the scope's own, whose file may add attributes
-    # (see ``resolver.ScopeNames``).
-    include: str | None
+    # The variables that an EQUIVALENCE statement lists.
+    equivalenced: frozenset[str]
 
     # A main program or a scope with a SAVE statement.
     saves_all: bool
@@ -599,8 +560,8 @@ def list_subscripts(reference: Base) -> list[Base]:
 
 def _read_object_name(item: Base) -> str:
     """
-    Read the lower-case name of the variable that an object of a COMMON or
-    EQUIVALENCE statement starts from: ``t`` for ``t(1)``.
+    Read the lower-case name of the variable that an object of an EQUIVALENCE
+    statement starts from: ``t`` for ``t(1)``.
     """
     return str(
         next(name for name in walk(item) if kind_of(name) == "Name")
@@ -631,23 +592,12 @@ def _join_elsewhere(
 def is_interoperable_pointer(origins: Origins | None) -> bool:
     """
     Tell whether the meanings of a type name are only ``c_ptr`` or
-    ``c_funptr`` of an intrinsic module: types without FINAL bindings.
+    ``c_funptr`` of an intrinsic module.
     """
     return (
         origins is not None
         and not (origins.declared or origins.outside or origins.cyclic)
         and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
-    )
-
-
-def may_declare_final(definition: Base) -> bool:
-    """
-    Tell whether a derived type definition may declare a FINAL binding: one it
-    shows, or one that an INCLUDE line may bring.
-    """
-    return any(
-        kind_of(node) in {"Final_Binding", "Include_Stmt"}
-        for node in walk(definition)
     )
 
 
@@ -716,22 +666,25 @@ def _collect_procedure_pointers(node: Base) -> frozenset[str]:
 
 
 def _read_exposures(
-    node: Base, declared: Mapping[str, Declaration]
+    node: Base,
+    declared: Mapping[str, Declaration],
+    equivalenced: Collection[str],
 ) -> dict[str, str]:
     """
     Read the variables of a scope that code may reach without naming them,
     with what lets it.
 
     Code that no statement of the sources shows may read or change a variable
-    that is VOLATILE, ASYNCHRONOUS, BIND(C) or a coarray; other routines may
-    name its storage otherwise where it is in COMMON or in EQUIVALENCE.
+    that is ASYNCHRONOUS or BIND(C); its own routine may name its storage
+    otherwise where it is in EQUIVALENCE.
     A THREADPRIVATE variable is a copy for each thread, which a statement of
     one thread does not show for the others.
-    ``{"mode": "VOLATILE", "k": "in COMMON"}`` for
-    ``integer, volatile :: mode`` and ``common /work/ k``.
-    ``declared`` are the scope's type declarations.
+    ``{"mode": "ASYNCHRONOUS", "k": "in EQUIVALENCE"}`` for
+    ``integer, asynchronous :: mode`` and ``equivalence (k, l)``.
+    ``declared`` are the scope's type declarations, and ``equivalenced`` the
+    variables in EQUIVALENCE.
     """
-    found = {
+    found = dict.fromkeys(equivalenced, "in EQUIVALENCE") | {
         name: _EXPOSING_ATTRIBUTES[match[1]]
         for name, declaration in declared.items()
         if (match := _EXPOSING_ATTRIBUTE.search(declaration.attributes))
@@ -742,57 +695,10 @@ def _read_exposures(
             dict.fromkeys(list_threadprivate_names(part), "THREADPRIVATE")
         )
     for statement in list_specification_statements(node):
-        kind = kind_of(statement)
-        if kind == "Common_Stmt":
-            # A COMMON member may also be VOLATILE.
-            for name in get_array_specs(statement):
-                found.setdefault(name, _EXPOSING_STATEMENTS[kind])
-            continue
-
-        if kind == "Equivalence_Stmt":
-            names = [
-                _read_object_name(item)
-                for item in list_equivalence_objects(statement)
-            ]
-        elif kind in _EXPOSING_STATEMENTS:
-            names = list_entity_names(statement)
-        else:
-            continue
-
-        found.update(dict.fromkeys(names, _EXPOSING_STATEMENTS[kind]))
+        exposure = _EXPOSING_STATEMENTS.get(kind_of(statement))
+        if exposure is not None:
+            found.update(dict.fromkeys(list_entity_names(statement), exposure))
     return found
-
-
-def _read_storage_associations(node: Base) -> dict[str, StorageAssociation]:
-    """Group connected EQUIVALENCE sets, including links to COMMON."""
-    blocks: dict[str, str] = {}
-    aliases: dict[str, set[str]] = {}
-
-    for statement in list_specification_statements(node):
-        if kind_of(statement) == "Common_Stmt":
-            for block in list_common_blocks(statement):
-                for item in block.objects:
-                    blocks[_read_object_name(item)] = block.name
-        elif kind_of(statement) == "Equivalence_Stmt":
-            for group in list_equivalence_sets(statement):
-                first, *others = map(_read_object_name, group)
-                aliases.setdefault(first, set()).update(others)
-                for other in others:
-                    aliases.setdefault(other, set()).add(first)
-
-    groups: dict[str, StorageAssociation] = {}
-    for name in blocks.keys() | aliases.keys():
-        if name in groups:
-            continue
-        members = frozenset(
-            compute_closure([name], lambda item: aliases.get(item, ()))
-        )
-        block_name = next((blocks[m] for m in members if m in blocks), None)
-        for member in members:
-            groups[member] = StorageAssociation(
-                id(node), members, block_name, member in blocks
-            )
-    return groups
 
 
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
@@ -803,6 +709,12 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     declared = read_declarations(node)
     elsewhere = read_separate_attributes(
         list_specification_statements(node), ELSEWHERE
+    )
+    equivalenced = frozenset(
+        _read_object_name(item)
+        for statement in list_specification_statements(node)
+        if kind_of(statement) == "Equivalence_Stmt"
+        for item in list_equivalence_objects(statement)
     )
     separate_bounds = {
         name: bounds
@@ -853,9 +765,8 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
             declared, elsewhere, "target", "Target_Stmt"
         ),
         not_variables=names.not_variables,
-        exposures=_read_exposures(node, declared),
-        storage_associations=_read_storage_associations(node),
-        include=names.include,
+        exposures=_read_exposures(node, declared, equivalenced),
+        equivalenced=equivalenced,
     )
 
 
@@ -890,15 +801,13 @@ def list_specific_names(block: Base) -> Iterator[str]:
 class Redefinitions(NamedTuple):
     """
     What may run, in a scope, a routine that no name shows: the generic
-    interface of an intrinsic operator or of assignment, a FINAL binding, or a
-    module that the sources do not hold.
+    interface of an intrinsic operator or of assignment, or a module that the
+    sources do not hold.
     """
 
     # The operators and assignment, by their generic specs (see
     # ``read_generic_specs``): ``operator(+)``, ``assignment(=)``.
     specs: frozenset[str] = frozenset()
-
-    finalizes: bool = False
 
     # Whether a module that the sources do not hold may give an operator,
     # assignment or finalization a routine.
@@ -910,13 +819,12 @@ class Redefinitions(NamedTuple):
 
     def may_run(self) -> bool:
         """Tell whether a routine that no name shows may run."""
-        return bool(self.specs) or self.finalizes or self.outside
+        return bool(self.specs) or self.outside
 
     def join(self, other: Redefinitions) -> Redefinitions:
         """Join what may run here and what may run by ``other``."""
         return Redefinitions(
             self.specs | other.specs,
-            self.finalizes or other.finalizes,
             self.outside or other.outside,
             self.assigned_ranks | other.assigned_ranks,
         )
@@ -925,7 +833,7 @@ class Redefinitions(NamedTuple):
 _ANY_RANK: frozenset[int | None] = frozenset({None})
 
 # What a module that uses itself, on the way, is taken to redefine.
-_ANY_REDEFINITION = Redefinitions(finalizes=True, outside=True)
+_ANY_REDEFINITION = Redefinitions(outside=True)
 
 
 class _ExposedImport(NamedTuple):
@@ -1008,7 +916,7 @@ class Modules:
                 ):
                     return variable.exposure
 
-            # VOLATILE can name a host variable without a local USE.
+            # ASYNCHRONOUS can name a host variable without a local USE.
             names = self.resolver.find_scope_names(node)
             for alias in names.undecided:
                 if self.resolver.find_brought(names.imports, alias) is not None:
@@ -1109,8 +1017,6 @@ class Modules:
         A derived type binds such an interface wherever its objects are, so a
         binding in any module used on the way counts too, and so does a module
         that the sources do not hold.
-        A FINAL binding counts as well: an assignment calls its routine on the
-        object it replaces, and a return on each local object.
         """
         key = id(routine.node)
         if key not in self._redefining:
@@ -1152,10 +1058,6 @@ class Modules:
                     )
                 redefinitions = redefinitions.join(
                     self._module_redefines(statement, accessible and not only)
-                )
-            elif kind == "Final_Binding":
-                redefinitions = redefinitions.join(
-                    Redefinitions(finalizes=True)
                 )
             elif kind == "Generic_Binding" or (
                 kind == "Interface_Stmt" and accessible
@@ -1295,7 +1197,7 @@ def list_entry_specifications(node: Base) -> Iterator[Base]:
         kind = kind_of(statement)
         if kind == "Type_Declaration_Stmt":
             yield statement
-        elif kind in SHAPING:
+        elif kind in ARRAY_ATTRIBUTES:
             # fparser's walk skips the list of DIMENSION bounds.
             for shape in get_array_specs(statement).values():
                 if shape is not None:
@@ -1346,8 +1248,8 @@ def read_scope_name(
     Read the name of the scope where the resolver found a name, asked in the
     scopes ``chain`` of the routine ``qualified``.
 
-    It is the name of a module or a submodule, or the qualified name of the
-    routine or of a host (see ``Variable``).
+    It is the name of a module, or the qualified name of the routine or of a
+    host (see ``Variable``).
 
     ``config::step`` for a local of ``step`` found in its internal routine
     ``config::step::inner``.
@@ -1413,11 +1315,6 @@ class VisibleNames:
     modules: Modules
     blocks: tuple[Base, ...] = ()
 
-    @staticmethod
-    def look_in_unit(chain: Sequence[Base], modules: Modules) -> VisibleNames:
-        """Look in a module, or a submodule and its ancestors."""
-        return VisibleNames(tuple(chain), read_unit_name(chain[0]), modules)
-
     @property
     def innermost(self) -> Base:
         """The current BLOCK if any, otherwise the routine or unit."""
@@ -1439,22 +1336,13 @@ class VisibleNames:
             self.list_scopes(), name, type_name=type_name
         )
 
-    def find_exposure(
-        self, name: str, *, include_common: bool = True
-    ) -> str | None:
+    def find_exposure(self, name: str) -> str | None:
         """
-        Find what exposes a visible variable, such as VOLATILE or COMMON.
+        Find what exposes a visible variable, such as ASYNCHRONOUS.
 
-        Pass include_common=False when checking COMMON blocks separately.
         Returns None where the sources show no exposure.
         """
-        exposure = self._find_exposure_in(self.list_scopes(), name, set())
-        if (
-            not include_common
-            and exposure == _EXPOSING_STATEMENTS["Common_Stmt"]
-        ):
-            return None
-        return exposure
+        return self._find_exposure_in(self.list_scopes(), name, set())
 
     def _find_exposure_in(
         self, scopes: Sequence[Base], name: str, seen: set[tuple[str, str]]
@@ -1470,7 +1358,7 @@ class VisibleNames:
             return None
 
         # A local declaration hides outer names.
-        # A VOLATILE or ASYNCHRONOUS statement can also expose an import
+        # An ASYNCHRONOUS statement can also expose an import
         # without declaring it.
         scope = self.modules.read_scope(node)
         if name in scope.exposures:
@@ -1484,7 +1372,7 @@ class VisibleNames:
                 scopes, imported_at, found
             ) or self.modules.read_declaring(found).exposures.get(found.name)
 
-        # A separate VOLATILE statement may leave resolution undecided.
+        # A separate ASYNCHRONOUS statement may leave resolution undecided.
         # Follow accessible imports of this name even without a declaration.
         for brought in list_brought_from(scope.imports, name):
             original = brought.original_name
@@ -1645,7 +1533,7 @@ class VisibleNames:
             )
         ):
             return self
-        unit = next(filter(is_unit, walk_ancestors(interface)))
+        unit = next(filter(is_module, walk_ancestors(interface)))
         host = self.enter(unit)
         return VisibleNames(
             (interface, *host.chain), host.qualified, self.modules
@@ -1665,7 +1553,7 @@ class VisibleNames:
                 read_chain_scope_name(self.chain, self.qualified, place),
                 self.modules,
             )
-        return self.look_in_unit((node,), self.modules)
+        return VisibleNames((node,), get_module_name(node), self.modules)
 
 
 def list_statement_functions(routine: Routine) -> set[str]:
@@ -2068,8 +1956,7 @@ class Names(VisibleNames):
             None if declared is None else Located(found.module, declared),
             found.name in scope.arrays,
             scope.type_specs.get(found.name),
-            attributes_known=scope.include is None
-            and found.name not in scope.not_variables,
+            attributes_known=found.name not in scope.not_variables,
             is_pointer=found.name in scope.pointers,
             is_target=found.name in scope.targets,
         )
@@ -2086,20 +1973,6 @@ class Names(VisibleNames):
         if not isinstance(found, Declared):
             return found
         return Variable(self.read_scope_name(found), found.name)
-
-    def find_include(self, name: str) -> str | None:
-        """
-        Find the INCLUDE line of the scope that declares a variable.
-
-        ``name`` is the variable's lower-case name in the routine.
-        The included file may give the variable any attribute.
-        Returns None where the scope has no INCLUDE line, and where the
-        sources do not show where the variable is declared.
-        """
-        found = self._find_declared(name)
-        if found is None:
-            return None
-        return self.modules.read_declaring(found).include
 
     def find_entity(self, name: str) -> Entity | None:
         """
@@ -2289,11 +2162,11 @@ class Names(VisibleNames):
 
     def has_trivial_finalization(self, declared: Declaration) -> bool:
         """
-        Prove that a local of derived type runs no FINAL routine.
+        Prove that finalizing a local of derived type runs no routine.
 
         Require a fixed type with only intrinsic components. A parent or a
-        component can have FINAL bindings of its own, and an extension of a
-        CLASS object need not appear in the sources.
+        component can be of a type that the sources do not hold, and so can an
+        extension that a CLASS object has.
         """
         if normalize(declared.dtype).startswith("class("):
             return False
@@ -2305,13 +2178,9 @@ class Names(VisibleNames):
         if found is None:
             return is_interoperable_pointer(self.find_origins(name))
 
-        return (
-            found.value.parent is None
-            and all(
-                _INTRINSIC_TYPE.match(normalize(component.dtype))
-                for component in found.value.components.values()
-            )
-            and not may_declare_final(found.value.definition)
+        return found.value.parent is None and all(
+            _INTRINSIC_TYPE.match(normalize(component.dtype))
+            for component in found.value.components.values()
         )
 
     def has_fixed_binding(self, receiver: Located, name: str) -> bool:
@@ -2459,8 +2328,8 @@ class Names(VisibleNames):
             else None
         )
 
-        # A variable that a statement besides its type declaration stores, in
-        # COMMON, by EQUIVALENCE or as a TARGET or a POINTER, has none here.
+        # A variable that a statement besides its type declaration stores, by
+        # EQUIVALENCE or as a TARGET or a POINTER, has none here.
         if declared is None or _POINTED.search(declared.attributes):
             return Reach.ANYTHING
         if "parameter" in declared.attributes:

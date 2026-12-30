@@ -179,7 +179,6 @@ def test_users_agree_on_use_forms(tmp_path, statements, expected):
         "save :: x",
         "data x /3/",
         "parameter (x = 3)",
-        "volatile :: x",
     ],
 )
 def test_name_of_inner_statement_hides_host_constant(tmp_path, statement):

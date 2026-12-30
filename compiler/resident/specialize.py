@@ -134,12 +134,6 @@ _OPENING_TASK = re.compile(
     r"(?i)\s*(?:(?:parallel|master|masked)\s+)*task(?:loop)?\b"
 )
 
-# The statements that may stand in the specification part as well as among
-# the executable ones.
-_STATEMENTS_OF_EITHER_PART = frozenset(
-    {"Entry_Stmt", "Format_Stmt", "Include_Stmt"}
-)
-
 
 class Decider(ABC):
     """
@@ -672,19 +666,17 @@ def specialize(
     program keeps the rules for **Actual arguments** that share storage,
     and that no other thread changes a tested variable during the call.
     It assumes too that the bodies of the sources are the ones linked, and
-    that **Outside code** reaches only what the program hands it, COMMON
-    blocks and BIND(C) variables by their names.
+    that **Outside code** reaches only what the program hands it, and
+    BIND(C) variables by their names.
     What a module that no source holds brings is in
     ``change_summaries.summarize_changes``.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
     tested variable is one that the routine's statements cannot speak for:
-    the sources do not show its declaration, or it is VOLATILE,
-    ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in COMMON or
-    EQUIVALENCE, or the scope that declares it includes a file (see
-    ``_find_tested_variables``), or **Outside code** may keep it (see
-    ``change_summaries.Handed``).
+    the sources do not show its declaration, or it is ASYNCHRONOUS, BIND(C),
+    THREADPRIVATE or in EQUIVALENCE (see ``_find_tested_variables``), or
+    **Outside code** may keep it (see ``change_summaries.Handed``).
     Raises it too when a statement of a routine, or a routine that it may
     run, may change a tested variable, or where the summaries cannot name
     all that it may change (see ``ChangeSummaries.list_statement_changes``):
@@ -701,27 +693,15 @@ def specialize(
     and where the conditions fold its body otherwise so, such as where a
     ``!$ use`` gives a named constant another value or a line ``!$ else``
     opens a branch.
-    Raises it too where a source does not parse with such lines as
-    statements.
     """
     reading = _Reading.read(text, summaries, constants)
     with_openmp = None
     if summaries.with_openmp is not summaries:
         openmp = summaries.with_openmp
-        source = write_openmp_source(text)
-        if openmp.unreadable_lines:
-            raise ValueError(
-                "A source does not parse with its lines that only OpenMP "
-                "compiles as statements, the first of which is: "
-                + openmp.unreadable_lines[0]
-            )
-        if source is None:
-            raise ValueError(
-                "The source to specialize does not parse with its lines that"
-                " only OpenMP compiles as statements"
-            )
         with_openmp = _Reading.read(
-            source, openmp, IntegerConstants(openmp.modules.resolver)
+            write_openmp_source(text),
+            openmp,
+            IntegerConstants(openmp.modules.resolver),
         )
 
     edits = [
@@ -759,8 +739,7 @@ def _find_tested_variables(
     Raises ValueError where a tested variable is one that the routine's
     statements cannot speak for: the sources do not show what its name means
     or where it is declared, code may reach it without naming it, as it
-    may a VOLATILE variable (see ``Names.find_exposure``), the scope that
-    declares it includes a file, which may give it such an attribute, or
+    may an ASYNCHRONOUS variable (see ``Names.find_exposure``), or
     **Outside code** may keep it, as ``summaries.handed`` tells.
     """
     tested: set[Variable] = set()
@@ -781,11 +760,6 @@ def _find_tested_variables(
         if exposure is not None:
             raise ValueError(
                 f"An assumed condition of {name} tests {base}, which is {exposure}"
-            )
-        include = names.find_include(base)
-        if include is not None:
-            raise ValueError(
-                f"An assumed condition of {name} tests {base}, whose declaring scope includes a file: {include}"
             )
 
         aliased = _is_aliased(
@@ -1273,7 +1247,9 @@ def _is_executable(statement: str) -> bool | None:
     if len(statements) != 1:
         return None
     (found,) = statements
-    if kind_of(found) in _STATEMENTS_OF_EITHER_PART or (
+
+    # A FORMAT statement may stand in either part.
+    if kind_of(found) == "Format_Stmt" or (
         kind_of(found) == "Assignment_Stmt"
         and kind_of(get_assignment_target(found)) == "Part_Ref"
     ):

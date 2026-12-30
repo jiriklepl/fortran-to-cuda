@@ -25,7 +25,6 @@ from fparser.two.utils import Base, walk
 
 from compiler.driver.options import IndependentLoop
 from compiler.frontend.component_bindings import (
-    find_assumed_rank_reference,
     find_component_access,
     find_references,
     find_source_scope,
@@ -827,19 +826,6 @@ class _Selection:
         )[1]
 
 
-def check_assumed_rank(
-    analysis: SourceEffects, routine: Routine, nodes: Sequence[Base]
-) -> None:
-    """Reject Nests that use an assumed-rank dummy or its rank associate."""
-    for node in nodes:
-        scope = find_source_scope(analysis, node, routine.scope)
-        name = find_assumed_rank_reference(analysis, scope, node)
-        if name is not None:
-            raise CompilationError(
-                f"assumed-rank data requires host execution: {name}"
-            )
-
-
 def _check_routine(analysis: SourceEffects, routine: Routine) -> None:
     """
     Check that the specification of a routine says what each name of entry nests
@@ -1419,10 +1405,6 @@ def _collect_effects(
     Raises an error where an entry cannot take all of it.
     """
     helpers = collect_helper_closure(analysis, routine, loops)
-    for helper in helpers.values():
-        if helper.execution is not None:
-            check_assumed_rank(analysis, helper, (helper.execution,))
-
     bodies = [(routine, loop) for loop in loops] + [
         (helper, helper.execution) for helper in helpers.values()
     ]
@@ -2384,8 +2366,6 @@ def extract_entry_nests(
     preceding: Sequence[Base] = (),
     spans: Callable[[Base], tuple[int, int]] = read_statement_span,
     readable: Callable[[DummyArgument], bool] = lambda _parameter: False,
-    check_storage: Callable[[Mapping[str, Binding], set[str]], None]
-    | None = None,
 ) -> EntryNestsExtraction:
     """
     Extract serial counted loops of a routine as a candidate for an entry.
@@ -2396,26 +2376,16 @@ def extract_entry_nests(
     them. ``spans`` gives the source lines of a node (see ``segments.Spans``),
     and ``readable`` whether the caller can read a scalar input wherever the
     entry nests are reached, which the entry then takes by VALUE.
-    ``check_storage`` sees all uses and writes, including those of Helpers,
-    before inputs become values.
 
     Raises an error where the loops cannot be an entry. The ordinary frontend
     still has to accept the entry that is returned.
     """
-    check_assumed_rank(analysis, routine, node)
     _check_routine(analysis, routine)
     selection = _select(routine, node, spans)
     loops = selection.loops
     _check_origin(routine, (*loops, *preceding))
 
     effects = _collect_effects(analysis, routine, loops)
-    if check_storage is not None:
-        check_storage(
-            effects.used,
-            effects.writes
-            | effects.scalar_writes
-            | effects.written_private_arrays,
-        )
     privacy = _collect_privacy(analysis, routine, scopes, loops, effects)
     interface = _classify_interface(
         analysis, routine, selection, effects, privacy, preceding

@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from compiler.frontend.source_effects import Binding, Routine
     from compiler.resident.associations import Scopes
     from compiler.resident.change_summaries import CallModel
-    from compiler.resident.names import StorageAssociation
 
 
 class CallSite(NamedTuple):
@@ -127,12 +126,6 @@ class ExportFacts:
     # An Opaque call may reach an unguarded caller of an Entry.
     unguarded_reentry: bool = False
 
-    # Routines that use assumed rank directly or through calls.
-    rank_dependent: set[str] = field(default_factory=set)
-
-    # Syntax nodes where Fortran may run a FINAL binding.
-    finalizations: set[int] = field(default_factory=set)
-
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 
@@ -185,19 +178,15 @@ class ExportFacts:
         """Look up the scopes of a source Routine in the call model."""
         return self.get_call_model().scopes[routine.qualified]
 
-    def find_storage_association(
-        self, binding: Binding
-    ) -> StorageAssociation | None:
-        """Find COMMON and EQUIVALENCE storage by the declaring variable."""
+    def shares_storage(self, binding: Binding) -> bool:
+        """Tell whether an EQUIVALENCE statement lists a variable."""
         owner = getattr(binding, "component_object", binding)
         scope = owner.declaring_scope
         if scope is None:
-            return None
+            return False
 
         declared = self.get_call_model().modules.read_scope(scope.node)
-        return declared.storage_associations.get(
-            read_resource_owner(owner.root)
-        )
+        return read_resource_owner(owner.root) in declared.equivalenced
 
     @cached_property
     def may_assign_integer(self) -> bool:

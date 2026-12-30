@@ -22,7 +22,6 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import contextmanager
-from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
@@ -36,15 +35,12 @@ from fparser.common.readfortran import (
     FortranStringReader,
     Line,
 )
-from fparser.common.splitline import splitquote
 from fparser.two import Fortran2003 as fortran2003
 from fparser.two.Fortran2003 import (
     Dummy_Arg_Name_List,  # pyright: ignore[reportAttributeAccessIssue]
     End_Select_Stmt,
     Execution_Part,
     Execution_Part_Construct,
-    Function_Subprogram,
-    Int_Expr,
     Internal_Subprogram_Part,
     Main_Program0,
     Module_Stmt,
@@ -52,7 +48,6 @@ from fparser.two.Fortran2003 import (
     Program,
     Program_Unit,
     Specification_Part,
-    Subroutine_Subprogram,
     add_comments_includes_directives,
 )
 from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
@@ -62,7 +57,6 @@ from fparser.two.utils import (
     Base,
     BlockBase,
     EndStmtBase,
-    FortranSyntaxError,
     NoMatchError,
     ScopingRegionMixin,
     StmtBase,
@@ -103,7 +97,7 @@ NodeOrSequence = Base | Sequence[Any]
 
 
 # fparser 0.2.5 lacks the separate module subprogram of Fortran 2008.
-# Use its grammar for a named scope, its statements and its internal routines.
+# With this grammar, ``accepted_forms`` can name the form that it refuses.
 class Module_Routine_Stmt(Module_Stmt):
     """Open a separate module routine by name."""
 
@@ -179,7 +173,6 @@ def _match_units(reader: FortranReaderBase) -> tuple[list[Base]]:
 ASSOCIATION_HEADERS = {
     "Associate_Construct": "Associate_Stmt",
     "Select_Type_Construct": "Select_Type_Stmt",
-    "Select_Rank_Construct": "Select_Rank_Stmt",
 }
 
 
@@ -196,7 +189,7 @@ class Association(NamedTuple):
 
 
 def list_associations(header: Base) -> list[Association]:
-    """Read associations, using the selector itself for SELECT RANK (x)."""
+    """Read associations, using the selector itself for SELECT TYPE (x)."""
     if kind_of(header) == "Associate_Stmt":
         _, associations = header.items
         return [
@@ -227,25 +220,22 @@ class Select_Type_Stmt(fortran2003.Select_Type_Stmt, _AssociationScope):
     """Open the scope of the type associate."""
 
 
-class Select_Rank_Stmt(StmtBase, _AssociationScope):
+# fparser 0.2.5 lacks SELECT RANK.
+# With this grammar a source that holds it can be read, and ``accepted_forms``
+# can refuse its routine alone.
+class Select_Rank_Stmt(StmtBase):
     """Select the rank of a Dummy argument, optionally under another name."""
 
     @staticmethod
     def match(string: str):
-        match = re.fullmatch(
-            r"select\s+rank\s*\(\s*(?:(\w+)\s*=>\s*)?(\w+)\s*\)", string, re.I
-        )
-        if match:
-            return Name(match[1]) if match[1] else None, Name(match[2])
-        return None
+        match = re.fullmatch(r"select\s+rank\s*\((.+)\)", string, re.I)
+        return (match[1],) if match else None
 
     def get_start_name(self) -> str | None:
         return get_construct_name(self)
 
     def tostr(self) -> str:
-        alias, selector = self.items
-        prefix = f"{alias} => " if alias is not None else ""
-        return f"SELECT RANK ({prefix}{selector})"
+        return f"SELECT RANK ({self.items[0]})"
 
 
 class Select_Rank_Case_Stmt(StmtBase):
@@ -254,55 +244,15 @@ class Select_Rank_Case_Stmt(StmtBase):
     @staticmethod
     def match(string: str):
         match = re.fullmatch(
-            r"rank(?:\s+default\b|\s*\((.+)\))\s*(\w+)?", string, re.I
+            r"(rank(?:\s+default\b|\s*\(.+\)))\s*(\w+)?", string, re.I
         )
-        if match is None:
-            return None
-
-        name = Name(match[2]) if match[2] else None
-        if match[1] is None:
-            return "RANK DEFAULT", None, name
-
-        rank = match[1].strip()
-        return "RANK", "*" if rank == "*" else Int_Expr(rank), name
-
-    def get_rank_expression(self) -> str | None:
-        """Keep the original grouping for evaluation, or None for DEFAULT."""
-        _, rank, _ = self.items
-        return None if rank is None else str(rank)
-
-    def get_guard_key(self) -> str:
-        """Compare guard names and literals without evaluating expressions."""
-        keyword, rank, _ = self.items
-        if rank is None:
-            return keyword
-        if rank == "*":
-            return "*"
-
-        value = unwrap_parentheses(rank)
-        negative = False
-        while kind_of(value) == "Level_2_Unary_Expr":
-            if get_operator(value) == "-":
-                negative = not negative
-            (operand,) = list_operands(value)
-            value = unwrap_parentheses(operand)
-
-        if kind_of(value) == "Int_Literal_Constant":
-            digits, _ = value.items
-            key = digits.lstrip("0") or "0"
-        else:
-            parts, _ = splitquote(str(value), lower=True)
-            key = "".join(parts)
-        return "-" + key if negative and key != "0" else key
+        return (match[1], match[2]) if match else None
 
     def get_end_name(self) -> str | None:
-        _, _, name = self.items
-        return str(name) if name is not None else None
+        return self.items[1]
 
     def tostr(self) -> str:
-        keyword, rank, name = self.items
-        guard = keyword if rank is None else f"{keyword} ({rank})"
-        return guard if name is None else f"{guard} {name}"
+        return " ".join(item for item in self.items if item)
 
 
 class Select_Rank_Construct(BlockBase):
@@ -310,7 +260,7 @@ class Select_Rank_Construct(BlockBase):
 
     @staticmethod
     def match(reader: FortranReaderBase):
-        block = BlockBase.match(
+        return BlockBase.match(
             Select_Rank_Stmt,
             [Select_Rank_Case_Stmt, Execution_Part_Construct],
             End_Select_Stmt,
@@ -319,24 +269,6 @@ class Select_Rank_Construct(BlockBase):
             strict_match_names=True,
             match_name_classes=(Select_Rank_Case_Stmt,),
         )
-        if block:
-            # Check repeated guards without evaluating constant expressions.
-            guards: set[str] = set()
-            for node in block[0]:
-                if isinstance(node, Select_Rank_Case_Stmt):
-                    guard = node.get_guard_key()
-                    if guard in guards:
-                        raise FortranSyntaxError(
-                            reader, "duplicate RANK branch"
-                        )
-                    guards.add(guard)
-                elif not guards and kind_of(node) not in {
-                    "Comment",
-                    "Select_Rank_Stmt",
-                    "End_Select_Stmt",
-                }:
-                    raise FortranSyntaxError(reader, "expected a RANK branch")
-        return block
 
 
 class Declaration_Type_Spec(Base):
@@ -841,10 +773,7 @@ def _declare_in_scopes(
         extends = bool(declared.generics & INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
 
-        # A separate body inherits names from an interface that the parser
-        # may not have seen, such as an array dummy named SCALE.
-        inherits = isinstance(node, Module_Routine_Stmt)
-        if extends or inherits or (cut_from_module and top_routine):
+        if extends or (cut_from_module and top_routine):
             _use_unknown_module(scope)
 
     # fparser looks up both opening statements in the module directly.
@@ -884,8 +813,7 @@ def _use_unknown_module(scope: SymbolTable) -> None:
     know.
 
     fparser then reads a reference in the scope that the intrinsic function
-    of its name cannot take as one to a routine of the module, as it does in
-    a submodule, whose host it cannot see.
+    of its name cannot take as one to a routine of the module.
     """
     scope.add_use_symbols(_ELSEWHERE)
 
@@ -937,23 +865,9 @@ def _set_symbol_tables_aside() -> Generator[None]:
         SYMBOL_TABLES._current_scope = scope
 
 
-# The syntax classes of a submodule's specification part, which only add
-# constraint C1112 to those of other scopes, by the names of those.
-_CONSTRAINED_KINDS = {
-    "Specification_Part_C1112": "Specification_Part",
-    "Implicit_Part_C1112": "Implicit_Part",
-}
-
-
 def kind_of(node: object) -> str:
-    """
-    Return the name of a node's syntax class, such as ``Assignment_Stmt``.
-
-    A submodule's specification part is a ``Specification_Part``, as any
-    other scope's.
-    """
-    kind = type(node).__name__
-    return _CONSTRAINED_KINDS.get(kind, kind)
+    """Return the name of a node's syntax class, such as ``Assignment_Stmt``."""
+    return type(node).__name__
 
 
 def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
@@ -1381,47 +1295,6 @@ def get_module_name(module: Base, *, lower: bool = True) -> str:
     return name.lower() if lower else name
 
 
-class SubmoduleNames(NamedTuple):
-    """
-    The lower-case names of a submodule and of its parent.
-
-    ``submodule (flow:base) step`` is ``SubmoduleNames("flow", "base",
-    "step")``; ``submodule (flow) base`` has no parent submodule.
-    """
-
-    # The module whose submodule it is, or whose submodule's submodule.
-    ancestor: str
-
-    # The submodule whose submodule it is; None where that is the module.
-    parent: str | None
-
-    name: str
-
-    def write_unit_name(self) -> str:
-        """Write the name of the submodule among units: ``flow:step``."""
-        return f"{self.ancestor}:{self.name}"
-
-    def write_parent_name(self) -> str:
-        """
-        Write the name of its parent among units: ``flow:base``, or ``flow``
-        where the parent is the module.
-        """
-        if self.parent is None:
-            return self.ancestor
-        return f"{self.ancestor}:{self.parent}"
-
-
-def get_submodule_names(submodule: Base) -> SubmoduleNames:
-    """Read the names of a submodule and of its parent."""
-    statement = require_part(submodule, "Submodule_Stmt")
-    ancestor, parent = statement.items[0].items
-    return SubmoduleNames(
-        str(ancestor).lower(),
-        None if parent is None else str(parent).lower(),
-        str(statement.items[1]).lower(),
-    )
-
-
 def get_access_spec(statement: Base) -> str:
     """
     Read what a PUBLIC or PRIVATE statement says: ``public`` or ``private``.
@@ -1690,7 +1563,7 @@ def find_lower_bound(axis: Base) -> Base | None:
 def list_entity_names(statement: Base) -> list[str]:
     """
     List the lower-case names that the list of an attribute statement holds
-    as names alone, such as SAVE, BIND, VOLATILE or INTENT.
+    as names alone, such as SAVE, BIND or INTENT.
 
     ``["a"]`` for ``save :: a, /work/``: the name of a COMMON block names no
     variable.
@@ -1739,29 +1612,9 @@ def list_namelist_groups(statement: Base) -> list[NamelistGroup]:
     ]
 
 
-class EntryNames(NamedTuple):
-    """
-    The lower-case names that an ENTRY statement gives: ``e``, ``["b"]`` and
-    ``z`` for ``entry e(b) result(z)``.
-    """
-
-    name: str
-    dummy_arguments: list[str]
-
-    # None without a RESULT clause.
-    result: str | None
-
-
-def get_entry_names(statement: Base) -> EntryNames:
-    """Read the names that an ENTRY statement gives (see ``EntryNames``)."""
-    name, dummies, suffix = statement.items
-    return EntryNames(
-        str(name).lower(),
-        [str(item).lower() for item in list_children(dummies)],
-        str(require_part(suffix, "Name")).lower()
-        if kind_of(suffix) == "Suffix"
-        else None,
-    )
+def get_entry_name(statement: Base) -> str:
+    """Read the lower-case name that an ENTRY statement gives."""
+    return str(statement.items[0]).lower()
 
 
 def list_enumerators(definition: Base) -> list[str]:
@@ -1936,40 +1789,15 @@ def read_generic_binding(binding: Base) -> GenericBinding:
     )
 
 
-class CommonBlock(NamedTuple):
-    """A COMMON block with its lower-case name, empty for blank COMMON."""
-
-    name: str
-    objects: list[Base]
-
-
-def list_common_blocks(statement: Base) -> list[CommonBlock]:
-    """List each block and its objects in a COMMON statement."""
-    return [
-        CommonBlock(
-            "" if block is None else str(block).lower(),
-            list(list_children(objects)),
-        )
-        for block, objects in statement.items[0]
-    ]
-
-
 def get_array_specs(statement: Base) -> dict[str, Base | None]:
     """
     Read the lower-case names and array specs of a separate statement.
 
     DIMENSION, ALLOCATABLE, TARGET and POINTER list variables directly.
-    COMMON lists them by block (``{"c": 4, "q": None}`` for
-    ``common /work/ c(4), q``). A Cray POINTER gives the pointee's shape.
+    A Cray POINTER gives the pointee's shape.
     """
     kind = kind_of(statement)
-    if kind == "Common_Stmt":
-        entities = [
-            entity
-            for block in list_common_blocks(statement)
-            for entity in block.objects
-        ]
-    elif kind == "Cray_Pointer_Stmt":
+    if kind == "Cray_Pointer_Stmt":
         _keyword, pairs = statement.items
         entities = [pair.items[1] for pair in list_children(pairs)]
     else:
@@ -2000,7 +1828,6 @@ _NAME_LIST_ATTRIBUTES = frozenset(
         "Intent_Stmt",
         "Optional_Stmt",
         "Value_Stmt",
-        "Volatile_Stmt",
     }
 )
 
@@ -2010,7 +1837,6 @@ class AttributeStatements:
     """Attributes given separately from the type in one scope."""
 
     names_by_kind: dict[str, set[str]] = field(default_factory=dict)
-    assumed_rank: dict[str, Base] = field(default_factory=dict)
     shapes: dict[str, Base] = field(default_factory=dict)
     intents: dict[str, str] = field(default_factory=dict)
 
@@ -2019,7 +1845,7 @@ class AttributeStatements:
         return frozenset(
             kind.removesuffix("_Stmt").lower()
             for kind, names in self.names_by_kind.items()
-            if name in names and kind != "Common_Stmt"
+            if name in names
         )
 
     def get_contiguous_names(self) -> set[str]:
@@ -2044,11 +1870,7 @@ def read_attribute_statements(
     attributes = AttributeStatements()
     for statement in list_children(spec):
         kind = kind_of(statement)
-        specs = (
-            get_array_specs(statement)
-            if kind == "Common_Stmt"
-            else read_attribute_entities(statement)
-        )
+        specs = read_attribute_entities(statement)
         if specs:
             attributes.names_by_kind.setdefault(kind, set()).update(specs)
             if kind == "Intent_Stmt":
@@ -2057,99 +1879,9 @@ def read_attribute_statements(
                     dict.fromkeys(specs, str(intent).lower())
                 )
             for name, shape in specs.items():
-                if shape is not None:
+                if shape is not None and kind_of(shape) != "Assumed_Rank_Spec":
                     attributes.shapes[name] = shape
-                if isinstance(shape, Assumed_Rank_Spec):
-                    attributes.assumed_rank[name] = shape
     return attributes
-
-
-def _inherit_declarations(header: Base) -> Iterator[Base]:
-    """
-    Keep declarations of the dummy arguments and function result.
-
-    Other names in the interface are local to it. In ``integer :: x, mode``
-    with dummy argument ``x``, the body can still see its host's ``mode``.
-    """
-    names = set(list_dummy_argument_names(header))
-    if kind_of(header) == "Function_Stmt":
-        names.add(get_result_name(header))
-
-    specification = find_part(get_parent(header), "Specification_Part")
-    for statement in list_children(specification):
-        kind = kind_of(statement)
-        if kind in {
-            "Type_Declaration_Stmt",
-            "Procedure_Declaration_Stmt",
-            "External_Stmt",
-        }:
-            declared = list_declared_names(statement)
-        else:
-            declared = list(read_attribute_entities(statement))
-
-        if names.isdisjoint(declared):
-            continue
-
-        if names.issuperset(declared):
-            yield statement
-            continue
-
-        # Each of these statements ends with the entities it declares.
-        *prefix, entities = statement.items
-        kept = [
-            entity
-            for name, entity in zip(
-                declared, list_children(entities), strict=True
-            )
-            if name in names
-        ]
-        if isinstance(entities, list):
-            selected = kept
-        else:
-            selected = copy(entities)
-            selected.items = tuple(kept)
-
-        inherited = copy(statement)
-        inherited.items = (*prefix, selected)
-        yield inherited
-
-
-def join_module_routine(opening: Base, header: Base) -> Base:
-    """
-    Read a separate body with the **Header** of its declaring interface.
-
-    This view is for analysis only. Statements keep their original parents
-    and source lines in the two shared trees.
-    """
-    body = get_parent(opening)
-    routine = object.__new__(
-        Function_Subprogram
-        if kind_of(header) == "Function_Stmt"
-        else Subroutine_Subprogram
-    )
-    routine.parent = _read_parent(body)
-    routine.string = body.string
-    routine.item = None
-    routine.content = list(body.content)
-    start = body.content.index(opening)
-    routine.content[start] = header
-
-    inherited = list(_inherit_declarations(header))
-    if inherited:
-        local = find_part(body, "Specification_Part")
-        if local is None:
-            specification = copy(
-                require_part(get_parent(header), "Specification_Part")
-            )
-            routine.content.insert(start + 1, specification)
-        else:
-            specification = copy(local)
-            routine.content[body.content.index(local)] = specification
-
-        specification.content = [*inherited, *list_children(local)]
-        specification.parent = routine
-
-    return routine
 
 
 def is_header(node: Base) -> bool:
@@ -2609,20 +2341,6 @@ def list_prefix_specs(header: Base) -> set[str]:
     }
 
 
-def is_separate_module_procedure(header: Base) -> bool:
-    """
-    Tell whether a routine's header has the MODULE prefix: that of a separate
-    module procedure, ``module subroutine set()``, whose interface body and
-    body each have one.
-    """
-    return "module" in list_prefix_specs(header)
-
-
-def is_separate_module_body(host: Base, header: Base) -> bool:
-    """A MODULE prefix on a body in a module alone needs no ancestor."""
-    return kind_of(host) == "Submodule" and is_separate_module_procedure(header)
-
-
 def is_declared_pure(routine: Base) -> bool:
     """
     Tell whether a routine's header says that it is PURE.
@@ -2799,7 +2517,6 @@ def find_trailing_name(statement: Base) -> Base | None:
         "Elsewhere_Stmt",
         "Exit_Stmt",
         "Masked_Elsewhere_Stmt",
-        "Select_Rank_Case_Stmt",
         "Type_Guard_Stmt",
     }:
         *_, name = statement.items

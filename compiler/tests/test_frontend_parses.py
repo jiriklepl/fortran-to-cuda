@@ -838,41 +838,6 @@ def test_lowering_reads_no_included_file(
         lower_file(source, "extra")
 
 
-def test_separate_module_body_parses_without_declaring_module():
-    source = dedent("""\
-        submodule (settings) impl
-        contains
-          module procedure set
-            mode = 1
-          end procedure set
-        end submodule
-        """)
-
-    tree = parse_fortran(source)
-
-    assert "MODULE PROCEDURE set" in str(tree)
-    assert "mode = 1" in str(tree)
-    assert "END PROCEDURE set" in str(tree)
-
-
-def test_internal_function_hides_intrinsic_in_separate_body():
-    source = dedent("""\
-        submodule (settings) impl
-        contains
-          module procedure set
-            mode = scale(1, 2)
-          contains
-            integer function scale(i, j)
-              integer :: i, j
-              scale = i + j
-            end function
-          end procedure set
-        end submodule
-        """)
-
-    assert _list_intrinsics(parse_fortran(source)) == []
-
-
 def test_units_around_unnamed_main_program_are_kept():
     text = dedent("""\
         ! first
@@ -953,17 +918,3 @@ def test_error_around_unnamed_main_program_is_reported(text):
 def test_text_without_program_units_has_only_its_comments(text):
     tree = parse_fortran(text)
     assert [str(node) for node in tree.content] == text.splitlines()
-
-
-def test_rank_associate_shadows_intrinsic_only_inside_its_construct():
-    text = dedent("""\
-        subroutine read_values(x, y)
-        real :: x(..), y
-        select rank (abs => x)
-        rank (1)
-          y = abs(1)
-        end select
-        y = abs(y)
-        end subroutine
-        """)
-    assert _list_intrinsics(parse_fortran(text)) == ["abs"]

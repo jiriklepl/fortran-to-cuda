@@ -8,7 +8,6 @@ import re
 import subprocess
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from itertools import count
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -27,7 +26,6 @@ from compiler.frontend.openmp import (
     skip_comments,
 )
 from compiler.frontend.syntax import (
-    get_end_name,
     get_item_span,
     parse_alone,
     parse_fortran,
@@ -35,12 +33,8 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.editing import (
-    Edit,
-    apply_edits,
-    find_free_name,
     normalize_line_ends,
     read_code,
-    read_indent,
     replace_openmp_sentinels,
     separate_statements,
     split_comment,
@@ -49,9 +43,7 @@ from compiler.resident.files import Identity, make_distinct_name, read_identity
 from compiler.resident.routines import (
     RoutinePatterns,
     Selected,
-    find_unnamed_program,
     read_header,
-    read_line_span,
 )
 from compiler.scopes.line_maps import (
     LineMap,
@@ -95,7 +87,7 @@ class Configured(TypedDict):
     sources: list[ConfiguredSource]
 
 
-class _Preprocessed(NamedTuple):
+class Preprocessed(NamedTuple):
     """A source and what the preprocessor made of it."""
 
     source: Path
@@ -145,18 +137,8 @@ _ROUTINE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
 # The directive that gives each thread its own copy of a variable.
 _THREADPRIVATE = re.compile(r"(?i)threadprivate\b")
 
-# A line that may end a main program without a name: END or END PROGRAM, also
-# where the statement, or the word END itself, goes on in the next line.
-_NAMELESS_END = re.compile(
-    r"^[ \t&\d]*(?:en?&|end[ \t]*(?:p[a-z]*[ \t]*)?(?:[&!;]|$))",
-    re.IGNORECASE | re.MULTILINE,
-)
-
 # How a ``FortranSyntaxError`` names the line where the parser gave up.
 _SYNTAX_ERROR = re.compile(r"at line (?P<line>\d+)\n>>>\s*(?P<code>.*)")
-
-# An INCLUDE line, whose file may hold whole program units.
-_INCLUDE_LINE = re.compile(r"(?i)^[ \t]*include[ \t]*['\"]")
 
 # The preprocessor's options: those of an optimized OpenMP build, so that a
 # source sees the macros it is built with.
@@ -179,6 +161,56 @@ _LINE_MARKER = re.compile(
 PREPROCESSOR_TIMEOUT = 120
 
 
+def preprocess(
+    path: Path, fortran: str, defines: Iterable[str], include: Iterable[Path]
+) -> Preprocessed:
+    """
+    Run the preprocessor of the compiler ``fortran`` on one source.
+
+    Included files are searched for in the source's own directory, then in the
+    ``include`` directories.
+    """
+    source = path.resolve(strict=True)
+    before = read_identity(source)
+    command = [
+        fortran,
+        *PREPROCESSOR_OPTIONS,
+        *("-D" + value for value in defines),
+        "-I" + str(source.parent),
+        *("-I" + str(item.resolve()) for item in include),
+        str(source),
+    ]
+
+    def run_preprocessor(arguments: list[str]) -> str:
+        result = subprocess.run(
+            arguments,
+            text=True,
+            capture_output=True,
+            timeout=PREPROCESSOR_TIMEOUT,
+        )
+        if result.returncode:
+            raise RuntimeError(
+                "Preprocessing failed: " + str(source) + "\n" + result.stderr
+            )
+        return result.stdout
+
+    # The copy is what ``command`` prints; the same run without ``-P`` says
+    # where its lines come from, counted by their line feeds.
+    text = run_preprocessor(command)
+    marked, line_map = read_line_markers(
+        normalize_line_ends(
+            run_preprocessor([item for item in command if item != "-P"])
+        )
+    )
+    return Preprocessed(
+        source,
+        before,
+        command,
+        text,
+        carry_line_map(marked, line_map, normalize_line_ends(text)),
+    )
+
+
 def configure_sources(
     paths: Iterable[Path],
     routines: RoutinePatterns,
@@ -197,9 +229,7 @@ def configure_sources(
     directory, then in the ``include`` directories. The preprocessor is the
     compiler ``fortran``, and it runs on ``jobs`` sources at a time. Lines that
     only OpenMP compiles, such as ``!$ n = 1``, become ordinary ones.
-    Statements that share a line are put on lines of their own. A main program
-    without a PROGRAM statement gets one, so that it is found like any other,
-    where its place is known (see ``_name_main_program``).
+    Statements that share a line are put on lines of their own.
 
     OpenMP directives are blanked only inside the routines named in
     ``routines`` (``module::name``, ``module::host::name`` for an internal
@@ -216,56 +246,14 @@ def configure_sources(
     directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     selected = Selected.make(routines)
-    included = ["-I" + str(item.resolve()) for item in include]
-
-    def preprocess(filename: Path) -> _Preprocessed:
-        """Run the preprocessor on one source."""
-        source = filename.resolve(strict=True)
-        before = read_identity(source)
-        command = [
-            fortran,
-            *PREPROCESSOR_OPTIONS,
-            *("-D" + value for value in defines),
-            "-I" + str(source.parent),
-            *included,
-            str(source),
-        ]
-
-        def run_preprocessor(arguments: list[str]) -> str:
-            result = subprocess.run(
-                arguments,
-                text=True,
-                capture_output=True,
-                timeout=PREPROCESSOR_TIMEOUT,
-            )
-            if result.returncode:
-                raise RuntimeError(
-                    "Preprocessing failed: "
-                    + str(source)
-                    + "\n"
-                    + result.stderr
-                )
-            return result.stdout
-
-        # The copy is what ``command`` prints; the same run without ``-P``
-        # says where its lines come from, counted by their line feeds.
-        text = run_preprocessor(command)
-        marked, line_map = read_line_markers(
-            normalize_line_ends(
-                run_preprocessor([item for item in command if item != "-P"])
-            )
-        )
-        return _Preprocessed(
-            source,
-            before,
-            command,
-            text,
-            carry_line_map(marked, line_map, normalize_line_ends(text)),
-        )
-
+    include = tuple(include)
     records: list[ConfiguredSource] = []
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as threads:
-        outputs = list(threads.map(preprocess, paths))
+        outputs = list(
+            threads.map(
+                lambda path: preprocess(path, fortran, defines, include), paths
+            )
+        )
 
     # A THREADPRIVATE variable is a copy for each thread, which no promise of a
     # loop's directive speaks of: where a source declares one, no directive
@@ -285,8 +273,6 @@ def configure_sources(
         else frozenset()
     )
 
-    texts = [output.text for output in outputs]
-    program_names: set[str] = set()
     for output in outputs:
         source, before, command = output.source, output.before, output.command
 
@@ -296,11 +282,7 @@ def configure_sources(
         given = normalize_line_ends(output.text)
         normalized = replace_openmp_sentinels(given)
         with trace_changes():
-            text = _name_main_program(
-                separate_statements(normalized),
-                texts,
-                program_names,
-            )
+            text = separate_statements(normalized)
             line_map = follow_line_map(normalized, output.line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
@@ -365,55 +347,6 @@ def _parse_configured(text: str, line_map: LineMap) -> Program:
             f"invalid Fortran syntax: {found['code']}",
             SourceLocation(line_map[int(found["line"]) - 1], ()),
         ) from error
-
-
-def _name_main_program(
-    text: str, texts: Collection[str], taken: set[str]
-) -> str:
-    """
-    Write the PROGRAM statement that a main program lacks.
-
-    Its name is in none of ``texts``, those of all sources, nor ``taken``,
-    which gains it. The statement stands before the comments directly above the
-    program, since a directive among them has to follow it.
-
-    A program stays as it is where whole units may stand in a file that it
-    begins by including: they would end before the program. So does one whose
-    END gives a name, which the written name would not match, and one of an END
-    alone: an included file may hold the program up to its CONTAINS, and the
-    routines before the END are then internal.
-    """
-    # Most units end with a name, so few sources are parsed.
-    if _NAMELESS_END.search(text) is None:
-        return text
-
-    program = find_unnamed_program(text)
-    if program is None or get_end_name(program) is not None:
-        return text
-
-    lines = text.splitlines(keepends=True)
-    statement = place = read_line_span(program)[0]
-    if statement == get_item_span(program.content[-1])[0]:
-        return text
-
-    for line in range(statement - 1, 0, -1):
-        code = lines[line - 1].strip()
-        if code.startswith("!"):
-            place = line
-        elif code:
-            break
-    if _INCLUDE_LINE.match(lines[statement - 1]):
-        return text
-
-    name = find_free_name(
-        (f"fort_main_{number}" for number in count(1)), texts, taken
-    )
-    taken.add(name)
-
-    # Fixed form needs the blanks that its statements begin with.
-    indent = read_indent(lines[statement - 1])
-    edit = Edit.insert_before(place, [f"{indent}program {name}\n"])
-    return "".join(apply_edits(lines, [edit]))
 
 
 def read_line_markers(output: str) -> tuple[str, LineMap]:

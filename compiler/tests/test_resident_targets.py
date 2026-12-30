@@ -237,10 +237,9 @@ def check_client(tmp_path, module):
     return texts["client.f90"]
 
 
-@pytest.mark.parametrize("prefix", ["", "module "])
 @pytest.mark.parametrize("use", ["call run(cb=work)", "p => work"])
 def test_callback_argument_requires_target_through_renamed_import(
-    tmp_path, prefix, use
+    tmp_path, use
 ):
     module = dedent("""\
         module client
@@ -250,49 +249,10 @@ def test_callback_argument_requires_target_through_renamed_import(
         procedure(work_i),pointer :: p
         {use}
         end subroutine
-        {prefix}{work}
+        {work}
         end module
-        """).format(work=WORK, prefix=prefix, use=use)
+        """).format(work=WORK, use=use)
     check_client(tmp_path, module)
-
-
-@pytest.mark.parametrize("inherit", [False, True])
-def test_separate_module_procedure_requires_target_in_ancestor(
-    tmp_path, inherit
-):
-    module = dedent("""\
-        module api
-        interface
-        module subroutine work(x)
-        integer, intent(in) :: x(3)
-        end subroutine
-        end interface
-        contains
-        subroutine choose()
-        end subroutine
-        end module
-        """)
-    body = dedent("""\
-        submodule(api) impl
-        contains
-        {header}
-        !$fort observe(x)
-        end {ending}
-        end submodule
-        """).format(
-        header="module procedure work"
-        if inherit
-        else dedent("""\
-            module subroutine work(x)
-            integer, intent(in) :: x(3)"""),
-        ending="procedure" if inherit else "subroutine",
-    )
-    _, texts = prepare_sources(
-        tmp_path, {"api.f90": module, "impl.f90": body}, ("api::choose",)
-    )
-    assert "TARGET :: x(3)" in texts["api.f90"]
-    assert ("TARGET :: x(3)" in texts["impl.f90"]) != inherit
-    check_syntax(tmp_path, texts)
 
 
 def test_deferred_binding_agrees_with_overrides_only_in_its_type_family(
@@ -1323,20 +1283,6 @@ def test_unseen_external_interfaces_agree_across_scopes(tmp_path):
     assert "TARGET :: z(3)" in client
 
 
-def test_registration_in_alternate_entry_targets_its_own_dummy(tmp_path):
-    _, texts = prepare_sources(
-        tmp_path,
-        [CALLBACKS / "api.f90", CALLBACKS / "alternate.f90"],
-        ("m::choose",),
-    )
-    assert "TARGET :: a(3)" in texts["api.f90"]
-    text = texts["alternate.f90"]
-    assert "TARGET :: y(3)" in text
-    assert "TARGET :: z(3)" in text
-    assert "TARGET :: x" not in text
-    check_syntax(tmp_path, texts)
-
-
 class OverloadCase(NamedTuple):
     flag: str
     dummies: str
@@ -1675,61 +1621,6 @@ def test_generic_callback_excludes_known_argument_mismatch(
     assert "TARGET :: b(3)" not in client
 
 
-@pytest.mark.parametrize(
-    ("selector", "guard", "actual", "shape", "other"),
-    [
-        ("v => x", "1", "v", "(:)", "integer :: flag(:,:)"),
-        ("x", "0", "x", "", "integer :: flag(:)"),
-        ("x", "*", "x", "(*)", "integer :: flag(:,:)"),
-        ("v => x", "one", "v", "(:)", "real :: flag(:)"),
-        ("x", "one", "x", "(:)", "integer :: flag(:,:)"),
-        ("x", "-(1 - 2)", "x", "(:)", "integer :: flag(:,:)"),
-    ],
-)
-def test_rank_guard_excludes_incompatible_callback(
-    tmp_path, selector, guard, actual, shape, other
-):
-    module = dedent(f"""\
-        module client
-        use api, only: work_i
-        integer, parameter :: one = 1
-        abstract interface
-        subroutine quiet_i(b)
-        integer, intent(in) :: b(3)
-        end subroutine
-        end interface
-        interface apply
-        module procedure apply_int, apply_other
-        end interface
-        contains
-        {{work}}
-        subroutine apply_int(cb,flag)
-        procedure(work_i) :: cb
-        integer :: flag{shape}
-        end subroutine
-        subroutine apply_other(cb,flag)
-        procedure(quiet_i) :: cb
-        {other}
-        end subroutine
-        subroutine choose(x)
-        integer :: x(..)
-        procedure(quiet_i),pointer :: p
-        external :: z
-        p => z
-        select rank({selector})
-        rank({guard})
-          call apply(work,{actual})
-        end select
-        end subroutine
-        end module
-        """).format(work=WORK)
-    texts = prepare_client(tmp_path, module)
-    assert "TARGET :: b(3)" not in texts["client.f90"]
-    # GNU Fortran through 16 rejects a parenthesized expression in RANK.
-    if guard != "-(1 - 2)":
-        check_syntax(tmp_path, texts)
-
-
 def test_generic_c_overload_excludes_incompatible_source_routine(tmp_path):
     module = dedent("""\
         module m
@@ -1860,31 +1751,6 @@ def test_generic_call_accepts_separate_dimension_and_optional_callback(
     )
     assert "TARGET :: y(3)" in texts["client.f90"]
     check_syntax(tmp_path, texts)
-
-
-@pytest.mark.parametrize("external", ["", "external :: work_alt"])
-def test_external_alternate_entry_requires_explicit_interface(
-    tmp_path, external
-):
-    source = dedent(f"""\
-        module m
-        contains
-        subroutine choose()
-        {external}
-        call work_alt([1,2,3])
-        end subroutine
-        end module
-        subroutine work(x)
-        integer,intent(in)::x(3),y(3)
-        return
-        entry work_alt(y)
-        !$fort observe(y)
-        end subroutine
-        """)
-    with pytest.raises(
-        ValueError, match=r"(?i)work_alt\(y\).*explicit interface"
-    ):
-        prepare_sources(tmp_path, {"m.f90": source}, ("m::choose",))
 
 
 @pytest.mark.parametrize(
@@ -2137,91 +2003,6 @@ def test_receiver_keeps_its_declared_type_across_shadowing(tmp_path):
         end module
         """).format(work=WORK)
     check_client(tmp_path, module)
-
-
-def test_generic_interface_selects_alternate_entry_by_argument_type(tmp_path):
-    source = RESIDENT / "target_generic_entry.f90"
-    _, texts = prepare_sources(tmp_path, [source], ("m::work",))
-    text = texts[source.name]
-    assert "TARGET :: t(3)" not in text
-    assert "TARGET :: s(3)" in text
-    check_syntax(tmp_path, texts)
-
-
-@pytest.mark.parametrize(
-    "declaration",
-    [
-        dedent("""\
-        interface
-        subroutine cb(v)
-        integer,intent(in)::v(3)
-        end subroutine
-        end interface"""),
-        dedent("""\
-        abstract interface
-        subroutine local_i(v)
-        integer,intent(in)::v(3)
-        end subroutine
-        end interface
-        procedure(local_i) :: cb"""),
-    ],
-)
-def test_separate_module_body_inherits_callback_interface(
-    tmp_path, declaration
-):
-    module = dedent("""\
-        module m
-        interface
-        module subroutine apply(cb)
-        {declaration}
-        end subroutine
-        end interface
-        contains
-        {work}
-        subroutine choose()
-        call apply(work)
-        end subroutine
-        end module
-        """).format(declaration=declaration, work=WORK)
-    body = dedent("""\
-        submodule(m) sub
-        contains
-        module procedure apply
-        call cb([1,2,3])
-        end procedure
-        end submodule
-        """)
-    _, texts = prepare_sources(
-        tmp_path, {"m.f90": module, "impl.f90": body}, ("m::work",)
-    )
-    assert "TARGET :: v(3)" in texts["m.f90"]
-    check_syntax(tmp_path, texts)
-
-
-@pytest.mark.parametrize("caller_kind", [4, 8])
-@pytest.mark.parametrize("callee_kind", [4, 8])
-def test_separate_module_overload_uses_kind_from_interface(
-    tmp_path, caller_kind, callee_kind
-):
-    module = RESIDENT / "target_overrides" / "overload.f90"
-    body = dedent(f"""\
-        submodule(m) sub
-        contains
-        module procedure forward
-        integer,parameter :: k={caller_kind}
-        call apply(y,key)
-        end procedure
-        module procedure work
-        integer,parameter :: k={callee_kind}
-        !$fort observe(x)
-        end procedure
-        end submodule
-        """)
-    _, texts = prepare_sources(
-        tmp_path, {module.name: module, "impl.f90": body}, ("m::idle",)
-    )
-    assert "TARGET :: y(3)" in texts[module.name]
-    check_syntax(tmp_path, texts)
 
 
 @pytest.mark.parametrize("attribute", [", bind(c)", ""])
@@ -2482,21 +2263,16 @@ def test_openmp_block_hides_outer_pointer_interface(tmp_path):
     check_syntax(tmp_path, texts, flags=["-fopenmp"])
 
 
-@pytest.mark.parametrize("target", ["null(q)", "null(mold=q)", "factory_alt()"])
-def test_pointer_target_keeps_mold_or_alternate_result_interface(
-    tmp_path, target
-):
+@pytest.mark.parametrize("target", ["null(q)", "null(mold=q)", "factory()"])
+def test_pointer_target_keeps_mold_or_result_interface(tmp_path, target):
     module = dedent("""\
         module client
         use api
         contains
         {work}
         function factory() result(ptr)
-        procedure(work), pointer :: ptr, alt_ptr
+        procedure(work), pointer :: ptr
         ptr => work
-        return
-        entry factory_alt() result(alt_ptr)
-        alt_ptr => work
         end function
         subroutine choose()
         procedure(work_i),pointer :: p
