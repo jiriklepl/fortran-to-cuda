@@ -340,9 +340,9 @@ class _ThreadedCalls:
                 lambda name: sorted(self._read_called(name).targets),
             )
 
-            # An internal routine sees the dummy arguments of its host. Threads
-            # share the call of the host that holds the construct, or that
-            # handed the internal routine on.
+            # An internal routine sees the dummy arguments of its host.
+            # Threads share the call of the host that holds the construct, or
+            # that handed the internal routine on.
             shared = (holder + "::", *chain.from_iterable(supplied.values()))
             unknown = {
                 dummy

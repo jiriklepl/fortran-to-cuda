@@ -1336,7 +1336,8 @@ def test_construct_outside_known_routines_may_call_any(tmp_path):
 
 @pytest.mark.parametrize("inside", [False, True])
 def test_included_lines_may_call_any(tmp_path, inside):
-    # The file is not read. One in the specifications calls nothing.
+    # The file is not read.
+    # One in the specifications calls nothing.
     construct = "!$omp parallel\n{}\n!$omp end parallel"
     include = "include 'more.inc'"
     sweep = write_sweep(

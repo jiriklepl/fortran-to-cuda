@@ -77,8 +77,9 @@ CASES = {
     "serial": ThreadCase(
         COLUMNS + write_sweep(CONSTRUCTS["serial"]), launches=SWEEPS
     ),
-    # Threads assign a function's value to a number. That runs no routine of
-    # the generic assignment, whose nest stays on the device.
+    # Threads assign a function's value to a number.
+    # That runs no routine of the generic assignment, whose nest stays on the
+    # device.
     "assignment": ThreadCase(
         (RESIDENT / "threads/levels.f90").read_text(),
         ("columns::set_level",),
@@ -104,8 +105,9 @@ CASES = {
     ),
 }
 
-# Threads call `column` through a pointer. That ends an epoch, so nothing
-# launches there; `serial` has such threads in a routine that it never calls.
+# Threads call `column` through a pointer.
+# That ends an epoch, so nothing launches there; `serial` has such threads in a
+# routine that it never calls.
 OPAQUE_CASES = {
     "threads": ThreadCase(COLUMNS + write_opaque_sweep("pointer")),
     "serial": ThreadCase(
