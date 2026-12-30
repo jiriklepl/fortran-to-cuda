@@ -2280,13 +2280,26 @@ def _configure_beside_threads(
             {**sources.texts, **edited}.values(),
             outside_code=selection.outside_code,
         )
+        removable = threads.removable
+        if edited and threads.holders:
+            # Selecting a routine does not remove what the edit adds to it.
+            unedited = list_threaded_routines(
+                sources.texts.values(), outside_code=selection.outside_code
+            ).removable
+            removable = {
+                holder: openings
+                for holder, openings in removable.items()
+                if unedited.get(holder) == openings
+            }
         known = project.selection.threaded
         project = replace(
             project,
             selection=replace(
                 selection,
                 threaded={
-                    name: _explain_threads(name, threads.holders, chosen)
+                    name: _explain_threads(
+                        name, threads.holders, chosen, removable
+                    )
                     for name in threads.holders
                 },
             ),
@@ -2316,14 +2329,18 @@ def _loses_directives(routine: str, chosen: Selected) -> bool:
 
 
 def _explain_threads(
-    routine: str, holders: Mapping[str, Sequence[str]], chosen: Selected
+    routine: str,
+    holders: Mapping[str, Sequence[str]],
+    chosen: Selected,
+    removable: Container[str],
 ) -> str:
     """
     Explain why a routine that threads may run stays as it is written.
 
     ``holders`` are the routines whose constructs reach each routine. A
     ``chosen`` one keeps its constructs only because others reach it in turn:
-    those are named in its place.
+    those are named in its place. Selecting them helps where that would remove
+    the constructs of them all: where all are ``removable``.
     """
     behind = compute_closure(
         holders[routine],
@@ -2334,13 +2351,16 @@ def _explain_threads(
     named = sorted(
         holder for holder in behind if not _loses_directives(holder, chosen)
     )
-    reason = "threads of an OpenMP construct in {} may run this routine"
-    if not named:
-        # An edit of the project put the construct into a selected routine.
-        return reason.format(" and ".join(holders[routine]))
+
+    # A selected routine keeps what an edit of the project put into it.
+    reason = (
+        "threads of an OpenMP construct in "
+        f"{' and '.join(named or holders[routine])} may run this routine"
+    )
+    if not named or any(holder not in removable for holder in named):
+        return reason
     return (
-        reason.format(" and ".join(named))
-        + f"; selecting {'each of them' if len(named) > 1 else named[0]}"
+        f"{reason}; selecting {'each of them' if len(named) > 1 else named[0]}"
         " too avoids this refusal"
     )
 

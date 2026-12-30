@@ -202,7 +202,7 @@ def list_threaded_routines(
     """
     texts = list(texts)
     if not any(map(holds_threads, texts)):
-        return ThreadedRoutines({}, False)
+        return ThreadedRoutines({}, False, {})
 
     with TemporaryDirectory() as directory:
         paths: list[Path] = []

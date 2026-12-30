@@ -10,7 +10,9 @@ from textwrap import dedent
 from typing import NamedTuple
 
 import pytest
+from fparser.two.utils import FortranSyntaxError
 
+from compiler.ir import CompilationError
 from compiler.resident.project import Assumption
 from compiler.resident.storage import keep_automatic_arrays
 from compiler.tests.resident_application_support import (
@@ -387,6 +389,8 @@ MAIN = RESIDENT / "threads/main.f90"
 
 # How the reason of a nest starts that threads keep on the host.
 REFUSAL = "threads of an OpenMP construct in "
+
+ADVICE = "too avoids this refusal"
 
 
 def prepare_sweeps(
@@ -775,6 +779,9 @@ def test_construct_of_edit_counts(tmp_path, directive):
     )
     assert prepared["selection"]["entries"] == (not directive)
 
+    # Selecting `sweep` too would not remove what the edit writes.
+    assert ADVICE not in str(prepared["selection"]["rejected"])
+
 
 def test_rejection_names_construct_behind_selected_one(tmp_path):
     # Threads of `sweep` run `run`, which keeps its own construct for them.
@@ -986,6 +993,116 @@ def test_missing_nests_name_construct_that_keeps_them(tmp_path, columns):
             columns=columns,
             minimum_nests=2,
         )
+
+
+class Holder(NamedTuple):
+    """A source with a construct in a routine `sweep`, by its qualified name."""
+
+    name: str
+    text: str
+
+    # Whether a selection can name the routine.
+    selectable: bool = True
+
+    file: str = "sweeps.f90"
+
+
+SHAPE = "integer, intent(in) :: m, n\nreal(8), intent(inout) :: q(n,m)"
+
+SWEEP = f"""\
+(q, m, n)
+{SHAPE}
+integer :: j
+{CONSTRUCTS["parallel do"]}
+"""
+
+SWEEPS = "module sweeps\nuse columns\ncontains\n{}end module\n"
+
+OUTER = f"""\
+subroutine outer(q, m, n)
+{SHAPE}
+{{}}
+contains
+{{}}end subroutine
+"""
+
+SUBROUTINE = f"subroutine sweep{SWEEP}end subroutine\n"
+
+FUNCTION = f"integer function sweep{SWEEP}sweep = m\nend function\n"
+
+HOLDERS = {
+    "function": Holder("sweeps::sweep", SWEEPS.format(FUNCTION)),
+    "external": Holder(
+        "$external::sweep",
+        SUBROUTINE.replace("(q, m, n)\n", "(q, m, n)\nuse columns\n"),
+    ),
+    "internal": Holder(
+        "sweeps::outer::sweep",
+        SWEEPS.format(OUTER.format("call sweep(q, m, n)", SUBROUTINE)),
+    ),
+    "external function": Holder(
+        "$external::sweep",
+        FUNCTION.replace("(q, m, n)\n", "(q, m, n)\nuse columns\n"),
+        False,
+    ),
+    "internal function": Holder(
+        "sweeps::outer::sweep",
+        SWEEPS.format(OUTER.format("print *, sweep(q, m, n)", FUNCTION)),
+        False,
+    ),
+    "submodule": Holder(
+        "sweeps::sweep",
+        dedent(f"""\
+            module sweeps
+            interface
+            module subroutine sweep(q, m, n)
+            {SHAPE}
+            end subroutine
+            end interface
+            end module
+            submodule (sweeps) bodies
+            use columns
+            contains
+            module {{}}end submodule
+            """).format(SUBROUTINE),
+        False,
+    ),
+    # The preparation writes no directive of fixed form.
+    "fixed form": Holder(
+        "$external::sweep",
+        dedent("""\
+                  subroutine sweep(q, m, n)
+                  use columns
+                  integer m, n, j
+                  real*8 q(n,m)
+            C$OMP PARALLEL DO
+                  do 10 j = 1, m
+                    call column(q(:,j), n)
+             10   continue
+                  end
+            """),
+        False,
+        "sweep.f",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", HOLDERS)
+def test_rejection_advises_selection_only_where_it_helps(tmp_path, name):
+    holder = HOLDERS[name]
+    sources = {"columns.f90": COLUMNS, holder.file: holder.text}
+    prepared, _ = prepare_sources(tmp_path / "column", sources, COLUMN)
+    (reason,) = {item["reason"] for item in prepared["selection"]["rejected"]}
+    assert reason.startswith(f"{REFUSAL}{holder.name} may run this routine")
+    assert (ADVICE in reason) == holder.selectable
+
+    both = (*COLUMN, holder.name)
+    if holder.selectable:
+        prepared, _ = prepare_sources(tmp_path / "both", sources, both)
+        assert REFUSAL not in str(prepared["selection"]["rejected"])
+    else:
+        with pytest.raises((CompilationError, FortranSyntaxError)):
+            prepare_sources(tmp_path / "both", sources, both)
 
 
 # What an Opaque call of `sweep` declares, and the call.

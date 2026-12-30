@@ -76,6 +76,10 @@ class ThreadedRoutines(NamedTuple):
     # Whether threads make an **Opaque call**, which may run any routine.
     opaque: bool
 
+    # By routine that a selection can name: the directives that open its
+    # constructs, which selecting it removes.
+    removable: dict[str, list[str]]
+
 
 class _Directive(NamedTuple):
     """An OpenMP directive, with its lines counted from one."""
@@ -250,8 +254,10 @@ class _ThreadedCalls:
         # Where each routine stands.
         self.sources: dict[str, _Source] = {}
 
-        # The lines of the constructs, by the routine that holds them.
+        # The lines of the constructs, by the routine that holds them, and the
+        # directives that open them as the source writes them.
         self.constructs: dict[str, list[_Span]] = {}
+        self.openings: dict[str, list[str]] = {}
 
         # Whether a construct stands in none of the routines, such as in a
         # main program without a PROGRAM statement.
@@ -296,6 +302,10 @@ class _ThreadedCalls:
             if holder is None:
                 self.has_other_construct = True
                 continue
+
+            self.openings.setdefault(holder, []).append(
+                "\n".join(lines[directive.first - 1 : directive.last]).strip()
+            )
 
             # Without its end, any statement may stand in the construct.
             self.constructs.setdefault(holder, []).append(
@@ -505,4 +515,14 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
         for name in sorted(entered):
             if not is_declared_pure(threads.model.scopes[name].routine.node):
                 holders.setdefault(name, []).append(holder)
-    return ThreadedRoutines(holders, opaque)
+    return ThreadedRoutines(
+        holders,
+        opaque,
+        {
+            holder: openings
+            for holder, openings in threads.openings.items()
+            if holder in facts.analysis.routines
+            # Configuring does not read those of fixed form.
+            and all(opening.startswith("!") for opening in openings)
+        },
+    )
