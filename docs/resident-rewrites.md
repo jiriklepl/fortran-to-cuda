@@ -28,6 +28,7 @@ If that fails, FTC tries inner Nests. It also retries Nests separately when a gr
   its arrays once. Calls to Selected or Followed routines can need their own accesses.
 - A later read of a `DO` variable can require replaying the loop controls without their bodies
   to restore its final value. Other escaping private scalars prevent offload.
+  A branch to a label below the Nest, such as `goto 10`, counts as a read of all its scalars.
 
 ### Branches and scalar guards
 
