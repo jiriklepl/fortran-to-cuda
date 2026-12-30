@@ -1845,10 +1845,13 @@ class _ArrayUses:
         """
         self.others = collect_other_names(node) | self.facts.associated_names
         self.note_associate_names(node)
-        if self.facts.finalizations and any(
-            id(item) in self.facts.finalizations for item in walk(node)
-        ):
-            self.calls.add(REENTRANT)
+        for item in walk(node):
+            if id(item) in self.facts.finalizations:
+                self.calls.add(REENTRANT)
+            for binding in self.facts.ending_arrays.get(id(item), ()):
+                self.arrays[binding.root] = binding
+                self.elsewhere.add(binding.root)
+                self.released.add(binding.root)
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
         self.passed.difference_update(self.scalar_arguments)

@@ -1,0 +1,47 @@
+! Each round allocates another array where the last local array may have stood.
+program main
+  use arrays
+  implicit none
+  integer, parameter :: n = 24
+  real(8), allocatable :: p(:), w(:), other(:)
+  character(40) :: form
+  integer :: round
+  call get_command_argument(1, form)
+  allocate(p(n), w(n))
+  early = .true.
+  !$fort enter
+  do round = 1, 3
+    w = round
+    p = 60
+    select case (form)
+    case ('end_allocatable')
+      call end_allocatable(p, w)
+    case ('end_assigned')
+      call end_assigned(p, w)
+    case ('end_automatic')
+      call end_automatic(p, w)
+    case ('end_fixed')
+      call end_fixed(p, w)
+    case ('end_block')
+      call end_block(p, w)
+    case ('end_object')
+      call end_object(p, w)
+    case ('hand_on')
+      call hand_on(p, w)
+    case ('return_early')
+      call return_early(p, w)
+    case ('return_after_read')
+      call return_after_read(p, w)
+    case ('keep_saved')
+      call keep_saved(p, w)
+    case ('free_paired')
+      call free_paired(p, w)
+    end select
+    allocate(other(0:n), source=[1d0 * round, w + round])
+    call divide(p, other)
+    print '(4f12.6)', p(1), p(n), other(1), other(n)
+    deallocate(other)
+  end do
+  !$fort close
+  deallocate(p, w)
+end program

@@ -10,10 +10,12 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two.Fortran2003 import Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
+    collect_other_names,
     find_statement_of,
     get_designator,
     get_item_span,
@@ -55,6 +57,7 @@ from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     OPAQUE,
     REENTRANT,
+    collect_inquired_arguments,
     is_dummy_resource,
     read_resource_owner,
 )
@@ -851,6 +854,34 @@ class HostRecord(TypedDict):
     outside: dict[str, OutsideArray]
     inside: list[str]
     addressed: NotRequired[list[str]]
+    hands_own: NotRequired[list[str]]
+
+
+def _find_takers_of_own_arrays(
+    facts: ExportFacts, routine: Routine, statements: Sequence[Base]
+) -> list[str]:
+    """Find the routines to which one hands arrays that end with it."""
+    own = {
+        read_resource_owner(binding.root)
+        for node in walk(statements)
+        for binding in facts.ending_arrays.get(id(node), ())
+    }
+    if not own:
+        return []
+
+    other = collect_inquired_arguments(statements) | collect_other_names(
+        statements
+    )
+    return sorted(
+        {
+            target
+            for site in list_call_sites(facts, routine)
+            for value in site.list_argument_values()
+            for name in walk(value, Name)
+            if str(name).lower() in own and id(name) not in other
+            for target in site.list_source_targets()
+        }
+    )
 
 
 def build_host_routine_records(
@@ -874,7 +905,8 @@ def build_host_routine_records(
     of its host). Under ``inside`` stand the fields it reaches in elements of
     arrays of derived type that none of these arrays stands for
     (``list_fields_inside``). ``addressed`` names the fields of objects that it
-    hands over by their addresses.
+    hands over by their addresses. ``hands_own`` names the routines to which it
+    hands arrays that end with it.
 
     For a routine that only doubles its dummy argument ``arr``:
 
@@ -1010,6 +1042,8 @@ def build_host_routine_records(
             )
         if indirect or uses.addressed:
             records[name]["indirect_allocation"] = True
+        if hands_own := _find_takers_of_own_arrays(facts, routine, statements):
+            records[name]["hands_own"] = hands_own
         return records[name]
 
     return scan, records

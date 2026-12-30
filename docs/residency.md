@@ -120,6 +120,10 @@ nonpointer component has a `FINAL` binding. An unrelated INTEGER assignment need
   when the old target was allocated.
 - **Assignments and calls.** Look for an access at assignment and at calls with `INTENT(OUT)`
   arguments or temporary results.
+- **Local arrays.** Entries may bind an array that a Selected or Followed routine declares for itself, also in a
+  local object, as `box%w`. FTC then releases it where control leaves the Routine or `BLOCK`, for example before
+  `END SUBROUTINE` or `RETURN`. An array with `SAVE` stays, as does the result of a function. For any other
+  Routine that hands such an array to Entries, FTC ends the epoch before the Routine is called.
 - **Scope exits.** Check exits from a Routine or `BLOCK`. A jump can bypass the closing statement
   and need its own access. A jump whose targets all stay inside the `BLOCK` needs none,
   as does `EXIT` or `CYCLE` of a construct inside it.

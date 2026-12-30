@@ -135,6 +135,9 @@ class ExportFacts:
     # Syntax nodes where Fortran may run a FINAL binding.
     finalizations: set[int] = field(default_factory=set)
 
+    # By statement identity, the arrays whose storage ends there.
+    ending_arrays: dict[int, list[Binding]] = field(default_factory=dict)
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 

@@ -44,16 +44,15 @@ def find_fallthrough(node: Base) -> Base:
 
 
 def list_host_nodes(facts: ExportFacts, routine: Routine) -> tuple[Base, ...]:
-    """Include fallthrough when it can run a finalizer."""
+    """Include fallthrough when it can run a finalizer or ends an array."""
     nodes = tuple(list_children(routine.execution))
-    if facts.finalizations:
-        end = find_fallthrough(routine.scope.node)
-        if id(end) in facts.finalizations:
-            return (*nodes, end)
+    end = find_fallthrough(routine.scope.node)
+    if id(end) in facts.finalizations or id(end) in facts.ending_arrays:
+        return (*nodes, end)
     return nodes
 
 
-def _list_block_exits(block: Base) -> Iterator[Base]:
+def list_block_exits(block: Base) -> Iterator[Base]:
     """
     List the statements and I/O branches of a BLOCK that may leave it, even on
     an I/O error, and its END BLOCK.
@@ -212,7 +211,7 @@ def collect_finalizations(facts: ExportFacts) -> set[int]:
             if kind_of(node) == "Block_Construct" and finalizes_locals(
                 node, scopes.names, _make_final_check(facts, scopes, node)
             ):
-                sites.update(map(id, _list_block_exits(node)))
+                sites.update(map(id, list_block_exits(node)))
 
     at_call = {
         name

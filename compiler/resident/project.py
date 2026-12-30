@@ -546,6 +546,21 @@ class HostAudit:
                 )
         return found, opaque
 
+    def _leaves_ended_arrays(self, calls: Iterable[str]) -> bool:
+        """
+        Tell whether a call may leave the domain an array that has ended.
+
+        A host routine behind it can hand an entry an array of its own.
+        """
+        return any(
+            self.reaches(taker)
+            for name in compute_closure(
+                calls,
+                lambda name: self.forwarders.get(name, {}).get("calls", ()),
+            )
+            for taker in self.forwarders.get(name, {}).get("hands_own", ())
+        )
+
     def find_need(self, code: Mapping[str, Any]) -> Need | None:
         """Find what a piece of host code needs; None where it needs nothing."""
         items = {
@@ -590,7 +605,7 @@ class HostAudit:
             or not self.fields.isdisjoint(code.get("inside", ()))
             or not self.element_fields.isdisjoint(code.get("addressed", ()))
         )
-        forgets = False
+        forgets = self._leaves_ended_arrays(code["calls"])
 
         # The arrays that routines behind the calls touch on their own, where
         # the code cannot see when.
