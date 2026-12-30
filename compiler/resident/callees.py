@@ -2791,19 +2791,13 @@ def _read_intrinsic_type(
     return _IntrinsicType(written.base, kind)
 
 
-class ActualType(NamedTuple):
+class _ActualType(NamedTuple):
     """An actual argument can have a known element type but unknown rank."""
 
     rank: int | None
     intrinsic: _IntrinsicType | None
     derived: str | None = None
     owner: VisibleNames | None = None
-
-    # Whether it is of CLASS, and may be of a type that extends ``derived``.
-    polymorphic: bool = False
-
-    # Whether it is of some intrinsic type where ``intrinsic`` names none.
-    plain: bool = False
 
 
 def _read_arithmetic_type(operands: Sequence[_IntrinsicType]) -> _IntrinsicType:
@@ -2833,7 +2827,7 @@ def _read_result_kind(
 
 def _read_intrinsic_actual(
     value: Base, at: Base, scopes: Scopes
-) -> ActualType | None:
+) -> _ActualType | None:
     """Read an intrinsic result's element type and rank where known."""
     name = get_reference_name(value)
     result = _read_intrinsic_result(value, at, scopes)
@@ -2864,7 +2858,7 @@ def _read_intrinsic_actual(
                 if arguments
                 else None
             )
-        return ActualType(rank.read_exact(), _IntrinsicType(base, kind))
+        return _ActualType(rank.read_exact(), _IntrinsicType(base, kind))
 
     if name in _TRANSFORM_SOURCES or name in {"merge", "transfer"}:
         rank = OperandRanks(scopes).infer_rank(value)
@@ -2876,7 +2870,7 @@ def _read_intrinsic_actual(
 
     if name in _LOGICAL_ELEMENTALS and name != "logical":
         rank = OperandRanks(scopes).infer_rank(value)
-        return ActualType(
+        return _ActualType(
             rank.read_exact(),
             _IntrinsicType("logical", DEFAULT_KIND),
         )
@@ -2897,7 +2891,7 @@ def _read_intrinsic_actual(
         # DOT_PRODUCT takes the kind of the logical operation instead.
         if name == "matmul" and product.base == "logical":
             product = _IntrinsicType("logical", DEFAULT_KIND)
-        return ActualType(rank.read_exact(), product)
+        return _ActualType(rank.read_exact(), product)
 
     if name not in {"int", "real", "logical"}:
         return None
@@ -2919,95 +2913,19 @@ def _read_intrinsic_actual(
         elif operand.intrinsic.base == "complex":
             kind = operand.intrinsic.kind
     base = "integer" if name == "int" else name
-    return ActualType(operand.rank, _IntrinsicType(base, kind))
+    return _ActualType(operand.rank, _IntrinsicType(base, kind))
 
 
 def _read_actual_type(
     value: Base, at: Base, scopes: Scopes
-) -> ActualType | None:
+) -> _ActualType | None:
     """Keep exact rank even when the argument type is unknown."""
     value = unwrap_parentheses(value)
     known = _read_known_type(value, at, scopes)
     if known is not None:
         return known
     rank = OperandRanks(scopes).infer_rank(value).read_exact()
-    return ActualType(rank, None) if rank is not None else None
-
-
-def _skip_results(value: Base) -> None:
-    """Without the sources' routines, no result is known."""
-    return None
-
-
-def read_value_type(
-    value: Base,
-    at: Base,
-    scopes: Scopes,
-    read_result: Callable[[Base], ActualType | None] = _skip_results,
-) -> ActualType | None:
-    """
-    Read the type of an operand or an **Actual argument** at ``at``, with its
-    rank where known.
-
-    ``read_result`` tells it for what has no type of its own: a reference to a
-    function, a structure constructor or an operation on one.
-    """
-    value = unwrap_parentheses(value)
-    given = _read_actual_type(value, at, scopes)
-    if given is not None and (given.intrinsic or given.derived):
-        return given
-
-    result = read_result(value)
-    if result is None or result.rank is not None or given is None:
-        return result or given
-    return result._replace(rank=given.rank)
-
-
-def read_result_type(
-    function: VisibleNames, components: Sequence[str] = ()
-) -> ActualType | None:
-    """
-    Read the type of what a function gives, or of a component of that.
-
-    ``function`` are the names that its body sees.
-    Returns None for a SUBROUTINE, and for a result without a **Type spec**.
-    """
-    lookup = function.look_at_header()
-    header = read_header(lookup.innermost)
-    if kind_of(header) != "Function_Stmt":
-        return None
-
-    name = get_result_name(header)
-    scope = lookup.modules.read_scope(lookup.innermost)
-    dtype = scope.type_specs.get(name)
-    if dtype is None:
-        spec = find_result_type_spec(header)
-        if spec is None:
-            return None
-        dtype = str(spec)
-
-    # A function that is ELEMENTAL gives an array for arrays.
-    declared = scope.declarations.get(name)
-    rank = None
-    if "elemental" not in list_prefix_specs(header) and (
-        name not in scope.separate_bounds
-    ):
-        rank = 0 if declared is None else _read_rank(declared)
-
-    for name in components:
-        component = lookup.select_component(dtype, name)
-        if component is None:
-            return None
-        dtype, lookup = component.declaration.dtype, component.owner
-        rank = None
-
-    return ActualType(
-        rank,
-        _read_intrinsic_type(dtype, lookup),
-        read_derived_type_name(dtype),
-        lookup,
-        polymorphic=normalize(dtype).startswith("class("),
-    )
+    return _ActualType(rank, None) if rank is not None else None
 
 
 def _find_index_kind(value: Base, scopes: Scopes) -> int | None:
@@ -3029,7 +2947,7 @@ def _find_index_kind(value: Base, scopes: Scopes) -> int | None:
 
 def _read_known_type(
     value: Base, at: Base, scopes: Scopes
-) -> ActualType | None:
+) -> _ActualType | None:
     """Read the type and rank of an actual argument where known."""
     if kind_of(value) in {"Array_Constructor", "Ac_Implied_Do"}:
         # Without a Type spec all elements have the same type and kind.
@@ -3046,7 +2964,7 @@ def _read_known_type(
                 intrinsic = _read_intrinsic_type(
                     str(spec), scopes.names.look_at(at)
                 )
-                return ActualType(1, intrinsic)
+                return _ActualType(1, intrinsic)
             element = _read_actual_type(item, at, scopes)
             if element is not None and element.intrinsic is not None:
                 return element._replace(rank=1)
@@ -3081,14 +2999,14 @@ def _read_known_type(
         rank = None if unknown_rank else result.rank
         operator = get_operator(value)
         if operator in _ARITHMETIC:
-            return ActualType(rank, _read_arithmetic_type(known))
+            return _ActualType(rank, _read_arithmetic_type(known))
         if operator == "//":
-            return ActualType(rank, known[0])
+            return _ActualType(rank, known[0])
         if result.category == _Category.LOGICAL:
             kind = DEFAULT_KIND
             if operator.lower() in _LOGICAL_OPERATORS:
                 kind = _read_arithmetic_type(known).kind
-            return ActualType(rank, _IntrinsicType("logical", kind))
+            return _ActualType(rank, _IntrinsicType("logical", kind))
         return None
     if kind_of(value) in {"Intrinsic_Function_Reference", "Part_Ref"}:
         name = get_reference_name(value)
@@ -3107,15 +3025,14 @@ def _read_known_type(
             and is_implied_do_index(value)
         ):
             kind = _find_index_kind(value, scopes)
-            return ActualType(0, _IntrinsicType("integer", kind))
+            return _ActualType(0, _IntrinsicType("integer", kind))
         if reference is None:
             return None
-        return ActualType(
+        return _ActualType(
             reference.rank,
             _read_intrinsic_type(reference.dtype, reference.owner),
             read_derived_type_name(reference.dtype),
             reference.owner,
-            polymorphic=normalize(reference.dtype).startswith("class("),
         )
     selector = get_literal_kind(value)
     if selector is not None:
@@ -3131,15 +3048,15 @@ def _read_known_type(
         for part in list_children(value):
             component = _read_actual_type(part, at, scopes)
             if component is None or component.intrinsic is None:
-                return ActualType(0, _IntrinsicType("complex", None))
+                return _ActualType(0, _IntrinsicType("complex", None))
             if component.intrinsic.base == "real":
                 if component.intrinsic.kind is None:
-                    return ActualType(0, _IntrinsicType("complex", None))
+                    return _ActualType(0, _IntrinsicType("complex", None))
                 real_kinds.append(component.intrinsic.kind)
         kind = max(real_kinds, default=DEFAULT_KIND)
     else:
         kind = DEFAULT_KIND
-    return ActualType(0, _IntrinsicType(base, kind))
+    return _ActualType(0, _IntrinsicType(base, kind))
 
 
 def _list_optional_names(body: Base) -> Iterator[str]:
@@ -3204,18 +3121,12 @@ def has_type_mismatch(
     callee: VisibleNames,
     dummies: Sequence[str],
     types: SourceTypes,
-    *,
-    read_result: Callable[[Base], ActualType | None] = _skip_results,
-    dispatches: bool = False,
 ) -> bool:
     """
     Rule out an overload even when some argument types are unknown.
 
     An INTEGER flag excludes a REAL overload, even when both accept a
     callback whose characteristics are unknown. Kinds can be aliases.
-    ``read_result`` adds the types of results (see ``read_value_type``).
-    With ``dispatches``, the call may be of a binding, which a CLASS object
-    selects by the type it has as the program runs.
     """
     callee = callee.look_at_header()
     body = callee.innermost
@@ -3249,7 +3160,7 @@ def has_type_mismatch(
         dummy = declared.find_type_and_shape(name)
         if dummy is None:
             continue
-        given = read_value_type(value, at, scopes, read_result)
+        given = _read_actual_type(value, at, scopes)
         if given is None:
             continue
         if (
@@ -3272,9 +3183,7 @@ def has_type_mismatch(
 
         expected_type = read_derived_type_name(dummy.dtype)
         actual_type = given.derived
-        if (expected_type and (supplied or given.plain)) or (
-            actual_type and wanted
-        ):
+        if (expected_type and supplied) or (actual_type and wanted):
             return True
         if expected_type and actual_type and given.owner is not None:
             expected = _find_declared_type(callee, expected_type)
@@ -3286,11 +3195,6 @@ def has_type_mismatch(
                 and not (
                     normalize(dummy.dtype).startswith("class(")
                     and types.may_extend(received, expected)
-                )
-                and not (
-                    dispatches
-                    and given.polymorphic
-                    and types.may_extend(expected, received)
                 )
             ):
                 return True

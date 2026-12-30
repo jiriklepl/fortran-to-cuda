@@ -44,9 +44,11 @@ from compiler.resident.callees import (
 from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.resident_calls import list_given_routines
+from compiler.scopes.resident_calls import (
+    list_direct_sites,
+    list_given_routines,
+)
 from compiler.scopes.resident_facts import CallSite, ExportFacts
-from compiler.scopes.resident_overloads import Overloads
 
 # A construct with one of these words in its name hands its statements to a
 # team, or to whichever of its threads runs a task.
@@ -230,26 +232,12 @@ def _includes_lines(part: Base | None, spans: Collection[_Span]) -> bool:
     )
 
 
-def _pick_named(handed: Callees, name: Base) -> Callees:
-    """
-    Pick the routine that a generic name hands on: its specific routine of the
-    same name, or any where a USE statement gives the generic name another.
-    """
-    same = tuple(
-        target
-        for target in handed.routines
-        if target.routine.rpartition("::")[2] == str(name).lower()
-    )
-    return handed._replace(routines=same or handed.routines)
-
-
 class _ThreadedCalls:
     """The calls that the threads of the constructs of the sources make."""
 
     def __init__(self, facts: ExportFacts) -> None:
         self.facts = facts
         self.model = facts.get_call_model()
-        self.overloads = Overloads(facts)
 
         # Where each routine stands.
         self.sources: dict[str, _Source] = {}
@@ -378,10 +366,10 @@ class _ThreadedCalls:
         """Read what the statements of a routine in these lines call."""
         calls = _Calls()
         source, scopes = self.sources[name], self.model.scopes[name]
-        for site, callees in self.overloads.list_calls(name):
+        for site in list_direct_sites(self.facts, name):
             line = get_first_line(find_statement_of(site.node))
             if line is None or any(span.holds(line) for span in spans):
-                self._add_callees(callees, calls)
+                self._add_callees(site.call.callees, calls)
                 self._add_handed_routines(site, scopes, calls)
 
         for directive in source.directives:
@@ -447,7 +435,7 @@ class _ThreadedCalls:
                     str(value).lower(), value, scopes, self.model.routines
                 )
                 if handed is not None:
-                    self._add_callees(_pick_named(handed, value), calls)
+                    self._add_callees(handed, calls)
             elif kind_of(value) in {"Data_Ref", "Proc_Component_Ref"}:
                 component = str(list_reference_parts(value)[-1]).lower()
                 if component in self.model.routines.pointer_components:
@@ -500,7 +488,8 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     calls: ``{"columns::column": ["sweeps::sweep"]}``.
     A call counts wherever it may run a routine: as a function reference, by
     a generic or a type-bound name, and through a **Dummy argument** where
-    threads hand the routine on.
+    threads hand the routine on. Of a generic name, an operator or assignment,
+    any routine may run.
     A C library may start threads of its own, and a file that an INCLUDE line
     names may hold a whole construct: neither is looked for.
     ``facts`` have their finalizations collected, since FINAL bindings that

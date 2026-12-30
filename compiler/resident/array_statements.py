@@ -1203,7 +1203,7 @@ _ORDER_FREE = {
 
 # The intrinsic functions whose result has the type of their arguments, element
 # by element.
-TYPE_KEEPING = frozenset(
+_TYPE_KEEPING = frozenset(
     {
         "abs",
         "min",
@@ -1415,7 +1415,7 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
                 )
         elif kind == "Intrinsic_Function_Reference":
             function = str(node.items[0]).lower()
-            if function not in TYPE_KEEPING:
+            if function not in _TYPE_KEEPING:
                 raise Unchanged(
                     f"the type of what the intrinsic {function} gives is not followed"
                 )

@@ -77,15 +77,6 @@ CASES = {
     "serial": ThreadCase(
         COLUMNS + write_sweep(CONSTRUCTS["serial"]), launches=SWEEPS
     ),
-    # Threads assign a function's value to a number.
-    # That runs no routine of the generic assignment, whose nest stays on the
-    # device.
-    "assignment": ThreadCase(
-        (RESIDENT / "threads/levels.f90").read_text(),
-        ("columns::set_level",),
-        3,
-        (RESIDENT / "threads/leveling.f90").read_text(),
-    ),
     "both": ThreadCase(
         COLUMNS + write_sweep(CONSTRUCTS["parallel do"]), BOTH, SWEEPS
     ),
