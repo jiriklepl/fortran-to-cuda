@@ -1,0 +1,61 @@
+# Compares each week what main prepares of ELMM in single precision with what it prepared a week earlier.
+# docs/elmm-comparison.md describes the comparison. It needs no GPU.
+# Pull requests compare double precision by hand before they merge.
+name: ELMM in single precision
+
+on:
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with, instead of main 8 days ago
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: compare with the week before
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/hooks-environment
+      - name: Install GNU Fortran
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gfortran-15
+      - name: Fetch ELMM and what it is built with
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          sys.path.insert(0, "containers")
+          from source_cache import checkout
+
+          pins = tomllib.loads(Path("benchmarks/elmm/master.toml").read_text())
+          for name, pin in pins["inputs"].items():
+              folder = Path(os.environ["RUNNER_TEMP"], name)
+              checkout(pin["url"], pin["revision"], folder, None)
+          PY
+      - name: Compare the preparations
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          # The extra day covers a run that starts late.
+          # Without --first-parent, the commit could be one of a branch that merged later.
+          base=${BASE:-$(git rev-list -1 --first-parent --before="8 days ago" HEAD)}
+          status=0
+          .venv/bin/python scripts/check_elmm.py --base "$base" --variant sp \
+            --fortran gfortran-15 --jobs "$(nproc)" \
+            --input elmm="$RUNNER_TEMP/elmm" --input PoisFFT="$RUNNER_TEMP/PoisFFT" \
+            --input VkFFT="$RUNNER_TEMP/VkFFT" --input solver="$RUNNER_TEMP/solver" || status=$?
+
+          # 2 means other Entries without a loss.
+          [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
