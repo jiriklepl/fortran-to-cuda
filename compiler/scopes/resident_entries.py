@@ -515,7 +515,7 @@ def export_resident_entries(
         called_in_loops=_find_called_in_loops(facts, asking),
     )
     exports = [
-        export_unchanged(analysis.routines[routine], threaded[routine])
+        export_unchanged(facts, analysis.routines[routine], threaded[routine])
         if routine in threaded
         else export_selected(setting, routine)
         for routine in requested

@@ -41,6 +41,7 @@ from compiler.frontend.syntax import (
     walk_nodes,
 )
 from compiler.ir import CompilationError
+from compiler.resident.array_statements import list_array_assignments
 from compiler.resident.editing import shares_lines
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
@@ -94,6 +95,7 @@ from compiler.scopes.resident_syntax import (
     EXISTS,
     OPAQUE,
     REENTRANT,
+    is_do_construct,
     make_module_alias,
     make_short_id,
     read_do_statement,
@@ -1576,28 +1578,31 @@ def export_selected(setting: ExportSetting, qualified: str) -> Exported:
     return _SelectedRoutine(setting, qualified).run()
 
 
-def export_unchanged(routine: Routine, reason: str) -> Exported:
+def export_unchanged(
+    facts: ExportFacts, routine: Routine, reason: str
+) -> Exported:
     """
-    Export a selected routine that stays as written: its nests, each rejected
-    for the ``reason``.
+    Export a **Threaded routine** as written: its nests and the assignments
+    that can become nests, each rejected for the ``reason``.
 
-    One without a DO loop, such as one of array statements, is rejected as a
-    whole. Its callers handle all Host access.
+    One with neither is rejected as a whole. Its callers handle all Host
+    access.
     """
-    loops = [
-        node
-        for node in walk(routine.execution)
-        if kind_of(node).endswith("_Do_Construct")
-        and not any(
-            kind_of(above).endswith("_Do_Construct")
-            for above in walk_ancestors(node)
-        )
+    execution = routine.execution
+    if execution is None:
+        return Exported()
+
+    names = facts.get_call_model().scopes[routine.qualified].names
+    nests = [
+        *(
+            node
+            for node in walk(execution)
+            if is_do_construct(node)
+            and not any(map(is_do_construct, walk_ancestors(node)))
+        ),
+        *list_array_assignments(execution, names),
     ]
-    spans = [
-        read_statement_span(node)
-        for node in loops or [routine.execution]
-        if node is not None
-    ]
+    spans = sorted(map(read_statement_span, nests or [execution]))
     return Exported(
         rejected=[
             make_rejection(
