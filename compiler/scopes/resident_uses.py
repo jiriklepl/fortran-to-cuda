@@ -111,7 +111,6 @@ from compiler.scopes.resident_calls import (
     may_change_actual,
 )
 from compiler.scopes.resident_facts import CallSite, ExportFacts
-from compiler.scopes.resident_finalization import may_finalize
 from compiler.scopes.resident_parts import is_one_index, is_whole_part
 from compiler.scopes.resident_records import (
     ArrayItem,
@@ -999,12 +998,6 @@ class _ArrayUses:
             )
             if name is not None
         }
-        if "to" in given and may_finalize(
-            self.facts, self.routine, given["to"]
-        ):
-            # A FINAL binding may launch an Entry and then read its result.
-            self.calls.add(REENTRANT)
-
         if not (
             self._is_whole_array(given.get("from"))
             and self._is_whole_array(given.get("to"))
@@ -1786,10 +1779,6 @@ class _ArrayUses:
         """
         self.others = collect_other_names(node)
         self.note_associate_names(node)
-        if self.facts.finalizations and any(
-            id(item) in self.facts.finalizations for item in walk(node)
-        ):
-            self.calls.add(REENTRANT)
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
         self.passed.difference_update(self.scalar_arguments)
@@ -2116,8 +2105,7 @@ def collect_array_uses(
     - those of an object that they assign whole by intrinsic assignment.
 
     ``MOVE_ALLOC(from, to)`` transfers the allocation of ``from`` without
-    reading its values. What ``to`` held before is deallocated and can run
-    a FINAL binding.
+    reading its values. What ``to`` held before is deallocated.
     """
     uses = _ArrayUses(
         facts, routine, checking_reads=checking_reads, asking=asking

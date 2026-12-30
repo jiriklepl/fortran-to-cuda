@@ -34,8 +34,6 @@ from compiler.frontend.syntax import (
     get_result_name,
     get_routine_interface,
     get_routine_name,
-    is_separate_module_body,
-    is_separate_module_procedure,
     kind_of,
     list_actual_arguments,
     list_attributes,
@@ -191,7 +189,6 @@ class _Targets:
         self.dummies: dict[int, set[str]] = {}
         self.eligible: dict[int, set[str]] = {}
         self.entries: dict[int, _Signature] = {}
-        self.inherited: dict[int, Base] = {}
         self.external_interfaces: dict[str, Base] = {}
         self.implicit_interfaces: dict[ScopedName, str | None] = {}
         self.types = model.routines.types
@@ -290,7 +287,7 @@ class _Targets:
         )
         for body, header in list_interface_bodies(scope, abstract=False):
             name = get_routine_name(header)
-            if name in local or is_separate_module_procedure(header):
+            if name in local:
                 continue
             self.match_external(
                 name, body, header, get_header_binding(header), lookup
@@ -360,17 +357,6 @@ class _Targets:
 
         header = read_header(routine.node)
         name = get_routine_name(header)
-        if is_separate_module_body(routine.hosts[0], header):
-            owner, _ = routine.qualified.rsplit("::", 1)
-            interface = self.interfaces.get(
-                ScopedName(id(self.model.units[owner]), name)
-            )
-            if interface is not None:
-                self.queue_match(interface, routine.node)
-                if header is read_header(interface):
-                    self.inherited[id(routine.node)] = interface
-                return
-
         self.interfaces[ScopedName(id(routine.hosts[0]), name)] = routine.node
 
     def match_external(
@@ -456,16 +442,6 @@ class _Targets:
                             get_declared_binding(statement),
                             lookup,
                         )
-
-        # A MODULE PROCEDURE inherits the callback interface of each
-        # dummy, including an interface local to its ancestor declaration.
-        for scope, ancestor in self.inherited.items():
-            for name in self.dummies[scope]:
-                inherited = self.interfaces.get(ScopedName(id(ancestor), name))
-                if inherited is not None:
-                    key = ScopedName(scope, name)
-                    self.interfaces[key] = inherited
-                    self.unavailable_interfaces.discard(key)
 
         for initializer in initializers:
             self.read_initial_targets(*initializer)

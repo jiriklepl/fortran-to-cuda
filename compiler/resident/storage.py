@@ -37,7 +37,6 @@ from compiler.frontend.resolver import (
     list_typing_scopes,
 )
 from compiler.frontend.syntax import (
-    Separate_Module_Subprogram,
     collect_other_names,
     find_header,
     find_part,
@@ -937,7 +936,7 @@ _BINDABLE_TYPE = re.compile(
 
 # The scopes that own their arrays for as long as the program runs.
 # ``Main_Program0`` is a main program without a PROGRAM statement.
-_LASTING_SCOPES = {"Module", "Submodule", "Main_Program", "Main_Program0"}
+_LASTING_SCOPES = {"Module", "Main_Program", "Main_Program0"}
 
 # The descriptions of routines in interface blocks.
 _BODIES = {"Subroutine_Body", "Function_Body"}
@@ -953,7 +952,6 @@ _NESTED_SCOPES = {"Block_Construct", *_WITH_DUMMIES}
 _OWNERS = {
     *_LASTING_SCOPES,
     *_WITH_DUMMIES,
-    Separate_Module_Subprogram.__name__,
 }
 
 
@@ -1228,7 +1226,7 @@ def make_arrays_addressable(text: str, *, own: bool = True) -> str:
 
     Covers REAL, INTEGER and LOGICAL arrays and arrays of derived type: dummy
     arrays with INTENT or ALLOCATABLE and, where the source's ``own`` arrays
-    are bound, those declared at module, submodule or main-program level and
+    are bound, those declared at module or main-program level and
     the allocatable arrays of routines. Components of derived types, named
     constants (PARAMETER), pointers, Cray pointees, variables in an EQUIVALENCE
     and function results in interface bodies are left alone. So are the dummy

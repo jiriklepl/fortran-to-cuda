@@ -130,9 +130,6 @@ class ExportFacts:
     # Routines that use assumed rank directly or through calls.
     rank_dependent: set[str] = field(default_factory=set)
 
-    # Syntax nodes where Fortran may run a FINAL binding.
-    finalizations: set[int] = field(default_factory=set)
-
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 

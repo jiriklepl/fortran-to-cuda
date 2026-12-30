@@ -83,7 +83,7 @@ from compiler.resident.routines import (
     Declaration,
     Routine,
     collect_escaping_names,
-    is_unit,
+    is_module,
     list_dummy_names,
     list_names_in,
     list_written_in,
@@ -91,7 +91,6 @@ from compiler.resident.routines import (
     read_chain_scope_name,
     read_declarations,
     read_separate_attributes,
-    read_unit_name,
 )
 from compiler.scopes.reach import compute_closure
 
@@ -626,23 +625,12 @@ def _join_elsewhere(
 def is_interoperable_pointer(origins: Origins | None) -> bool:
     """
     Tell whether the meanings of a type name are only ``c_ptr`` or
-    ``c_funptr`` of an intrinsic module: types without FINAL bindings.
+    ``c_funptr`` of an intrinsic module.
     """
     return (
         origins is not None
         and not (origins.declared or origins.outside or origins.cyclic)
         and origins.intrinsic in ({"c_ptr"}, {"c_funptr"})
-    )
-
-
-def may_declare_final(definition: Base) -> bool:
-    """
-    Tell whether a derived type definition may declare a FINAL binding: one it
-    shows, or one that an INCLUDE line may bring.
-    """
-    return any(
-        kind_of(node) in {"Final_Binding", "Include_Stmt"}
-        for node in walk(definition)
     )
 
 
@@ -869,15 +857,13 @@ def read_generic_specs(text: str) -> frozenset[str]:
 class Redefinitions(NamedTuple):
     """
     What may run, in a scope, a routine that no name shows: the generic
-    interface of an intrinsic operator or of assignment, a FINAL binding, or a
-    module that the sources do not hold.
+    interface of an intrinsic operator or of assignment, or a module that the
+    sources do not hold.
     """
 
     # The operators and assignment, by their generic specs (see
     # ``read_generic_specs``): ``operator(+)``, ``assignment(=)``.
     specs: frozenset[str] = frozenset()
-
-    finalizes: bool = False
 
     # Whether a module that the sources do not hold may give an operator,
     # assignment or finalization a routine.
@@ -885,19 +871,17 @@ class Redefinitions(NamedTuple):
 
     def may_run(self) -> bool:
         """Tell whether a routine that no name shows may run."""
-        return bool(self.specs) or self.finalizes or self.outside
+        return bool(self.specs) or self.outside
 
     def join(self, other: Redefinitions) -> Redefinitions:
         """Join what may run here and what may run by ``other``."""
         return Redefinitions(
-            self.specs | other.specs,
-            self.finalizes or other.finalizes,
-            self.outside or other.outside,
+            self.specs | other.specs, self.outside or other.outside
         )
 
 
 # What a module that uses itself, on the way, is taken to redefine.
-_ANY_REDEFINITION = Redefinitions(finalizes=True, outside=True)
+_ANY_REDEFINITION = Redefinitions(outside=True)
 
 
 class _ExposedImport(NamedTuple):
@@ -1081,8 +1065,6 @@ class Modules:
         A derived type binds such an interface wherever its objects are, so a
         binding in any module used on the way counts too, and so does a module
         that the sources do not hold.
-        A FINAL binding counts as well: an assignment calls its routine on the
-        object it replaces, and a return on each local object.
         """
         key = id(routine.node)
         if key not in self._redefining:
@@ -1124,10 +1106,6 @@ class Modules:
                     )
                 redefinitions = redefinitions.join(
                     self._module_redefines(statement, accessible and not only)
-                )
-            elif kind == "Final_Binding":
-                redefinitions = redefinitions.join(
-                    Redefinitions(finalizes=True)
                 )
             elif kind == "Generic_Binding" or (
                 kind == "Interface_Stmt" and accessible
@@ -1346,11 +1324,6 @@ class VisibleNames:
     qualified: str
     modules: Modules
     blocks: tuple[Base, ...] = ()
-
-    @staticmethod
-    def look_in_unit(chain: Sequence[Base], modules: Modules) -> VisibleNames:
-        """Look in a module, or a submodule and its ancestors."""
-        return VisibleNames(tuple(chain), read_unit_name(chain[0]), modules)
 
     @property
     def innermost(self) -> Base:
@@ -1579,7 +1552,7 @@ class VisibleNames:
             )
         ):
             return self
-        unit = next(filter(is_unit, walk_ancestors(interface)))
+        unit = next(filter(is_module, walk_ancestors(interface)))
         host = self.enter(unit)
         return VisibleNames(
             (interface, *host.chain), host.qualified, self.modules
@@ -1599,7 +1572,7 @@ class VisibleNames:
                 read_chain_scope_name(self.chain, self.qualified, place),
                 self.modules,
             )
-        return self.look_in_unit((node,), self.modules)
+        return VisibleNames((node,), get_module_name(node), self.modules)
 
 
 def list_statement_functions(routine: Routine) -> set[str]:
@@ -2220,33 +2193,6 @@ class Names(VisibleNames):
                 return None
             found = Located(selected.owner.module, selected.declaration)
         return found
-
-    def has_trivial_finalization(self, declared: Declaration) -> bool:
-        """
-        Prove that a local of derived type runs no FINAL routine.
-
-        Require a fixed type with only intrinsic components. A parent or a
-        component can have FINAL bindings of its own, and an extension of a
-        CLASS object need not appear in the sources.
-        """
-        if normalize(declared.dtype).startswith("class("):
-            return False
-        name = read_derived_type_name(declared.dtype)
-        if name is None:
-            return False
-
-        found = self._find_derived_type(None, name)
-        if found is None:
-            return is_interoperable_pointer(self.find_origins(name))
-
-        return (
-            found.value.parent is None
-            and all(
-                _INTRINSIC_TYPE.match(normalize(component.dtype))
-                for component in found.value.components.values()
-            )
-            and not may_declare_final(found.value.definition)
-        )
 
     def has_fixed_binding(self, receiver: Located, name: str) -> bool:
         """

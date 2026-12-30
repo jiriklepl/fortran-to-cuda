@@ -13,7 +13,6 @@ from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import cached_property, lru_cache
-from types import MappingProxyType
 from typing import Any, NamedTuple, TypedDict
 
 from fparser.two.utils import Base, walk
@@ -22,8 +21,6 @@ from compiler.frontend.accepted_forms import find_refusals
 from compiler.frontend.resolver import list_specification_statements
 from compiler.frontend.syntax import (
     DoCounter,
-    Module_Routine_Stmt,
-    Separate_Module_Subprogram,
     find_dimension,
     find_do_counter,
     find_entity_shape,
@@ -35,10 +32,6 @@ from compiler.frontend.syntax import (
     get_module_name,
     get_result_name,
     get_routine_name,
-    get_submodule_names,
-    is_separate_module_body,
-    is_separate_module_procedure,
-    join_module_routine,
     kind_of,
     list_children,
     list_constant_names,
@@ -313,35 +306,18 @@ def list_referenced_names(node: Base) -> Iterator[str]:
             yield kind.lower()
 
 
-def is_unit(node: Base) -> bool:
-    """
-    Tell whether a node is a module or a submodule: a unit whose routines are
-    no internal routines, and which ``read_unit_name`` names.
-    """
-    return kind_of(node) in {"Module", "Submodule"}
+def is_module(node: Base) -> bool:
+    """Tell whether a node is a module, whose routines are not internal."""
+    return kind_of(node) == "Module"
 
 
-def read_unit_name(node: Base) -> str:
-    """
-    Read the name of a module, ``flow``, or of a submodule, ``flow:step`` for
-    ``submodule (flow:base) step``.
-    """
-    if kind_of(node) == "Module":
-        return get_module_name(node)
-
-    return get_submodule_names(node).write_unit_name()
-
-
-def map_units(trees: Iterable[Base]) -> dict[str, Base]:
-    """
-    Map the modules and submodules of parsed sources by their names (see
-    ``read_unit_name``).
-    """
+def map_modules(trees: Iterable[Base]) -> dict[str, Base]:
+    """Map the modules of parsed sources by their names."""
     return {
-        read_unit_name(node): node
+        get_module_name(node): node
         for tree in trees
         for node in tree.content
-        if is_unit(node)
+        if is_module(node)
     }
 
 
@@ -352,12 +328,11 @@ def read_chain_scope_name(
     Read the name of the scope ``chain[place]`` of the routine ``qualified``
     whose scopes ``chain`` are.
 
-    It is the name of a module or a submodule (see ``read_unit_name``), else
-    the qualified name of the routine or of a host: ``config::step`` at place
-    1 of ``config::step::inner``.
+    It is the name of a module, else the qualified name of the routine or of a
+    host: ``config::step`` at place 1 of ``config::step::inner``.
     """
-    if is_unit(chain[place]):
-        return read_unit_name(chain[place])
+    if is_module(chain[place]):
+        return get_module_name(chain[place])
 
     # Each host routine drops one part of the qualified name.
     return qualified.rsplit("::", place)[0]
@@ -395,7 +370,7 @@ class Routine:
         Tell whether the routine is written inside another routine or a main
         program, after its CONTAINS.
         """
-        return bool(self.hosts) and not is_unit(self.hosts[0])
+        return bool(self.hosts) and not is_module(self.hosts[0])
 
     def read_internal(self, node: Base) -> Routine:
         """
@@ -620,67 +595,27 @@ class Selected:
         )
 
 
-# No modules or submodules by name: ``list_routines`` then lists no routine
-# of a submodule.
-_NO_UNITS: Mapping[str, Base] = MappingProxyType({})
-
 # Routines as a selection, or as the patterns that make one (see
 # ``Selected.make``).
 RoutinePatterns = Selected | Iterable[str]
 
 
-def list_routines(
-    tree: Base, units: Mapping[str, Base] = _NO_UNITS
-) -> Iterator[Routine]:
-    """
-    List the routines of a parsed source, each with its hosts.
-
-    A routine of a submodule has the submodule and its ancestors as hosts,
-    which ``units`` maps by name (see ``map_units``). By default it maps
-    none, so no submodule routine is listed: only the change summaries know
-    them (#200). Bodies that inherit their headers also require ``units``,
-    since rewrites need the header in the body itself.
-    A separate module procedure is the routine of the scope that declares its
-    interface, ``settings::set``; the submodule names its other routines,
-    ``settings:impl::helper``.
-    A submodule whose ancestors ``units`` leaves out lists no routines.
-    """
+def list_routines(tree: Base) -> Iterator[Routine]:
+    """List the routines of a parsed source, each with its hosts."""
 
     def list_subprograms(
         nodes: Iterable[Base], prefix: str, hosts: tuple[Base, ...]
     ) -> Iterator[Routine]:
         for node in nodes:
-            inherits_header = isinstance(node, Separate_Module_Subprogram)
-            if inherits_header and units:
-                statement = require_part(node, Module_Routine_Stmt.__name__)
-            elif kind_of(node) in {
+            if kind_of(node) in {
                 "Subroutine_Subprogram",
                 "Function_Subprogram",
             }:
-                statement = read_header(node)
-            else:
-                continue
-
-            name = get_routine_name(statement)
-            owner = prefix
-            if inherits_header or (
-                hosts and is_separate_module_body(hosts[0], statement)
-            ):
-                interface = _find_separate_interface(name, hosts)
-                if interface is None:
-                    if inherits_header:
-                        continue
-
-                    # An explicit **Header** can stand alone.
-                    owner = read_unit_name(hosts[-1])
-                else:
-                    owner = interface.owner
-                    if inherits_header:
-                        node = join_module_routine(statement, interface.header)
-
-            scope = Routine(f"{owner}::{name}", node, hosts)
-            yield scope
-            yield from list_internal(scope)
+                scope = Routine(
+                    f"{prefix}::{read_routine_name(node)}", node, hosts
+                )
+                yield scope
+                yield from list_internal(scope)
 
     def list_internal(scope: Routine) -> Iterator[Routine]:
         for node in list_written_in(scope.node):
@@ -694,16 +629,6 @@ def list_routines(
         yield from list_subprograms(
             container.content if container is not None else (), name, (module,)
         )
-
-    for submodule in (
-        node for node in tree.content if kind_of(node) == "Submodule"
-    ):
-        hosts = list_unit_chain(submodule, units)
-        container = find_part(submodule, "Module_Subprogram_Part")
-        if hosts is not None and container is not None:
-            yield from list_subprograms(
-                container.content, read_unit_name(submodule), hosts
-            )
 
     # Program units of their own: external routines and the main program.
     yield from list_subprograms(tree.content, "$external", ())
@@ -741,56 +666,6 @@ def find_unnamed_program(text: str) -> Base | None:
         ),
         None,
     )
-
-
-def list_unit_chain(
-    unit: Base, units: Mapping[str, Base]
-) -> tuple[Base, ...] | None:
-    """
-    List a module, or a submodule then its ancestors up to its module: the
-    scopes of its names, which host its routines.
-
-    ``units`` maps the ancestors by name (see ``map_units``); None where it
-    leaves out one of them.
-    """
-    if kind_of(unit) == "Module":
-        return (unit,)
-
-    names = get_submodule_names(unit)
-    hosts = [unit]
-    while names.parent is not None:
-        parent = units.get(names.write_parent_name())
-        if parent is None or parent in hosts:
-            return None
-        hosts.append(parent)
-        names = get_submodule_names(parent)
-
-    module = units.get(names.ancestor)
-    if module is None:
-        return None
-    return (*hosts, module)
-
-
-class _ModuleInterface(NamedTuple):
-    """The declaring scope and **Header** of a separate module routine."""
-
-    owner: str
-    header: Base
-
-
-def _find_separate_interface(
-    name: str, hosts: Sequence[Base]
-) -> _ModuleInterface | None:
-    """Find the nearest declaration of a separate module routine."""
-    for host in hosts:
-        for _, header in list_interface_bodies(host):
-            if not is_separate_module_procedure(header):
-                continue
-
-            if get_routine_name(header) == name:
-                return _ModuleInterface(read_unit_name(host), header)
-
-    return None
 
 
 def list_interface_bodies(

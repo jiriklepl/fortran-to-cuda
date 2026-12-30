@@ -131,10 +131,10 @@ from compiler.resident.routines import (
     Routine,
     collapse_blanks,
     collect_escaping_names,
-    is_unit,
+    is_module,
     list_names_in,
     list_routines,
-    map_units,
+    map_modules,
 )
 from compiler.scopes.reach import walk_closure
 
@@ -336,7 +336,7 @@ class ReasonKind(Enum):
     """Why a summary may not name all that its routine may change."""
 
     # A call that may run what the sources do not show, such as a routine
-    # that no source defines, a dummy routine or a FINAL binding.
+    # that no source defines or a dummy routine.
     UNRESOLVED_CALL = "unresolved call"
 
     # A statement, or a line that a compiler may read as one, that the summary
@@ -723,12 +723,12 @@ def read_call_model(
     texts: Sequence[str], trees: Sequence[Base], outside_code: Sequence[str]
 ) -> CallModel:
     """Read call targets from the same trees that the caller will walk."""
-    units = map_units(trees)
+    units = map_modules(trees)
     modules = Modules(Resolver(units.get, outside_code))
     named = [
         Scopes(routine, Names(routine, modules))
         for tree in trees
-        for routine in list_routines(tree, units)
+        for routine in list_routines(tree)
     ]
     repeated = sorted(
         qualified
@@ -1274,10 +1274,10 @@ def _collect_own_changes(
     routine = scopes.routine
     direct = _Changes()
 
-    # The end of the routine, or of a BLOCK construct, may finalize its
-    # objects.
+    # The end of the routine, or of a BLOCK construct, may run **Outside code**
+    # for its objects.
     _add_call(
-        resolve_end(scopes, routines),
+        resolve_end(scopes),
         routine.node,
         scopes,
         routines,
@@ -1616,7 +1616,7 @@ def _read_comment(
 
     written = "!$omp " + collapse_blanks(directive)
     redefinitions = read_redefinitions(
-        scopes, scopes.routine.list_blocks_at(comment), routines
+        scopes, scopes.routine.list_blocks_at(comment)
     )
     if _may_run_routine(directive, redefinitions, routines.declares_reductions):
         return add_reason(
@@ -2303,7 +2303,7 @@ def _may_be_host_implicit(name: str, scopes: Scopes) -> bool:
     return any(
         name in list_names_in(find_part(host, part))
         for host in hosts
-        if not is_unit(host)
+        if not is_module(host)
         for part in ("Specification_Part", "Execution_Part")
     )
 

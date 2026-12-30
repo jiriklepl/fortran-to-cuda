@@ -324,10 +324,8 @@ ACCEPTED = frozenset(
 )
 
 # Comments hold directives, which have checks of their own.
-# An interface body describes a **Routine** that is checked where the sources
-# define it.
 # A BLOCK DATA unit only gives a COMMON block values.
-_UNREAD = frozenset({"Comment", "Directive", "Interface_Block", "Block_Data"})
+_UNREAD = frozenset({"Comment", "Directive", "Block_Data"})
 
 _ROUTINES = frozenset(
     {"Subroutine_Subprogram", "Function_Subprogram", "Main_Program"}
@@ -336,7 +334,7 @@ _ROUTINES = frozenset(
 # What the report calls each refused kind that has a name of its own.
 _BRANCH = "a branch to a label"
 _COARRAY = "a coarray"
-_SUBMODULE = "a submodule"
+_SEPARATE = "a separate module procedure"
 _VOLATILE = "VOLATILE"
 _NAMES = {
     "Alt_Return_Spec": _BRANCH,
@@ -352,14 +350,13 @@ _NAMES = {
     "Goto_Stmt": _BRANCH,
     "Main_Program0": "a main program without a PROGRAM statement",
     "Select_Rank_Construct": "assumed rank",
-    "Submodule": _SUBMODULE,
+    "Separate_Module_Subprogram": _SEPARATE,
+    "Submodule": "a submodule",
     "Volatile_Stmt": _VOLATILE,
 }
 
 # These concern the whole source, also inside a **Routine**.
 _SOURCE_KINDS = frozenset({"Final_Binding", "Main_Program0", "Submodule"})
-
-_SEPARATE = "a separate module procedure"
 
 
 class Refusal(NamedTuple):
@@ -428,6 +425,17 @@ def _read_refusals(tree: Base) -> Refusals:
         if kind in _UNREAD:
             continue
 
+        if kind == "Interface_Block":
+            # An interface body describes a **Routine** that is checked where
+            # the sources define it.
+            # A submodule defines that of a separate module procedure.
+            source.extend(
+                Refusal(_SEPARATE, _read_first_line(prefix))
+                for prefix in walk(node)
+                if _is_module_prefix(prefix)
+            )
+            continue
+
         if kind in _ROUTINES:
             hosts.append((node, routine))
             routine = node
@@ -460,7 +468,7 @@ def _name_refused_form(node: Base, kind: str) -> str | None:
     """Name the form that a node is, or None where it is accepted."""
     if kind in _NAMES:
         return _NAMES[kind]
-    if kind == "Prefix_Spec" and str(node).upper() == "MODULE":
+    if _is_module_prefix(node):
         return _SEPARATE
     if kind == "Attr_Spec" and str(node).upper() == _VOLATILE:
         return _VOLATILE
@@ -471,6 +479,11 @@ def _name_refused_form(node: Base, kind: str) -> str | None:
     if kind.removesuffix("_List") not in ACCEPTED:
         return f"{kind}, a form it does not know"
     return None
+
+
+def _is_module_prefix(node: object) -> bool:
+    """Find the prefix of ``module subroutine set()``."""
+    return kind_of(node) == "Prefix_Spec" and str(node).upper() == "MODULE"
 
 
 def _is_branching_specifier(node: Base) -> bool:

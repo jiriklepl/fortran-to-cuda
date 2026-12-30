@@ -41,7 +41,6 @@ from compiler.scopes.resident_export import (
     make_host_statement_id,
 )
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_finalization import collect_finalizations
 from compiler.scopes.resident_followed import (
     HostRecord,
     Stays,
@@ -415,7 +414,6 @@ def export_resident_entries(
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
     requested = _resolve_routines(analysis, routines)
-    facts.finalizations = collect_finalizations(facts)
     facts.rank_dependent = find_rank_dependent_routines(facts)
 
     # PURE Routines cannot call the resident runtime.

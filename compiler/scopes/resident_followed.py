@@ -14,6 +14,7 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
+    find_part,
     find_statement_of,
     get_item_span,
     kind_of,
@@ -22,7 +23,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError
 from compiler.resident.callees import (
-    list_lifetime_and_io_sites,
+    list_defined_io_sites,
 )
 from compiler.scopes.reach import compute_closure, invert_edges
 from compiler.scopes.resident_calls import (
@@ -34,10 +35,6 @@ from compiler.scopes.resident_calls import (
 from compiler.scopes.resident_facts import (
     CallSite,
     ExportFacts,
-)
-from compiler.scopes.resident_finalization import (
-    find_fallthrough,
-    list_host_nodes,
 )
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import (
@@ -630,7 +627,7 @@ def find_epoch_exits(
         if generated:
             lines.update(
                 get_item_span(find_statement_of(item))[0]
-                for item in list_lifetime_and_io_sites(
+                for item in list_defined_io_sites(
                     facts.get_call_model().scopes[name],
                     facts.get_call_model().routines,
                 )
@@ -661,6 +658,14 @@ def find_epoch_exits(
             if not closing.isdisjoint(list_targets(site))
         )
     return exits
+
+
+def _find_fallthrough(node: Base) -> Base:
+    """Find the statement before which the routine finishes executing."""
+    internal = find_part(node, "Internal_Subprogram_Part")
+    if internal is not None:
+        return list_children(internal)[0]
+    return list_children(node)[-1]
 
 
 def find_stay_spans(
@@ -700,7 +705,7 @@ def find_stay_spans(
     if not places:
         return None
 
-    end = read_statement_span(find_fallthrough(routine.scope.node))[1]
+    end = read_statement_span(_find_fallthrough(routine.scope.node))[1]
     closing = [
         get_item_span(node)[0]
         for node in routine.execution.content
@@ -859,7 +864,7 @@ def build_host_routine_records(
         if name in selected or routine is None:
             return None
 
-        statements = list_host_nodes(facts, routine)
+        statements = tuple(list_children(routine.execution))
         if not statements:
             return None
 

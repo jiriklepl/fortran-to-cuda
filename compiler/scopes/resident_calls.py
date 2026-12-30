@@ -360,11 +360,7 @@ def find_testable_callback(
     facts: ExportFacts, routine: Routine, node: Base
 ) -> CallbackTest | None:
     """Find a callback whose known targets can be tested at dispatch."""
-    if (
-        kind_of(node) != "Call_Stmt"
-        or id(node) in facts.finalizations
-        or id(node) in facts.callbacks
-    ):
+    if kind_of(node) != "Call_Stmt" or id(node) in facts.callbacks:
         return None
 
     sites = list(list_call_sites(facts, routine, node))

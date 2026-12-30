@@ -38,7 +38,6 @@ from compiler.scopes.resident_calls import (
     find_routine,
     list_call_sites,
     list_called,
-    list_direct_sites,
     list_given_routines,
     list_scope_nodes,
 )
@@ -162,7 +161,7 @@ def _is_set_locally(routine: Routine, value: Base) -> bool:
 def _read_named_callback(
     facts: ExportFacts, lookup: VisibleNames, value: Base
 ) -> set[str]:
-    """Resolve a callback in its lexical scope, including a submodule."""
+    """Resolve a callback in its lexical scope."""
     name = str(value).lower()
     given = resolve_name_in(name, lookup, facts.get_call_model().routines)
     if given is None:
@@ -294,21 +293,12 @@ def collect_callbacks(
     described: set[str] = set()
     other: set[str] = set()
     sites: dict[int, bool] = {}
-    # The call model includes submodule bodies even though the export
-    # cannot select or follow their Nests.
     model = facts.get_call_model()
     for name, scopes in model.scopes.items():
         routine = facts.analysis.routines.get(name)
-        if routine is None and not any(
-            kind_of(host) == "Submodule" for host in scopes.routine.hosts
-        ):
+        if routine is None:
             continue
-        calls = (
-            list_call_sites(facts, routine)
-            if routine is not None
-            else list_direct_sites(facts, name)
-        )
-        for site in calls:
+        for site in list_call_sites(facts, routine):
             possible = site.call.callees.outside
             if not possible:
                 continue

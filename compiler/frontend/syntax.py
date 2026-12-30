@@ -22,7 +22,6 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import contextmanager
-from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
@@ -43,7 +42,6 @@ from fparser.two.Fortran2003 import (
     End_Select_Stmt,
     Execution_Part,
     Execution_Part_Construct,
-    Function_Subprogram,
     Int_Expr,
     Internal_Subprogram_Part,
     Main_Program0,
@@ -52,7 +50,6 @@ from fparser.two.Fortran2003 import (
     Program,
     Program_Unit,
     Specification_Part,
-    Subroutine_Subprogram,
     add_comments_includes_directives,
 )
 from fparser.two.Fortran2008.intrinsics_f08 import Intrinsic_Name
@@ -103,7 +100,7 @@ NodeOrSequence = Base | Sequence[Any]
 
 
 # fparser 0.2.5 lacks the separate module subprogram of Fortran 2008.
-# Use its grammar for a named scope, its statements and its internal routines.
+# With this grammar, ``accepted_forms`` can name the form that it refuses.
 class Module_Routine_Stmt(Module_Stmt):
     """Open a separate module routine by name."""
 
@@ -841,10 +838,7 @@ def _declare_in_scopes(
         extends = bool(declared.generics & INTRINSIC_FUNCTIONS)
         top_routine = scope.parent is None and kind_of(node) in _ROUTINE_HEADERS
 
-        # A separate body inherits names from an interface that the parser
-        # may not have seen, such as an array dummy named SCALE.
-        inherits = isinstance(node, Module_Routine_Stmt)
-        if extends or inherits or (cut_from_module and top_routine):
+        if extends or (cut_from_module and top_routine):
             _use_unknown_module(scope)
 
     # fparser looks up both opening statements in the module directly.
@@ -937,23 +931,9 @@ def _set_symbol_tables_aside() -> Generator[None]:
         SYMBOL_TABLES._current_scope = scope
 
 
-# The syntax classes of a submodule's specification part, which only add
-# constraint C1112 to those of other scopes, by the names of those.
-_CONSTRAINED_KINDS = {
-    "Specification_Part_C1112": "Specification_Part",
-    "Implicit_Part_C1112": "Implicit_Part",
-}
-
-
 def kind_of(node: object) -> str:
-    """
-    Return the name of a node's syntax class, such as ``Assignment_Stmt``.
-
-    A submodule's specification part is a ``Specification_Part``, as any
-    other scope's.
-    """
-    kind = type(node).__name__
-    return _CONSTRAINED_KINDS.get(kind, kind)
+    """Return the name of a node's syntax class, such as ``Assignment_Stmt``."""
+    return type(node).__name__
 
 
 def list_children(node: NodeOrSequence | None) -> Sequence[Any]:
@@ -1366,47 +1346,6 @@ def get_module_name(module: Base, *, lower: bool = True) -> str:
     """
     name = str(require_part(module, "Module_Stmt").items[1])
     return name.lower() if lower else name
-
-
-class SubmoduleNames(NamedTuple):
-    """
-    The lower-case names of a submodule and of its parent.
-
-    ``submodule (flow:base) step`` is ``SubmoduleNames("flow", "base",
-    "step")``; ``submodule (flow) base`` has no parent submodule.
-    """
-
-    # The module whose submodule it is, or whose submodule's submodule.
-    ancestor: str
-
-    # The submodule whose submodule it is; None where that is the module.
-    parent: str | None
-
-    name: str
-
-    def write_unit_name(self) -> str:
-        """Write the name of the submodule among units: ``flow:step``."""
-        return f"{self.ancestor}:{self.name}"
-
-    def write_parent_name(self) -> str:
-        """
-        Write the name of its parent among units: ``flow:base``, or ``flow``
-        where the parent is the module.
-        """
-        if self.parent is None:
-            return self.ancestor
-        return f"{self.ancestor}:{self.parent}"
-
-
-def get_submodule_names(submodule: Base) -> SubmoduleNames:
-    """Read the names of a submodule and of its parent."""
-    statement = require_part(submodule, "Submodule_Stmt")
-    ancestor, parent = statement.items[0].items
-    return SubmoduleNames(
-        str(ancestor).lower(),
-        None if parent is None else str(parent).lower(),
-        str(statement.items[1]).lower(),
-    )
 
 
 def get_access_spec(statement: Base) -> str:
@@ -2051,94 +1990,6 @@ def read_attribute_statements(
     return attributes
 
 
-def _inherit_declarations(header: Base) -> Iterator[Base]:
-    """
-    Keep declarations of the dummy arguments and function result.
-
-    Other names in the interface are local to it. In ``integer :: x, mode``
-    with dummy argument ``x``, the body can still see its host's ``mode``.
-    """
-    names = set(list_dummy_argument_names(header))
-    if kind_of(header) == "Function_Stmt":
-        names.add(get_result_name(header))
-
-    specification = find_part(get_parent(header), "Specification_Part")
-    for statement in list_children(specification):
-        kind = kind_of(statement)
-        if kind in {
-            "Type_Declaration_Stmt",
-            "Procedure_Declaration_Stmt",
-            "External_Stmt",
-        }:
-            declared = list_declared_names(statement)
-        else:
-            declared = list(read_attribute_entities(statement))
-
-        if names.isdisjoint(declared):
-            continue
-
-        if names.issuperset(declared):
-            yield statement
-            continue
-
-        # Each of these statements ends with the entities it declares.
-        *prefix, entities = statement.items
-        kept = [
-            entity
-            for name, entity in zip(
-                declared, list_children(entities), strict=True
-            )
-            if name in names
-        ]
-        if isinstance(entities, list):
-            selected = kept
-        else:
-            selected = copy(entities)
-            selected.items = tuple(kept)
-
-        inherited = copy(statement)
-        inherited.items = (*prefix, selected)
-        yield inherited
-
-
-def join_module_routine(opening: Base, header: Base) -> Base:
-    """
-    Read a separate body with the **Header** of its declaring interface.
-
-    This view is for analysis only. Statements keep their original parents
-    and source lines in the two shared trees.
-    """
-    body = get_parent(opening)
-    routine = object.__new__(
-        Function_Subprogram
-        if kind_of(header) == "Function_Stmt"
-        else Subroutine_Subprogram
-    )
-    routine.parent = _read_parent(body)
-    routine.string = body.string
-    routine.item = None
-    routine.content = list(body.content)
-    start = body.content.index(opening)
-    routine.content[start] = header
-
-    inherited = list(_inherit_declarations(header))
-    if inherited:
-        local = find_part(body, "Specification_Part")
-        if local is None:
-            specification = copy(
-                require_part(get_parent(header), "Specification_Part")
-            )
-            routine.content.insert(start + 1, specification)
-        else:
-            specification = copy(local)
-            routine.content[body.content.index(local)] = specification
-
-        specification.content = [*inherited, *list_children(local)]
-        specification.parent = routine
-
-    return routine
-
-
 def is_header(node: Base) -> bool:
     """Tell whether a statement opens a routine."""
     return kind_of(node) in _ROUTINE_HEADERS
@@ -2594,20 +2445,6 @@ def list_prefix_specs(header: Base) -> set[str]:
     return {
         str(item).lower() for item in list_children(get_header_prefix(header))
     }
-
-
-def is_separate_module_procedure(header: Base) -> bool:
-    """
-    Tell whether a routine's header has the MODULE prefix: that of a separate
-    module procedure, ``module subroutine set()``, whose interface body and
-    body each have one.
-    """
-    return "module" in list_prefix_specs(header)
-
-
-def is_separate_module_body(host: Base, header: Base) -> bool:
-    """A MODULE prefix on a body in a module alone needs no ancestor."""
-    return kind_of(host) == "Submodule" and is_separate_module_procedure(header)
 
 
 def is_declared_pure(routine: Base) -> bool:

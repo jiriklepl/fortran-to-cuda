@@ -49,7 +49,6 @@ from compiler.frontend.syntax import (
     get_module_name,
     get_result_name,
     get_routine_name,
-    is_separate_module_body,
     kind_of,
     list_access_names,
     list_attributes,
@@ -642,10 +641,8 @@ def _read_scope_names(node: Base) -> ScopeNames:
             generics.add(generic)
 
     for routine in list_written_in(node):
-        # The body of a separate module procedure names nothing: its name is
-        # that of the interface body that a module or submodule declares.
         header = find_header(routine)
-        if header is not None and not is_separate_module_body(node, header):
+        if header is not None:
             not_variables.add(get_routine_name(header))
         for entry in list_entries(routine):
             not_variables.add(get_entry_names(entry).name)

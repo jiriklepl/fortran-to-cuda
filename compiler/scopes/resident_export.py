@@ -60,7 +60,6 @@ from compiler.scopes.resident_calls import (
     list_callees,
 )
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
-from compiler.scopes.resident_finalization import list_host_nodes
 from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_index_writes import list_indirect_writes
 from compiler.scopes.resident_loops import (
@@ -427,7 +426,7 @@ class _RoutineScan:
         self._answers = NodeAnswers()
 
     def run(self) -> Exported:
-        self.scan(list_host_nodes(self.facts, self.routine))
+        self.scan(tuple(list_children(self.routine.execution)))
         return self.found
 
     def _collect_array_uses(self, nodes: Sequence[Base]) -> ArrayUses:
