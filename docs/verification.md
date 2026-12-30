@@ -87,6 +87,20 @@ FORT_TEST_CALLBACK_EXHAUSTIVE=1 python -m pytest -k callback_keywords \
   compiler/tests/test_resident_host_writes_cuda.py
 ```
 
+## Later reads
+
+These tests check that later statements read what a Nest leaves in a scalar or a private array.
+They vary the path to the read, the assignments on the way and the kind of Nest.
+By default, each kind takes each path once. GNU Fortran runs every case as written and as prepared,
+with the extracted source of each Entry in place of its CUDA code. No GPU required.
+
+Run all combinations with the following command.
+
+```sh
+FORT_TEST_LATER_READS_EXHAUSTIVE=1 python -m pytest -n 2 \
+  compiler/tests/test_resident_later_read_pairs.py
+```
+
 ## Push checks
 
 [Enable hooks](../README.md#development-setup) once per checkout.
