@@ -178,6 +178,8 @@ Inside loops, a section adds a dimension. Small fixed extents can snapshot the r
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
 `d%u(:,i,j) = 0` becomes a loop over the bounds of the component `u` of a scalar object `d`.
 If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` names the component.
+So does one whose assignment or operators an interface of the program may define. FTC has to know that
+it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.

@@ -318,6 +318,93 @@ def test_component_section_stays_beside_read_of_changed_value(
     check_kept_section(statement, 1, reason)
 
 
+# The program defines the assignment of a LOGICAL value to an INTEGER array, and
+# what an object adds to an array.
+DEFINING = dedent("""\
+    module colors
+      implicit none
+      type color
+        real(8) :: red = 5
+      end type color
+      type cell
+        integer, allocatable :: k(:,:)
+        real(8), allocatable :: u(:,:)
+        character(2), allocatable :: c(:,:)
+        logical, allocatable :: l(:,:)
+      end type cell
+      interface assignment(=)
+        module procedure set_count, set_color
+      end interface
+      interface operator(+)
+        module procedure add_color
+      end interface
+    contains
+      subroutine set_count(k, flag)
+        integer, intent(out) :: k(:)
+        logical, intent(in) :: flag
+        k = merge(size(k), 0, flag)
+      end subroutine set_count
+      subroutine set_color(u, c)
+        real(8), intent(out) :: u(:)
+        type(color), intent(in) :: c
+        u = c%red * size(u)
+      end subroutine set_color
+      function add_color(u, c) result(total)
+        real(8), intent(in) :: u(:)
+        type(color), intent(in) :: c
+        real(8) :: total(size(u))
+        total = u + size(u) * c%red
+      end function add_color
+      subroutine step(d, flag, c, n)
+        type(cell), intent(inout) :: d
+        logical, intent(in) :: flag
+        type(color), intent(in) :: c
+        integer, intent(in) :: n
+        integer :: j
+        do j = 1, 2
+          {}
+        end do
+      end subroutine step
+    end module colors
+    """)
+
+DEFINING_MAIN = dedent("""\
+    program main
+      use colors
+      implicit none
+      type(cell) :: d
+      allocate(d%k(3,2), d%u(3,2), d%c(3,2), d%l(3,2))
+      d%k = 1; d%u = 2; d%c = 'ab'; d%l = .false.
+      call step(d, .true., color(), 3)
+      print '(6i3,6f6.1,6a3,6l2)', d%k, d%u, d%c, d%l
+    end program main
+    """)
+
+NO_NUMBERS = "only numbers assigned to numbers and LOGICAL values to LOGICAL variables become loops"
+
+
+@pytest.mark.parametrize(
+    ("statement", "reason"),
+    [
+        ("d%k(1:n,j) = flag", f"{NO_NUMBERS}: d % k"),
+        ("d%k(:,j) = flag", f"{NO_NUMBERS}: d % k"),
+        ("d%u(1:n,j) = c", f"{NO_NUMBERS}: d % u"),
+        ("d%u(1:n,j) = d%u(1:n,j) + c", f"{NO_NUMBERS}: d % u"),
+        ("d%c(1:n,j) = 'pq'", f"{NO_NUMBERS}: d % c"),
+        ("d%u(1:n,j) = abs(d%u(1:n,j) + c)", f"{NO_NUMBERS}: d % u"),
+        ("d%k(1:n,j) = int(d%u(1:n,j)) * 2", None),
+        ("d%u(1:n,j) = d%k(1:n,j) * 0.5d0", None),
+        ("d%l(1:n,j) = d%u(1:n,j) > 1 .or. flag", None),
+    ],
+)
+def test_defined_assignment_of_component_stays(tmp_path, statement, reason):
+    source = DEFINING.format(statement)
+    text, records = lower_section_operations(source, ["colors::step"])
+    assert [record.get("reason") for record in records] == [reason]
+    before, after = run_before_and_after(tmp_path, source, DEFINING_MAIN, text)
+    assert after == before
+
+
 @pytest.mark.parametrize(
     ("statements", "reason"),
     [
