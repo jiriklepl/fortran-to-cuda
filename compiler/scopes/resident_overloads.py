@@ -19,11 +19,14 @@ from compiler.frontend.arguments import list_explicit_dummies
 from compiler.frontend.resolver import Declared
 from compiler.frontend.syntax import (
     INTRINSIC_FUNCTIONS,
+    get_keyword,
     get_reference_name,
     get_result_name,
     kind_of,
+    list_actual_arguments,
     list_operands,
 )
+from compiler.resident.array_statements import TYPE_KEEPING
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
     OPERATIONS,
@@ -67,6 +70,19 @@ _GIVING_OBJECTS = frozenset(
         "unpack",
     }
 )
+
+# The intrinsic functions whose result has the type and kind of their first
+# argument, if that is not COMPLEX.
+_KEEPING_TYPE = TYPE_KEEPING | {
+    "adjustl",
+    "adjustr",
+    "maxval",
+    "minval",
+    "product",
+    "repeat",
+    "sum",
+    "trim",
+}
 
 # How the parser reads a structure constructor.
 _CONSTRUCTING = frozenset({"Part_Ref", "Structure_Constructor"})
@@ -362,8 +378,7 @@ class Overloads:
         if kind in OPERATIONS:
             return _PLAIN
         if kind == "Intrinsic_Function_Reference":
-            function = get_reference_name(value)
-            return None if function in _GIVING_OBJECTS else _PLAIN
+            return self._read_intrinsic(name, value)
         if kind not in _CONSTRUCTING:
             return None
 
@@ -378,6 +393,27 @@ class Overloads:
         ):
             return None
         return ActualType(0, None, written, lookup)
+
+    def _read_intrinsic(self, name: str, value: Base) -> ActualType | None:
+        """Read the type of what an intrinsic function gives."""
+        function = get_reference_name(value)
+        if function in _GIVING_OBJECTS:
+            return None
+
+        first = next(iter(list_actual_arguments(value)), None)
+        if (
+            function in _KEEPING_TYPE
+            and first is not None
+            and get_keyword(first) is None
+        ):
+            given = self._read_type(name, value, first)
+            if (
+                given is not None
+                and given.intrinsic is not None
+                and given.intrinsic.base != "complex"
+            ):
+                return given._replace(rank=None)
+        return _PLAIN
 
     def _read_call_type(self, name: str, site: CallSite) -> ActualType | None:
         """Read the type of what a function or a defined operation gives."""

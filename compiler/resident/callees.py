@@ -2954,9 +2954,13 @@ def read_value_type(
     """
     value = unwrap_parentheses(value)
     given = _read_actual_type(value, at, scopes)
-    if given is None or (given.intrinsic is None and given.derived is None):
-        return read_result(value) or given
-    return given
+    if given is not None and (given.intrinsic or given.derived):
+        return given
+
+    result = read_result(value)
+    if result is None or result.rank is not None or given is None:
+        return result or given
+    return result._replace(rank=given.rank)
 
 
 def read_result_type(

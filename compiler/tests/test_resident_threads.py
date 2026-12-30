@@ -332,12 +332,14 @@ SELECTING_STATEMENTS = {
     "q(1,j) = norm(q(:,j))": {"norm"},
     "q(1,j) = .largest. q(:,j)": {"largest_row"},
     "call one%fill(q(:,j))": {"fill_row"},
-    # The parser and the standard see a function here before any operation.
+    "q(1,j) = norm(abs(q(:,j)))": {"norm"},
+    "one = maxval(q(:,j))": {"set_scalar"},
+    # Numbers have intrinsic assignment and operations.
     "q(1,j) = sqrt(q(1,j))": set(),
     "q(1,j) = sqrt(q(1,j)) + norm(q(:,j))": {"norm"},
     "q(1,j) = 2*norm(one) + n": {"norm_pair"},
     "print *, norm(sqrt(one))": {"norm_pair", "root_pair"},
-    # An operand of derived type has no intrinsic operation.
+    # Objects have defined operations alone.
     "other = one + one": {"add_pairs"},
     "other = one": set(),
     "one = q(1:2,j)": {"set_row"},
