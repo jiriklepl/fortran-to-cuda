@@ -123,8 +123,13 @@ nonpointer component has a `FINAL` binding. An unrelated INTEGER assignment need
   arguments or temporary results.
 - **Local arrays.** Entries may bind an array that a Selected or Followed routine declares for itself, also in a
   local object, as `box%w`. FTC then releases it where control leaves the Routine or `BLOCK`, for example before
-  `END SUBROUTINE` or `RETURN`. An array with `SAVE` stays, as does the result of a function. For any other
-  Routine that hands such an array to Entries, FTC ends the epoch before the Routine is called.
+  `END SUBROUTINE` or `RETURN`. Before a statement that may also go on, such as `read (unit, *, err=10) n`, the
+  host takes the array instead. For any other Routine that hands such an array to Entries, FTC ends the epoch
+  before the Routine is called. An array with `SAVE` lasts and stays registered.
+- **Local arrays that FTC leaves out.** Some get neither a release nor an end of the epoch, so a later array at the
+  same address can get their values. They are the result of a function, an array with an attribute in a statement
+  of its own such as `allocatable :: v`, an array without a type declaration, arrays in an allocatable object or
+  in an element such as `boxes(1)%w`, and all arrays of a Routine with `ENTRY`.
 - **Scope exits.** Check exits from a Routine or `BLOCK`. A jump can bypass the closing statement
   and need its own access. A jump whose targets all stay inside the `BLOCK` needs none,
   as does `EXIT` or `CYCLE` of a construct inside it.
@@ -286,6 +291,11 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
    FTC keeps the value in a managed temporary. If FTC cannot tell its rank, or if it is the result of a function
    as in `call divide(p, add(v, w))`, the epoch ends before the call. The target of a pointer that a function
    returns lasts, so it goes to the callee as it stands.
+6. Some arguments get neither a temporary nor an end of the epoch, so a later copy at the same address can get
+   their values. Assign such a value to a local array or object first.
+   - `z%re`, and `w(k)` with an index array `k` for a dummy such as `v(:)`
+   - an associate name of a value, a section or an Element field, as in `associate (v => 2 * w)`
+   - an object such as `box(2 * w)`, and a value that a defined operation or assignment takes
 
 ### Temporary storage
 

@@ -413,6 +413,10 @@ def _find_value(
         "Part_Ref",
         "Data_Ref",
     }:
+        # A call copies some of these too: ``z%re``, ``w(k)`` with an index
+        # array and an associate name of ``2 * w``.
+        # They get no temporary, nor does the epoch end for them: the domain
+        # keeps the copy.
         return None
 
     rank = ranks.infer_rank(value)
@@ -850,10 +854,13 @@ def _find_handing_calls(
                         reached[callee] = None
                         continue
 
+                    # An array in a value such as ``box(2 * w)`` ends with the
+                    # call, and the domain keeps it.
                     if dummy is None or not dummy.rank or callee not in wanted:
                         continue
 
                     # The operands of an intrinsic operation look the same.
+                    # So the domain keeps the copy that a defined one takes.
                     made = (
                         _find_value(facts, routine, value, dummy)
                         if callee in launching and not operation
