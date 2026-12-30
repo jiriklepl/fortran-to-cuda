@@ -467,7 +467,7 @@ UNREAD = {
         y=12,
         launches=1,
     ),
-    # An IF has no place for this directive.
+    # This directive goes above the IF.
     "observed_above_case": Example(
         """\
         do i = 1, 5

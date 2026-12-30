@@ -60,7 +60,7 @@ NESTS = {
 }
 
 # How many Entries a visit of each Nest runs if nothing reads ``{p}`` later.
-# The compiler splits none in a BLOCK, a SELECT CASE or a loop with a CYCLE.
+# The compiler splits none in a BLOCK or a loop with a CYCLE.
 WHOLE = dict.fromkeys(NESTS, 1) | {"reduction and update": 0}
 SPLIT = WHOLE | {"reduction and update": 2}
 
@@ -190,8 +190,7 @@ PATHS = {
         ASSIGN_ON_EVERY_PATH
         y(1) = {p}
         """),
-    "below select case": PathToRead(
-        """\
+    "below select case": PathToRead("""\
         select case (k)
         case (1)
           NEST
@@ -200,9 +199,7 @@ PATHS = {
         end select
         ASSIGN_ON_EVERY_PATH
         y(1) = {p}
-        """,
-        launches=WHOLE,
-    ),
+        """),
     "other branch": PathToRead(
         """\
         if (k == 1) then

@@ -2305,9 +2305,8 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
     condition: that is done where the selector is a variable or a component of
     one (``points(m)%component``). A CASE DEFAULT becomes the ELSE, wherever it
     stands, since no two cases share a value. A selector compared with LOGICAL
-    values is left as it is, and so is a construct that would lose a
-    directive. Returns None where the routine has no construct that can be
-    written so.
+    values is left as it is. Returns None where the routine has no construct
+    that can be written so.
     """
     execution = find_part(scope.node, "Execution_Part")
     for construct in walk(execution) if execution is not None else ():
@@ -2359,6 +2358,18 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
         ):
             continue
 
+        # What stands ahead of the first CASE goes above the IF.
+        # There, ``!$fort host`` would speak of the loop around the construct.
+        start = read_line_span(opening)[1] + 1
+        stop = min(
+            read_line_span(item)[0]
+            for item in construct.content[1:]
+            if kind_of(item) != "Comment"
+        )
+        ahead = [(number, lines[number - 1]) for number in range(start, stop)]
+        if any(line.split() == ["!$fort", "host"] for _, line in ahead):
+            continue
+
         def write_condition(case: Base, selector: str = selector) -> str:
             terms: list[str] = []
             for value in case.items[0].items[0].items:
@@ -2398,7 +2409,7 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
 
         # Each line with the line it comes from: the default moves to the end.
         # The IF comes from the SELECT CASE statement, whose selector it reads.
-        output: list[tuple[int, str]] = []
+        output: list[tuple[int, str]] = list(ahead)
         for position, (case, body) in enumerate(cases):
             origin, branch = (
                 (first, "if")
@@ -2418,15 +2429,6 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
 
         if cases:
             output.append((last, f"{indent}end if\n"))
-
-        # The lines ahead of the first CASE are lost.
-        # Where one is a directive, that would change what the construct means.
-        written = {number for number, _ in output}
-        if any(
-            line.lstrip().startswith("!$") and number not in written
-            for number, line in enumerate(lines[first - 1 : last], first)
-        ):
-            continue
         return Edit.replace_with_origins(first, last, output)
     return None
 
