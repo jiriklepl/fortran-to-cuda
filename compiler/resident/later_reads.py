@@ -31,6 +31,8 @@ from compiler.frontend.syntax import (
     require_part,
     walk_variable_names,
 )
+from compiler.resident.associations import Scopes
+from compiler.resident.callees import may_run_defined_assignment
 from compiler.resident.names import Names, Reach
 
 
@@ -46,6 +48,7 @@ class LaterReads:
 
     def __init__(self, names: Names) -> None:
         self._names = names
+        self._scopes = Scopes(names.scope, names)
 
     @cached_property
     def _statements(self) -> Sequence[Base]:
@@ -104,7 +107,7 @@ class LaterReads:
         Find the ``scalars`` whose value from ``nest`` a later statement may
         read (see ``ControlFlow.find_later_reads``).
         """
-        return self._flow.find_later_reads([nest], scalars, _describe)
+        return self._flow.find_later_reads([nest], scalars, self._describe)
 
     def reads_certainly(self, nest: Base, scalars: Collection[str]) -> bool:
         """
@@ -114,6 +117,20 @@ class LaterReads:
         later = self.find_later(nest, scalars)
         return not all(map(self.may_be_hidden, later.certain))
 
+    def _describe(self, part: Base) -> Effects:
+        """
+        Describe what a part of the routine does with the names that it writes.
+
+        A CALL or a defined assignment may read the scalars that it names, or
+        set them.
+        """
+        if kind_of(part) == "Call_Stmt" or (
+            kind_of(part) == "Assignment_Stmt"
+            and may_run_defined_assignment(part, self._scopes)
+        ):
+            return Effects(unsure=_list_names(part))
+        return _read_effects(part)
+
 
 def find_carried(body: Sequence[Base], scalars: Collection[str]) -> set[str]:
     """
@@ -121,17 +138,6 @@ def find_carried(body: Sequence[Base], scalars: Collection[str]) -> set[str]:
     read from an earlier one.
     """
     return ControlFlow(body).find_first_reads(scalars, _read_effects).possible
-
-
-def _describe(part: Base) -> Effects:
-    """
-    Describe what a part of the routine does with the names that it writes.
-
-    A CALL may set the scalars that it names, or read them.
-    """
-    if kind_of(part) == "Call_Stmt":
-        return Effects(unsure=_list_names(part))
-    return _read_effects(part)
 
 
 def _read_effects(part: Base) -> Effects:

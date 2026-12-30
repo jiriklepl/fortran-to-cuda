@@ -15,6 +15,7 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
 )
 from compiler.tests.resident_host_entries_support import run_routines
+from compiler.tests.source_paths import RESIDENT
 
 # The last iteration of each leaves 5 in ``p``, and in ``i`` the value 6.
 NESTS = {
@@ -86,6 +87,7 @@ class Example(NamedTuple):
         )
 
 
+_ASSIGNMENTS = RESIDENT / "later_reads/assignments.f90"
 _MODULE = dedent("""\
     module m
     implicit none
@@ -104,9 +106,9 @@ _MODULE = dedent("""\
     """)
 _ROUTINE = dedent("""\
     subroutine {name}(x, y, s, hist, k)
+      {declarations}
       integer, intent(inout) :: x(:), y(:), s, hist(:)
       integer, intent(in) :: k
-      {declarations}
       integer :: i, n, trip, w(2)
       n = 0
       w = 0
@@ -271,6 +273,48 @@ READ = {
           call set_some(1, w)
         end do
         """),
+    # These assignments add to what ``p`` holds.
+    "defined_assignment": Example(
+        """\
+        p = 0
+        do trip = 1, 2
+          y(1) = p
+          PLAIN
+          p = none
+        end do
+        """,
+        declarations="""\
+        use counts
+        integer :: p
+        type(count) :: none
+        """,
+    ),
+    "defined_assignment_below_maximum": Example(
+        """\
+        MAXIMUM
+        p = none
+        y(1) = p
+        """,
+        declarations="""\
+        use counts
+        integer :: p
+        type(count) :: none
+        """,
+    ),
+    "result_of_either_module": Example(
+        """\
+        PLAIN
+        block
+          use numbers
+          p = pick(k == 1)
+        end block
+        y(1) = p
+        """,
+        declarations="""\
+        use counts
+        integer :: p
+        """,
+    ),
 }
 
 # Nothing reads the values that these Nests leave.
@@ -297,6 +341,55 @@ UNREAD = {
         """,
         y=3,
         launches=1,
+    ),
+    "literal_beside_defined_assignment": Example(
+        """\
+        PLAIN
+        p = 3
+        y(1) = p
+        """,
+        y=3,
+        launches=1,
+        declarations="""\
+        use counts
+        integer :: p
+        """,
+    ),
+    "result_beside_other_assignments": Example(
+        """\
+        PLAIN
+        p = give_three()
+        y(1) = p
+        MAXIMUM
+        p = give_three()
+        y(1) = p
+        """,
+        y=3,
+        launches=2,
+        declarations="""\
+        use points
+        integer :: p
+        """,
+    ),
+    # The assignment reads what the Nest left on the device.
+    "array_read_by_defined_assignment": Example(
+        """\
+        do i = 1, 5
+          base(i) = base(i) + x(i)
+        end do
+        p = 3
+        block
+          use numbers
+          p = pick(k == 1)
+        end block
+        y(1) = p
+        """,
+        y=4,
+        launches=1,
+        declarations="""\
+        use counts
+        integer :: p
+        """,
     ),
     # The host restores the variable, which only the bounds decide.
     "variable_of_loop": Example(
@@ -394,7 +487,7 @@ def _write_module(examples):
     routines = "".join(
         example.write(name) for name, example in examples.items()
     )
-    return _MODULE.format(routines)
+    return _ASSIGNMENTS.read_text() + _MODULE.format(routines)
 
 
 @pytest.mark.native

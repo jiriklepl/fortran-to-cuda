@@ -48,6 +48,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import INTEGER_MAX, fits_integer
+from compiler.resident.associations import Scopes
 from compiler.scopes.constant_parameters import (
     ConstantParameters,
     outline_constants,
@@ -1628,6 +1629,7 @@ def _find_result_roots(analysis: SourceEffects, routine: Routine) -> set[str]:
 def _collect_privacy(
     analysis: SourceEffects,
     routine: Routine,
+    scopes: Scopes,
     loops: Sequence[Base],
     effects: _Effects,
 ) -> _Privacy:
@@ -1656,6 +1658,7 @@ def _collect_privacy(
     live = returned | collect_later_reads(
         following_analysis,
         routine,
+        scopes,
         loops,
         effects.scalar_writes | effects.written_private_arrays,
     )
@@ -2377,6 +2380,7 @@ def extract_entry_nests(
     routine: Routine,
     node: tuple[Base, ...],
     *,
+    scopes: Scopes,
     preceding: Sequence[Base] = (),
     spans: Callable[[Base], tuple[int, int]] = read_statement_span,
     readable: Callable[[DummyArgument], bool] = lambda _parameter: False,
@@ -2387,12 +2391,13 @@ def extract_entry_nests(
     Extract serial counted loops of a routine as a candidate for an entry.
 
     ``node`` are the chosen statements: DO constructs that stand one after the
-    other in the routine, with the comments between them. ``preceding`` are the
-    statements of the routine ahead of them. ``spans`` gives the source lines of
-    a node (see ``segments.Spans``), and ``readable`` whether the caller can
-    read a scalar input wherever the entry nests are reached, which the entry
-    then takes by VALUE. ``check_storage`` sees all uses and writes, including
-    those of Helpers, before inputs become values.
+    other in the routine, with the comments between them. ``scopes`` are those
+    of the routine. ``preceding`` are the statements of the routine ahead of
+    them. ``spans`` gives the source lines of a node (see ``segments.Spans``),
+    and ``readable`` whether the caller can read a scalar input wherever the
+    entry nests are reached, which the entry then takes by VALUE.
+    ``check_storage`` sees all uses and writes, including those of Helpers,
+    before inputs become values.
 
     Raises an error where the loops cannot be an entry. The ordinary frontend
     still has to accept the entry that is returned.
@@ -2411,7 +2416,7 @@ def extract_entry_nests(
             | effects.scalar_writes
             | effects.written_private_arrays,
         )
-    privacy = _collect_privacy(analysis, routine, loops, effects)
+    privacy = _collect_privacy(analysis, routine, scopes, loops, effects)
     interface = _classify_interface(
         analysis, routine, selection, effects, privacy, preceding
     )

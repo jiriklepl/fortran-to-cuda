@@ -32,6 +32,7 @@ from compiler.resident.helpers import prepare_helpers
 from compiler.resident.reductions import lower_reductions
 from compiler.resident.routines import collect_escaping_names
 from compiler.scopes.regions import extract_entry_nests
+from compiler.scopes.resident_facts import ExportFacts
 
 
 class FunctionSuffix(NamedTuple):
@@ -314,7 +315,12 @@ def test_loop_setting_result_cannot_become_entry(
         CompilationError,
         match="loop-written scalar is live after the entry nests",
     ):
-        extract_entry_nests(analysis, function, (loop,))
+        extract_entry_nests(
+            analysis,
+            function,
+            (loop,),
+            scopes=ExportFacts(analysis).get_routine_scopes(function),
+        )
 
 
 @each_suffix
@@ -348,7 +354,12 @@ def test_embedded_helper_assigns_to_own_result(
     routine = analysis.routines["example::fill"]
     assert routine.execution is not None
     loop = require_part(routine.execution, "Block_Nonlabel_Do_Construct")
-    source = extract_entry_nests(analysis, routine, (loop,)).source
+    source = extract_entry_nests(
+        analysis,
+        routine,
+        (loop,),
+        scopes=ExportFacts(analysis).get_routine_scopes(routine),
+    ).source
 
     result_name = suffix.get_result_name_in("fort_helper_0")
     copy = source[source.index("FUNCTION fort_helper_0") :]

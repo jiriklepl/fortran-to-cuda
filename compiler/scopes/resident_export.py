@@ -1257,6 +1257,7 @@ class _SelectedRoutine(_RoutineScan):
             self.analysis,
             self.routine,
             selected,
+            scopes=self.facts.get_routine_scopes(self.routine),
             preceding=collect_preceding(self.routine, selected, self.spans),
             spans=self.spans,
             check_storage=lambda used, written: self._check_storage(

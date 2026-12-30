@@ -33,6 +33,8 @@ from compiler.frontend.syntax import (
     require_part,
 )
 from compiler.ir import CompilationError
+from compiler.resident.associations import Scopes
+from compiler.resident.callees import may_run_defined_assignment
 from compiler.scopes.helper_closure import (
     find_helper_of,
     resolve_helper_actuals,
@@ -320,6 +322,7 @@ def _collect_replaced(
 def collect_later_reads(
     analysis: SourceEffects,
     routine: Routine,
+    scopes: Scopes,
     nests: Sequence[Base],
     roots: AbstractSet[str],
 ) -> set[str]:
@@ -328,20 +331,23 @@ def collect_later_reads(
     the entry nests before it sets them.
 
     ``nests`` run one after another. A variable counts as read where the flow
-    of control is unknown.
+    of control is unknown. ``scopes`` are those of the routine.
     """
 
     def describe(part: Base) -> Effects:
         """Describe a part of the routine (see ``control_flow.Describe``)."""
-        if kind_of(part) in {"Assignment_Stmt", "Call_Stmt"}:
-            reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
-            if kind_of(part) == "Call_Stmt":
-                sets = _collect_replaced(analysis, routine, part)
-            return Effects(reads.keys(), sets)
-
-        if kind_of(part) == "Loop_Control" and (
-            counter := find_do_counter(part)
+        kind = kind_of(part)
+        if kind == "Assignment_Stmt" and not may_run_defined_assignment(
+            part, scopes
         ):
+            reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
+            return Effects(reads.keys(), sets)
+        if kind == "Call_Stmt":
+            reads, _ = _collect_reads_and_sets(analysis, routine, (part,))
+            return Effects(
+                reads.keys(), _collect_replaced(analysis, routine, part)
+            )
+        if kind == "Loop_Control" and (counter := find_do_counter(part)):
             return _describe_counter(analysis, routine, counter)
 
         # Its writes may be conditional: they do not establish a subsequent

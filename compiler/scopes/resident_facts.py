@@ -34,8 +34,8 @@ from compiler.resident.callees import (
     Call,
     Callees,
     DummyRoutine,
-    list_specific_names,
 )
+from compiler.resident.names import list_specific_names
 from compiler.scopes.resident_syntax import DERIVED_TYPE, read_resource_owner
 
 if TYPE_CHECKING:

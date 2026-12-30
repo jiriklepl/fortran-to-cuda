@@ -14,6 +14,7 @@ from compiler.frontend.syntax import kind_of
 from compiler.ir import CompilationError
 from compiler.scopes.regions import extract_entry_nests
 from compiler.scopes.resident_entries import export_resident_entries
+from compiler.scopes.resident_facts import ExportFacts
 from compiler.transforms.fusion import optimize_function
 
 
@@ -148,7 +149,12 @@ def test_direct_extraction_cannot_skip_effect_or_branch_boundaries(
     with pytest.raises(
         CompilationError, match="consecutive original sibling loops"
     ):
-        extract_entry_nests(analysis, routine, loops)
+        extract_entry_nests(
+            analysis,
+            routine,
+            loops,
+            scopes=ExportFacts(analysis).get_routine_scopes(routine),
+        )
 
 
 def test_assumed_size_array_stays_on_host(tmp_path):
