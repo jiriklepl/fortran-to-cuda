@@ -195,8 +195,6 @@ _KNOWN_STATEMENTS = frozenset(
         "Masked_Elsewhere_Stmt",
         "Select_Case_Stmt",
         "Select_Type_Stmt",
-        "Select_Rank_Stmt",
-        "Select_Rank_Case_Stmt",
         "Type_Guard_Stmt",
         "Where_Construct_Stmt",
         # The specifications of a BLOCK construct, whose variables are its own.
@@ -421,7 +419,7 @@ class ChangeSummary(NamedTuple):
     """
     What a **Routine** may change, following its calls.
 
-    A variable in COMMON or EQUIVALENCE is named only by the name that the
+    A variable in EQUIVALENCE is named only by the name that the
     change uses: another name of its storage is not.
     """
 
@@ -698,7 +696,7 @@ class _Routine(NamedTuple):
 
     # Its own variables that may keep their value from one call to the next:
     # by SAVE, an initializer in their declaration, or another statement
-    # such as COMMON or DATA.
+    # such as DATA.
     outliving: frozenset[str]
 
     # Whether every variable of its own keeps its value: in a main program,
@@ -1010,27 +1008,9 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
     def __len__(self) -> int:
         return len(self._summaries)
 
-    def find_common_block(self, variable: Variable) -> str | None:
-        """Find the COMMON block of a variable, empty for blank COMMON."""
-        scopes = self._scopes.get(variable.scope)
-        node = (
-            scopes.routine.node
-            if scopes is not None
-            else self.modules.find_module(variable.scope)
-        )
-        if node is None:
-            return None
-
-        scope = self.modules.read_scope(node)
-        group = scope.storage_associations.get(variable.name)
-        return group.common_block if group is not None else None
-
-    def is_module_or_common(self, variable: Variable) -> bool:
-        """Tell whether a variable belongs to a module or stands in COMMON."""
-        return (
-            variable.scope not in self._scopes
-            or self.find_common_block(variable) is not None
-        )
+    def belongs_to_module(self, variable: Variable) -> bool:
+        """Tell whether a variable is declared by a module."""
+        return variable.scope not in self._scopes
 
     def may_return_pointer(self, selector: Base, scopes: Scopes) -> bool:
         """Tell whether a selector call may designate a pointer target."""
@@ -1376,7 +1356,7 @@ def _find_read_reference(
     if isinstance(selector, Change):
         return selector
 
-    # A separate VOLATILE statement may hide the array binding of size(1).
+    # A separate ASYNCHRONOUS statement may hide the array binding of size(1).
     # Look up its exposure where the selector was written.
     if kind_of(selector) == "Intrinsic_Function_Reference":
         path = [get_reference_name(selector)]

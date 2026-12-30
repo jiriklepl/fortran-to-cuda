@@ -35,14 +35,12 @@ from fparser.common.readfortran import (
     FortranStringReader,
     Line,
 )
-from fparser.common.splitline import splitquote
 from fparser.two import Fortran2003 as fortran2003
 from fparser.two.Fortran2003 import (
     Dummy_Arg_Name_List,  # pyright: ignore[reportAttributeAccessIssue]
     End_Select_Stmt,
     Execution_Part,
     Execution_Part_Construct,
-    Int_Expr,
     Internal_Subprogram_Part,
     Main_Program0,
     Module_Stmt,
@@ -59,7 +57,6 @@ from fparser.two.utils import (
     Base,
     BlockBase,
     EndStmtBase,
-    FortranSyntaxError,
     NoMatchError,
     ScopingRegionMixin,
     StmtBase,
@@ -176,7 +173,6 @@ def _match_units(reader: FortranReaderBase) -> tuple[list[Base]]:
 ASSOCIATION_HEADERS = {
     "Associate_Construct": "Associate_Stmt",
     "Select_Type_Construct": "Select_Type_Stmt",
-    "Select_Rank_Construct": "Select_Rank_Stmt",
 }
 
 
@@ -193,7 +189,7 @@ class Association(NamedTuple):
 
 
 def list_associations(header: Base) -> list[Association]:
-    """Read associations, using the selector itself for SELECT RANK (x)."""
+    """Read associations, using the selector itself for SELECT TYPE (x)."""
     if kind_of(header) == "Associate_Stmt":
         _, associations = header.items
         return [
@@ -224,25 +220,22 @@ class Select_Type_Stmt(fortran2003.Select_Type_Stmt, _AssociationScope):
     """Open the scope of the type associate."""
 
 
-class Select_Rank_Stmt(StmtBase, _AssociationScope):
+# fparser 0.2.5 lacks SELECT RANK.
+# With this grammar a source that holds it can be read, and ``accepted_forms``
+# can refuse its routine alone.
+class Select_Rank_Stmt(StmtBase):
     """Select the rank of a Dummy argument, optionally under another name."""
 
     @staticmethod
     def match(string: str):
-        match = re.fullmatch(
-            r"select\s+rank\s*\(\s*(?:(\w+)\s*=>\s*)?(\w+)\s*\)", string, re.I
-        )
-        if match:
-            return Name(match[1]) if match[1] else None, Name(match[2])
-        return None
+        match = re.fullmatch(r"select\s+rank\s*\((.+)\)", string, re.I)
+        return (match[1],) if match else None
 
     def get_start_name(self) -> str | None:
         return get_construct_name(self)
 
     def tostr(self) -> str:
-        alias, selector = self.items
-        prefix = f"{alias} => " if alias is not None else ""
-        return f"SELECT RANK ({prefix}{selector})"
+        return f"SELECT RANK ({self.items[0]})"
 
 
 class Select_Rank_Case_Stmt(StmtBase):
@@ -251,55 +244,15 @@ class Select_Rank_Case_Stmt(StmtBase):
     @staticmethod
     def match(string: str):
         match = re.fullmatch(
-            r"rank(?:\s+default\b|\s*\((.+)\))\s*(\w+)?", string, re.I
+            r"(rank(?:\s+default\b|\s*\(.+\)))\s*(\w+)?", string, re.I
         )
-        if match is None:
-            return None
-
-        name = Name(match[2]) if match[2] else None
-        if match[1] is None:
-            return "RANK DEFAULT", None, name
-
-        rank = match[1].strip()
-        return "RANK", "*" if rank == "*" else Int_Expr(rank), name
-
-    def get_rank_expression(self) -> str | None:
-        """Keep the original grouping for evaluation, or None for DEFAULT."""
-        _, rank, _ = self.items
-        return None if rank is None else str(rank)
-
-    def get_guard_key(self) -> str:
-        """Compare guard names and literals without evaluating expressions."""
-        keyword, rank, _ = self.items
-        if rank is None:
-            return keyword
-        if rank == "*":
-            return "*"
-
-        value = unwrap_parentheses(rank)
-        negative = False
-        while kind_of(value) == "Level_2_Unary_Expr":
-            if get_operator(value) == "-":
-                negative = not negative
-            (operand,) = list_operands(value)
-            value = unwrap_parentheses(operand)
-
-        if kind_of(value) == "Int_Literal_Constant":
-            digits, _ = value.items
-            key = digits.lstrip("0") or "0"
-        else:
-            parts, _ = splitquote(str(value), lower=True)
-            key = "".join(parts)
-        return "-" + key if negative and key != "0" else key
+        return (match[1], match[2]) if match else None
 
     def get_end_name(self) -> str | None:
-        _, _, name = self.items
-        return str(name) if name is not None else None
+        return self.items[1]
 
     def tostr(self) -> str:
-        keyword, rank, name = self.items
-        guard = keyword if rank is None else f"{keyword} ({rank})"
-        return guard if name is None else f"{guard} {name}"
+        return " ".join(item for item in self.items if item)
 
 
 class Select_Rank_Construct(BlockBase):
@@ -307,7 +260,7 @@ class Select_Rank_Construct(BlockBase):
 
     @staticmethod
     def match(reader: FortranReaderBase):
-        block = BlockBase.match(
+        return BlockBase.match(
             Select_Rank_Stmt,
             [Select_Rank_Case_Stmt, Execution_Part_Construct],
             End_Select_Stmt,
@@ -316,24 +269,6 @@ class Select_Rank_Construct(BlockBase):
             strict_match_names=True,
             match_name_classes=(Select_Rank_Case_Stmt,),
         )
-        if block:
-            # Check repeated guards without evaluating constant expressions.
-            guards: set[str] = set()
-            for node in block[0]:
-                if isinstance(node, Select_Rank_Case_Stmt):
-                    guard = node.get_guard_key()
-                    if guard in guards:
-                        raise FortranSyntaxError(
-                            reader, "duplicate RANK branch"
-                        )
-                    guards.add(guard)
-                elif not guards and kind_of(node) not in {
-                    "Comment",
-                    "Select_Rank_Stmt",
-                    "End_Select_Stmt",
-                }:
-                    raise FortranSyntaxError(reader, "expected a RANK branch")
-        return block
 
 
 class Declaration_Type_Spec(Base):
@@ -1616,7 +1551,7 @@ def find_lower_bound(axis: Base) -> Base | None:
 def list_entity_names(statement: Base) -> list[str]:
     """
     List the lower-case names that the list of an attribute statement holds
-    as names alone, such as SAVE, BIND, VOLATILE or INTENT.
+    as names alone, such as SAVE, BIND or INTENT.
 
     ``["a"]`` for ``save :: a, /work/``: the name of a COMMON block names no
     variable.
@@ -1842,40 +1777,15 @@ def read_generic_binding(binding: Base) -> GenericBinding:
     )
 
 
-class CommonBlock(NamedTuple):
-    """A COMMON block with its lower-case name, empty for blank COMMON."""
-
-    name: str
-    objects: list[Base]
-
-
-def list_common_blocks(statement: Base) -> list[CommonBlock]:
-    """List each block and its objects in a COMMON statement."""
-    return [
-        CommonBlock(
-            "" if block is None else str(block).lower(),
-            list(list_children(objects)),
-        )
-        for block, objects in statement.items[0]
-    ]
-
-
 def get_array_specs(statement: Base) -> dict[str, Base | None]:
     """
     Read the lower-case names and array specs of a separate statement.
 
     DIMENSION, ALLOCATABLE, TARGET and POINTER list variables directly.
-    COMMON lists them by block (``{"c": 4, "q": None}`` for
-    ``common /work/ c(4), q``). A Cray POINTER gives the pointee's shape.
+    A Cray POINTER gives the pointee's shape.
     """
     kind = kind_of(statement)
-    if kind == "Common_Stmt":
-        entities = [
-            entity
-            for block in list_common_blocks(statement)
-            for entity in block.objects
-        ]
-    elif kind == "Cray_Pointer_Stmt":
+    if kind == "Cray_Pointer_Stmt":
         _keyword, pairs = statement.items
         entities = [pair.items[1] for pair in list_children(pairs)]
     else:
@@ -1906,7 +1816,6 @@ _NAME_LIST_ATTRIBUTES = frozenset(
         "Intent_Stmt",
         "Optional_Stmt",
         "Value_Stmt",
-        "Volatile_Stmt",
     }
 )
 
@@ -1916,7 +1825,6 @@ class AttributeStatements:
     """Attributes given separately from the type in one scope."""
 
     names_by_kind: dict[str, set[str]] = field(default_factory=dict)
-    assumed_rank: dict[str, Base] = field(default_factory=dict)
     shapes: dict[str, Base] = field(default_factory=dict)
     intents: dict[str, str] = field(default_factory=dict)
 
@@ -1925,7 +1833,7 @@ class AttributeStatements:
         return frozenset(
             kind.removesuffix("_Stmt").lower()
             for kind, names in self.names_by_kind.items()
-            if name in names and kind != "Common_Stmt"
+            if name in names
         )
 
     def get_contiguous_names(self) -> set[str]:
@@ -1950,11 +1858,7 @@ def read_attribute_statements(
     attributes = AttributeStatements()
     for statement in list_children(spec):
         kind = kind_of(statement)
-        specs = (
-            get_array_specs(statement)
-            if kind == "Common_Stmt"
-            else read_attribute_entities(statement)
-        )
+        specs = read_attribute_entities(statement)
         if specs:
             attributes.names_by_kind.setdefault(kind, set()).update(specs)
             if kind == "Intent_Stmt":
@@ -1963,10 +1867,8 @@ def read_attribute_statements(
                     dict.fromkeys(specs, str(intent).lower())
                 )
             for name, shape in specs.items():
-                if shape is not None:
+                if shape is not None and kind_of(shape) != "Assumed_Rank_Spec":
                     attributes.shapes[name] = shape
-                if isinstance(shape, Assumed_Rank_Spec):
-                    attributes.assumed_rank[name] = shape
     return attributes
 
 
@@ -2603,7 +2505,6 @@ def find_trailing_name(statement: Base) -> Base | None:
         "Elsewhere_Stmt",
         "Exit_Stmt",
         "Masked_Elsewhere_Stmt",
-        "Select_Rank_Case_Stmt",
         "Type_Guard_Stmt",
     }:
         *_, name = statement.items

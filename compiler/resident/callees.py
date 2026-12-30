@@ -2468,15 +2468,8 @@ def _read_reference_type(
         return None
 
     found = _find_declaration(path[0], at, scopes)
-    guard = None
     if found is None:
-        guard = scopes.find_rank_guard(path[0], at)
-        if guard is None:
-            return None
-        selector = guard.selector
-        found = _find_declaration(str(selector).lower(), selector, scopes)
-        if found is None:
-            return None
+        return None
 
     declared = found.declaration
     lookup = scopes.names.look_at(at)
@@ -2490,14 +2483,6 @@ def _read_reference_type(
             declared = component.declaration
             owner = component.owner
         axes = _read_rank(declared)
-        if not place and guard is not None:
-            # RANK (*) selects an assumed-size vector.
-            if guard.expression == "*":
-                axes = 1
-            elif guard.expression is not None:
-                axes = _evaluate_selector(
-                    guard.expression, scopes.names.look_at(guard.selector)
-                )
         if kind_of(part) == "Part_Ref":
             if not axes:
                 return None

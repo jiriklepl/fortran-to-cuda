@@ -22,7 +22,6 @@ from compiler.ir import CompilationError
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
-    find_rank_dependent_routines,
     list_call_sites,
     list_called,
 )
@@ -414,7 +413,6 @@ def export_resident_entries(
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
     requested = _resolve_routines(analysis, routines)
-    facts.rank_dependent = find_rank_dependent_routines(facts)
 
     # PURE Routines cannot call the resident runtime.
     # Report their Nests but handle their effects at the caller.

@@ -47,8 +47,8 @@ construct's variable and stays. A construct stays as it is where another
 scope inside it hides one of its associate names: a SELECT TYPE or BLOCK
 construct, or an index of a DO CONCURRENT, FORALL or implied DO in an
 array constructor. It stays too where an inner scope hides a name that a
-selector reads, and uses that selector's associate name. Continued names
-and keywords around SELECT RANK can also prevent text substitution.
+selector reads, and uses that selector's associate name. Continued names can
+also prevent text substitution.
 
 A construct is written out by whole lines. It stays as it is where another
 statement shares a line with its ASSOCIATE or END ASSOCIATE statement, or
@@ -88,7 +88,6 @@ from compiler.frontend.resolver import Declared, Unknown
 from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     Association,
-    Select_Rank_Case_Stmt,
     find_index_of,
     find_parent_of_kind,
     find_part,
@@ -351,7 +350,7 @@ def write_out_association(
 def _list_construct_associations(construct: Base) -> list[Association]:
     """
     List the ``(associate name, selector)`` pairs of an ASSOCIATE or a SELECT
-    TYPE or SELECT RANK construct.
+    TYPE construct.
 
     For ``associate(p => points(j), w => a(j))`` these are ``(p, points(j))``
     and ``(w, a(j))``. ``select type (shape)`` gives the name of its selector
@@ -398,21 +397,14 @@ def _find_reason_to_keep(
         )
         bases.add(read_base_name(selector))
 
-    around_rank = is_inside(
-        construct, {"Select_Rank_Construct"}, scopes.routine.node
-    )
     for node in walk(_list_body(construct)):
         if kind_of(node) == "Include_Stmt":
             return "the construct includes a file"
-        if kind_of(node) == "Select_Rank_Construct":
-            around_rank = True
 
     aliases = {str(item.name).lower() for item in associations}
     first, last = _read_body_span(construct)
     code = mask_source("".join(lines[first - 1 : last])).lower()
-    if (around_rank or "&" in code) and not _can_replace_aliases(
-        construct, aliases, code
-    ):
+    if "&" in code and not _can_replace_aliases(construct, aliases, code):
         return "substitution could change a keyword or a continued name"
 
     # What a statement changes through an associate name, it changes in the
@@ -628,7 +620,7 @@ def _list_inner_scopes(
     List the scopes inside a construct's body that give names anew.
 
     They are:
-    - ASSOCIATE, SELECT TYPE and SELECT RANK, which give associate names;
+    - ASSOCIATE and SELECT TYPE, which give associate names;
     - the BLOCK constructs, which declare names of their own or bring them by
       USE statements;
     - each DO CONCURRENT, FORALL and implied DO of an array constructor, whose
@@ -1297,37 +1289,17 @@ class Scopes:
 
         return Change(name, at)
 
-    def find_rank_guard(self, name: str, at: Base) -> RankGuard | None:
-        """Follow whole-variable aliases to the active SELECT RANK branch."""
-        found = self._find_variable(name, at)
-        return found if isinstance(found, RankGuard) else None
-
     def find_declaration(self, name: str, at: Base) -> Declared | None:
         """
         Find the declaration of a whole variable at a statement.
 
         Follow an associate name in the scope of its selector. An element,
-        expression, SELECT TYPE or SELECT RANK needs its own type or rank
-        analysis.
+        expression or SELECT TYPE needs its own type analysis.
         Never fall through to a hidden declaration in those cases.
         """
-        found = self._find_variable(name, at)
-        return found if isinstance(found, Declared) else None
-
-    def _find_variable(
-        self, name: str, at: Base
-    ) -> Declared | RankGuard | None:
-        """Find the declaration or RANK guard of a whole variable."""
         while isinstance(
             found := self._find_construct_naming(name, at), _Associated
         ):
-            if kind_of(found.construct) == "Select_Rank_Construct":
-                guard = found.find_guard(at, "Select_Rank_Case_Stmt")
-                if isinstance(guard, Select_Rank_Case_Stmt):
-                    return RankGuard(
-                        found.selector, guard.get_rank_expression()
-                    )
-                return None
             if (
                 kind_of(found.construct) != "Associate_Construct"
                 or kind_of(found.selector) != "Name"
@@ -1497,13 +1469,6 @@ class Scopes:
         return self.names.find_named_in(block, name) is not None
 
 
-class RankGuard(NamedTuple):
-    """The assumed-rank selector and its active branch."""
-
-    selector: Base
-    expression: str | None
-
-
 class _Associated(NamedTuple):
     """An associate name: the construct that gives it, and its selector."""
 
@@ -1514,19 +1479,14 @@ class _Associated(NamedTuple):
         """Find the type given to this associate name by SELECT TYPE."""
         if kind_of(self.construct) != "Select_Type_Construct":
             return None
-        guard = self.find_guard(at, "Type_Guard_Stmt")
-        name = find_part(guard, "Type_Name") if guard is not None else None
-        return None if name is None else str(name).lower()
-
-    def find_guard(self, at: Base, kind: str) -> Base | None:
-        """Find the guard of the branch containing the reference."""
         guard = None
         for child in list_children(self.construct):
             if _stands_in(at, child):
                 break
-            if kind_of(child) == kind:
+            if kind_of(child) == "Type_Guard_Stmt":
                 guard = child
-        return guard
+        name = find_part(guard, "Type_Name") if guard is not None else None
+        return None if name is None else str(name).lower()
 
 
 class Receiver(NamedTuple):
@@ -1783,7 +1743,7 @@ def _read_body_span(construct: Base) -> tuple[int, int]:
 def _list_body(construct: Base) -> list[Base]:
     """
     List the statements, constructs and comments of a construct's body: those
-    between its ASSOCIATE, SELECT TYPE or SELECT RANK and its END statement.
+    between its ASSOCIATE or SELECT TYPE and its END statement.
     """
     return construct.content[
         find_index_of(construct.content, get_association_header(construct))

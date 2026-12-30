@@ -1430,7 +1430,7 @@ def _write_domain_block(
     Run a domain action before the original statements, if any.
 
     Keep the runtime import out of the original statements so it cannot
-    hide a rank associate or other variable named resident.
+    hide a variable named resident.
 
     With a margin of four blanks, the action ``publish`` and the statements:
 

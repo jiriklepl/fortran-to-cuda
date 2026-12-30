@@ -40,7 +40,6 @@ from compiler.frontend.component_bindings import (
     ComponentAccess,
     Member,
     bind_component,
-    find_assumed_rank_scope,
     find_component_access,
     find_declaring_type,
     find_member,
@@ -91,6 +90,7 @@ from compiler.resident.callees import (
     means_intrinsic,
 )
 from compiler.resident.names import (
+    EQUIVALENCE,
     Variable,
     is_interoperable_pointer,
     list_entry_specifications,
@@ -413,10 +413,6 @@ class ArrayUses(NamedTuple):
     # Nonlocal arrays read by declarations before a called body runs.
     declarations: dict[str, Binding]
 
-    # Whether assumed-rank access needs publication because the host
-    # cannot name the array in a runtime block.
-    needs_rank_publication: bool = False
-
     # A scalar or a view of another type may overlap a kept array.
     uses_shared_storage: bool = False
 
@@ -426,9 +422,6 @@ class ArrayUses(NamedTuple):
 
     # Element fields of arrays copied with a whole object.
     copied_fields: frozenset[str] = frozenset()
-
-    # A reference to an assumed-rank Dummy of the enclosing Routine.
-    captures_assumed_rank: bool = False
 
     # Actual arguments read in declarations and the calls that read them.
     declaration_arguments: frozenset[str] = frozenset()
@@ -466,11 +459,9 @@ class _ArrayUses:
         self.written: set[str] = set()
         self.released: set[str] = set()
         self.changed: set[int] = set()
-        self.needs_rank_publication = False
         self.uses_shared_storage = False
         self.indirect_allocation = False
         self.copied_fields: set[str] = set()
-        self.captures_assumed_rank = False
 
         # The names that are whole arrays handed to a routine, by identity.
         self.passed: set[int] = set()
@@ -875,12 +866,6 @@ class _ArrayUses:
             # count as local uses until the call is resolved.
             if not site.call.actuals:
                 continue
-            if actual.assumed_rank:
-                # The callee cannot request Host access without a known
-                # rank, so the caller takes the array before handing it on.
-                self.elsewhere.update(self._note_written_argument(value))
-                continue
-
             if may_change_actual(self.facts, callee, dummy):
                 self._note_written_argument(value)
             if scalar:
@@ -1511,7 +1496,7 @@ class _ArrayUses:
         binding = declaring.bindings.get(variable.name)
         if binding is None:
             return None
-        if self.facts.find_storage_association(binding) is not None:
+        if self.facts.shares_storage(binding):
             self.uses_shared_storage = True
 
         scope = find_source_scope(self.analysis, statement, self.routine.scope)
@@ -1675,15 +1660,15 @@ class _ArrayUses:
     def _shares_storage(self, name: Base, binding: Binding | None) -> bool:
         """Include implicit scalars without a binding."""
         if binding is not None:
-            return self.facts.find_storage_association(binding) is not None
+            return self.facts.shares_storage(binding)
 
         scopes = self.facts.get_routine_scopes(self.routine)
         found = scopes.find_declaration(str(name).lower(), name)
-        return (
-            found is not None
-            and found.name
-            in scopes.names.modules.read_declaring(found).storage_associations
-        )
+        if found is None:
+            return False
+
+        exposures = scopes.names.modules.read_declaring(found).exposures
+        return exposures.get(found.name) == EQUIVALENCE
 
     def note_names_in(self, node: Base, inquired: Collection[int]) -> None:
         """
@@ -1693,36 +1678,9 @@ class _ArrayUses:
         ``inquired`` is as in ``note_components_in``.
         """
         skipped = {*inquired, *self.moved}
-        scope = find_source_scope(self.analysis, node, self.routine.scope)
-
-        has_assumed_rank = scope.has_assumed_rank()
-
-        # Check indirect calls too, as a fixed-rank wrapper may pass
-        # the caller's array to an assumed-rank Routine.
-        calls_rank_dependent = not self.facts.rank_dependent.isdisjoint(
-            self.calls
-        )
         for name in walk_nodes(node, _REFERENCE_NAMES):
             if id(name) in self.others:
                 continue
-
-            # A caller can usually take the actual by name.
-            # If a runtime import or generated local could hide a name
-            # in the call, publish in a separate block instead.
-            if has_assumed_rank or calls_rank_dependent:
-                identifier = str(name).lower()
-                if identifier in HOST_IMPORTS or identifier.startswith(
-                    GENERATED
-                ):
-                    self.needs_rank_publication = True
-
-            if has_assumed_rank:
-                owner = find_assumed_rank_scope(self.analysis, scope, name)
-                if owner is not None:
-                    self.needs_rank_publication = True
-                    if owner is self.routine.scope.parent:
-                        self.captures_assumed_rank = True
-                    continue
 
             binding = self.find_binding(name)
 
@@ -1813,11 +1771,9 @@ class _ArrayUses:
         )
         return ArrayUses(
             arrays=self._name_captured_owners(),
-            needs_rank_publication=self.needs_rank_publication,
             uses_shared_storage=self.uses_shared_storage,
             indirect_allocation=self.indirect_allocation,
             copied_fields=frozenset(self.copied_fields),
-            captures_assumed_rank=self.captures_assumed_rank,
             before_release=tuple(self.before_release),
             declarations=self.declarations,
             declaration_arguments=frozenset(self.declaration_arguments),
@@ -2004,11 +1960,7 @@ def _collect_declaration_reads(
     arrays: dict[str, Binding] = {}
     nodes = list_entry_expressions(owner.scope.node)
     for index, reads in enumerate(_list_expression_reads(facts, owner, nodes)):
-        if (
-            OPAQUE in reads.calls
-            or reads.uses_shared_storage
-            or reads.needs_rank_publication
-        ):
+        if OPAQUE in reads.calls or reads.uses_shared_storage:
             return None
         for root, binding in reads.arrays.items():
             # The caller cannot repeat the callee's choice of element
@@ -2454,7 +2406,7 @@ def _is_repeatable_index(
     return (
         binding is not None
         and not binding.rank
-        and not binding.attributes & (ABSENT | {"volatile", "asynchronous"})
+        and not binding.attributes & (ABSENT | {"asynchronous"})
         and str(index).lower() not in HOST_IMPORTS
         and not str(index).lower().startswith(GENERATED)
     )
@@ -2585,7 +2537,7 @@ def find_host_component(
         return missing
     if not current.rank:
         return missing
-    if owner.attributes & {"volatile", "asynchronous"} or any(
+    if owner.attributes & {"asynchronous"} or any(
         not _is_repeatable_index(analysis, scope, i)
         for i in _list_owner_indices(reference)
     ):

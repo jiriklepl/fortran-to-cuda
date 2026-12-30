@@ -278,16 +278,15 @@ def _can_resolve_call(origins: Origins) -> bool:
     )
 
 
-def _blocks_fixed_rank_lookup(scope: Scope, name: str) -> bool:
+def _blocks_lookup(scope: Scope, name: str) -> bool:
     """
-    Stop lookup where a name cannot resolve to a fixed-rank variable.
+    Stop lookup where a name cannot resolve to a variable.
 
-    The name may denote an assumed-rank dummy, an alias that is not
-    followed or a routine of an intrinsic module.
+    The name may denote an alias that is not followed or a routine of an
+    intrinsic module.
     """
     return (
         name in scope.hidden
-        or name in scope.assumed_rank
         or name in scope.intrinsic_routines
         or name in IEEE_NAMES
         and bool(scope.intrinsic_wildcards)
@@ -450,15 +449,7 @@ class SourceEffects:
             self.resolver,
             self.modules,
             lambda scope, name: scope.bindings.get(name),
-            closed=_blocks_fixed_rank_lookup,
-        )
-        self.assumed_rank = Lookup(
-            self.resolver,
-            self.modules,
-            lambda scope, name: scope if name in scope.assumed_rank else None,
-            closed=lambda scope, name: (
-                name in scope.bindings or name in scope.hidden
-            ),
+            closed=_blocks_lookup,
         )
         self.derived_types = make_schema_lookup(self.resolver, self.modules)
 
@@ -798,7 +789,6 @@ class SourceEffects:
             spec, scope.parent.kinds if scope.parent else None
         )
         attributes = read_attribute_statements(spec)
-        scope.assumed_rank = set(attributes.assumed_rank)
         issues: list[str] = []
         for node in list_children(spec):
             name = kind_of(node)
@@ -829,17 +819,11 @@ class SourceEffects:
         # Attributes may precede the type declaration.
         # An unsupported attribute on host-only data does not prevent
         # other Nests from becoming Entries.
-        for kind, names in attributes.names_by_kind.items():
-            if kind != "Contiguous_Stmt" and not scope.assumed_rank.issuperset(
-                names
-            ):
+        for kind in attributes.names_by_kind:
+            if kind != "Contiguous_Stmt":
                 issues.append(f"specification effect unavailable: {kind}")
 
-        untyped = (
-            attributes.shapes.keys()
-            - scope.bindings.keys()
-            - scope.assumed_rank
-        )
+        untyped = attributes.shapes.keys() - scope.bindings.keys()
         if untyped:
             implicit = find_implicit_types(scope.node)
             header = find_header(scope.node)
@@ -943,8 +927,7 @@ class SourceEffects:
             initializer = find_entity_initializer(entity)
             shape = find_entity_shape(entity, dimension)
             if kind_of(shape) == "Assumed_Rank_Spec":
-                scope.assumed_rank.add(variable)
-            if variable in scope.assumed_rank:
+                # The routine is refused, so nothing binds its dummy argument.
                 continue
 
             attributes = flags
@@ -1029,11 +1012,7 @@ class SourceEffects:
         self, scope: Scope, name: str
     ) -> list[str] | None:
         """Find the routines a scope itself names, None to consult imports."""
-        if (
-            name in scope.bindings
-            or name in scope.hidden
-            or name in scope.assumed_rank
-        ):
+        if name in scope.bindings or name in scope.hidden:
             return []
 
         if name in scope.routine_arguments:

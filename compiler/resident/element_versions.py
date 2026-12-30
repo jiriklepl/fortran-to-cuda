@@ -175,7 +175,7 @@ from compiler.scopes.resident_syntax import MANY_ASSIGNING
 # The attributes that keep a dummy argument from standing for an element: the
 # version could not read the element where the routine reads the dummy.
 _NOT_READ_ONLY = re.compile(
-    r"\b(pointer|allocatable|optional|target|value|volatile|asynchronous|save)\b"
+    r"\b(pointer|allocatable|optional|target|value|asynchronous|save)\b"
 )
 
 # The keyword that an actual argument may begin with: ``p=`` of ``p=q``.

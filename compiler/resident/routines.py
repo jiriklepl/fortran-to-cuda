@@ -923,7 +923,7 @@ def read_attributed_names(statement: Base) -> Mapping[str, Base | None]:
         return dict.fromkeys(
             map(read_base_name, list_equivalence_objects(statement))
         )
-    if kind in {"Common_Stmt", "Cray_Pointer_Stmt"}:
+    if kind == "Cray_Pointer_Stmt":
         return get_array_specs(statement)
     return read_attribute_entities(statement)
 
@@ -991,9 +991,7 @@ def read_declarations(node: Base) -> dict[str, Declaration]:
 
         for entity in declaration.entities:
             name = read_entity_name(entity)
-            bounds = separate.assumed_rank.get(name) or find_entity_shape(
-                entity, dimension
-            )
+            bounds = find_entity_shape(entity, dimension)
             attributes = common_attributes
             if name in contiguous:
                 attributes = (

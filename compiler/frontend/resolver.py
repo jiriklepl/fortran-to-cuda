@@ -95,14 +95,10 @@ _LISTING = frozenset(
     }
 )
 
-# The statements that may give an entity of an outer scope an attribute in
-# this one (Fortran 2018, 8.5.4 and 8.5.20): a name that only they mention
-# means what the sources do not show.
-_UNDECIDING = frozenset({"Asynchronous_Stmt", "Volatile_Stmt"})
-
-# The statements that give names an array spec or storage, which
-# ``syntax.get_array_specs`` reads.
-SHAPING = ARRAY_ATTRIBUTES | {"Common_Stmt"}
+# The statement that may give an entity of an outer scope an attribute in this
+# one (Fortran 2018, 8.5.4): a name that only it mentions means what the
+# sources do not show.
+_UNDECIDING = frozenset({"Asynchronous_Stmt"})
 
 # The statements whose names are no variables.
 _NO_VARIABLES = frozenset(
@@ -122,7 +118,7 @@ _ATTRIBUTING = frozenset(
         "Equivalence_Stmt",
         "Parameter_Stmt",
         *(_LISTING - {"Contiguous_Stmt"}),
-        *(SHAPING - {"Dimension_Stmt"}),
+        *(ARRAY_ATTRIBUTES - {"Dimension_Stmt"}),
     }
 )
 
@@ -386,7 +382,7 @@ def _list_named_by(statement: Base) -> Iterator[str]:
         yield from map(_read_first_name, list_data_objects(statement))
     elif kind == "Enum_Def":
         yield from list_enumerators(statement)
-    elif kind in SHAPING:
+    elif kind in ARRAY_ATTRIBUTES:
         yield from get_array_specs(statement)
     elif kind == "Equivalence_Stmt":
         yield from map(_read_first_name, list_equivalence_objects(statement))
@@ -538,7 +534,7 @@ class ScopeNames(NamedTuple):
     # storage, such as ``k`` after ``save :: k`` or ``data k /1/``.
     attributed: frozenset[str]
 
-    # The names that only VOLATILE and ASYNCHRONOUS statements mention: they
+    # The names that only ASYNCHRONOUS statements mention: they
     # may be those of an outer scope or the scope's own, so what they mean the
     # sources do not show.
     undecided: frozenset[str]
@@ -1086,7 +1082,7 @@ class Resolver:
         Where they do not, that name hides what a scope around declares (see
         ``Origins.hidden``).
         Returns None where the sources do not show what it may mean: an INCLUDE
-        line, a VOLATILE statement, or a name that a USE statement lists
+        line, an ASYNCHRONOUS statement, or a name that a USE statement lists
         where its module offers none.
         """
         origins = _EMPTY

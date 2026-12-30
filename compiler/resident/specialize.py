@@ -670,19 +670,18 @@ def specialize(
     program keeps the rules for **Actual arguments** that share storage,
     and that no other thread changes a tested variable during the call.
     It assumes too that the bodies of the sources are the ones linked, and
-    that **Outside code** reaches only what the program hands it, COMMON
-    blocks and BIND(C) variables by their names.
+    that **Outside code** reaches only what the program hands it, and
+    BIND(C) variables by their names.
     What a module that no source holds brings is in
     ``change_summaries.summarize_changes``.
 
     Raises ValueError when the conditions decide no branch of a routine, when
     a condition calls a function other than an intrinsic one, or when a
     tested variable is one that the routine's statements cannot speak for:
-    the sources do not show its declaration, or it is VOLATILE,
-    ASYNCHRONOUS, BIND(C), a coarray, THREADPRIVATE, or in COMMON or
-    EQUIVALENCE, or the scope that declares it includes a file (see
-    ``_find_tested_variables``), or **Outside code** may keep it (see
-    ``change_summaries.Handed``).
+    the sources do not show its declaration, or it is ASYNCHRONOUS, BIND(C),
+    THREADPRIVATE or in EQUIVALENCE, or the scope that declares it includes a
+    file (see ``_find_tested_variables``), or **Outside code** may keep it
+    (see ``change_summaries.Handed``).
     Raises it too when a statement of a routine, or a routine that it may
     run, may change a tested variable, or where the summaries cannot name
     all that it may change (see ``ChangeSummaries.list_statement_changes``):
@@ -757,7 +756,7 @@ def _find_tested_variables(
     Raises ValueError where a tested variable is one that the routine's
     statements cannot speak for: the sources do not show what its name means
     or where it is declared, code may reach it without naming it, as it
-    may a VOLATILE variable (see ``Names.find_exposure``), the scope that
+    may an ASYNCHRONOUS variable (see ``Names.find_exposure``), the scope that
     declares it includes a file, which may give it such an attribute, or
     **Outside code** may keep it, as ``summaries.handed`` tells.
     """

@@ -359,7 +359,7 @@ def _collect_needed_names(
 
     For ``real :: az(n), w(size(az))`` with only ``az`` kept it is ``az``,
     which has no size yet when ``w`` gets its own. ``real(kind(az))`` needs
-    neither. A COMMON, DATA or VOLATILE statement may need no values either,
+    neither. A DATA or ASYNCHRONOUS statement may need no values either,
     but the names in it count.
     """
     # An inquiry's name may have another meaning in the routine.
@@ -988,7 +988,7 @@ def _read_storage_attributes(scope: Base) -> dict[str, set[str]]:
     Read the attributes that statements other than type declarations give each
     lower-case name of a scope.
 
-    An array spec gives ``dimension``, in a COMMON statement too.
+    An array spec gives ``dimension``.
     For ``allocatable :: w(:)`` and ``intent(in) :: a``::
 
         {"w": {"allocatable", "dimension"}, "a": {"intent"}}

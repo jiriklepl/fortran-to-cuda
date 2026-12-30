@@ -217,9 +217,7 @@ def is_pure(
 
         child = find_helper_of(analysis, helper, node.items[0])
         if child is not None:
-            if child.scope.assumed_rank or not is_pure(
-                analysis, child, visiting
-            ):
+            if not is_pure(analysis, child, visiting):
                 return False
 
             # What the callee may change of what it is handed, the helper
@@ -511,12 +509,6 @@ def collect_helper_closure(
                         "unsupported inline numerical statement: unresolved source helper"
                     )
                 continue
-
-            if helper.scope.assumed_rank:
-                dummy = min(helper.scope.assumed_rank)
-                raise CompilationError(
-                    f"assumed-rank dummy requires host execution: {helper.qualified}::{dummy}"
-                )
 
             if helper.qualified in active:
                 raise CompilationError(

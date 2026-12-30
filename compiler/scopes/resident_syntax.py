@@ -134,7 +134,6 @@ CONDITIONAL = frozenset(
         "Forall_Construct",
         "Forall_Stmt",
         "Select_Type_Construct",
-        "Select_Rank_Construct",
     }
 )
 

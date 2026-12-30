@@ -1774,12 +1774,9 @@ class _GivingCall(NamedTuple):
             )
 
         # ASSOCIATE and SELECT TYPE give a name to what is there.
-        # What SELECT RANK names may be an allocatable or a pointer, as its
-        # selector may be one.
         (name,) = path
         if self.scopes.is_associate_name(name, self.call):
-            guard = self.scopes.find_rank_guard(name, self.call)
-            return _Given(may_be_unset=guard is not None)
+            return _Given()
 
         lookup = self.scopes.names.look_at(self.call)
         found = lookup.find_meaning(name)

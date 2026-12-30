@@ -31,7 +31,6 @@ from fparser.two.utils import Base, walk
 
 from compiler.frontend.kinds import INTRINSIC_KINDS
 from compiler.frontend.resolver import (
-    SHAPING,
     UNKNOWN,
     Declared,
     Import,
@@ -46,6 +45,7 @@ from compiler.frontend.resolver import (
     list_specification_statements,
 )
 from compiler.frontend.syntax import (
+    ARRAY_ATTRIBUTES,
     declares_routine_pointers,
     find_header,
     find_kind_selector,
@@ -66,11 +66,9 @@ from compiler.frontend.syntax import (
     get_result_name,
     kind_of,
     list_children,
-    list_common_blocks,
     list_declared_names,
     list_entity_names,
     list_equivalence_objects,
-    list_equivalence_sets,
     list_parts,
     read_generic_binding,
     read_specific_binding,
@@ -92,7 +90,6 @@ from compiler.resident.routines import (
     read_declarations,
     read_separate_attributes,
 )
-from compiler.scopes.reach import compute_closure
 
 # Intrinsic functions whose result for arrays is the function of each element.
 ELEMENTAL = frozenset(
@@ -159,7 +156,7 @@ ELEMENTWISE_OPERATIONS = frozenset(
 )
 
 # Statements that give a name a shape or storage outside its type declaration.
-ELSEWHERE = SHAPING | {"Equivalence_Stmt"}
+ELSEWHERE = ARRAY_ATTRIBUTES | {"Equivalence_Stmt"}
 
 # The generic spec of an operator or of assignment, as an interface, a
 # binding or a USE statement writes it: ``operator(+)`` or ``assignment(=)``.
@@ -185,23 +182,22 @@ _POINTED = re.compile(r"\b(pointer|target)\b")
 # The attributes by which code may reach a variable without naming it, as a
 # type declaration writes them, and what each makes the variable.
 _EXPOSING_ATTRIBUTES = {
-    "volatile": "VOLATILE",
     "asynchronous": "ASYNCHRONOUS",
     "bind": "BIND(C)",
-    "codimension": "a coarray",
 }
 
 # One of those attributes in the attributes of a type declaration.
 _EXPOSING_ATTRIBUTE = re.compile(rf"\b({'|'.join(_EXPOSING_ATTRIBUTES)})\b")
 
+# What the storage of a variable is that an EQUIVALENCE statement lists.
+EQUIVALENCE = "in EQUIVALENCE"
+
 # The statements that give those attributes, or that give the storage of the
 # variables they name other names, and what each makes the variables.
 _EXPOSING_STATEMENTS = {
-    "Volatile_Stmt": "VOLATILE",
     "Asynchronous_Stmt": "ASYNCHRONOUS",
     "Bind_Stmt": "BIND(C)",
-    "Common_Stmt": "in COMMON",
-    "Equivalence_Stmt": "in EQUIVALENCE",
+    "Equivalence_Stmt": EQUIVALENCE,
 }
 
 # The type of an object of a derived type, as a normalized declaration writes
@@ -299,7 +295,7 @@ class Reach(Enum):
     CALLS = "calls"
 
     # A call, or another name of its storage: a pointer, a target, a variable
-    # in COMMON or EQUIVALENCE, or one that no type declaration shows.
+    # in EQUIVALENCE, or one that no type declaration shows.
     ANYTHING = "anything"
 
 
@@ -438,33 +434,6 @@ def keeps_values(node: Base, automatic: Collection[str] = ()) -> bool:
     )
 
 
-class StorageAssociation(NamedTuple):
-    """Names sharing storage in one scope and the block they may extend."""
-
-    scope: int
-    aliases: frozenset[str]
-
-    # Empty for blank COMMON and None outside COMMON.
-    common_block: str | None
-
-    # A name listed in COMMON, as opposed to a view via EQUIVALENCE.
-    common_member: bool
-
-    def may_overlap(self, other: StorageAssociation) -> bool:
-        """Compare two distinct variables that use shared storage."""
-        if self.scope == other.scope:
-            if self.aliases == other.aliases:
-                return True
-            if self.common_member and other.common_member:
-                return False
-        # An EQUIVALENCE view can span consecutive COMMON members.
-        # Another scope can partition the same block differently.
-        return (
-            self.common_block is not None
-            and self.common_block == other.common_block
-        )
-
-
 class _Scope(NamedTuple):
     """
     What a module, a routine or a BLOCK construct declares and brings.
@@ -515,8 +484,6 @@ class _Scope(NamedTuple):
     # The variables that code may reach without naming them, with what lets
     # it (see ``_read_exposures``).
     exposures: Mapping[str, str]
-
-    storage_associations: Mapping[str, StorageAssociation]
 
     # The first INCLUDE line of the scope's own, whose file may add attributes
     # (see ``resolver.ScopeNames``).
@@ -593,8 +560,8 @@ def list_subscripts(reference: Base) -> list[Base]:
 
 def _read_object_name(item: Base) -> str:
     """
-    Read the lower-case name of the variable that an object of a COMMON or
-    EQUIVALENCE statement starts from: ``t`` for ``t(1)``.
+    Read the lower-case name of the variable that an object of an EQUIVALENCE
+    statement starts from: ``t`` for ``t(1)``.
     """
     return str(
         next(name for name in walk(item) if kind_of(name) == "Name")
@@ -706,12 +673,12 @@ def _read_exposures(
     with what lets it.
 
     Code that no statement of the sources shows may read or change a variable
-    that is VOLATILE, ASYNCHRONOUS, BIND(C) or a coarray; other routines may
-    name its storage otherwise where it is in COMMON or in EQUIVALENCE.
+    that is ASYNCHRONOUS or BIND(C); its own routine may name its storage
+    otherwise where it is in EQUIVALENCE.
     A THREADPRIVATE variable is a copy for each thread, which a statement of
     one thread does not show for the others.
-    ``{"mode": "VOLATILE", "k": "in COMMON"}`` for
-    ``integer, volatile :: mode`` and ``common /work/ k``.
+    ``{"mode": "ASYNCHRONOUS", "k": "in EQUIVALENCE"}`` for
+    ``integer, asynchronous :: mode`` and ``equivalence (k, l)``.
     ``declared`` are the scope's type declarations.
     """
     found = {
@@ -726,12 +693,6 @@ def _read_exposures(
         )
     for statement in list_specification_statements(node):
         kind = kind_of(statement)
-        if kind == "Common_Stmt":
-            # A COMMON member may also be VOLATILE.
-            for name in get_array_specs(statement):
-                found.setdefault(name, _EXPOSING_STATEMENTS[kind])
-            continue
-
         if kind == "Equivalence_Stmt":
             names = [
                 _read_object_name(item)
@@ -744,38 +705,6 @@ def _read_exposures(
 
         found.update(dict.fromkeys(names, _EXPOSING_STATEMENTS[kind]))
     return found
-
-
-def _read_storage_associations(node: Base) -> dict[str, StorageAssociation]:
-    """Group connected EQUIVALENCE sets, including links to COMMON."""
-    blocks: dict[str, str] = {}
-    aliases: dict[str, set[str]] = {}
-
-    for statement in list_specification_statements(node):
-        if kind_of(statement) == "Common_Stmt":
-            for block in list_common_blocks(statement):
-                for item in block.objects:
-                    blocks[_read_object_name(item)] = block.name
-        elif kind_of(statement) == "Equivalence_Stmt":
-            for group in list_equivalence_sets(statement):
-                first, *others = map(_read_object_name, group)
-                aliases.setdefault(first, set()).update(others)
-                for other in others:
-                    aliases.setdefault(other, set()).add(first)
-
-    groups: dict[str, StorageAssociation] = {}
-    for name in blocks.keys() | aliases.keys():
-        if name in groups:
-            continue
-        members = frozenset(
-            compute_closure([name], lambda item: aliases.get(item, ()))
-        )
-        block_name = next((blocks[m] for m in members if m in blocks), None)
-        for member in members:
-            groups[member] = StorageAssociation(
-                id(node), members, block_name, member in blocks
-            )
-    return groups
 
 
 def _read_scope(node: Base, names: ScopeNames) -> _Scope:
@@ -837,7 +766,6 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
         ),
         not_variables=names.not_variables,
         exposures=_read_exposures(node, declared),
-        storage_associations=_read_storage_associations(node),
         include=names.include,
     )
 
@@ -964,7 +892,7 @@ class Modules:
                 ):
                     return variable.exposure
 
-            # VOLATILE can name a host variable without a local USE.
+            # ASYNCHRONOUS can name a host variable without a local USE.
             names = self.resolver.find_scope_names(node)
             for alias in names.undecided:
                 if self.resolver.find_brought(names.imports, alias) is not None:
@@ -1207,7 +1135,7 @@ def list_entry_specifications(node: Base) -> Iterator[Base]:
         kind = kind_of(statement)
         if kind == "Type_Declaration_Stmt":
             yield statement
-        elif kind in SHAPING:
+        elif kind in ARRAY_ATTRIBUTES:
             # fparser's walk skips the list of DIMENSION bounds.
             for shape in get_array_specs(statement).values():
                 if shape is not None:
@@ -1346,22 +1274,13 @@ class VisibleNames:
             self.list_scopes(), name, type_name=type_name
         )
 
-    def find_exposure(
-        self, name: str, *, include_common: bool = True
-    ) -> str | None:
+    def find_exposure(self, name: str) -> str | None:
         """
-        Find what exposes a visible variable, such as VOLATILE or COMMON.
+        Find what exposes a visible variable, such as ASYNCHRONOUS.
 
-        Pass include_common=False when checking COMMON blocks separately.
         Returns None where the sources show no exposure.
         """
-        exposure = self._find_exposure_in(self.list_scopes(), name, set())
-        if (
-            not include_common
-            and exposure == _EXPOSING_STATEMENTS["Common_Stmt"]
-        ):
-            return None
-        return exposure
+        return self._find_exposure_in(self.list_scopes(), name, set())
 
     def _find_exposure_in(
         self, scopes: Sequence[Base], name: str, seen: set[tuple[str, str]]
@@ -1377,7 +1296,7 @@ class VisibleNames:
             return None
 
         # A local declaration hides outer names.
-        # A VOLATILE or ASYNCHRONOUS statement can also expose an import
+        # An ASYNCHRONOUS statement can also expose an import
         # without declaring it.
         scope = self.modules.read_scope(node)
         if name in scope.exposures:
@@ -1391,7 +1310,7 @@ class VisibleNames:
                 scopes, imported_at, found
             ) or self.modules.read_declaring(found).exposures.get(found.name)
 
-        # A separate VOLATILE statement may leave resolution undecided.
+        # A separate ASYNCHRONOUS statement may leave resolution undecided.
         # Follow accessible imports of this name even without a declaration.
         for brought in list_brought_from(scope.imports, name):
             original = brought.original_name
@@ -2339,8 +2258,8 @@ class Names(VisibleNames):
             else None
         )
 
-        # A variable that a statement besides its type declaration stores, in
-        # COMMON, by EQUIVALENCE or as a TARGET or a POINTER, has none here.
+        # A variable that a statement besides its type declaration stores, by
+        # EQUIVALENCE or as a TARGET or a POINTER, has none here.
         if declared is None or _POINTED.search(declared.attributes):
             return Reach.ANYTHING
         if "parameter" in declared.attributes:
