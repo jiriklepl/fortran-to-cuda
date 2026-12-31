@@ -40,6 +40,8 @@ from compiler.resident.forms import parse_strict_form
 from compiler.resident.specialize import Conditions
 from compiler.scopes.resident_entries import export_resident_entries
 
+pytestmark = pytest.mark.usefixtures("parse_anew")
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # A module that declares an array named as an intrinsic function.

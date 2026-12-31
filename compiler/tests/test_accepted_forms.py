@@ -20,6 +20,8 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.source_paths import RESIDENT
 
+pytestmark = pytest.mark.usefixtures("parse_anew")
+
 PROGRAM = RESIDENT / "refused_routines"
 WORK = PROGRAM / "work.f90"
 

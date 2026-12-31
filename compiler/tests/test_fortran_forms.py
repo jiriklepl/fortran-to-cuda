@@ -16,6 +16,8 @@ from compiler.tests.resident_application_support import (
     prepare_sources,
 )
 
+pytestmark = pytest.mark.usefixtures("parse_anew")
+
 
 def prepare_fill(tmp_path, source):
     """Prepare only m::fill and return the report and host sources."""

@@ -21,6 +21,9 @@ runs:
         python -m venv .venv
         .venv/bin/python -m pip install "pip==26.3"
         .venv/bin/python -m pip install --group dev
+    - name: Parse every source instead of loading saved trees
+      shell: bash
+      run: echo "FTC_SAVED_TREES=0" >> "$GITHUB_ENV"
     - name: Install the compilers that the tests use
       if: inputs.compilers == 'true'
       shell: bash
