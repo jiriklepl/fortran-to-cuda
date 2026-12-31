@@ -73,6 +73,7 @@ An OpenMP `PARALLEL DO` can supply independence for unresolved subscripts, inclu
 Where this promise settles every conflict, the Entry tests no condition.
 It cannot override a proven conflict.
 `ORDERED`, `REDUCTION`, `ATOMIC` and `CRITICAL` can require ordering.
+With `num_threads(1)`, one thread runs the iterations in order, so there is no promise.
 Called Routines and their callees must have source bodies free of OpenMP for this promise to apply.
 
 ## Reductions
