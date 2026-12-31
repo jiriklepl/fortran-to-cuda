@@ -11,7 +11,7 @@ from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.offload.config import OffloadConfig
 from compiler.tests.cli_support import run_compiler
-from compiler.tests.native_support import compile_cuda
+from compiler.tests.native_support import compile_cuda, get_nvcc_command
 from compiler.tests.resident_application_support import prepare_sources
 from compiler.tests.source_paths import NATIVE
 
@@ -104,15 +104,9 @@ def _compile_fortran_runtime(executable: str, output: Path) -> None:
 
 
 @pytest.mark.native
-@pytest.mark.parametrize(
-    "compiler", [pytest.param("nvcc", marks=pytest.mark.cuda)]
-)
-def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
-    executable = shutil.which(compiler)
-    if executable is None:
-        pytest.skip(
-            f"Native capability unavailable: {compiler} is not installed"
-        )
+@pytest.mark.cuda
+def test_custom_common_header_compiles(tmp_path: Path) -> None:
+    nvcc = get_nvcc_command(None)
     generation = run_compiler(
         "--input",
         FILL,
@@ -128,7 +122,7 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
     assert (tmp_path / "custom_support.cuh").is_file()
     assert not (tmp_path / "common_functions.cuh").exists()
     compile_cuda(
-        [executable],
+        nvcc,
         tmp_path / "shared_entry.cu",
         tmp_path / "generated.o",
         "-std=c++17",
@@ -275,7 +269,7 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
         )
     else:
         compile_cuda(
-            [executable],
+            get_nvcc_command(None),
             output / "shared_entry.cu",
             output / "generated.o",
             "-std=c++17",

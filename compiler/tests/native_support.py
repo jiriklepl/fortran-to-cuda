@@ -64,14 +64,15 @@ def compile_cuda(
     """
     Compile a CUDA source, or take the object that an earlier run compiled.
 
+    ``nvcc`` is a command as ``get_nvcc_command`` gives it.
     ``base`` holds the source and the headers that the test brings. Where it
     lies does not count: a test's own directory differs from run to run, and
     the repository from worktree to worktree. Link in a step of its own, as
     only objects are kept.
     """
-    # A command without a host compiler takes `g++`.
-    named = [shutil.which(str(word)) for word in (*nvcc, "g++")]
-    compilers = [Path(path) for path in named if path is not None]
+    # The command must name its host compiler, which nvcc would else choose.
+    host = nvcc[nvcc.index("-ccbin") + 1]
+    compilers = (Path(nvcc[0]), Path(host))
     result = subprocess.run(
         [
             *make_cuda_launcher(base, compilers),

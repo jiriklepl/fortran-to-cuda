@@ -77,7 +77,7 @@ Without it, each run compiles everything.
 | Topic | Behavior |
 | --- | --- |
 | Folder | `$XDG_CACHE_HOME/ftc/cuda-objects` (default `~/.cache/ftc/cuda-objects`). Worktrees and test runs share it, also at the same time. |
-| Size | At most 1 GB. All CUDA objects of the tests take 22 MB. The objects used least recently go first. You can delete the folder at any time. |
+| Size | At most 1 GB. The objects used least recently go first. You can delete the folder at any time. |
 | Compiled again | Any change to the source, an included header, an option, a definition, `nvcc` or its host compiler |
 | Turn off | `CCACHE_DISABLE=1` |
 | Your own `CMAKE_CUDA_COMPILER_LAUNCHER` | CMake builds use it instead |

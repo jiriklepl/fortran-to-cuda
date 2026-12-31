@@ -248,16 +248,6 @@ def write_cmake_path(path: Path) -> str:
     return '"' + value + '"'
 
 
-def _write_module_folder(folder: str) -> str:
-    """
-    Write a folder of Fortran modules as an include folder.
-
-    CUDA sources do not get it, since a path in their options would keep builds
-    in other folders from sharing their objects.
-    """
-    return f'"$<$<COMPILE_LANGUAGE:Fortran>:{folder}>"'
-
-
 def write_cmake_lists(
     name: str,
     libraries: Sequence[Library],
@@ -345,7 +335,7 @@ def write_cmake_lists(
             + "\n)",
             f'file(MAKE_DIRECTORY "{modules}")',
             f'set_target_properties({target} PROPERTIES Fortran_MODULE_DIRECTORY "{modules}")',
-            f"target_include_directories({target} PUBLIC {_write_module_folder(modules)} {includes})",
+            f'target_include_directories({target} PUBLIC "{modules}" {includes})',
         ]
         if definitions:
             lines.append(
@@ -802,10 +792,17 @@ def write_runtime_import(output: Path) -> tuple[str, ...]:
     """
     archive = output / f"lib{RUNTIME_PROJECT}_objects.a"
     modules = output / (RUNTIME_PROJECT + "-modules")
+
+    # CUDA sources do not get the folder: it can be another one in each run,
+    # and would then keep builds from sharing their objects.
+    # A `>` would end the expression.
+    folder = write_cmake_path(modules)[1:-1].replace(">", "$<ANGLE-R>")
+    include = f'"$<$<COMPILE_LANGUAGE:Fortran>:{folder}>"'
+
     properties = {
         "IMPORTED_LOCATION": write_cmake_path(archive),
         "IMPORTED_LINK_INTERFACE_LANGUAGES": f'"{RUNTIME_LANGUAGES}"',
-        "INTERFACE_INCLUDE_DIRECTORIES": _write_module_folder(str(modules)),
+        "INTERFACE_INCLUDE_DIRECTORIES": include,
         "INTERFACE_LINK_LIBRARIES": '"CUDA::cudart;OpenMP::OpenMP_Fortran"',
     }
     return (
@@ -873,7 +870,10 @@ def configure_and_compile(
     output = directory / OUTPUT
     command = write_configure_command(directory, toolchain=toolchain)
 
-    # A launcher of the user's own stays.
+    # Forget the launcher of an earlier build, which ``output`` or
+    # ``checks_from`` still names.
+    # CMake then takes one that the user sets in the environment.
+    command.append("-U" + CUDA_LAUNCHER)
     if keep_objects and not os.environ.get(CUDA_LAUNCHER):
         # The prepared sources of a build can lie beside its directory.
         launcher = make_cuda_launcher(

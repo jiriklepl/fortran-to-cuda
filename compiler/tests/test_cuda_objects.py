@@ -19,6 +19,7 @@ from typing import NamedTuple
 import pytest
 
 from compiler.resident.build import (
+    CUDA_LAUNCHER,
     Library,
     Toolchain,
     configure_and_compile,
@@ -278,8 +279,14 @@ def test_ccache_reads_settings(
     assert settings["hash_dir"] == "false"
 
 
-def build_library(directory: Path, compilers: Compilers) -> None:
-    """Build a library of one CUDA source with CMake."""
+def build_library(
+    directory: Path, compilers: Compilers, checks_from: Path | None = None
+) -> Path:
+    """
+    Build a library of one CUDA source with CMake.
+
+    Return the build directory, from which another build can start.
+    """
     text = write_cmake_lists(
         "scaling",
         [Library("scaling", (write_source(directory / "sources"),))],
@@ -287,8 +294,9 @@ def build_library(directory: Path, compilers: Compilers) -> None:
         include_directories=(directory / "sources/headers",),
     )
     (directory / "CMakeLists.txt").write_text(text)
-    configure_and_compile(
+    return configure_and_compile(
         directory,
+        checks_from=checks_from,
         toolchain=Toolchain.resolve(
             fortran=require_fortran(),
             cxx=str(compilers.host),
@@ -317,6 +325,32 @@ def test_cmake_build_with_other_host_compiler_compiles_again(
     upgrade(compilers.host)
     build_library(tmp_path / "other", compilers)
     assert read_counts(objects) == Counts(first.compiled + 1, first.reused)
+
+
+def test_build_forgets_launcher_of_build_it_starts_from(
+    tmp_path: Path,
+    objects: Path,
+    compilers: Compilers,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    first = build_library(tmp_path / "one", compilers)
+    kept = read_counts(objects)
+
+    # ccache cannot be used any more.
+    (tmp_path / "file").write_text("")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "file"))
+    build_library(tmp_path / "other", compilers, checks_from=first)
+    assert read_counts(objects) == kept
+
+    # The user has a launcher.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    launcher = tmp_path / "launcher"
+    launcher.write_text(f'#!/bin/sh\ntouch {tmp_path}/ran\nexec "$@"\n')
+    launcher.chmod(0o755)
+    monkeypatch.setenv(CUDA_LAUNCHER, str(launcher))
+    build_library(tmp_path / "third", compilers, checks_from=first)
+    assert (tmp_path / "ran").exists()
+    assert read_counts(objects) == kept
 
 
 @pytest.mark.parametrize("folder", ["file", "a;b", "a$b"])
