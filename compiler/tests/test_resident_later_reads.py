@@ -285,7 +285,6 @@ READ = {
         y=0,
         declarations="integer, save :: p = 0",
     ),
-    "calls_saved": Example("call saved(x, y, s, hist, k)\n"),
     "set_by_data": Example(
         """\
         y(1) = p
@@ -297,7 +296,6 @@ READ = {
         data p /0/
         """,
     ),
-    "calls_set_by_data": Example("call set_by_data(x, y, s, hist, k)\n"),
     "set_by_data_of_block": Example(
         """\
         block
@@ -309,8 +307,60 @@ READ = {
         """,
         y=0,
     ),
-    "calls_set_by_data_of_block": Example(
-        "call set_by_data_of_block(x, y, s, hist, k)\n"
+    "array_set_by_data_of_block": Example(
+        """\
+        block
+          integer :: w(2)
+          data w /2 * 0/
+          y(1) = w(2)
+          PRIVATE_ARRAY
+        end block
+        """,
+        y=0,
+    ),
+    "saved_in_block": Example(
+        """\
+        block
+          integer :: p, calls = 0
+          save p
+          if (calls > 0) y(1) = p
+          calls = calls + 1
+          PLAIN
+        end block
+        """,
+        y=0,
+    ),
+    "array_saved_in_block": Example(
+        """\
+        block
+          integer :: w(2), calls = 0
+          save
+          if (calls > 0) y(1) = w(2)
+          calls = calls + 1
+          PRIVATE_ARRAY
+        end block
+        """,
+        y=0,
+    ),
+    # DATA may stand between the statements of a routine or a BLOCK.
+    "set_by_data_below": Example(
+        """\
+        y(1) = p
+        PLAIN
+        data p /0/
+        """,
+        y=0,
+    ),
+    "array_set_by_data_below_in_block": Example(
+        """\
+        block
+          integer :: w(2)
+          y(1) = w(2)
+          PRIVATE_ARRAY
+          data (w(n), n = 1, 2) /2 * 0/
+        end block
+        """,
+        y=0,
     ),
     "namelist": Example(
         """\
@@ -488,6 +538,21 @@ READ = {
         integer :: p
         """,
     ),
+}
+
+# The next call reads what these keep.
+READ |= {
+    f"calls_{name}": Example(f"call {name}(x, y, s, hist, k)\n")
+    for name in (
+        "saved",
+        "set_by_data",
+        "set_by_data_below",
+        "set_by_data_of_block",
+        "array_set_by_data_of_block",
+        "array_set_by_data_below_in_block",
+        "saved_in_block",
+        "array_saved_in_block",
+    )
 }
 
 # Nothing reads the values that these Nests leave.

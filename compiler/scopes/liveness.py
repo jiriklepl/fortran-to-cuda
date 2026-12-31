@@ -32,6 +32,9 @@ from compiler.frontend.syntax import (
     get_designator,
     kind_of,
     list_children,
+    list_data_objects,
+    list_entity_names,
+    read_base_name,
     require_part,
     walk_nodes,
 )
@@ -354,6 +357,46 @@ def _collect_replaced(
     return replaced
 
 
+def _collect_kept(analysis: SourceEffects, routine: Routine) -> set[str]:
+    """
+    Collect the variables that a statement in the execution part of a routine
+    may keep until the next call.
+
+    It is a DATA statement, or one in a BLOCK that gives a variable more than
+    its type or shape, such as ``save p``. A SAVE without names keeps every
+    variable of the BLOCK. Where the routine's own specification part holds such
+    a statement, no **Nest** of the routine becomes an **Entry**.
+    """
+    kept: set[str] = set()
+    for node in walk(routine.execution):
+        if kind_of(node) == "Data_Stmt":
+            found = [
+                _find_defined_binding(
+                    analysis, routine, read_base_name(item), node
+                )
+                for item in list_data_objects(node)
+            ]
+            kept.update(binding.root for binding in found if binding)
+        elif (
+            kind_of(node) == "Block_Construct"
+            and (declarations := find_part(node, "Specification_Part"))
+            is not None
+        ):
+            named = analysis.resolver.find_scope_names(node).attributed
+            saves_all = any(
+                kind_of(statement) == "Save_Stmt"
+                and not list_entity_names(statement)
+                for statement in list_children(declarations)
+            )
+            scope = find_source_scope(analysis, declarations, routine.scope)
+            kept.update(
+                binding.root
+                for name, binding in scope.bindings.items()
+                if saves_all or name in named
+            )
+    return kept
+
+
 def collect_later_reads(
     analysis: SourceEffects,
     routine: Routine,
@@ -366,11 +409,12 @@ def collect_later_reads(
     the entry nests before it sets them.
 
     ``nests`` run one after another. A variable counts as read where the flow
-    of control is unknown, and where an internal routine names it: a generic
-    name, an operator, an assignment or a procedure pointer can run that one
-    unseen. ``scopes`` are those of the routine.
+    of control is unknown, where the next call may read it, and where an
+    internal routine names it: a generic name, an operator, an assignment or a
+    procedure pointer can run that one unseen. ``scopes`` are those of the
+    routine.
     """
-    named_inside = {
+    always = _collect_kept(analysis, routine) | {
         binding.root
         for name, binding in routine.scope.bindings.items()
         if name in scopes.names.named_inside
@@ -397,8 +441,8 @@ def collect_later_reads(
         return Effects(_collect_reads(analysis, routine, part))
 
     flow = ControlFlow(list_children(routine.execution))
-    later = flow.find_later_reads(nests, roots - named_inside, describe)
-    return later.possible | roots & named_inside
+    later = flow.find_later_reads(nests, roots - always, describe)
+    return later.possible | roots & always
 
 
 def collect_upward_reads(
