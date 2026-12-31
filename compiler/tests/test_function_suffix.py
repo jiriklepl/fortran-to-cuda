@@ -34,6 +34,8 @@ from compiler.resident.routines import collect_escaping_names
 from compiler.scopes.regions import extract_entry_nests
 from compiler.scopes.resident_facts import ExportFacts
 
+pytestmark = pytest.mark.usefixtures("parse_anew")
+
 
 class FunctionSuffix(NamedTuple):
     """A **Function suffix** of `f`, and `f`'s result name with it."""

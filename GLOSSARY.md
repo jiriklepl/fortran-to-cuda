@@ -179,6 +179,11 @@ The object that a type-bound call names before its binding, such as `self` in `c
 declaration gives it tells which types' bindings the call may run.
 _Avoid_: passed object (a `NOPASS` binding has a receiver, but the call does not pass it)
 
+**Saved tree**:
+The parse tree of a source text that the compiler keeps on disk. A later process loads it instead of parsing the
+same text again.
+_Avoid_: cached tree, parse cache
+
 ## Arrays of constant size
 
 **Private array**:

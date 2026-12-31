@@ -143,6 +143,8 @@ Every push clears it first, even when everything is up to date.
 [CI](../.github/workflows/hooks.yml) runs pre-commit and every test on PRs and pushes to `main`.
 Tests that need a GPU skip there. After `main` changes, it also [tests open PRs merged with it](../.github/workflows/open-prs.yml).
 
+- **Parsing** — CI parses every source. Local runs load [saved trees](../compiler/README.md#saved-trees)
+  unless you set `FTC_SAVED_TREES=0`.
 - **Jobs** — One runs the script tests, the other the compiler and container tests.
 - **Durations** — Each test job keeps the time of every test as an artifact, in JUnit XML.
   Download them with `gh run download <run-id>`.

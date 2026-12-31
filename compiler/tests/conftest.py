@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from compiler.frontend import saved_trees
 from compiler.resident import application
 from compiler.resident.build import (
     FORTRAN_OPTIONS,
@@ -25,6 +26,16 @@ from compiler.tests.resident_application_support import (
     require_cuda_toolchain,
 )
 from compiler.tests.resident_host_entries_support import build_host_runtime
+
+
+@pytest.fixture
+def parse_anew(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Parse every text, for a test of the parser.
+
+    A second run would otherwise load **Saved trees** and test nothing.
+    """
+    monkeypatch.setenv(saved_trees.VARIABLE, "0")
 
 
 @pytest.fixture(scope="session")

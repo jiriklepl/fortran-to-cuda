@@ -3,15 +3,16 @@ The compiler's view of fparser trees: one parser, node kinds and parts, declared
 types.
 
 Every pass reads Fortran text through ``parse_fortran``, which keeps the trees
-of the texts it parsed last. The passes of a preparation each walk all the
-sources of an application and most leave most sources as they are, so a pass
-finds most of its trees already parsed. A tree is shared with other callers
-and must not be changed.
+of the texts it read last, and on disk the **Saved trees** of all processes.
+The passes of a preparation each walk all the sources of an application and
+most leave most sources as they are, so a pass finds most of its trees already
+parsed. A tree is shared with other callers and must not be changed.
 """
 
 from __future__ import annotations
 
 import re
+import sys
 from collections import OrderedDict, defaultdict
 from collections.abc import (
     Callable,
@@ -63,6 +64,7 @@ from fparser.two.utils import (
     walk,
 )
 
+from compiler.frontend.saved_trees import SavedTrees
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
 
 if TYPE_CHECKING:
@@ -367,7 +369,12 @@ def load_parser() -> type[Program]:
         return parser
 
 
-# The trees of the texts parsed last, by their text; the one used last comes
+# The trees that processes share on disk.
+# The frame has the code of this module that the process runs, also where the
+# file was edited while the process started.
+_SAVED_TREES = SavedTrees(__name__, sys._getframe().f_code)
+
+# The trees of the texts read last, by their text; the one used last comes
 # last.
 _TREES: OrderedDict[str, Program] = OrderedDict()
 
@@ -402,11 +409,19 @@ def take_fortran_tree(text: str) -> Program:
 
 def _parse_source(text: str, cut_from_module: bool = False) -> Program:
     """
-    Parse free-form Fortran text, comments kept.
+    Parse free-form Fortran text, comments kept, or load its **Saved tree**.
 
-    ``cut_from_module`` is ``run_parser``'s.
+    ``cut_from_module`` is ``run_parser``'s. The tree is the caller's own.
     """
-    return run_parser(lambda: open_text_reader(text), cut_from_module)
+    # Passes build nodes of their own, which takes a parser that is set up.
+    # A loaded tree must leave it so too.
+    load_parser()
+
+    tree = _SAVED_TREES.load(text, cut_from_module)
+    if tree is None:
+        tree = run_parser(lambda: open_text_reader(text), cut_from_module)
+        _SAVED_TREES.save(text, cut_from_module, tree)
+    return tree
 
 
 class _KeepingIncludeLines(FortranReaderBase):

@@ -24,6 +24,7 @@ python -m compiler.resident app/app.toml --input NAME=PATH --output out/app \
 ```
 
 Use a fresh output directory **outside the directory containing the TOML file**.
+FTC also keeps up to 1 GB of [parse trees](#saved-trees) in `~/.cache/ftc`, which speed up later preparations.
 
 | Option | Use |
 | --- | --- |
@@ -477,3 +478,16 @@ or [Entry generation](emission/driver.py).
 | `host_access` | Decide where host code publishes arrays or ends the stay | `_find_host_access` in `resident/project.py` |
 | `splice` | Insert the Entry calls and apply `[[edit]]` edits | [`scopes/resident_splice.py`](scopes/resident_splice.py) |
 | `write` | Expand directives, add `TARGET` and write the build inputs | `_write_sources` in `resident/project.py` |
+
+### Saved trees
+
+Parsing takes most of a preparation's time. FTC therefore keeps the parse tree of each source text in
+`$XDG_CACHE_HOME/ftc/saved-trees` (default `~/.cache/ftc/saved-trees`). Later preparations and test runs load it,
+also from other worktrees.
+
+| Topic | Behavior |
+| --- | --- |
+| Turn off | `FTC_SAVED_TREES=0` neither reads nor writes saved trees. CI sets it, so it parses every source. |
+| Size | At most 1 GB. The trees used least recently go first. You can delete the folder at any time. |
+| Parsed again | Any change to the text, to the version of Python or fparser, or to the code of [`syntax.py`](frontend/syntax.py) or [`saved_trees.py`](frontend/saved_trees.py) |
+| Not used | A folder that another user owns or can write to, and a damaged file |
