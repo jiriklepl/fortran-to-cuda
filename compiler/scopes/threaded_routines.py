@@ -34,6 +34,7 @@ from compiler.frontend.syntax import (
     kind_of,
     list_actual_arguments,
     list_reference_parts,
+    list_written_in,
 )
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
@@ -372,7 +373,16 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
 
     @cache
     def read_called(name: str) -> _Calls:
-        return _read_calls(facts, name, places[name], in_construct=False)
+        calls = _read_calls(facts, name, places[name], in_construct=False)
+
+        # The threads of a host may call its internal routines through a
+        # pointer that nothing resolves.
+        host = model.scopes[name].routine
+        calls.targets.update(
+            host.read_internal(node).qualified
+            for node in list_written_in(host.node)
+        )
+        return calls
 
     holders: dict[str, set[str]] = {}
     for holder, lines in constructs:

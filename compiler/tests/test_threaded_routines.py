@@ -729,6 +729,50 @@ def test_internal_routine_that_threads_run_stays_as_written(tmp_path, routines):
     assert "!$omp" not in host
 
 
+def test_internal_routine_behind_pointer_stays_as_written(tmp_path):
+    columns = dedent("""\
+        module columns
+        implicit none
+        type :: solver
+          procedure(column), pointer, nopass :: step => null()
+        end type
+        contains
+        subroutine column(q, n)
+        integer, intent(in) :: n
+        real(8), contiguous, intent(inout) :: q(:)
+        type(solver) :: s
+        s = solver(inner)
+        call s%step(q, n)
+        contains
+        subroutine inner(q, n)
+        integer, intent(in) :: n
+        real(8), contiguous, intent(inout) :: q(:)
+        real(8) :: f(n)
+        integer :: k
+        !$omp parallel do
+        do k = 1, n
+          f(k) = 2*q(k)
+        end do
+        !$omp parallel do
+        do k = 1, n
+          q(k) = q(k) + f(k)
+        end do
+        end subroutine
+        end subroutine
+        end module
+        """)
+    prepared, texts = prepare_sweeps(
+        tmp_path,
+        CONSTRUCTS["parallel do"],
+        ("columns::*",),
+        columns=columns,
+    )
+    assert texts["columns.f90"] == columns
+    assert "columns::column::inner" in {
+        item["routine"] for item in prepared["selection"]["rejected"]
+    }
+
+
 def test_assumption_leaves_routine_that_threads_run(tmp_path):
     columns = COLUMNS.replace("q(k) = q(k) + f(k)", "if (n > 3) q(k) = f(k)")
     prepared, texts = prepare_sweeps(
