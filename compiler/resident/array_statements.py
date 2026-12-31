@@ -76,6 +76,7 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
+from compiler.frontend.lowering import SCALARIZED_ELEMENTS
 from compiler.frontend.syntax import (
     collect_other_names,
     find_parent_of_kind,
@@ -132,7 +133,7 @@ from .associations import Scopes
 from .callees import assigns_plain_values
 from .change_summaries import ChangeSummaries, summarize_changes
 from .component_names import NamedComponents, name_components
-from .forms import Form, parse_strict_form
+from .forms import Form, parse_expression, parse_strict_form, read_form
 from .named_constants import IntegerConstants
 from .names import (
     ELEMENTAL,
@@ -1446,23 +1447,41 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
 
     The front end takes a section of such dimensions as a fixed vector.
     With a named constant ``n``, ``k:k + n - 1`` has such an extent and ``1:k``
-    has none.
+    has none. ``first(i):first(i) + 2`` has one too.
     """
     first, last = (
         _read_affine_form(section.first, names),
         _read_affine_form(section.last, names),
     )
+    if first is None or last is None:
+        return _has_few_elements(section)
     if (
-        first is None
-        or last is None
-        or (
-            section.step is not None
-            and _read_affine_form(section.step, names) is None
-        )
+        section.step is not None
+        and _read_affine_form(section.step, names) is None
     ):
         return False
 
     return not last.add(first, -1).terms
+
+
+def _has_few_elements(section: _Section) -> bool:
+    """
+    Check whether a dimension has a small number of elements, whatever stands
+    in its bounds: three for ``first(i):first(i) + 2``.
+
+    The front end refuses more than ``SCALARIZED_ELEMENTS``.
+    """
+    if not section.first or not section.last or section.step is not None:
+        return False
+
+    first, last = (
+        read_form(parse_expression(bound))
+        for bound in (section.first, section.last)
+    )
+    difference = last.add(first, -1)
+    return (
+        not difference.terms and 0 <= difference.constant < SCALARIZED_ELEMENTS
+    )
 
 
 def _is_held_by_value(name: str, names: Names) -> bool:
@@ -1578,8 +1597,8 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
 
     Such an operand is no fixed vector: one of the dimensions it runs over has
     an extent that only the run decides.
-    None has where one operand is a whole array that the entry holds by value,
-    since all have its shape (see ``_is_held_by_value``).
+    None has where one operand takes whole dimensions of an array that the
+    entry holds by value (see ``_is_held_by_value``), since all have its shape.
     A SPREAD is judged by the reference it repeats.
     """
     sources = [
@@ -1589,7 +1608,8 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
         for operand in operands
     ]
     if any(
-        _is_whole(source) and _is_held_by_value(read_base_name(source), names)
+        _takes_whole_axes(source)
+        and _is_held_by_value(read_base_name(source), names)
         for source in sources
     ):
         return False
@@ -1601,10 +1621,14 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
     )
 
 
-def _is_whole(reference: Base) -> bool:
-    """Check whether a reference takes every element: ``t`` or ``t(:)``."""
+def _takes_whole_axes(reference: Base) -> bool:
+    """
+    Check whether a section names no bound, as ``t``, ``t(:)`` and ``t(:,1)``.
+    """
     return kind_of(reference) == "Name" or all(
-        is_whole_axis(item) for item in list_subscripts(reference)
+        is_whole_axis(item)
+        for item in list_subscripts(reference)
+        if kind_of(item) == "Subscript_Triplet"
     )
 
 
@@ -2105,7 +2129,7 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
         with suppress(Unchanged):
             _collect_operands(value, names, operands, reductions=reductions)
         return _runs_long(
-            [*partial, *(item for item in operands if _is_whole(item))], names
+            [*partial, *filter(_takes_whole_axes, operands)], names
         )
 
     if not sections or not _assigns_array(named.assignment, names):

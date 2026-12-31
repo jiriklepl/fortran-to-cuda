@@ -458,7 +458,7 @@ def test_component_section_beside_call_and_nest_is_nest_too(tmp_path):
     assert prepared["audit"] == []
 
 
-# The bounds of `t`, `g` and `h` are constant expressions with names, and
+# The bounds of `t`, `c`, `g` and `h` are constant expressions with names, and
 # `step` does not see `np`.
 CONSTANT_SHAPE = dedent("""\
     module sizes
@@ -476,10 +476,11 @@ CONSTANT_SHAPE = dedent("""\
       real(8), intent(out) :: v(:)
       real(8), intent(in) :: w(:,:)
       integer, intent(in) :: first(:), m
-      real(8) :: t(nb*nb)
+      real(8) :: t(nb*nb), c(nb*nb,2)
       integer :: j
       do j = 1, m
         t(:) = w(1,j)
+        c(:,2) = t
         v(j) = {value} + t(1)
       end do
     end subroutine
@@ -495,6 +496,8 @@ CONSTANT_SHAPE = dedent("""\
         "dot_product(g, w(1:3,j))",
         "dot_product(g, w(first(j):first(j) + 2,j))",
         "sum(t*w(1:nb*nb,j))",
+        "sum(c(:,2)*w(1:4,j))",
+        "dot_product(t(1:3), w(first(j):first(j) + 2,j))",
         "sum(h)",
         "dot_product(h, w(1:3,j))",
     ],
