@@ -364,6 +364,14 @@ HANDING = {
     "initial target": Case(
         START.replace("save_p", "run"), locals=f"{POINTER} => save_p"
     ),
+    "pointer in BLOCK": Case(
+        dedent(f"""\
+            block
+              {POINTER}
+              run => save_p
+              {START.replace("save_p", "run")}
+            end block"""),
+    ),
     # The interface of `register` has BIND(C).
     "Routine itself": Case("call register(save_p)", locals=REGISTER),
     # The missing module may give a name any meaning.

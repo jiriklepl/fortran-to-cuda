@@ -48,6 +48,7 @@ from compiler.resident.callees import (
     INTRINSIC,
     Callee,
     OutsideCode,
+    is_block_local,
     may_mean_intrinsic,
     read_receiver_type_name,
     resolve_name_in,
@@ -304,8 +305,9 @@ def _read_named_routine(
     targets = {target.routine for target in given.routines}
     if given.reason:
         # An internal Routine may name a Dummy argument of its host.
+        # No BLOCK declares one.
         found = lookup.find_meaning(name)
-        if isinstance(found, Declared):
+        if isinstance(found, Declared) and not is_block_local(found):
             holder = lookup.read_scope_name(found)
             targets.update(list_given_routines(facts, holder, name))
         targets.add(REENTRANT)
