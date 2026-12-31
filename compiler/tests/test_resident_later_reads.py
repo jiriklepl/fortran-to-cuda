@@ -91,6 +91,11 @@ _CALLED = dedent("""\
       integer, intent(inout) :: y(:)
       y(1) = value
     end subroutine
+    subroutine add_one(value, report)
+      integer, intent(inout) :: value
+      procedure(), optional :: report
+      value = value + 1
+    end subroutine
     subroutine set_some(n, values)
       integer, intent(in) :: n
       integer, intent(out) :: values(n)
@@ -655,6 +660,16 @@ UNREAD = {
         """,
         y=3,
         launches=2,
+    ),
+    # FTC cannot match these arguments, but knows which routine runs.
+    "routine_argument_left_out": Example(
+        """\
+        call add_one(n)
+        PLAIN
+        y(1) = n + x(2)
+        """,
+        y=3,
+        launches=1,
     ),
     "name_declared_again": Example(
         """\

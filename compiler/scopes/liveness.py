@@ -417,17 +417,20 @@ def collect_later_reads(
     procedure pointer can run that one unseen. ``scopes`` are those of the
     routine.
 
-    Raises if the arguments of any CALL in the routine do not fit the routine
-    that FTC finds for it.
+    Raises if the arguments of a CALL do not fit the routine that FTC finds for
+    it. That counts anywhere in the routine for a generic name, and only where
+    the CALL may follow the entry nests for any other name.
     """
-    # Arguments that do not fit show that a generic name stands for another
-    # routine.
-    # Which module arrays that one reads or sets is unknown.
-    # A CALL in another branch counts, since it may run in the next call.
+    # Host access takes a CALL for the routine that FTC finds.
+    # For a generic name, arguments that do not fit show that another routine
+    # may run, so Host access may miss what that one reads or sets.
+    # Such a CALL counts anywhere, since the next call of this routine may
+    # reach it.
     for call in walk(routine.execution, F.Call_Stmt):
-        resolve_helper_actuals(
-            analysis, routine, call, allow_omitted_optional=True
-        )
+        if not _names_one_routine(analysis, routine, call):
+            resolve_helper_actuals(
+                analysis, routine, call, allow_omitted_optional=True
+            )
 
     always = _collect_kept(analysis, routine) | {
         binding.root
