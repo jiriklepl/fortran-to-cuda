@@ -173,14 +173,7 @@ class IntegerConstants:
         **Private array**: ``max(2, 3)`` has no value for either. A name that a
         module outside the sources may bring has none here.
         """
-        return self.evaluate_in(bound, routine.chain)
-
-    def evaluate_in(self, bound: Base, chain: Sequence[Base]) -> int | None:
-        """
-        Evaluate an array bound in the first scope of ``chain``, which the
-        scopes after it hold, if it is constant (see ``evaluate_bound``).
-        """
-        return self._evaluate(bound, chain, frozenset())
+        return self._evaluate(bound, routine.chain, frozenset())
 
     def may_be_constant(self, bound: Base, routine: Routine) -> bool:
         """

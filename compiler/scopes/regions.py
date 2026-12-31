@@ -80,7 +80,6 @@ from compiler.scopes.numerical import (
     NUMERIC_TYPES,
     REACHABLE,
     UNCERTAIN,
-    VALUED_ELEMENTS,
     DummyArgument,
     evaluate_constant_bounds,
     write_constant_shape,
@@ -121,6 +120,9 @@ __all__ = [
     "extract_entry_nests",
     "is_host_only",
 ]
+
+# The most elements of a short array that comes to an entry as values.
+_VALUED_ELEMENTS = 16
 
 # The most variables an entry captures.
 _CAPTURES = 64
@@ -1699,7 +1701,7 @@ def _collect_module_values(
     resource.
 
     An entry is given the values of such an array, which has constant bounds and
-    at most ``VALUED_ELEMENTS`` elements. The array, the kinds of the six
+    at most ``_VALUED_ELEMENTS`` elements. The array, the kinds of the six
     boundaries for one, needs no place on the device: the entry is given its
     values, and host code that reads it needs nothing back. The call names its
     elements, so the calling routine must see the array under its name.
@@ -1731,7 +1733,7 @@ def _collect_module_values(
         except CompilationError:
             continue
 
-        if 1 <= math.prod(extents) <= VALUED_ELEMENTS:
+        if 1 <= math.prod(extents) <= _VALUED_ELEMENTS:
             module_values.add(root)
     return module_values
 
@@ -1765,7 +1767,7 @@ def _collect_valued_arrays(
         count = math.prod(max(0, upper - lower + 1) for lower, upper in bounds)
         if (
             binding.name.lower() in privacy.openmp_private
-            or count > VALUED_ELEMENTS
+            or count > _VALUED_ELEMENTS
             or binding.dtype not in {"real", "integer"}
         ):
             continue

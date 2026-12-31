@@ -68,7 +68,6 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import suppress
 from itertools import chain, takewhile
 from typing import NamedTuple, NotRequired
 
@@ -110,7 +109,6 @@ from compiler.resident.editing import (
 )
 from compiler.resident.routines import (
     LOOP,
-    Declaration,
     Kept,
     Loop,
     Place,
@@ -122,7 +120,6 @@ from compiler.resident.routines import (
     normalize,
     read_line_span,
 )
-from compiler.scopes.numerical import VALUED_ELEMENTS
 from compiler.scopes.resident_syntax import (
     MANY_ASSIGNING,
     VARYING,
@@ -135,11 +132,9 @@ from .callees import assigns_plain_values
 from .change_summaries import ChangeSummaries, summarize_changes
 from .component_names import NamedComponents, name_components
 from .forms import Form, parse_expression, parse_strict_form, read_form
-from .named_constants import IntegerConstants
 from .names import (
     ELEMENTAL,
     ELEMENTWISE_OPERATIONS,
-    Entity,
     Modules,
     Names,
     Unchanged,
@@ -1433,12 +1428,6 @@ class _Written(NamedTuple):
     ordered: bool = False
 
 
-# The attributes that an array of a module may have to come as values.
-_KEPT_AS_VALUES = frozenset(
-    {"", "save", "public", "private", "protected", "bind(c)"}
-)
-
-
 def _is_named_constant(name: str, names: Names) -> bool:
     """Check whether a name is a scalar **Named constant**."""
     found = names.find(name)
@@ -1513,41 +1502,42 @@ def _has_few_elements(section: _Section) -> bool:
     )
 
 
-def _shows_extent(section: _Section, names: Names) -> bool:
+def _shows_shape(reference: Base, names: Names) -> bool:
     """
-    Check whether the bounds of a dimension show that its extent is constant.
+    Check whether a section or a whole array shows that its shape is constant.
 
-    They do for ``1:3``, ``first(i):first(i) + 2`` and ``1:nb*nb`` with the
-    named constant ``nb``.
+    ``u(1:3, i)``, ``u(first(i):first(i) + 2, i)`` and ``u(1:nb*nb, i)`` do
+    with the named constant ``nb``. Whole dimensions do if the declaration of
+    the array has constant bounds.
     """
-    return (
+    name = read_base_name(reference)
+    subscripts = (
+        list_subscripts(reference) if kind_of(reference) == "Part_Ref" else []
+    )
+    if all(
+        is_whole_axis(item)
+        for item in subscripts
+        if kind_of(item) == "Subscript_Triplet"
+    ):
+        return _has_constant_shape(name, names)
+
+    return all(
         _has_constant_extent(section, names)
         or _has_few_elements(section)
         or all(
             _names_constants_only(bound, names)
             for bound in (section.first, section.last, section.step or "1")
         )
+        for section in _read_triplets(name, subscripts)
     )
 
 
-def _names_constants_only(text: str, names: Names) -> bool:
+def _has_constant_shape(name: str, names: Names) -> bool:
     """
-    Check whether a bound is known and names nothing but scalar constants.
-    """
-    return bool(text) and all(
-        _is_named_constant(item, names)
-        for item in list_names_in(parse_alone(Fortran2003.Expr, text))
-    )
+    Check whether an array is declared with constant bounds.
 
-
-def _is_held_by_value(name: str, names: Names) -> bool:
-    """
-    Check whether an entry takes a whole array of constant shape by its values.
-
-    It takes a **Constant array**, a **Private array** such as ``t(nb*nb)``
-    with the named constant ``nb``, and a short array of a module that the
-    routine only reads.
-    The entry gets no descriptor of one, so no loop can ask for its bounds.
+    Those of a module's array and of a named constant always are, where the
+    declaration gives any. The routine may not see the names in them.
     """
     found = names.find(name)
     if found is None or not found.axes:
@@ -1555,58 +1545,21 @@ def _is_held_by_value(name: str, names: Names) -> bool:
     if "parameter" in found.attributes:
         return True
 
-    variable = names.find_module_variable(name)
-    if variable is not None:
-        return _is_short_input(name, variable, found, names)
-
-    return names.is_private(name) and all(
-        _names_constants_only(bound, names)
+    in_module = names.find_module_variable(name) is not None
+    return all(
+        bound not in {"", "*"}
+        and (in_module or _names_constants_only(bound, names))
         for axis in found.axes
         for bound in axis
     )
 
 
-def _is_short_input(
-    name: str, variable: Entity, declared: Declaration, names: Names
-) -> bool:
-    """
-    Check whether an entry takes a module's array as values.
-
-    See ``regions._collect_module_values``: it is a numeric array of a few
-    elements between constant bounds, which the routine sees under its own
-    name and does not assign. A kind that no entry takes is not told apart,
-    since nothing with such an array becomes an entry.
-    """
-    scope = names.modules.find_module(variable.module or "")
-    attributes = {
-        attribute.strip() for attribute in declared.attributes.split(",")
-    }
-    if (
-        scope is None
-        or variable.name != name
-        or not attributes <= _KEPT_AS_VALUES
-        or not normalize(declared.dtype).startswith(
-            ("real", "integer", "doubleprecision")
-        )
-    ):
-        return False
-
-    constants = IntegerConstants(names.modules.resolver)
-    elements = 1
-    for axis in declared.axes or ():
-        low, high = (
-            constants.evaluate_in(
-                parse_alone(Fortran2003.Expr, bound), (scope,)
-            )
-            if bound
-            else None
-            for bound in axis
-        )
-        if low is None or high is None:
-            return False
-        elements *= max(0, high - low + 1)
-    return (
-        1 <= elements <= VALUED_ELEMENTS and name not in names.assigned_inside
+def _names_constants_only(text: str, names: Names) -> bool:
+    """Check whether a bound is known and names nothing but named constants."""
+    return bool(text) and all(
+        (found := names.find(item)) is not None
+        and "parameter" in found.attributes
+        for item in list_names_in(parse_alone(Fortran2003.Expr, text))
     )
 
 
@@ -1671,65 +1624,6 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
         ):
             return True
     return False
-
-
-def _takes_beside_held(operands: Sequence[Base], names: Names) -> bool:
-    """
-    Check whether the front end takes array operands beside one that an entry
-    holds by value, although ``_runs_long`` does not know their extents.
-
-    It takes a whole such array beside operands of constant extent, and of a
-    part one dimension from a constant on (see ``_is_held_by_value``):
-    ``t(1:3) * w(first(i):first(i) + 2)``.
-    """
-    held: list[Base] = []
-    others: list[Base] = []
-    for operand in operands:
-        source = (
-            _read_spread(operand, names)[0]
-            if kind_of(operand) == "Intrinsic_Function_Reference"
-            else operand
-        )
-        by_value = _is_held_by_value(read_base_name(source), names)
-        (held if by_value else others).append(source)
-
-    if not held or not _all_show_extents(others, names):
-        return False
-    if any(map(_takes_whole_axes, held)):
-        return True
-
-    parts = [_read_declared_shape(source, names) for source in held]
-    return (
-        all(
-            len(sections) == 1
-            and _names_constants_only(sections[0].first, names)
-            for sections in parts
-        )
-        and all(
-            len(_read_declared_shape(source, names)) == 1 for source in others
-        )
-        and _all_show_extents(held, names)
-    )
-
-
-def _all_show_extents(references: Iterable[Base], names: Names) -> bool:
-    """Check whether the bounds of every reference show constant extents."""
-    return all(
-        _shows_extent(section, names)
-        for reference in references
-        for section in _read_declared_shape(reference, names)
-    )
-
-
-def _takes_whole_axes(reference: Base) -> bool:
-    """
-    Check whether a section names no bound, as ``t``, ``t(:)`` and ``t(:,1)``.
-    """
-    return kind_of(reference) == "Name" or all(
-        is_whole_axis(item)
-        for item in list_subscripts(reference)
-        if kind_of(item) == "Subscript_Triplet"
-    )
 
 
 def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
@@ -1827,12 +1721,7 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
 
 def _write_reduction(
-    call: Base,
-    names: Names,
-    number: int,
-    indent: str,
-    alone: bool = False,
-    below_call: bool = False,
+    call: Base, names: Names, number: int, indent: str, alone: bool = False
 ) -> _Written | None:
     """
     Write the loops that compute an array reduction into a scalar.
@@ -1862,9 +1751,6 @@ def _write_reduction(
         if (fort_aop1 == -huge(fort_aop1)) fort_aop1 = MAXVAL(ABS(a))
 
     In a nest, where that cannot be, it stays as it is.
-
-    With ``below_call``, the front end keeps what it takes (see
-    ``_write_section_statement``).
     """
     function = get_reference_name(call)
     keywords = _REDUCTIONS[function]
@@ -1910,10 +1796,8 @@ def _write_reduction(
     taken_if_fixed = function == "dot_product" or (
         function == "sum" and parts[1] is None
     )
-    combined = [item for found in operands for item in found]
-    if taken_if_fixed and (
-        not _runs_long(combined, names)
-        or (below_call and _takes_beside_held(combined, names))
+    if taken_if_fixed and not _runs_long(
+        [item for found in operands for item in found], names
     ):
         return None
 
@@ -2204,9 +2088,62 @@ def _assigns_component_section(assignment: Base) -> bool:
     )
 
 
-def _needs_loops(
-    named: NamedComponents, reductions: Collection[str], below_call: bool
-) -> bool:
+def _front_end_takes(statement: Base, names: Names) -> bool:
+    """
+    Check whether the front end may take an assignment in a nest as it stands.
+
+    It takes a SUM or DOT_PRODUCT of constant extent, and an assignment of
+    constant extent or of whole dimensions of plain arrays. So it refuses a
+    statement for which the answer is no.
+    """
+    named = name_components(statement, names)
+    value = get_assignment_value(named.assignment)
+    reductions = _list_outermost_reductions(value)
+    reduced = {id(item) for call in reductions for item in walk(call)}
+    if not all(
+        get_reference_name(call) in {"sum", "dot_product"}
+        and all(
+            _shows_shape(reference, named.names)
+            for reference in _list_array_references(call, named.names)
+        )
+        for call in reductions
+    ):
+        return False
+
+    others = [
+        reference
+        for reference in _list_array_references(named.assignment, named.names)
+        if id(reference) not in reduced
+    ]
+    return all(
+        _shows_shape(reference, named.names) for reference in others
+    ) or not any(
+        get_reference_name(reference) in named.components
+        or any(
+            kind_of(item) == "Subscript_Triplet" and not is_whole_axis(item)
+            for item in list_subscripts(reference)
+        )
+        for reference in others
+        if _is_section(reference)
+    )
+
+
+def _list_array_references(node: Base, names: Names) -> Iterator[Base]:
+    """List the sections and the whole arrays that a statement names."""
+    designators = {
+        id(item.items[0]) for item in walk(node, Fortran2003.Part_Ref)
+    }
+    for item in walk(node, (Fortran2003.Part_Ref, Fortran2003.Name)):
+        if _is_section(item) or (
+            kind_of(item) == "Name"
+            and id(item) not in designators
+            and (found := names.find(str(item))) is not None
+            and found.bounds is not None
+        ):
+            yield item
+
+
+def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
     """
     Check whether an assignment names a section that the front end cannot take.
 
@@ -2214,8 +2151,6 @@ def _needs_loops(
     It writes the loops of ``u(:, i) = b(:, i)`` itself, but none for a
     statement that assigns or combines components.
     ``reductions`` names the scalars that replace reductions in the value.
-    With ``below_call``, the front end also keeps what it takes only as it
-    stands (see ``_takes_beside_held``).
     """
     names = named.names
     target = get_assignment_target(named.assignment)
@@ -2235,19 +2170,8 @@ def _needs_loops(
                 for item in list_subscripts(section)
             )
         ]
-        if not _is_section(target) or not partial:
-            return False
-
-        # This stops at the first part that loops cannot take.
-        # ``write_nest`` gives the reason.
-        operands: list[Base] = []
-        with suppress(Unchanged):
-            _collect_operands(value, names, operands, reductions=reductions)
-        return _runs_long(partial, names) and not (
-            below_call
-            and _takes_beside_held(
-                [*partial, *filter(_takes_whole_axes, operands)], names
-            )
+        return (
+            _is_section(target) and bool(partial) and _runs_long(partial, names)
         )
 
     if not sections or not _assigns_array(named.assignment, names):
@@ -2265,7 +2189,7 @@ def _needs_loops(
     ):
         return True
 
-    operands = []
+    operands: list[Base] = []
     try:
         _collect_operands(value, names, operands, reductions=reductions)
     except Unchanged:
@@ -2305,7 +2229,6 @@ def _write_section_loops(
     reductions: Mapping[str, str],
     number: int,
     indent: str,
-    below_call: bool = False,
 ) -> LoopNest | None:
     """
     Write the loops of an assignment to a section in a nest.
@@ -2318,7 +2241,7 @@ def _write_section_loops(
     """
     named = name_components(assignment, names)
     try:
-        if not _needs_loops(named, reductions, below_call):
+        if not _needs_loops(named, reductions):
             return None
 
         made = write_nest(
@@ -2354,7 +2277,6 @@ def _write_section_statement(
     indent: str,
     nested: bool = True,
     alone: bool = False,
-    below_call: bool = False,
 ) -> _Written | None:
     """
     Write one assignment with its array operations of run-time extent as loops.
@@ -2368,10 +2290,6 @@ def _write_section_statement(
     (``alone``), and an array assignment is ``lower_array_statements``'s unless
     it assigns a component.
 
-    With ``below_call``, a loop around the nest holds a CALL. The front end
-    then keeps a statement that it takes only as it stands (see
-    ``_takes_beside_held``).
-
     Returns None where the statement holds no such operation.
     Raises ``Unchanged``, with the reason, where one has to stay.
     """
@@ -2380,24 +2298,12 @@ def _write_section_statement(
         while numbers.next in reserved:
             numbers.take()
 
-    # Where the assignment needs loops, so do its reductions.
-    leaves_reductions = (
-        below_call
-        and not _assigns_component_section(statement)
-        and (
-            not _assigns_array(statement, names)
-            or _all_show_extents([get_assignment_target(statement)], names)
-        )
-    )
-
     written = _Written([], [], [], [])
     reductions: dict[str, str] = {}
     text = collapse_blanks(statement)
     for call in _list_outermost_reductions(statement.items[2]):
         skip_reserved()
-        reduced = _write_reduction(
-            call, names, numbers.next, indent, alone, leaves_reductions
-        )
+        reduced = _write_reduction(call, names, numbers.next, indent, alone)
         if reduced is None:
             continue
 
@@ -2436,7 +2342,6 @@ def _write_section_statement(
         reductions,
         numbers.next,
         indent,
-        below_call,
     )
     if made is not None:
         numbers.take()
@@ -2590,6 +2495,9 @@ def lower_section_operations(
     none, a reduction whose elements have an order stays unless the statement
     assigns an array: its loops would be a nest that stays on the host.
 
+    In a nest below a CALL, whatever the call runs, a statement without a
+    run-time extent stays for the front end (see ``_front_end_takes``).
+
     Only the selected routines of the source ``text`` are rewritten:
     ``routines`` are ``module::name`` values or globs, as in a selection.
     ``sources`` are the texts of the project's other sources, and
@@ -2672,6 +2580,12 @@ def lower_section_operations(
             alone = id(node) in outside or id(node) in in_constructs
             if not alone and not in_loop:
                 continue
+            if (
+                not alone
+                and id(node) in below_calls
+                and _front_end_takes(statement, names)
+            ):
+                continue
 
             component = (
                 in_loop
@@ -2697,7 +2611,6 @@ def lower_section_operations(
                         inner,
                         nested=not alone,
                         alone=alone,
-                        below_call=not alone and id(node) in below_calls,
                     )
 
                 # A section assignment in a WHERE or FORALL construct beside a

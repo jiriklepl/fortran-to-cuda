@@ -656,6 +656,57 @@ def test_component_section_beside_call_and_nest_is_nest_too(tmp_path):
     assert prepared["audit"] == []
 
 
+# None of these has an extent that only the run decides.
+FIXED_BELOW_CALL = [
+    "u(1:3,k) = d%u(1:3,k)*g",
+    "d%u(1:3,k) = g",
+    "d%u(first(k):first(k) + 2,k) = g(1:3)",
+    "d%u(1:3,k) = d%u(1:3,k)*sum(g*w(first(k):first(k) + 2,k))",
+    "u(1:3,k) = g*sum(w(first(k):first(k) + 2,k))",
+    dedent("""\
+        v(k) = sum(w(first(k):first(k) + 2,k))
+        u(1:3,k) = g"""),
+]
+
+
+@pytest.mark.parametrize("statements", FIXED_BELOW_CALL)
+def test_fixed_extents_below_call_leave_nest_to_front_end(tmp_path, statements):
+    source = dedent("""\
+        module work
+          implicit none
+          real(8) :: g(3) = 1
+          integer :: ticks = 0
+          type field
+            real(8), allocatable :: u(:,:)
+          end type
+        contains
+        subroutine tick(i)
+          integer, intent(in) :: i
+          ticks = ticks + i
+        end subroutine
+        subroutine step(d, u, w, v, first, m)
+          type(field), intent(inout) :: d
+          real(8), intent(inout) :: u(:,:), w(:,:), v(:)
+          integer, intent(in) :: first(:), m
+          integer :: i, k
+          do i = 1, 2
+            call tick(i)
+            do k = 1, m
+        {statements}
+            end do
+          end do
+        end subroutine
+        end module
+        """).format(statements=indent(statements, " " * 6))
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+    assert prepared["section_operations"] == []
+    assert prepared["array_statements"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert prepared["audit"] == []
+
+
 # The bounds of `t`, `c`, `g` and `h` are constant expressions with names, and
 # `step` does not see `np`.
 CONSTANT_SHAPE = dedent("""\
