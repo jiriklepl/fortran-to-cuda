@@ -1059,9 +1059,27 @@ class SourceEffects:
             )
 
         if name in scope.generics:
-            return [m + "::" + p for m, p in scope.generics[name]]
+            return [
+                found
+                for _, specific in scope.generics[name]
+                for found in self._list_specific(scope, specific)
+            ]
 
         return None
+
+    def _list_specific(self, scope: Scope, name: str) -> list[str]:
+        """
+        List what an interface of a scope names as ``name``: a routine that the
+        scope writes, or one that USE or a host brings.
+        """
+        # Where the scope has a generic of this name too, the lookup finds that
+        # one, not a routine that USE brings.
+        found = (
+            self._list_candidates(scope, name)
+            if name in scope.routines or name not in scope.generics
+            else []
+        )
+        return found or ["::".join((_UNRESOLVED, scope.module, name))]
 
     def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
         """
