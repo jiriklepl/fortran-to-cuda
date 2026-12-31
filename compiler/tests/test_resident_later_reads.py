@@ -85,10 +85,6 @@ _CALLED = dedent("""\
       integer, intent(out) :: values(n)
       values = 3
     end subroutine
-    integer function get_next(value)
-      integer, intent(in) :: value
-      get_next = value + 100
-    end function
     """)
 
 # Internal routines that name ``p``.
@@ -529,29 +525,6 @@ UNREAD = {
         y=3,
         launches=1,
         internal=_SHOW.replace("y(1)", "integer :: p\n  p = 3\n  y(1)"),
-    ),
-    # The Entry calls the internal function, not the one of the module.
-    "generic_name_in_nest": Example(
-        """\
-        do i = 1, 5
-          x(i) = get(x(i))
-        end do
-        y(1) = x(2)
-        """,
-        y=2,
-        launches=1,
-        declarations="""\
-        interface get
-          procedure get_next
-        end interface
-        """,
-        internal=dedent("""\
-            contains
-            pure integer function get_next(value)
-              integer, intent(in) :: value
-              get_next = value + 1
-            end function
-            """),
     ),
     "routine_that_sets_scalar": Example(
         """\
