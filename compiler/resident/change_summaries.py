@@ -141,7 +141,14 @@ from compiler.resident.routines import (
     list_routines,
     map_modules,
 )
+from compiler.scopes.helper_closure import IMPURE
+from compiler.scopes.numerical import LASTING
 from compiler.scopes.reach import walk_closure
+
+# The attributes that say how a **Dummy argument** is used, and those of a
+# variable that may outlive a call.
+_INTENT = re.compile(r"\b(?:intent|value)\b")
+_LASTING = re.compile(rf"\b(?:{'|'.join(sorted(LASTING))})\b")
 
 # The statements that the summary recognizes: those whose changes
 # ``associations.list_changed_names`` lists, and those that change nothing.
@@ -780,6 +787,9 @@ class FunctionSummaries:
         self._specification_calls: dict[str, _Changes] = {}
         self._called: dict[str, frozenset[str]] = {}
         self._accessing_external_state: set[str] = set()
+
+        # Those of them that call **Outside code** themselves.
+        self._calling_outside: set[str] = set()
         self._summaries: dict[str, ChangeSummary] = {}
 
     def _read_body(self, qualified: str) -> _Routine:
@@ -789,8 +799,11 @@ class FunctionSummaries:
         self._called[qualified] = frozenset(
             call.callee for call in calls if call.callee in self._scopes
         )
-        if routine.own_changes.may_access_external_state or any(
-            call.calls_outside() for call in calls
+        if any(call.calls_outside() for call in calls):
+            self._calling_outside.add(qualified)
+        if (
+            routine.own_changes.may_access_external_state
+            or qualified in self._calling_outside
         ):
             self._accessing_external_state.add(qualified)
         return routine
@@ -1008,15 +1021,15 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         """
         Tell whether a CALL surely runs a routine that can be no **Helper**.
 
-        That is **Outside code**, or a routine that changes a variable no
-        argument hands it, does I/O or has a dummy argument without INTENT
-        (see ``helper_closure.is_pure``).
+        That is **Outside code**, an intrinsic subroutine or a routine of the
+        sources that is surely not pure (see ``helper_closure.is_pure``).
         False where the sources do not tell which routine it runs.
         """
         found = _Changes()
         _add_calls(call, [call], scopes, self.routines, found)
         return any(
             item.calls_outside()
+            or item.callee == INTRINSIC + get_reference_name(call)
             or (item.callee in self and not self._may_be_helper(item.callee))
             for item in found.calls
         )
@@ -1028,26 +1041,40 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         ``helper_closure.is_pure`` decides that later, from the prepared
         sources. This is True where the summaries leave it open.
         """
-        scopes = self._scopes[qualified]
-        header = find_header(scopes.routine.node)
-        if header is None or is_declared_pure(scopes.routine.node):
+        if is_declared_pure(self._scopes[qualified].routine.node):
             return True
+        return not self[qualified].variables and all(
+            map(
+                self._may_be_pure,
+                walk_closure([qualified], self.list_called_routines),
+            )
+        )
 
-        summary = self[qualified]
-        if summary.variables:
+    def _may_be_pure(self, qualified: str) -> bool:
+        """
+        Tell whether a routine may be pure as far as its own statements and
+        declarations tell.
+        """
+        scopes = self._scopes[qualified]
+        node = scopes.routine.node
+        if is_declared_pure(node):
+            return True
+        if qualified in self._calling_outside or any(
+            kind_of(statement) in IMPURE
+            for statement in list_own_statements(scopes.routine)
+        ):
             return False
 
-        # An unknown summary leaves it open, as of a routine that calls a dummy
-        # routine.
-        # That argument has no INTENT, so the summary is asked first.
-        declared = map(scopes.names.find, list_dummy_argument_names(header))
-        return not summary.is_known() or (
-            not self.may_access_external_state(qualified)
-            and all(
-                found is None
-                or re.search(r"\b(intent|value)\b", found.attributes)
-                for found in declared
-            )
+        # A **Dummy argument** needs an INTENT, and no other variable may
+        # outlive the call.
+        # The sources tell nothing of a variable without a declaration here.
+        header = find_header(node)
+        dummies = [] if header is None else list_dummy_argument_names(header)
+        return all(
+            declared is None or bool(_INTENT.search(declared.attributes))
+            if name in dummies
+            else declared is None or not _LASTING.search(declared.attributes)
+            for name, declared in scopes.names.own_scope.variables.items()
         )
 
     def list_statement_changes(

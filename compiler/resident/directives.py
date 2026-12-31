@@ -366,8 +366,9 @@ def _find_lines_ahead_of_first_case(text: str) -> set[int]:
     directive there.
     """
     # Most texts need no parsing, and a text may be a part of a program.
-    # The word alone decides, since the statement can go on in another line.
-    if "select" not in text.lower():
+    # The first word alone decides, since the statement can go on in another
+    # line.
+    if re.search(r"\bselect(case)?\b", text, re.IGNORECASE) is None:
         return set()
 
     lines: set[int] = set()

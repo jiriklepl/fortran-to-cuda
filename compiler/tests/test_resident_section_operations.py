@@ -363,23 +363,119 @@ def test_call_of_version_runs_host_code_too(tmp_path):
     assert prepared["selection"]["entries"] == 1
 
 
-# The bounds of `t` and `g` are constant expressions with names, and `step`
-# does not see `np`.
+# The front end takes both sections as they stand, so the loop is one Entry
+# where the CALL leaves it one.
+FIXED_SECTIONS = dedent("""\
+    module work
+      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+      implicit none
+      real(8), bind(c) :: low = 0
+    contains
+    subroutine fail(what)
+      character(*), intent(in) :: what
+      print *, what
+      error stop
+    end subroutine
+    subroutine clean(x)
+      real(8), intent(inout) :: x
+      if (ieee_is_nan(x)) x = 0
+    end subroutine
+    subroutine raise(x)
+      real(8), intent(inout) :: x
+      x = max(x, low)
+    end subroutine
+    subroutine step(u, w, n, m)
+      real(8), intent(inout) :: u(:,:), w(:,:)
+      integer, intent(in) :: n, m
+      integer :: k
+      real(8) :: t(3)
+      do k = 1, m
+        {call}
+        t = u(1:3,k)
+        w(1:3,k) = t*2
+      end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "if (n < 1) call fail('n')",
+        """\
+if (n < 1) then
+      call fail('n')
+    end if""",
+        "call clean(u(1,k))",
+        "call raise(u(1,k))",
+    ],
+    ids=["test ahead of loop", "block", "IEEE function", "BIND(C) variable"],
+)
+def test_call_that_entry_can_hold_or_avoid_leaves_whole_loop(tmp_path, call):
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {"work.f90": FIXED_SECTIONS.format(call=call)},
+        ("work::step",),
+    )
+    assert prepared["array_statements"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert prepared["audit"] == []
+
+
+def test_call_under_changing_test_leaves_loop_on_host(tmp_path):
+    source = (
+        FIXED_SECTIONS.format(call="if (k > n) call fail('k')")
+        .replace("t = u(1:3,k)", "w(:,k) = 0")
+        .replace("w(1:3,k) = t*2", "")
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+    assert [
+        record.get("lowered") for record in prepared["array_statements"]
+    ] == [True]
+    assert prepared["selection"]["entries"] == 1
+
+
+def test_component_section_beside_call_and_nest_is_nest_too(tmp_path):
+    old = "      d%u(:,1,k) = d%u(:,1,k) + ticks\n"
+    nest = """\
+      do i = 1, 3
+        d%u(i,2,k) = i
+      end do
+"""
+    source = CALLED.read_text()
+    assert old in source
+    source = source.replace(old, old + nest).replace(
+        "    integer :: k\n", "    integer :: i, k\n"
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"called.f90": source}, ("called::fill_component_beside",)
+    )
+    assert prepared["selection"]["nests"] == 2
+    assert prepared["selection"]["rejected"] == []
+    assert prepared["audit"] == []
+
+
+# The bounds of `t`, `g` and `h` are constant expressions with names, and
+# `step` does not see `np`.
 CONSTANT_SHAPE = dedent("""\
     module sizes
       implicit none
       integer, parameter :: np = 3
       real(8), parameter :: g(np) = [1, 2, 3]
+      real(8) :: h(np) = 1
     end module
     module work
-      use sizes, only: g
+      use sizes, only: g, h
       implicit none
       integer, parameter :: nb = 2
     contains
-    subroutine step(v, w, m)
+    subroutine step(v, w, first, m)
       real(8), intent(out) :: v(:)
       real(8), intent(in) :: w(:,:)
-      integer, intent(in) :: m
+      integer, intent(in) :: first(:), m
       real(8) :: t(nb*nb)
       integer :: j
       do j = 1, m
@@ -392,7 +488,16 @@ CONSTANT_SHAPE = dedent("""\
 
 
 @pytest.mark.parametrize(
-    "value", ["sum(t)", "sum(g*w(1:3,j))", "dot_product(g, w(1:3,j))"]
+    "value",
+    [
+        "sum(t)",
+        "sum(g*w(1:3,j))",
+        "dot_product(g, w(1:3,j))",
+        "dot_product(g, w(first(j):first(j) + 2,j))",
+        "sum(t*w(1:nb*nb,j))",
+        "sum(h)",
+        "dot_product(h, w(1:3,j))",
+    ],
 )
 def test_front_end_takes_whole_array_of_constant_shape(tmp_path, value):
     source = CONSTANT_SHAPE.format(value=value)

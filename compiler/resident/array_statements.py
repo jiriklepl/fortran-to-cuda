@@ -68,6 +68,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import suppress
 from itertools import chain, takewhile
 from typing import NamedTuple, NotRequired
 
@@ -108,6 +109,8 @@ from compiler.resident.editing import (
 )
 from compiler.resident.routines import (
     LOOP,
+    SMALL_ARRAY_ELEMENTS,
+    Declaration,
     Kept,
     Loop,
     Place,
@@ -121,6 +124,7 @@ from compiler.resident.routines import (
 )
 from compiler.scopes.resident_syntax import (
     MANY_ASSIGNING,
+    collect_assigned_names,
     is_whole_axis,
 )
 
@@ -129,6 +133,7 @@ from .callees import assigns_plain_values
 from .change_summaries import ChangeSummaries, summarize_changes
 from .component_names import NamedComponents, name_components
 from .forms import Form, parse_strict_form
+from .named_constants import IntegerConstants
 from .names import (
     ELEMENTAL,
     ELEMENTWISE_OPERATIONS,
@@ -1039,13 +1044,45 @@ def _find_host_loops(
     The result has their ids.
     A loop whose calls may all reach a **Helper** is none of them: an entry
     can hold it with the helper.
+    Neither is one that may leave the call out by a test that no iteration
+    changes, as in ``if (n < 1) call fail()``: the entry then runs where the
+    test does not hold (see ``DecidedBranches``).
     """
-    return frozenset(
-        id(above)
-        for call in walk(execution, Fortran2003.Call_Stmt)
-        if summaries.runs_host_code(call, scopes)
-        for above in walk_ancestors(call)
-        if kind_of(above) == LOOP
+    found: set[int] = set()
+    for call in walk(execution, Fortran2003.Call_Stmt):
+        if not summaries.runs_host_code(call, scopes):
+            continue
+
+        tests: list[Base] = []
+        for above in walk_ancestors(call):
+            if kind_of(above) in {"If_Stmt", "If_Construct"}:
+                tests.append(above)
+            elif kind_of(above) == LOOP and all(
+                _changes_in_loop(test, above) for test in tests
+            ):
+                found.add(id(above))
+    return frozenset(found)
+
+
+def _changes_in_loop(test: Base, loop: Base) -> bool:
+    """
+    Check whether iterations of a loop may take other branches of an IF.
+
+    They may where one of its conditions names what the loop assigns or counts
+    with.
+    """
+    conditions = (
+        [get_condition(test)]
+        if kind_of(test) == "If_Stmt"
+        else [
+            get_condition(header)
+            for header in list_children(test)
+            if kind_of(header) in {"If_Then_Stmt", "Else_If_Stmt"}
+        ]
+    )
+    assigned = collect_assigned_names([loop], target=read_base_name, loops=LOOP)
+    return not assigned.isdisjoint(
+        name for condition in conditions for name in list_names_in(condition)
     )
 
 
@@ -1428,20 +1465,30 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
     return not last.add(first, -1).terms
 
 
-def _has_constant_shape(name: str, names: Names) -> bool:
+def _is_held_by_value(name: str, names: Names) -> bool:
     """
-    Check whether the shape of a **Constant array** or **Private array** is
-    constant.
+    Check whether an entry takes a whole array of constant shape by its values.
 
-    That of ``t(nb*nb)`` is with the named constant ``nb``.
-    An entry gets no descriptor of such an array, so no loop can ask for its
-    bounds.
+    It takes a **Constant array**, a **Private array** such as ``t(nb*nb)``
+    with the named constant ``nb``, and a small array of a module that the
+    routine only reads (see ``regions._collect_module_values``).
+    The entry gets no descriptor of one, so no loop can ask for its bounds.
     """
-    found = names.find(name)
-    if found is None or not found.axes:
+    located = names.locate(name)
+    if located is None or not located.declaration.axes:
         return False
+
+    found = located.declaration
     if "parameter" in found.attributes:
         return True
+
+    # A name of the routine's own module comes without the module.
+    module = located.module or next(
+        (scope.module for scope in names.scopes if name in scope.variables),
+        None,
+    )
+    if module is not None:
+        return _is_small_input(name, module, found, names)
 
     def is_constant(bound: str) -> bool:
         return bool(bound) and all(
@@ -1450,8 +1497,38 @@ def _has_constant_shape(name: str, names: Names) -> bool:
         )
 
     return names.is_private(name) and all(
-        is_constant(bound) for axis in found.axes for bound in axis
+        is_constant(bound) for axis in found.axes or () for bound in axis
     )
+
+
+def _is_small_input(
+    name: str, module: str, declared: Declaration, names: Names
+) -> bool:
+    """
+    Check whether an array of ``module`` has constant bounds and few elements,
+    and the routine assigns none of them.
+    """
+    scope = names.modules.find_module(module)
+    if scope is None or name in collect_assigned_names(
+        [names.scope.node], target=read_base_name
+    ):
+        return False
+
+    constants = IntegerConstants(names.modules.resolver)
+    elements = 1
+    for axis in declared.axes or ():
+        low, high = (
+            constants.evaluate_in(
+                parse_alone(Fortran2003.Expr, bound), (scope,)
+            )
+            if bound
+            else None
+            for bound in axis
+        )
+        if low is None or high is None:
+            return False
+        elements *= max(0, high - low + 1)
+    return elements <= SMALL_ARRAY_ELEMENTS
 
 
 def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
@@ -1501,30 +1578,34 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
 
     Such an operand is no fixed vector: one of the dimensions it runs over has
     an extent that only the run decides.
-    A whole array of constant shape is a fixed vector, whatever its bounds are
-    written as (see ``_has_constant_shape``).
+    None has where one operand is a whole array that the entry holds by value,
+    since all have its shape (see ``_is_held_by_value``).
     A SPREAD is judged by the reference it repeats.
     """
-    for operand in operands:
-        source = (
-            _read_spread(operand, names)[0]
-            if kind_of(operand) == "Intrinsic_Function_Reference"
-            else operand
-        )
-        whole = kind_of(source) == "Name" or all(
-            is_whole_axis(item)
-            for item in list_subscripts(source)
-            if kind_of(item) == "Subscript_Triplet"
-        )
-        if whole and _has_constant_shape(read_base_name(source), names):
-            continue
+    sources = [
+        _read_spread(operand, names)[0]
+        if kind_of(operand) == "Intrinsic_Function_Reference"
+        else operand
+        for operand in operands
+    ]
+    if any(
+        _is_whole(source) and _is_held_by_value(read_base_name(source), names)
+        for source in sources
+    ):
+        return False
 
-        if not all(
-            _has_constant_extent(section, names)
-            for section in _read_declared_shape(source, names)
-        ):
-            return True
-    return False
+    return not all(
+        _has_constant_extent(section, names)
+        for source in sources
+        for section in _read_declared_shape(source, names)
+    )
+
+
+def _is_whole(reference: Base) -> bool:
+    """Check whether a reference takes every element: ``t`` or ``t(:)``."""
+    return kind_of(reference) == "Name" or all(
+        is_whole_axis(item) for item in list_subscripts(reference)
+    )
 
 
 def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
@@ -2016,8 +2097,15 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
                 for item in list_subscripts(section)
             )
         ]
-        return (
-            _is_section(target) and bool(partial) and _runs_long(partial, names)
+        if not _is_section(target) or not partial:
+            return False
+
+        # What the value holds beside arrays decides nothing here.
+        operands: list[Base] = []
+        with suppress(Unchanged):
+            _collect_operands(value, names, operands, reductions=reductions)
+        return _runs_long(
+            [*partial, *(item for item in operands if _is_whole(item))], names
         )
 
     if not sections or not _assigns_array(named.assignment, names):
@@ -2035,7 +2123,7 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
     ):
         return True
 
-    operands: list[Base] = []
+    operands = []
     try:
         _collect_operands(value, names, operands, reductions=reductions)
     except Unchanged:
@@ -2362,16 +2450,14 @@ def lower_section_operations(
             ):
                 continue
 
-            # The section of a component beside a CALL is written as in a nest,
-            # since ``lower_array_statements`` takes no components.
+            # In a loop, the section of a component is always written as in a
+            # nest, since ``lower_array_statements`` takes no components.
+            in_loop = _is_in_loop(node, execution)
             nested = id(node) not in in_constructs and (
                 id(node) not in outside
-                or (
-                    id(node) in beside_call
-                    and _assigns_component_section(statement)
-                )
+                or (in_loop and _assigns_component_section(statement))
             )
-            if nested and not _is_in_loop(node, execution):
+            if nested and not in_loop:
                 continue
 
             first, last = read_line_span(node)
