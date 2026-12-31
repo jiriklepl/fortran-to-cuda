@@ -3365,69 +3365,6 @@ def test_program_keeps_all_locals_but_data_only_keeps_named_variable():
             (),
             id="generic_interface_of_host_stays_candidate",
         ),
-        # The call may mean the interface of each level.
-        pytest.param(
-            [
-                dedent("""\
-                    module marks
-                      implicit none
-                      integer :: mark = 0
-                      interface set
-                        module procedure note_real
-                      end interface
-                    contains
-                      subroutine note_real(x)
-                        real, intent(in) :: x
-                        mark = 1
-                      end subroutine
-                    end module
-                    module counters
-                      implicit none
-                      integer :: calls = 0
-                      interface set
-                        module procedure set_int
-                      end interface
-                    contains
-                      subroutine set_int(k)
-                        integer, intent(in) :: k
-                        calls = calls + 1
-                      end subroutine
-                    end module
-                    module m
-                      implicit none
-                      logical :: seen = .false.
-                      interface set
-                        module procedure set_logical
-                      end interface
-                    contains
-                      subroutine set_logical(l)
-                        logical, intent(in) :: l
-                        seen = l
-                      end subroutine
-                      subroutine s(x, k, l)
-                        use marks
-                        real, intent(in) :: x
-                        integer, intent(in) :: k
-                        logical, intent(in) :: l
-                        block
-                          use counters
-                          call set(x)
-                          call set(k)
-                          call set(l)
-                        end block
-                      end subroutine
-                    end module
-                    """)
-            ],
-            "m::s",
-            {
-                Variable("counters", "calls"),
-                Variable("m", "seen"),
-                Variable("marks", "mark"),
-            },
-            (),
-            id="generic_interfaces_behind_use_stay_candidates",
-        ),
         pytest.param(
             [
                 dedent("""\

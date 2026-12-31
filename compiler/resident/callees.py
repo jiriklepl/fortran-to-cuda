@@ -3400,15 +3400,8 @@ def _resolve_name(
     found = lookup.find_meaning(name)
     if found is None:
         return _resolve_undeclared(name, routines, call)
-
-    outer = () if specific else _resolve_outer_generics(name, lookup, routines)
     if isinstance(found, Declared):
-        return join_callees(
-            [
-                _resolve_declared(found, lookup, routines, call, specific),
-                *outer,
-            ]
-        )
+        return _resolve_declared(found, lookup, routines, call, specific)
 
     origins = lookup.find_origins(name)
     if origins is None:
@@ -3421,7 +3414,6 @@ def _resolve_name(
                 _resolve_declared(each, lookup, routines, call, specific)
                 for each in origins.declared
             ),
-            *outer,
             *(
                 _resolve_intrinsic(original, call, of_module=True)
                 for original in origins.intrinsic
@@ -3819,35 +3811,18 @@ def _resolve_generic(
     if origins.outside:
         found_here.append(Callees(outside=(OutsideCode(),)))
 
-    # An intrinsic routine of the name stays a candidate (Fortran 2018,
-    # 15.5.5.2).
+    # A generic interface of a host's, or an intrinsic routine of the name,
+    # stays a candidate (Fortran 2018, 15.5.5.2).
+    outer = resolver.find_origins(lookup.list_scopes()[1:], found.name)
+    for around in () if outer is None else outer.declared:
+        if around not in seen and resolver.is_generic(around):
+            inner = lookup.enter_declaring(around)
+            found_here.append(
+                _resolve_generic(around, inner, routines, (*seen, found))
+            )
     if found.name in INTRINSIC_ROUTINES:
         found_here.append(_resolve_intrinsic(found.name, None))
     return join_callees(found_here)
-
-
-def _resolve_outer_generics(
-    name: str, lookup: VisibleNames, routines: SourceRoutines
-) -> Iterator[Callees]:
-    """
-    Resolve the generic interfaces that stay candidates further out than the
-    innermost scope with a generic ``name`` (Fortran 2018, 15.5.5.2).
-
-    A scope there may write its interface or bring it by USE.
-    """
-    is_generic = lookup.modules.resolver.is_generic
-    is_outer = False
-    for scope in lookup.list_scopes():
-        origins = lookup.modules.resolver.find_origins((scope,), name)
-        declared = () if origins is None else origins.declared
-        if not all(map(is_generic, declared)):
-            # Another meaning hides the interfaces further out.
-            return
-        if is_outer:
-            for found in declared:
-                inner = lookup.enter_declaring(found)
-                yield _resolve_generic(found, inner, routines, ())
-        is_outer |= bool(declared)
 
 
 def _declares_intrinsic(found: Declared, node: Base) -> bool:

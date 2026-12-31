@@ -268,6 +268,36 @@ READ = {
         integer :: p
         """,
     ),
+    # These run the ``fetch`` of the module, though FTC finds the one that USE
+    # brings, which takes other arguments.
+    "generic_name_with_other_arguments": Example(
+        """\
+        do i = 1, 5
+          totals(i) = 3 * x(i)
+        end do
+        call fetch(2, p)
+        y(1) = p
+        """,
+        y=3,
+        declarations="""\
+        use ones
+        integer :: p
+        """,
+    ),
+    "generic_name_with_other_keywords": Example(
+        """\
+        do i = 1, 5
+          totals(i) = 4 * x(i)
+        end do
+        call fetch(place=2, value=p)
+        y(1) = p
+        """,
+        y=4,
+        declarations="""\
+        use switches
+        integer :: p
+        """,
+    ),
     "routine_given_earlier": Example(
         """\
         call keep(show)
@@ -691,52 +721,6 @@ UNREAD = {
         use doubling
         integer :: p
         """,
-    ),
-    # The ``fetch`` of the module runs in these, though USE brings another.
-    # It reads what the Nest left on the device.
-    "generic_name_of_module_behind_use": Example(
-        """\
-        do i = 1, 5
-          totals(i) = 3 * x(i)
-        end do
-        call fetch(2, p)
-        y(1) = p
-        """,
-        y=3,
-        launches=1,
-        declarations="""\
-        use switches
-        integer :: p
-        """,
-    ),
-    "generic_name_with_other_arguments": Example(
-        """\
-        do i = 1, 5
-          totals(i) = 4 * x(i)
-        end do
-        call fetch(2, p)
-        y(1) = p
-        """,
-        y=4,
-        launches=1,
-        declarations="""\
-        use ones
-        integer :: p
-        """,
-    ),
-    "generic_name_with_other_keywords": Example(
-        """\
-        do i = 1, 5
-          totals(i) = 6 * x(i)
-        end do
-        block
-          use switches
-          call fetch(place=2, value=p)
-        end block
-        y(1) = p
-        """,
-        y=6,
-        launches=1,
     ),
     "literal_beside_defined_assignment": Example(
         """\
