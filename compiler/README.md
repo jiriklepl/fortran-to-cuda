@@ -24,6 +24,7 @@ python -m compiler.resident app/app.toml --input NAME=PATH --output out/app \
 ```
 
 Use a fresh output directory **outside the directory containing the TOML file**.
+FTC also keeps up to 1 GB of [parse trees](#saved-trees) in `~/.cache/ftc`, which speed up later preparations.
 
 | Option | Use |
 | --- | --- |
@@ -38,6 +39,7 @@ FTC extracts Nests from Selected routines and groups adjacent ones into Entries.
 Preparation removes OpenMP directives in Selected routines so one caller dispatches Entries
 during an active epoch. Inactive epochs and rejected Nests use the original loop bodies,
 which can now run serially. Empty iteration spaces need no launch.
+Statements that only OpenMP compiles, such as `!$ y(1) = p`, become ordinary ones. Compile prepared sources with OpenMP.
 [Directives](../docs/residency.md#directives) control when arrays stay on the GPU.
 A [Threaded routine](../docs/residency.md#threads), which OpenMP threads elsewhere may call, stays on the host.
 
@@ -77,7 +79,7 @@ See [why](../docs/adr/0001-supported-fortran.md).
 | --- | --- |
 | `FINAL` binding, submodule, separate module procedure, `INCLUDE` line or main program without a `PROGRAM` statement | Preparation stops and names the line. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
-| On a line that only OpenMP compiles, such as `!$ goto 10`, any refused form or code FTC can't parse | The same |
+| Code that FTC can't parse, such as `do concurrent (i = 1:n) shared(a)` | The same |
 | A fixed-form line that starts with `C$OMP`, `C$`, `*$OMP` or `*$` | The same |
 | `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray, assumed rank or a statement function in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
 
@@ -478,3 +480,16 @@ or [Entry generation](emission/driver.py).
 | `host_access` | Decide where host code publishes arrays or ends the stay | `_find_host_access` in `resident/project.py` |
 | `splice` | Insert the Entry calls and apply `[[edit]]` edits | [`scopes/resident_splice.py`](scopes/resident_splice.py) |
 | `write` | Expand directives, add `TARGET` and write the build inputs | `_write_sources` in `resident/project.py` |
+
+### Saved trees
+
+Parsing takes most of a preparation's time. FTC therefore keeps the parse tree of each source text in
+`$XDG_CACHE_HOME/ftc/saved-trees` (default `~/.cache/ftc/saved-trees`). Later preparations and test runs load it,
+also from other worktrees.
+
+| Topic | Behavior |
+| --- | --- |
+| Turn off | `FTC_SAVED_TREES=0` neither reads nor writes saved trees. CI sets it, so it parses every source. |
+| Size | At most 1 GB. The trees used least recently go first. You can delete the folder at any time. |
+| Parsed again | Any change to the text, to the version of Python or fparser, or to the code of [`syntax.py`](frontend/syntax.py) or [`saved_trees.py`](frontend/saved_trees.py) |
+| Not used | A folder that another user owns or can write to, and a damaged file |

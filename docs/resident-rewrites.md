@@ -107,6 +107,8 @@ its Nest. The original Nest stays whole if, for example:
 - **The accumulation reads another iteration's element**, such as `x(i+1)` beside a write to `x(i)`.
 - **The accumulation reads both values** of an element, before and after its write.
 - **An iteration may read a scalar left by an earlier one**, such as `p` after `if (x(i) > 0) p = x(i)`.
+- **Both Nests would have to stay on the host** for a scalar that later statements read, such as `p`
+  with `p = abs(x(i))` and `s = max(s, p)` in the Nest and `y(1) = p` after it.
 
 **Order matters for REAL sums.** Permit reordering with an OpenMP reduction clause,
 `!$fort reduction(+: s)` or the description's `reorder_sums`. Fixed device order can still differ
@@ -114,9 +116,14 @@ from a serial host sum in the low bits. Integer sums, extrema and logical accumu
 need no such permission.
 
 The ordinary long reduction divides work among up to 65,536 partial sums and folds them to 256 values.
-The host can finish without downloading the original arrays. Temporaries such as `p` must be local and
-unused afterward or explicitly private. Other array writes, subroutine calls, too many iterations for
-a default INTEGER or a rejected generated Nest can keep the original loop on the host.
+The host can finish without downloading the original arrays. Other array writes, subroutine calls,
+too many iterations for a default INTEGER or a rejected generated Nest can keep the original loop on the host.
+
+**Temporaries** such as `p` must be named in a `private` clause, or local and set again before any later read.
+Later trips of outer loops count as well. Without the clause, the Nest also stays on the host if:
+
+- `p` is saved, a `TARGET` or in a `NAMELIST`, or an internal routine, `ASSOCIATE` or `BLOCK` names it;
+- only a `CALL` sets `p` again, or an assignment that may call a Routine for `assignment(=)`.
 
 | Report field | Example and behavior |
 | --- | --- |
@@ -317,8 +324,8 @@ When it holds, the specialized body can group newly adjacent Nests. Otherwise th
 
 **The tested values must remain stable throughout the call.** Check diagnostics for the call chain
 leading to a possible modification. Analysis follows variable identity across imports, renames, host
-association and calls. Both OpenMP and non-OpenMP interpretations must agree about the rewrite.
-For instance, `!$ use` might change a constant and `linear(k)` or `reduction(+:s)` can modify a tested value.
+association and calls. OpenMP counts too. For instance, `!$ use` might change a constant
+and `linear(k)` or `reduction(+:s)` can modify a tested value.
 
 Specialization can be refused for any of the following reasons.
 
@@ -331,5 +338,6 @@ Specialization can be refused for any of the following reasons.
 - Supply linked Routine bodies, respect Fortran aliasing and prevent concurrent changes to tested values.
 - Allow for Outside code to access handed arguments and `BIND(C)` storage.
 - **List every possible import from missing modules in `outside_code`.** Omitted names are assumed absent.
+  FTC knows the names of intrinsic modules and `omp_lib`.
   A hidden binding can make Specialization unsound. An unlisted MPI Routine without a body can
   yield an unknown summary and block Specialization.

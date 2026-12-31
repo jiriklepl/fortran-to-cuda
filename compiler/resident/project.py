@@ -35,12 +35,15 @@ from compiler.resident.cache_forms import forward_scratch_arrays, join_strips
 from compiler.resident.change_summaries import (
     ChangeSummaries,
     summarize_changes,
-    write_openmp_source,
 )
 from compiler.resident.configure import configure_sources
 from compiler.resident.constant_arrays import fold_constant_arrays
 from compiler.resident.copies import CopyWriter
 from compiler.resident.directives import expand_directives, find_stay_holders
+from compiler.resident.editing import (
+    replace_openmp_sentinels,
+    uncomment_openmp_lines,
+)
 from compiler.resident.files import make_distinct_name, write_record
 from compiler.resident.helpers import prepare_helpers_across
 from compiler.resident.inlining import InlineRecord, inline_calls
@@ -2516,7 +2519,7 @@ def _configure(
     for original in originals:
         text = sources.texts[original]
         for rewrite in rewrites.get(original, ()):
-            text = rewrite(text)
+            text = replace_openmp_sentinels(rewrite(text))
         sources.update(original, text)
 
     _refuse_modules_held_twice(sources.texts)
@@ -2994,7 +2997,7 @@ def _write_sources(
     for path, (text, _) in expanded.items():
         # Include calls and pointer assignments that only OpenMP compiles.
         # Removing the sentinel for analysis keeps original line locations.
-        active = write_openmp_source(text)
+        active = uncomment_openmp_lines(text)
         locate = name_lines(path, text)
         ordinary = (
             None

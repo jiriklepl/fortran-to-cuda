@@ -5,9 +5,10 @@ Immutable computation IR shared by lowering, analysis, and code generation.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from operator import attrgetter
+from pathlib import PurePath
 from typing import overload
 
 # The length a symbol's name in the generated code is kept within: the Fortran C
@@ -31,6 +32,10 @@ class FileLine:
 
     path: str
     line: int = 1
+
+    def drop_folder(self) -> FileLine:
+        """Keep the name of the file alone, as ``cdu.f90``."""
+        return replace(self, path=PurePath(self.path).name)
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,16 @@ class SourceLocation:
 
         calls = " -> ".join(str(call) for call in self.inlined_through_chain)
         return f"{origin} (inlined through {calls})"
+
+    def drop_folders(self) -> SourceLocation:
+        """Keep the names of its files alone, without their folders."""
+        return SourceLocation(
+            self.file_line.drop_folder(),
+            tuple(
+                replace(call, call_file_line=call.call_file_line.drop_folder())
+                for call in self.inlined_through_chain
+            ),
+        )
 
     def get_entry_file_line(self) -> FileLine:
         """

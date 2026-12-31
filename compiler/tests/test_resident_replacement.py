@@ -605,6 +605,7 @@ class AssignmentTarget(NamedTuple):
         AssignmentTarget("out%in", binding_arrow="=>"),
     ],
 )
+@pytest.mark.usefixtures("parse_anew")
 def test_defined_assignment_leaves_access_to_callee(
     tmp_path, case, explicit_call, target, binding_arrow
 ):

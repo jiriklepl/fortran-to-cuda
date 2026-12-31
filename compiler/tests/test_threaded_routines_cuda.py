@@ -123,7 +123,7 @@ OPAQUE_CASES = {
             declared="procedure(column), pointer :: at",
         )
     ),
-    # The sum that `column` keeps has no Entry either.
+    # They would share the sum that `column` keeps.
     "sums": ThreadCase(
         SUMMING
         + write_sweep(
@@ -180,14 +180,8 @@ def write_group(cases: dict[str, ThreadCase]) -> ProgramGroup:
     )
 
 
-@pytest.fixture(scope="module", name="threaded")
-def build_threaded(resident_builder):
-    return write_group(CASES).build(resident_builder, "threads").binaries
-
-
-@pytest.fixture(scope="module", name="checked")
-def build_checked(resident_builder):
-    return write_group(OPAQUE_CASES).build(resident_builder, "checks").binaries
+PROGRAMS = write_group(CASES)
+OPAQUE_PROGRAMS = write_group(OPAQUE_CASES)
 
 
 def run_threads(
@@ -216,30 +210,40 @@ def check_runs(
 
 
 @pytest.mark.parametrize("name", CASES)
-def test_threads_compute_values_of_native_program(threaded, name):
+def test_threads_compute_values_of_native_program(resident_builder, name):
     launches = CASES[name].launches
 
     # Threads that share an array do not show it in every run.
     runs = 1 if launches else 3
-    epoch = check_runs(threaded, f"epoch_{name}", launches, runs=runs)
-    outside = check_runs(threaded, f"outside_{name}", 0, runs=runs)
-    assert epoch == outside == "0\n"
+    for program, expected in (
+        (f"epoch_{name}", launches),
+        (f"outside_{name}", 0),
+    ):
+        _, binaries = PROGRAMS.build(resident_builder, "threads", program)
+        assert check_runs(binaries, program, expected, runs=runs) == "0\n"
 
 
 @pytest.mark.parametrize("name", ["threads", "lost", "sums"])
 @pytest.mark.parametrize("place", ["epoch", "outside"])
-def test_check_stops_call_of_several_threads_alone(checked, place, name):
-    launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0
-    assert check_runs(checked, f"{place}_serial", launches) == "0\n"
+def test_check_stops_call_of_several_threads(resident_builder, place, name):
+    program = f"{place}_{name}"
+    _, binaries = OPAQUE_PROGRAMS.build(resident_builder, "checks", program)
 
     # A team of one thread makes one call at a time.
-    program = checked[f"{place}_{name}"]
-    assert run_threads(program, threads=1).output == "0\n"
+    assert run_threads(binaries[program], threads=1).output == "0\n"
 
     with pytest.raises(AssertionError) as stopped:
-        run_threads(program)
+        run_threads(binaries[program])
     message = f"columns_{name}::column is selected for the device, but"
     assert str(stopped.value).count(message) == 1
+
+
+@pytest.mark.parametrize("place", ["epoch", "outside"])
+def test_check_leaves_call_of_one_thread(resident_builder, place):
+    program = f"{place}_serial"
+    _, binaries = OPAQUE_PROGRAMS.build(resident_builder, "checks", program)
+    launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0
+    assert check_runs(binaries, program, launches) == "0\n"
 
 
 def test_threads_leave_domain_alone(tmp_path, resident_builder):

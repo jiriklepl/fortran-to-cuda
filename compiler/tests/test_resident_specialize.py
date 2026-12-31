@@ -3465,8 +3465,6 @@ CALL_STEP_IN_MODE_2 = dedent("""\
     """)
 
 # `count` calls a function of `omp_lib`, with OpenMP.
-# `step` cannot use `omp_lib` itself: a module that no source holds may give
-# `mode` another meaning there.
 COUNT_THREAD = dedent("""\
     subroutine count()
       !$ use omp_lib
@@ -4434,9 +4432,9 @@ def test_routine_that_runs_directive_of_other_sentinel_is_refused(
     [
         pytest.param(
             "call count()\n",
-            COUNT_THREAD,
+            COUNT_THREAD.replace("omp_lib", "threads").replace("omp_", ""),
             ("MPI_*",),
-            "omp_get_thread_num",
+            "get_thread_num",
             id="function that outside code does not name",
         ),
     ],

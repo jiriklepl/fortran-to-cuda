@@ -91,9 +91,6 @@ SMALL_ARRAY_ELEMENTS = 16
 # ``!GCC$ ivdep`` is about the loop after it, unlike ``!GCC$ attributes``.
 _LOOP_DIRECTIVE = re.compile(r"(?i)\s*!(?:gcc|dir|dec)\$(?!\s*attributes\b)")
 
-# An empty line or a comment, but not ``!$ i = 1``.
-_NO_STATEMENT = re.compile(r"\s*(?:$|!(?!\$[\s&]))")
-
 
 INPUT_OUTPUT_STATEMENTS = frozenset(
     {
@@ -1065,7 +1062,7 @@ def insert_at_start(
         for item in list_children(execution)
         if (span := find_line_span(item)) is not None
     )
-    while _NO_STATEMENT.match(lines[line - 2]):
+    while lines[line - 2].lstrip()[:1] in ("", "!"):
         line -= 1
         if _LOOP_DIRECTIVE.match(lines[line - 1]):
             start = line

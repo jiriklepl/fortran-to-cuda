@@ -21,7 +21,7 @@ from typing import Any
 from compiler.frontend.source_effects import SourceEffects
 from compiler.frontend.syntax import is_declared_pure, kind_of, walk_ancestors
 from compiler.ir import CompilationError
-from compiler.resident.change_summaries import write_openmp_source
+from compiler.resident.editing import replace_openmp_sentinels
 from compiler.scopes.reach import compute_closure
 from compiler.scopes.resident_addresses import get_address_proof
 from compiler.scopes.resident_callbacks import collect_callbacks
@@ -201,8 +201,7 @@ def list_threaded_routines(
     List the **Threaded routines** of some sources (see
     ``find_threaded_routines``).
 
-    The texts are read as a compiler with OpenMP reads them, so a call on a
-    ``!$`` line counts.
+    A call that an edit of the project writes on a ``!$`` line counts, too.
     """
     texts = list(texts)
     if not any("$omp" in text.lower() for text in texts):
@@ -212,7 +211,7 @@ def list_threaded_routines(
         paths: list[Path] = []
         for number, text in enumerate(texts):
             path = Path(directory, f"source{number}.f90")
-            path.write_text(write_openmp_source(text))
+            path.write_text(replace_openmp_sentinels(text))
             paths.append(path)
 
         # The passes read these sources next.
@@ -430,9 +429,10 @@ def export_resident_entries(
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
     each with its span, the arrays and whether a residency directive directly
-    precedes it or sits inside it (``acknowledged``). They run beside the
-    entries, so each one that touches an array an entry binds needs the host to
-    hold current values.
+    precedes it or sits inside it (``acknowledged``). Inside, a directive that
+    names only what the compiler added does not count, and neither does the
+    ``!$fort host`` of an inner loop. They run beside the entries, so each one
+    that touches an array an entry binds needs the host to hold current values.
 
     A loop whose body holds a nest beside other statements, or one nest
     while its iterations may depend on each other (see ``resident_loops``), may

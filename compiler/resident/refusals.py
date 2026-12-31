@@ -28,18 +28,14 @@ from typing import NamedTuple
 from fparser.two.utils import FortranSyntaxError
 
 from compiler.frontend.accepted_forms import Refusal, find_refusals
-from compiler.frontend.syntax import parse_fortran
-from compiler.ir import FileLine
-from compiler.resident.configure import preprocess
+from compiler.ir import CompilationError, FileLine
+from compiler.resident.configure import parse_configured, preprocess
 from compiler.resident.editing import (
     normalize_line_ends,
-    uncomment_openmp_lines,
+    replace_openmp_sentinels,
 )
 from compiler.resident.routines import list_routines
 from compiler.scopes.line_maps import LineMap
-
-# Where the parser says that a text is no valid Fortran.
-_ERROR_LINE = re.compile(r"at line (\d+)")
 
 # How only fixed form starts a line that OpenMP reads: ``C$OMP`` or ``C$ 10``.
 _FIXED_SENTINEL = re.compile(r"(?i)[c*]\$(?:omp|[\s\d])")
@@ -64,45 +60,17 @@ def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
     """
     List the forms of a preprocessed source that are not accepted.
 
-    The passes read a line that only OpenMP compiles, such as ``!$ goto 10``,
-    as a comment, so a form on such a line stops the preparation.
-    So does any line that OpenMP reads but the passes do not: ``C$OMP DO``.
+    The text comes from ``replace_openmp_sentinels``: a line that only OpenMP
+    compiles, such as ``!$ goto 10``, is one like any other. A line of fixed
+    form that starts with ``C$`` is not, so it stops the preparation.
     """
-    found = _read_forms(text)
-    for refusal, routine in found:
-        yield RefusedForm(refusal.form, line_map[refusal.line - 1], routine)
-
     for index, line in enumerate(text.splitlines()):
         if _FIXED_SENTINEL.match(line):
             form = "an OpenMP line that starts with C$ or *$ in place of !$"
             yield RefusedForm(form, line_map[index], None)
             break
 
-    built = uncomment_openmp_lines(text)
-    if built == text:
-        return
-
-    try:
-        hidden = [refusal for refusal, _ in _read_forms(built)]
-    except FortranSyntaxError as error:
-        found_line = _ERROR_LINE.search(str(error))
-        line = 1 if found_line is None else int(found_line[1])
-        hidden = [Refusal("source code that it cannot read", line)]
-
-    shown = {refusal for refusal, _ in found}
-    for form, line in dict.fromkeys(hidden):
-        if (form, line) not in shown:
-            yield RefusedForm(
-                f"{form} in a build with OpenMP", line_map[line - 1], None
-            )
-
-
-def _read_forms(text: str) -> list[tuple[Refusal, str | None]]:
-    """
-    Read the forms of a text that are not accepted, each with the qualified
-    name of the **Routine** it concerns, or None for the whole source.
-    """
-    tree = parse_fortran(text)
+    tree = parse_configured(text, line_map)
     source, routines = find_refusals(tree)
     found: list[tuple[Refusal, str | None]] = [
         (refusal, None) for refusal in source
@@ -113,7 +81,8 @@ def _read_forms(text: str) -> list[tuple[Refusal, str | None]]:
             for routine in list_routines(tree)
             if id(routine.node) in routines
         )
-    return found
+    for refusal, routine in found:
+        yield RefusedForm(refusal.form, line_map[refusal.line - 1], routine)
 
 
 def _check_source(
@@ -124,9 +93,13 @@ def _check_source(
         output = preprocess(path, fortran, defines, include)
         return list(
             list_refused_forms(
-                normalize_line_ends(output.text), output.line_map
+                replace_openmp_sentinels(normalize_line_ends(output.text)),
+                output.line_map,
             )
         )
+    except CompilationError as error:
+        # It names the line of the user's source.
+        return str(error)
     except (
         FortranSyntaxError,
         OSError,

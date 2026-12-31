@@ -256,15 +256,18 @@ def test_loops_that_only_choose_array_run_every_sum_before_values_come_back():
     # The loops are written three times: they count the lists, they start the
     # sum of each, and after one trip for the values of all of them they add
     # each list's values.
-    assert (
-        through.count(
-            dedent("""\
-                do j = 1, 2
-                      do i = 1, 6
-                """)
-        )
-        == 3
-    )
+    # The first and the last are host code that needs no **Host access**.
+    loops = dedent("""\
+        do j = 1, 2
+              do i = 1, 6
+        """)
+    host_loops = dedent("""\
+        do j = 1, 2
+                !$fort host
+              do i = 1, 6
+                !$fort host
+        """)
+    assert (through.count(loops), through.count(host_loops)) == (1, 2)
     order = [
         "fort_red1_lists = fort_red1_list\n",
         "if (.not. allocated(fort_red1_q1)) allocate(fort_red1_q1(max(1, 256 * fort_red1_lists)))\n",
@@ -1355,7 +1358,7 @@ def test_nest_without_elements_is_not_split_for_rejected_accumulation(body):
         "integer :: i\n", "integer :: i\n    real(8), save :: last, other\n"
     )
     _, (record,) = lower_reductions(source, ["sweep::step"])
-    assert "last is not local" in record.get("reason", "")
+    assert "last may be read elsewhere" in record.get("reason", "")
 
 
 @pytest.mark.parametrize("scalar", ["last", "p"])

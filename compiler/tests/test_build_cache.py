@@ -12,6 +12,7 @@ import pytest
 from compiler.resident import build as resident_build
 from compiler.resident.build import (
     Toolchain,
+    build_project,
     build_runtime_library,
     copy_compiler_checks,
     fill_cache_entry,
@@ -213,6 +214,38 @@ def test_runtime_library_is_compiled_once_per_key(tmp_path, fake_toolchain):
     assert fake_toolchain[-2][0] != toolchain
 
 
+@pytest.mark.parametrize("cached", [True, False])
+def test_only_build_with_cache_keeps_objects(
+    cached, tmp_path, monkeypatch, fake_toolchain
+):
+    kept = []
+
+    def record(directory, *, keep_objects=False, **options):
+        # The empty project of the toolchain has no CUDA source.
+        if not directory.name.startswith("toolchain-"):
+            kept.append(keep_objects)
+
+    monkeypatch.setattr(resident_build, "configure_and_compile", record)
+    build_project(
+        tmp_path / "app",
+        "app",
+        [],
+        [],
+        toolchain=Toolchain.resolve(
+            fortran="fc", cxx="cxx", nvcc="nvcc", architecture="86"
+        ),
+        jobs=1,
+        cache=tmp_path / "cache" if cached else None,
+        definitions=(),
+        fortran_options=(),
+        strict_fp=True,
+        include_directories=(),
+    )
+
+    # The runtime library, then the application
+    assert kept == [cached, cached]
+
+
 def test_runtime_library_is_static_library_of_runtime_sources(
     tmp_path, fake_toolchain
 ):
@@ -237,7 +270,7 @@ def test_runtime_import_names_archive_and_modules(tmp_path, fake_toolchain):
         set_target_properties(resident_runtime PROPERTIES
           IMPORTED_LOCATION "{tmp_path}/runtime-library/build/libruntime_objects.a"
           IMPORTED_LINK_INTERFACE_LANGUAGES "CXX;CUDA;Fortran"
-          INTERFACE_INCLUDE_DIRECTORIES "{tmp_path}/runtime-library/build/runtime-modules"
+          INTERFACE_INCLUDE_DIRECTORIES "$<$<COMPILE_LANGUAGE:Fortran>:{tmp_path}/runtime-library/build/runtime-modules>"
           INTERFACE_LINK_LIBRARIES "CUDA::cudart;OpenMP::OpenMP_Fortran"
         )""")
 

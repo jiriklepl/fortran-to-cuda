@@ -1154,3 +1154,38 @@ def test_call_through_dummy_argument_takes_index_array(tmp_path, declaration):
         text.index("subroutine touch") : text.index("xis(5) = xis(4)")
     ]
     assert write_taken("xis") in before
+
+
+@pytest.mark.parametrize(
+    ("directive", "gets_access"),
+    [("!$fort observe(x)", False), ("! Print.", True)],
+)
+def test_loop_with_directive_of_application_gets_no_access(
+    tmp_path, directive, gets_access
+):
+    module = dedent(f"""\
+        module work
+        contains
+        subroutine step(x, k)
+          integer, intent(inout) :: x(:)
+          integer, intent(in) :: k
+          integer :: i, trip
+          do i = 1, size(x)
+            x(i) = x(i) + 1
+          end do
+          do trip = 1, 2
+            select case (k + 1)
+            case (2)
+              {directive}
+              print *, x(1)
+            end select
+          end do
+        end subroutine
+        end module
+        """)
+    _, texts = prepare_sources(
+        tmp_path, {"work.f90": module}, ("work::step",), minimum_nests=0
+    )
+    _, _, below = texts["work.f90"].partition("do i = 1, size(x)")
+    ahead, _, _ = below.partition("do trip = 1, 2")
+    assert ("resident%observe" in ahead) == gets_access

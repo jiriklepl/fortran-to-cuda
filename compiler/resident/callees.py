@@ -78,7 +78,6 @@ from compiler.frontend.syntax import (
     list_operands,
     list_parts,
     list_prefix_specs,
-    list_procedure_statement_names,
     list_reference_parts,
     list_written_in,
     parse_alone,
@@ -92,7 +91,7 @@ from compiler.frontend.syntax import (
     walk_ancestors,
     walk_nodes,
 )
-from compiler.frontend.uses import read_use_statement
+from compiler.frontend.uses import OPENMP_MODULE, read_use_statement
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.intrinsics import INTRINSICS
 from compiler.ir.kinds import CHARACTER_KIND, DEFAULT_KIND, DOUBLE_KIND
@@ -106,6 +105,7 @@ from compiler.resident.associations import (
     is_implied_do_index,
 )
 from compiler.resident.names import (
+    ASSIGNMENT,
     DEFINED_OPERATIONS,
     DERIVED_TYPE,
     Entity,
@@ -119,6 +119,7 @@ from compiler.resident.names import (
     declaration_keeps_value,
     list_kind_names,
     list_path_parts,
+    list_specific_names,
     list_subscripts,
     read_derived_type_name,
     read_generic_specs,
@@ -209,9 +210,6 @@ _INTRINSIC_OPERATIONS = frozenset(
     }
 )
 
-
-# The generic spec of a defined assignment.
-_ASSIGNMENT = "assignment(=)"
 
 # Operations whose operands a Routine can receive as Actual arguments.
 OPERATIONS = DEFINED_OPERATIONS | _INTRINSIC_OPERATIONS | {"Assignment_Stmt"}
@@ -1098,7 +1096,7 @@ def _read_derived_types(
         for name, listed in each.generics.items():
             for spec in read_generic_specs(name) or {name}:
                 generic.setdefault(spec, set()).update(listed)
-                if spec != _ASSIGNMENT:
+                if spec != ASSIGNMENT:
                     continue
 
                 # A child can override a specific binding without repeating
@@ -1154,7 +1152,7 @@ def _read_derived_types(
                         for name in list_specific_names(item)
                     )
                     operators.setdefault(spec, []).append(targets)
-                    if spec == _ASSIGNMENT:
+                    if spec == ASSIGNMENT:
                         assignments.setdefault(id(owner), []).append(targets)
 
     bindings = _join_callee_groups(by_name)
@@ -1472,18 +1470,6 @@ def _bind(
             for body in callees.missing
         ),
     )
-
-
-def list_specific_names(block: Base) -> Iterator[str]:
-    """
-    List the names of the routines of an interface block: those that its
-    PROCEDURE statements list, and those of its interface bodies.
-    """
-    for item in list_children(block):
-        if kind_of(item) == "Procedure_Stmt":
-            yield from list_procedure_statement_names(item)
-        elif (header := find_header(item)) is not None:
-            yield get_routine_name(header)
 
 
 class Call(NamedTuple):
@@ -1834,12 +1820,12 @@ def _resolve_visible_assignments(
                 continue
             used = read_use_statement(item)
             if used.only and not any(
-                entry.local == _ASSIGNMENT for entry in used.items
+                entry.local == ASSIGNMENT for entry in used.items
             ):
                 continue
             module = resolver.find_used(used)
             if module is not None and resolver.is_exported(
-                used.module, _ASSIGNMENT
+                used.module, ASSIGNMENT
             ):
                 pending.append(module)
     return join_callees(targets)
@@ -1890,7 +1876,7 @@ def list_hidden_calls(
         target = get_assignment_target(statement)
         value = get_assignment_value(statement)
         if not _is_intrinsic_assignment(target, value, statement, scopes):
-            operations.append((statement, frozenset({_ASSIGNMENT})))
+            operations.append((statement, frozenset({ASSIGNMENT})))
 
     def resolve_operations(specs: Iterable[str]) -> Callees:
         return join_callees(
@@ -1903,7 +1889,7 @@ def list_hidden_calls(
         return [
             Call(
                 _resolve_visible_assignments(statement, scopes, routines)
-                if _ASSIGNMENT in applicable
+                if ASSIGNMENT in applicable
                 else resolve_operations(applicable),
                 [],
                 implicit_binding=True,
@@ -2009,6 +1995,35 @@ def _may_be_redefined(operation: Base, scopes: Scopes) -> bool:
     )
     specs = read_generic_specs(f"operator({get_operator(operation)})")
     return visible.outside or bool(specs & visible.specs)
+
+
+def may_run_defined_assignment(statement: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether an assignment statement may call a routine in place of giving
+    its target a new value.
+
+    With an interface for ``assignment(=)``, ``p = a`` may for a derived type
+    ``a``. The routine may read ``p``, or leave it as it is.
+    ``p = 3`` of an INTEGER ``p`` never calls one. Nor does ``p = f()`` where
+    each routine takes a derived type or an array on the left side.
+    """
+    visible = read_redefinitions(
+        scopes, scopes.routine.list_blocks_at(statement)
+    )
+    target = get_assignment_target(statement)
+    if not (
+        visible.outside or ASSIGNMENT in visible.specs
+    ) or _is_intrinsic_assignment(
+        target, get_assignment_value(statement), statement, scopes
+    ):
+        return False
+
+    assigned = _read_operand_type(target, statement, scopes)
+    return (
+        visible.outside
+        or assigned is None
+        or not visible.assigned_ranks.isdisjoint({None, assigned.rank})
+    )
 
 
 def may_run_redefined_operator(node: Base, scopes: Scopes) -> bool:
@@ -3410,7 +3425,15 @@ def _resolve_name(
                 _resolve_intrinsic(original, call, of_module=True)
                 for original in origins.intrinsic
             ),
-            Callees(outside=(OutsideCode(),)) if origins.outside else Callees(),
+            # The OpenMP library calls back nothing, as if the description
+            # named it.
+            Callees(
+                outside=(
+                    OutsideCode(described=origins.outside == {OPENMP_MODULE}),
+                )
+            )
+            if origins.outside
+            else Callees(),
             # Where no scope names it, those modules may bring no such name:
             # it is an intrinsic or an external routine.
             # Where none of them may bring it, it is one of those alone.

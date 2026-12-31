@@ -3,12 +3,16 @@ A host statement that reads or changes data that entries keep on the device,
 between two calls of an entry: the values are the native program's.
 """
 
+from pathlib import Path
 from textwrap import dedent
+from typing import NamedTuple
 
 import pytest
 
 from compiler.tests.resident_application_support import (
+    GroupedProgram,
     build_and_run,
+    build_grouped,
     build_programs,
     count_launches,
     run_program,
@@ -84,10 +88,11 @@ FIELD_CHANGES, INDEX_CHANGES = (
 def run_host_change(tmp_path, resident_builder, host):
     """Run the program of ``host``, built once with others for its module."""
     group = HOST_GROUPS[host.module]
+    name = HOST_PROGRAMS[host]
     _, binaries = group.build(
-        resident_builder, "host_" + HOST_MODULES[host.module]
+        resident_builder, "host_" + HOST_MODULES[host.module], name
     )
-    return run_twins(binaries, HOST_PROGRAMS[host], tmp_path)
+    return run_twins(binaries, name, tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -249,175 +254,24 @@ def test_write_through_dummy_argument_reaches_index_check(
     assert count_launches(device.trace) == 1, "\n".join(device.trace[-40:])
 
 
-def check_component_sum(binaries, expected, launches):
-    """Compare native and resident results with each queue setting."""
-    native = run_program(binaries["check_sum-native"])
-    assert native.output.split() == expected
+class Solver(NamedTuple):
+    """A module ``fft_dp`` for a program that sums one of its components."""
 
-    for queue in ("1", "0"):
-        device = run_program(
-            binaries["check_sum"],
-            FORT_RUNTIME_TRACE="1",
-            FORT_SCOPE_GRAPH_QUEUE=queue,
-        )
-        assert count_launches(device.trace) == launches, "\n".join(device.trace)
-        assert device.output == native.output, f"FORT_SCOPE_GRAPH_QUEUE={queue}"
+    text: str
+    launches: int
 
+    # What the program prints: the sum and the first element.
+    printed: tuple[str, str] = ("4", "2")
 
-@pytest.mark.parametrize(
-    "case", CALLBACKS.select(sample=CUDA_CALLBACKS), ids="-".join
-)
-def test_callback_keywords_component_sum(tmp_path, resident_builder, case):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"solver.f90": write_keyword_callback_solver(case)},
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::*",),
-    )
-    check_component_sum(binaries, ["4", "2"], case.count_expected_launches())
+    # The selected routines of the module.
+    routines: tuple[str, ...] = ("init", "write_values")
+
+    # The other sources of the program.
+    others: tuple[Path, ...] = ()
 
 
-def build_solver(tmp_path, resident_builder, solver):
-    """Build the component sum with the caller and writer selected."""
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"solver.f90": solver},
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::init", "fft_dp::write_values"),
-    )
-    return binaries
-
-
-@pytest.mark.parametrize(
-    ("solver", "launches"),
-    [
-        pytest.param(write_solver("integer"), 1, id="default"),
-        pytest.param(write_solver("integer(c_int)"), 0, id="c_int"),
-        pytest.param(
-            write_solver("integer(c_int32_t)", "integer(c_int)"),
-            0,
-            id="c_int32_t",
-        ),
-        pytest.param(
-            write_solver("integer(kind(c_int))", "integer(c_int)"), 0, id="kind"
-        ),
-        pytest.param(write_reentering_solver("integer"), 1, id="enter-default"),
-        pytest.param(write_reentering_solver("integer(c_int)"), 0, id="enter"),
-        pytest.param(
-            write_reentering_solver("integer(c_int)", indirect=True),
-            0,
-            id="enter-indirect",
-        ),
-        pytest.param(
-            write_activating_solver(
-                "integer", "if (activate()) call write_values(d%bcs)"
-            ),
-            1,
-            id="if-default",
-        ),
-        pytest.param(
-            write_activating_solver(
-                "integer(c_int)", "if (activate()) call write_values(d%bcs)"
-            ),
-            0,
-            id="if",
-        ),
-        pytest.param(
-            write_activating_solver(
-                "integer(c_int)",
-                "call write_values(d%bcs(merge(1,2,activate()):))",
-            ),
-            0,
-            id="subscript",
-        ),
-        pytest.param(
-            write_forwarding_pointer_solver(), 0, id="forwarded-pointer"
-        ),
-        pytest.param(
-            write_indirect_function_solver(block=True), 0, id="block-pointer"
-        ),
-        pytest.param(write_forwarding_solver(), 0, id="forwarded"),
-        pytest.param(write_polymorphic_solver(), 0, id="polymorphic"),
-        pytest.param(
-            write_polymorphic_solver("integer"), 1, id="polymorphic-default"
-        ),
-        pytest.param(
-            write_shaped_solver("dimension a(6)", implicit=True),
-            0,
-            id="implicit",
-        ),
-        pytest.param(
-            write_shaped_solver("dimension a(6)", "integer", implicit=True),
-            1,
-            id="implicit-default",
-        ),
-        pytest.param(write_shaped_solver("dimension a(6)"), 0, id="dimension"),
-        pytest.param(
-            write_shaped_solver("dimension a(6)", "integer"),
-            1,
-            id="dimension-default",
-        ),
-        pytest.param(write_indirect_solver("integer"), 1, id="pointer-default"),
-        pytest.param(write_indirect_solver("integer(c_int)"), 0, id="pointer"),
-        pytest.param(write_indirect_function_solver(), 0, id="function"),
-        pytest.param(
-            write_separate_pointer_solver(block=True), 0, id="separate"
-        ),
-        pytest.param(write_component_function_solver(), 0, id="member"),
-        pytest.param(
-            write_external_solver("integer, external :: q"), 0, id="external"
-        ),
-        pytest.param(
-            write_host_callback_solver("update", "v = q(d%bcs)"),
-            0,
-            id="host-callback",
-        ),
-        pytest.param(write_pure_reader_solver(), 0, id="pure-reader"),
-        pytest.param(write_pointed_solver("integer(c_int)"), 0, id="pointed"),
-        pytest.param(write_pointed_solver("integer"), 1, id="pointed-default"),
-        pytest.param(write_bound_function_solver(), 0, id="binding"),
-        pytest.param(write_parent_solver(), 0, id="parent"),
-        pytest.param(write_imported_solver(block=True), 0, id="imported"),
-        pytest.param(
-            write_repeated_solver(pointer_first=True), 0, id="repeated"
-        ),
-        pytest.param(write_nested_solver("q"), 0, id="nested-pointer"),
-        pytest.param(write_nested_solver("update"), 0, id="nested"),
-        pytest.param(write_hidden_solver(), 1, id="hidden"),
-        pytest.param(write_shadowed_solver(), 0, id="shadowed"),
-        pytest.param(write_block_solver(), 0, id="block"),
-        pytest.param(write_block_solver(imported=True), 0, id="block-use"),
-    ],
-)
-def test_component_sum_reads_values_written_by_dummy_argument(
-    tmp_path, resident_builder, solver, launches
-):
-    binaries = build_solver(tmp_path, resident_builder, solver)
-    check_component_sum(binaries, ["4", "2"], launches)
-
-
-@pytest.mark.parametrize(
-    "solver",
-    [
-        pytest.param(write_labelled_solver(), id="plain"),
-        pytest.param(write_while_solver(), id="while"),
-    ],
-)
-def test_component_sum_includes_both_updates(
-    tmp_path, resident_builder, solver
-):
-    binaries = build_solver(tmp_path, resident_builder, solver)
-    check_component_sum(binaries, ["6", "3"], 0)
-
-
-@pytest.mark.parametrize(
-    ("type_spec", "launches"), [("integer", 2), ("integer(c_int)", 0)]
-)
-def test_component_sum_includes_change_by_unresolved_call(
-    tmp_path, resident_builder, type_spec, launches
-):
+def write_unresolved_call_solver(type_spec: str) -> str:
+    """Write a solver that also passes the component to an unknown routine."""
     interface = dedent("""\
         interface
           subroutine unknown(a) bind(c, name="increment")
@@ -430,43 +284,207 @@ def test_component_sum_includes_change_by_unresolved_call(
         call write_values(d%bcs)
         call unknown(d%bcs)
         call write_values(d%bcs)""")
-    solver = (
+    return (
         write_solver(type_spec)
         .replace("type solver", interface + "type solver")
         .replace("call write_values(d%bcs)", changes)
     )
 
-    _, binaries = build_programs(
-        tmp_path,
+
+CALLBACK_SOLVERS = {
+    "-".join(case): Solver(
+        write_keyword_callback_solver(case),
+        case.count_expected_launches(),
+        routines=("*",),
+    )
+    for case in CALLBACKS.select(sample=CUDA_CALLBACKS)
+}
+
+WRITING_SOLVERS = {
+    "default": Solver(write_solver("integer"), 1),
+    "c_int": Solver(write_solver("integer(c_int)"), 0),
+    "c_int32_t": Solver(
+        write_solver("integer(c_int32_t)", "integer(c_int)"), 0
+    ),
+    "kind": Solver(write_solver("integer(kind(c_int))", "integer(c_int)"), 0),
+    "enter-default": Solver(write_reentering_solver("integer"), 1),
+    "enter": Solver(write_reentering_solver("integer(c_int)"), 0),
+    "enter-indirect": Solver(
+        write_reentering_solver("integer(c_int)", indirect=True), 0
+    ),
+    "if-default": Solver(
+        write_activating_solver(
+            "integer", "if (activate()) call write_values(d%bcs)"
+        ),
+        1,
+    ),
+    "if": Solver(
+        write_activating_solver(
+            "integer(c_int)", "if (activate()) call write_values(d%bcs)"
+        ),
+        0,
+    ),
+    "subscript": Solver(
+        write_activating_solver(
+            "integer(c_int)",
+            "call write_values(d%bcs(merge(1,2,activate()):))",
+        ),
+        0,
+    ),
+    "forwarded-pointer": Solver(write_forwarding_pointer_solver(), 0),
+    "block-pointer": Solver(write_indirect_function_solver(block=True), 0),
+    "forwarded": Solver(write_forwarding_solver(), 0),
+    "polymorphic": Solver(write_polymorphic_solver(), 0),
+    "polymorphic-default": Solver(write_polymorphic_solver("integer"), 1),
+    "implicit": Solver(write_shaped_solver("dimension a(6)", implicit=True), 0),
+    "implicit-default": Solver(
+        write_shaped_solver("dimension a(6)", "integer", implicit=True), 1
+    ),
+    "dimension": Solver(write_shaped_solver("dimension a(6)"), 0),
+    "dimension-default": Solver(
+        write_shaped_solver("dimension a(6)", "integer"), 1
+    ),
+    "pointer-default": Solver(write_indirect_solver("integer"), 1),
+    "pointer": Solver(write_indirect_solver("integer(c_int)"), 0),
+    "function": Solver(write_indirect_function_solver(), 0),
+    "separate": Solver(write_separate_pointer_solver(block=True), 0),
+    "member": Solver(write_component_function_solver(), 0),
+    "external": Solver(write_external_solver("integer, external :: q"), 0),
+    "host-callback": Solver(
+        write_host_callback_solver("update", "v = q(d%bcs)"), 0
+    ),
+    "pure-reader": Solver(write_pure_reader_solver(), 0),
+    "pointed": Solver(write_pointed_solver("integer(c_int)"), 0),
+    "pointed-default": Solver(write_pointed_solver("integer"), 1),
+    "binding": Solver(write_bound_function_solver(), 0),
+    "parent": Solver(write_parent_solver(), 0),
+    "imported": Solver(write_imported_solver(block=True), 0),
+    "repeated": Solver(write_repeated_solver(pointer_first=True), 0),
+    "nested-pointer": Solver(write_nested_solver("q"), 0),
+    "nested": Solver(write_nested_solver("update"), 0),
+    "hidden": Solver(write_hidden_solver(), 1),
+    "shadowed": Solver(write_shadowed_solver(), 0),
+    "block": Solver(write_block_solver(), 0),
+    "block-use": Solver(write_block_solver(imported=True), 0),
+}
+
+UPDATING_SOLVERS = {
+    "plain": Solver(write_labelled_solver(), 0, printed=("6", "3")),
+    "while": Solver(write_while_solver(), 0, printed=("6", "3")),
+}
+
+UNRESOLVED_CALL_SOLVERS = {
+    f"unresolved-{type_spec}": Solver(
+        write_unresolved_call_solver(type_spec),
+        launches,
+        printed=("7", "4"),
+        routines=("*",),
+        others=(RESIDENT / "components/increment.f90",),
+    )
+    for type_spec, launches in (("integer", 2), ("integer(c_int)", 0))
+}
+
+READING_SOLVERS = {
+    f"{name}-{type_spec}": Solver(
+        write_reading_solver(statement, type_spec, loop=True),
+        0,
+        printed=("5", "2"),
+        routines=("*",),
+    )
+    for name, statement in {
+        "argument": "t = consume((d%bcs))",
+        "selector": READ_ASSOCIATED_COMPONENT,
+    }.items()
+    for type_spec in ("integer", "integer(c_int)")
+}
+
+SOLVERS = {
+    **CALLBACK_SOLVERS,
+    **WRITING_SOLVERS,
+    **UPDATING_SOLVERS,
+    **UNRESOLVED_CALL_SOLVERS,
+    **READING_SOLVERS,
+}
+
+
+SOLVER_PROGRAMS = {name: f"sum_{number}" for number, name in enumerate(SOLVERS)}
+
+# Few enough programs that the test workers can build groups side by side.
+SOLVERS_PER_GROUP = 14
+
+
+def group_solvers(name: str) -> dict[str, GroupedProgram]:
+    """Write the program of a solver and the others that it is built with."""
+    names = list(SOLVERS)
+    first = names.index(name) // SOLVERS_PER_GROUP * SOLVERS_PER_GROUP
+    return {
+        SOLVER_PROGRAMS[other]: GroupedProgram(
+            {"solver.f90": SOLVERS[other].text}
+            | {path.name: path for path in SOLVERS[other].others},
+            RESIDENT / "components/sum.f90",
+            tuple(f"fft_dp::{routine}" for routine in SOLVERS[other].routines),
+        )
+        for other in names[first : first + SOLVERS_PER_GROUP]
+    }
+
+
+def check_component_sum(resident_builder, name: str) -> None:
+    """Compare native and resident results with each queue setting."""
+    solver = SOLVERS[name]
+    program = SOLVER_PROGRAMS[name]
+
+    # One solver can keep the Nests of a whole application on the host.
+    # Prepared together, each would hide whether the others do so too.
+    group = group_solvers(name)
+    _, binaries = build_grouped(
         resident_builder,
-        {
-            "solver.f90": solver,
-            "increment.f90": RESIDENT / "components/increment.f90",
-        },
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::*",),
+        f"solvers_{next(iter(group))}",
+        group,
+        program,
+        joint=False,
     )
 
-    check_component_sum(binaries, ["7", "4"], launches)
+    native = run_program(binaries[f"{program}-native"])
+    assert native.output.split() == list(solver.printed)
+
+    for queue in ("1", "0"):
+        device = run_program(
+            binaries[program],
+            FORT_RUNTIME_TRACE="1",
+            FORT_SCOPE_GRAPH_QUEUE=queue,
+        )
+        assert count_launches(device.trace) == solver.launches, "\n".join(
+            device.trace
+        )
+        assert device.output == native.output, f"FORT_SCOPE_GRAPH_QUEUE={queue}"
 
 
-@pytest.mark.parametrize("type_spec", ["integer", "integer(c_int)"])
-@pytest.mark.parametrize(
-    "statement",
-    [
-        pytest.param("t = consume((d%bcs))", id="argument"),
-        pytest.param(READ_ASSOCIATED_COMPONENT, id="selector"),
-    ],
-)
-def test_parenthesized_component_reader_sees_each_host_write(
-    tmp_path, resident_builder, type_spec, statement
+@pytest.mark.parametrize("name", CALLBACK_SOLVERS)
+def test_callback_keywords_component_sum(resident_builder, name):
+    check_component_sum(resident_builder, name)
+
+
+@pytest.mark.parametrize("name", WRITING_SOLVERS)
+def test_component_sum_reads_values_written_by_dummy_argument(
+    resident_builder, name
 ):
-    solver = write_reading_solver(statement, type_spec, loop=True)
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"solver.f90": solver},
-        {"check_sum": RESIDENT / "components/sum.f90"},
-        ("fft_dp::*",),
-    )
-    check_component_sum(binaries, ["5", "2"], 0)
+    check_component_sum(resident_builder, name)
+
+
+@pytest.mark.parametrize("name", UPDATING_SOLVERS)
+def test_component_sum_includes_both_updates(resident_builder, name):
+    check_component_sum(resident_builder, name)
+
+
+@pytest.mark.parametrize("name", UNRESOLVED_CALL_SOLVERS)
+def test_component_sum_includes_change_by_unresolved_call(
+    resident_builder, name
+):
+    check_component_sum(resident_builder, name)
+
+
+@pytest.mark.parametrize("name", READING_SOLVERS)
+def test_parenthesized_component_reader_sees_each_host_write(
+    resident_builder, name
+):
+    check_component_sum(resident_builder, name)

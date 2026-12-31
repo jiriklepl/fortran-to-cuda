@@ -21,6 +21,7 @@ from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.offload.config import OffloadConfig
 from compiler.tests.ir_support import narrow
 from compiler.tests.native_support import (
+    compile_cuda,
     find_cuda_architecture,
     get_nvcc_command,
 )
@@ -91,19 +92,14 @@ def _compile_cuda(
     nvcc: list[str], source: str, target: str, directory: Path, runtime: Path
 ) -> None:
     """Compile a CUDA source of the directory against the runtime's headers."""
-    _run(
-        [
-            *nvcc,
-            "-std=c++17",
-            *list_cuda_compile_options(),
-            "-I",
-            str(runtime),
-            "-c",
-            source,
-            "-o",
-            target,
-        ],
-        directory,
+    compile_cuda(
+        nvcc,
+        directory / source,
+        directory / target,
+        "-std=c++17",
+        *list_cuda_compile_options(),
+        *("-I", runtime),
+        base=runtime.parent,
     )
 
 

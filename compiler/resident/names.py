@@ -64,12 +64,15 @@ from compiler.frontend.syntax import (
     get_parent,
     get_reference_name,
     get_result_name,
+    get_routine_name,
     kind_of,
     list_children,
     list_declared_names,
     list_entity_names,
     list_equivalence_objects,
     list_parts,
+    list_prefix_specs,
+    list_procedure_statement_names,
     read_generic_binding,
     read_specific_binding,
     require_part,
@@ -88,6 +91,8 @@ from compiler.resident.routines import (
     normalize,
     read_chain_scope_name,
     read_declarations,
+    read_header,
+    read_routine_name,
     read_separate_attributes,
 )
 
@@ -765,6 +770,10 @@ def _read_scope(node: Base, names: ScopeNames) -> _Scope:
     )
 
 
+# The generic spec of a defined assignment.
+ASSIGNMENT = "assignment(=)"
+
+
 def read_generic_specs(text: str) -> frozenset[str]:
     """
     Read the generic specs of operators and of assignment that a statement
@@ -775,6 +784,18 @@ def read_generic_specs(text: str) -> frozenset[str]:
         f"{kind.lower()}({_RELATIONAL.get(symbol.lower(), symbol.lower())})"
         for kind, symbol in _GENERIC_SPEC.findall(text)
     )
+
+
+def list_specific_names(block: Base) -> Iterator[str]:
+    """
+    List the names of the routines of an interface block: those that its
+    PROCEDURE statements list, and those of its interface bodies.
+    """
+    for item in list_children(block):
+        if kind_of(item) == "Procedure_Stmt":
+            yield from list_procedure_statement_names(item)
+        elif (header := find_header(item)) is not None:
+            yield get_routine_name(header)
 
 
 class Redefinitions(NamedTuple):
@@ -792,6 +813,10 @@ class Redefinitions(NamedTuple):
     # assignment or finalization a routine.
     outside: bool = False
 
+    # The ranks of the left sides without a derived type that the routines of
+    # assignment take, None where one may take any.
+    assigned_ranks: frozenset[int | None] = frozenset()
+
     def may_run(self) -> bool:
         """Tell whether a routine that no name shows may run."""
         return bool(self.specs) or self.outside
@@ -799,9 +824,13 @@ class Redefinitions(NamedTuple):
     def join(self, other: Redefinitions) -> Redefinitions:
         """Join what may run here and what may run by ``other``."""
         return Redefinitions(
-            self.specs | other.specs, self.outside or other.outside
+            self.specs | other.specs,
+            self.outside or other.outside,
+            self.assigned_ranks | other.assigned_ranks,
         )
 
+
+_ANY_RANK: frozenset[int | None] = frozenset({None})
 
 # What a module that uses itself, on the way, is taken to redefine.
 _ANY_REDEFINITION = Redefinitions(outside=True)
@@ -1025,7 +1054,7 @@ class Modules:
                 only = statement.only
                 if accessible and only:
                     redefinitions = redefinitions.join(
-                        Redefinitions(read_generic_specs(str(item)))
+                        self._read_specs(item, node)
                     )
                 redefinitions = redefinitions.join(
                     self._module_redefines(statement, accessible and not only)
@@ -1033,10 +1062,48 @@ class Modules:
             elif kind == "Generic_Binding" or (
                 kind == "Interface_Stmt" and accessible
             ):
-                redefinitions = redefinitions.join(
-                    Redefinitions(read_generic_specs(str(item)))
-                )
+                redefinitions = redefinitions.join(self._read_specs(item, node))
         return redefinitions
+
+    def _read_specs(self, statement: Base, scope: Base) -> Redefinitions:
+        """Read the generic specs that a statement of ``scope`` writes."""
+        specs = read_generic_specs(str(statement))
+        if ASSIGNMENT not in specs:
+            return Redefinitions(specs)
+
+        ranks = _ANY_RANK
+        if kind_of(statement) == "Interface_Stmt":
+            ranks = self._read_assigned_ranks(get_parent(statement), scope)
+        return Redefinitions(specs, assigned_ranks=ranks)
+
+    def _read_assigned_ranks(
+        self, interface: Base, scope: Base
+    ) -> frozenset[int | None]:
+        """
+        Read the ranks of the left sides that the routines of an interface of
+        ``scope`` take (see ``Redefinitions.assigned_ranks``).
+        """
+        written = {
+            read_routine_name(routine): routine
+            for routine in list_written_in(scope)
+        }
+        ranks: set[int | None] = set()
+        for name in list_specific_names(interface):
+            routine = written.get(name)
+            if routine is None:
+                return _ANY_RANK
+
+            left, *_ = list_dummy_names(routine)
+            declared = self.read_scope(routine).variables.get(left)
+            if declared is None:
+                return _ANY_RANK
+
+            if DERIVED_TYPE.fullmatch(normalize(declared.dtype)) is None:
+                elemental = "elemental" in list_prefix_specs(
+                    read_header(routine)
+                )
+                ranks.add(None if elemental else declared.rank)
+        return frozenset(ranks)
 
     def _module_redefines(
         self, used: UseStatement, accessible: bool
@@ -2290,12 +2357,12 @@ class Names(VisibleNames):
 
         # A saved variable keeps its value from one call to the next.
         saved = name not in self.dummies and self.keeps_value(declared)
-        if name in self.own and not saved and name not in self._named_inside:
+        if name in self.own and not saved and name not in self.named_inside:
             return Reach.NOTHING
         return Reach.CALLS
 
     @cached_property
-    def _named_inside(self) -> set[str]:
+    def named_inside(self) -> set[str]:
         """
         The names that the routine's internal routines name without declaring
         them: those of the routine, or of its hosts, that they may change.

@@ -11,6 +11,8 @@ from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.offload.config import OffloadConfig
 from compiler.tests.cli_support import run_compiler
+from compiler.tests.native_support import compile_cuda, get_nvcc_command
+from compiler.tests.resident_application_support import prepare_sources
 from compiler.tests.source_paths import NATIVE
 
 FILL = NATIVE / "fill_array.f90"
@@ -44,6 +46,51 @@ def test_emitted_entry_describes_files_written_without_runtime(
     }
 
 
+def test_generated_cuda_does_not_depend_on_folder_of_source(
+    tmp_path: Path,
+) -> None:
+    # An inlined Helper gives its loop a location in two files.
+    rows = dedent("""\
+        module rows
+        contains
+        subroutine fill_row(a, j, step)
+        real, intent(inout) :: a(:, :)
+        integer, intent(in) :: j, step
+        integer :: i
+        do i = 1, size(a, 1), step
+          a(i, j) = i + j
+        end do
+        end subroutine
+        end module
+        """)
+    field = dedent("""\
+        module field
+        use rows
+        contains
+        subroutine fill(a, step)
+        real, intent(inout) :: a(:, :)
+        integer, intent(in) :: step
+        integer :: j
+        do j = 1, size(a, 2), step
+          call fill_row(a, j, step)
+        end do
+        end subroutine
+        end module
+        """)
+    prepared = []
+    for name in ("one", "other"):
+        project, _ = prepare_sources(
+            tmp_path / name,
+            {"rows.f90": rows, "field.f90": field},
+            ("field::fill",),
+        )
+        (entry,) = project["entries"]
+        prepared.append((Path(entry) / "shared_entry.cu").read_text())
+
+    assert "DO stride must be nonzero" in prepared[0]
+    assert prepared[0] == prepared[1]
+
+
 def _compile_fortran_runtime(executable: str, output: Path) -> None:
     result = subprocess.run(
         [executable, "-c", "fort_scoped_memory.f90", "-o", "runtime.o"],
@@ -57,15 +104,9 @@ def _compile_fortran_runtime(executable: str, output: Path) -> None:
 
 
 @pytest.mark.native
-@pytest.mark.parametrize(
-    "compiler", [pytest.param("nvcc", marks=pytest.mark.cuda)]
-)
-def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
-    executable = shutil.which(compiler)
-    if executable is None:
-        pytest.skip(
-            f"Native capability unavailable: {compiler} is not installed"
-        )
+@pytest.mark.cuda
+def test_custom_common_header_compiles(tmp_path: Path) -> None:
+    nvcc = get_nvcc_command(None)
     generation = run_compiler(
         "--input",
         FILL,
@@ -80,16 +121,13 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
     assert generation.returncode == 0, generation.stdout + generation.stderr
     assert (tmp_path / "custom_support.cuh").is_file()
     assert not (tmp_path / "common_functions.cuh").exists()
-    source = "shared_entry.cu"
-    compilation = subprocess.run(
-        [executable, "-std=c++17", "-c", source, "-o", "generated.o"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
+    compile_cuda(
+        nvcc,
+        tmp_path / "shared_entry.cu",
+        tmp_path / "generated.o",
+        "-std=c++17",
+        base=tmp_path,
     )
-    assert compilation.returncode == 0, compilation.stdout + compilation.stderr
 
 
 def _write_entry_source(name: str) -> str:
@@ -218,18 +256,25 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
     assert generation.returncode == 0, generation.stdout + generation.stderr
     if compiler == "gfortran":
         _compile_fortran_runtime(executable, output)
-        arguments = ["-c", "shared_interface.f90"]
+        compilation = subprocess.run(
+            [executable, "-c", "shared_interface.f90", "-o", "generated.o"],
+            cwd=output,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert compilation.returncode == 0, (
+            compilation.stdout + compilation.stderr
+        )
     else:
-        arguments = ["-std=c++17", "-c", "shared_entry.cu"]
-    compilation = subprocess.run(
-        [executable, *arguments, "-o", "generated.o"],
-        cwd=output,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert compilation.returncode == 0, compilation.stdout + compilation.stderr
+        compile_cuda(
+            get_nvcc_command(None),
+            output / "shared_entry.cu",
+            output / "generated.o",
+            "-std=c++17",
+            base=output,
+        )
 
 
 @pytest.mark.native

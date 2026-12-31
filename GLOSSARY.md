@@ -70,6 +70,7 @@ application's description lists, such as an MPI routine that a source declares b
 changes only what the application hands it: its **Actual arguments**, which it may keep and change during a later
 call, as `MPI_Wait` completes an `MPI_Irecv`. A module that no source holds is taken to bring only names that the
 description's routine names and patterns match, such as `MPI_*`, and no name where the description lists none.
+`omp_lib` is an exception: FTC knows its names.
 _Avoid_: external routine (a routine outside any module, which the sources may hold), library (a static or shared
 library that the linker takes)
 
@@ -182,6 +183,11 @@ An array of derived type whose elements hold **Lists**, such as `points` in `poi
 The object that a type-bound call names before its binding, such as `self` in `call self%fill(a)`. The type that its
 declaration gives it tells which types' bindings the call may run.
 _Avoid_: passed object (a `NOPASS` binding has a receiver, but the call does not pass it)
+
+**Saved tree**:
+The parse tree of a source text that the compiler keeps on disk. A later process loads it instead of parsing the
+same text again.
+_Avoid_: cached tree, parse cache
 
 ## Arrays of constant size
 
@@ -311,4 +317,5 @@ definitions.
 A directory that builds share, where each **Runtime library** is compiled once for its sources, **Toolchain** and options,
 and an empty project is configured once for each **Toolchain**. A configure starts from the compiler checks of one
 already configured, so CMake does not identify the compilers again.
-_Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)
+_Avoid_: ccache (the compiler wrapper that keeps single CUDA objects, in a folder of its own; the build cache reuses
+whole libraries)

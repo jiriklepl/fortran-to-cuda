@@ -53,13 +53,14 @@ in rounding from a serial host sum. A nest in the body of another loop is
 rewritten only with the directive, whatever it accumulates: without it the
 outer loop may be a nest whose every iteration accumulates for itself.
 ``private`` names scalars the nest assigns that carry no value out of it;
-without it, such a scalar must be declared in the routine and not be named again
-after the nest.
+without it, such a scalar must be declared in the routine, and nothing may read
+the value that the nest leaves in it (see ``LaterReads``).
 
 A nest with the directive may accumulate scalars beside other assignments. It is
-split in two, each with the IFs around its statements
-(``_split_accumulations``). The accumulations go first where they read an
-element before the nest writes it, as here, and second otherwise:
+split in two, each with the IFs around its statements, where that lets one of
+the two leave the host (``_split_accumulations``). The accumulations go first
+where they read an element before the nest writes it, as here, and second
+otherwise:
 
     !$fort reduction(max: s)
     do i = 1, size(x)
@@ -113,7 +114,6 @@ from compiler.frontend.resolver import Resolver
 from compiler.frontend.syntax import (
     ASSOCIATION_HEADERS,
     find_header,
-    find_index_of,
     find_parent_begun_by,
     find_parent_of_kind,
     find_part,
@@ -133,7 +133,6 @@ from compiler.frontend.syntax import (
     parse_fortran_once,
     require_part,
     walk_ancestors,
-    walk_parent_pairs,
     widen_to_one_line_if,
 )
 from compiler.frontend.uses import read_use_statement
@@ -168,6 +167,7 @@ from compiler.resident.elements import (
     rewrite_element,
 )
 from compiler.resident.iteration_space import Row, are_disjoint, describe_row
+from compiler.resident.later_reads import LaterReads, find_carried
 from compiler.resident.names import (
     ALWAYS_CALLING,
     ELEMENTAL,
@@ -578,7 +578,9 @@ class _Scan(NamedTuple):
 
 
 def _scan(
-    nest: Base, names_only: bool = False, directives: bool = True
+    nest: Base,
+    names_only: bool = False,
+    left_out: Collection[str] | None = None,
 ) -> _Scan:
     """
     Scan ``nest`` for its loop variables, its assignments and anything else.
@@ -586,7 +588,10 @@ def _scan(
     Anything else is a reason: a directive inside the nest, a statement of
     another kind or a loop that does not count.
     With ``names_only``, an assignment to an element or a field is a reason
-    too. Without ``directives``, a directive is none.
+    too.
+    With ``left_out``, scan the nest that a split writes: without the
+    assignments to those variables and without comment lines, directives
+    included.
     """
     opening = read_line_span(nest)[0]
     scan = _Scan(set(), [], None)
@@ -597,7 +602,7 @@ def _scan(
             # A comment before the DO statement belongs to the construct, but
             # not to the loop.
             if (
-                directives
+                left_out is None
                 and _DIRECTIVE.match(str(node))
                 and node.item is not None
                 and node.item.span[0] > opening
@@ -613,7 +618,11 @@ def _scan(
             else:
                 scan.loop_variables.add(variable)
         elif kind == "Assignment_Stmt":
-            if names_only and kind_of(node.items[0]) != "Name":
+            target = get_assignment_target(node)
+            if left_out is not None and find_target_base(target) in left_out:
+                continue
+
+            if names_only and kind_of(target) != "Name":
                 reasons.append("an assignment to an array element or a field")
             else:
                 scan.assignments.append(node)
@@ -625,8 +634,6 @@ def _analyse(
     routine: _Routine,
     operators: Mapping[str, str],
     private: Collection[str],
-    lines: Sequence[str],
-    last_line: int,
     left_out: Collection[str] | None = None,
 ) -> _Nest | str | None:
     """
@@ -634,18 +641,16 @@ def _analyse(
     otherwise say why not.
 
     With ``left_out``, describe the nest that a split writes for the
-    accumulations: without the assignments to those scalars and without
-    comment lines, directives included.
+    accumulations, without the assignments to those variables (see ``_scan``).
     None for a nest that accumulates no scalar.
     A sum of reals needs a stated order, or a routine whose sums the description
     leaves in any order (``unordered``).
     """
-    scan = _scan(nest, names_only=True, directives=left_out is None)
+    scan = _scan(nest, names_only=True, left_out=left_out)
     assigned: dict[str, list[Base]] = {}
     for node in scan.assignments:
-        name = str(node.items[0]).lower()
-        if name not in (left_out or ()):
-            assigned.setdefault(name, []).append(node)
+        name = str(get_assignment_target(node)).lower()
+        assigned.setdefault(name, []).append(node)
 
     counts = Counter(list_names_in(nest))
     reductions: dict[str, str] = {}
@@ -739,12 +744,10 @@ def _analyse(
 
     temporaries = _collect_private_scalars(
         nest,
-        names,
+        routine,
         assigned,
         (innermost, loops[-1].variable),
         private,
-        lines,
-        last_line,
         accumulated=described,
     )
     if isinstance(temporaries, str):
@@ -754,12 +757,10 @@ def _analyse(
 
 def _collect_private_scalars(
     nest: Base,
-    names: Names,
+    routine: _Routine,
     assigned: Collection[str],
     innermost: tuple[Base, str],
     private: Collection[str],
-    lines: Sequence[str],
-    last_line: int,
     *,
     accumulated: Collection[str] = (),
 ) -> dict[str, str] | str:
@@ -771,21 +772,19 @@ def _collect_private_scalars(
 
     They are the scalars the nest ``assigned`` and the variables of the
     loops in the innermost prefix loop, which ``innermost`` gives with its own
-    variable, except the ``accumulated`` ones. Each is the routine's own and not
-    read after the nest, or a ``private`` clause names it, and no iteration
-    reads what one before it left.
+    variable, except the ``accumulated`` ones. Each is the routine's own and
+    nothing reads what the nest leaves in it (see ``LaterReads``), or a
+    ``private`` clause names it, and no iteration reads what one before it left.
     """
+    names, reads = routine.names, routine.later_reads
     loop, variable = innermost
     inner_variables = _scan(loop).loop_variables - {variable}
     escaping = collect_escaping_names(names.node)
     temporaries: dict[str, str] = {}
-    after = "".join(
-        read_code(line) + "\n"
-        for line in lines[read_line_span(nest)[1] : last_line]
-    )
-    following = _list_following_statements(nest, names.node)
+    scalars = (set(assigned) | inner_variables) - set(accumulated)
+    later = reads.find_later(nest, scalars.difference(private))
 
-    for name in sorted((set(assigned) | inner_variables) - set(accumulated)):
+    for name in sorted(scalars):
         declaration = names.find_host_declaration(name, nest)
         if (
             declaration is None
@@ -797,146 +796,22 @@ def _collect_private_scalars(
         if name not in private:
             # The rewritten nest computes it in a copy, so the variable itself
             # must not be needed afterwards.
-            if (
-                not names.declares(name)
-                or "save" in declaration.attributes
-                or name in escaping
-            ):
+            if not names.declares(name) or name in escaping:
                 return f"{name} is not local to the routine and no private clause names it"
-            if (
-                _find_first_read(following, {name}, set()) is not None
-                if following is not None
-                else compile_name_pattern(name).search(after)
-            ):
+            if reads.may_be_hidden(name):
+                return f"{name} may be read elsewhere and no private clause names it"
+            if name in later.certain:
                 return f"{name} is read after the nest and no private clause names it"
+            if name in later.unknown:
+                return f"{name} may be read after the nest and no private clause names it"
 
         temporaries[name] = declaration.dtype
 
-    carried = _find_first_read(Loop(loop).list_body(), set(temporaries), set())
-    if carried is not None:
+    for name in sorted(find_carried(Loop(loop).list_body(), temporaries)):
         # Each iteration computes in copies of its own: none sees the value an
         # iteration before it left.
-        return f"{carried} carries a value from one iteration to the next"
+        return f"{name} carries a value from one iteration to the next"
     return temporaries
-
-
-# The statements that end the part of a construct a statement stands in: what
-# runs next follows the construct.
-_PART_ENDS = frozenset(
-    {
-        "Else_If_Stmt",
-        "Else_Stmt",
-        "End_If_Stmt",
-        "Case_Stmt",
-        "End_Select_Stmt",
-        "End_Block_Stmt",
-        "End_Associate_Stmt",
-    }
-)
-
-
-def _list_following_statements(nest: Base, routine: Base) -> list[Base] | None:
-    """
-    List the statements that run after a nest, in their order, to the end of the
-    routine.
-
-    None where that is not known: the nest stands in a loop, whose next
-    iteration runs what stands before it.
-    """
-    found: list[Base] = []
-    for node, parent in walk_parent_pairs(nest):
-        if Loop.match(parent) is not None or not hasattr(parent, "content"):
-            return None
-
-        index = find_index_of(parent.content, node)
-        if kind_of(parent) == "Execution_Part":
-            return found + list(parent.content[index + 1 :])
-
-        for item in parent.content[index + 1 :]:
-            if kind_of(item) in _PART_ENDS:
-                break
-            found.append(item)
-    return None
-
-
-def _find_first_read(
-    statements: Sequence[Base], names: Collection[str], assigned: set[str]
-) -> str | None:
-    """
-    Find the first of ``names`` that the statements read before they assign it.
-
-    None where they read none so. ``assigned`` holds the names assigned
-    before the statements, and gets those that the statements assign in every
-    case.
-
-    A branch, and the body of a loop, may not run: what they assign counts
-    within them only, but for what all branches of an IF construct with an
-    ELSE assign. A loop leaves its variable assigned.
-    """
-
-    def find_first(read: Iterable[str]) -> str | None:
-        return next(
-            (name for name in read if name in names and name not in assigned),
-            None,
-        )
-
-    for node in statements:
-        kind = kind_of(node)
-        if kind == "Assignment_Stmt":
-            target = get_assignment_target(node)
-            found = find_first(
-                list_names_in(get_assignment_value(node))
-                + list_names_in(target)[1:]
-            )
-            if found is not None:
-                return found
-
-            if kind_of(target) == "Name":
-                assigned.add(str(target).lower())
-        elif kind == "If_Stmt":
-            found = find_first(
-                list_names_in(node.items[0])
-            ) or _find_first_read([node.items[1]], names, set(assigned))
-            if found is not None:
-                return found
-        elif kind == LOOP:
-            loop = Loop(node)
-            found = find_first(list_names_in(loop.limits)) or _find_first_read(
-                loop.list_body(),
-                names,
-                assigned | ({loop.variable} if loop.variable else set()),
-            )
-            if found is not None:
-                return found
-
-            if loop.variable:
-                assigned.add(loop.variable)
-        elif kind == "If_Construct":
-            # What every branch assigns is assigned after the construct, where
-            # one of them always runs.
-            branches: list[set[str]] = []
-            for item in node.content:
-                part = kind_of(item)
-                if part in {"If_Then_Stmt", "Else_If_Stmt", "Else_Stmt"}:
-                    branches.append(set(assigned))
-                    found = (
-                        find_first(list_names_in(item.items[0]))
-                        if part != "Else_Stmt"
-                        else None
-                    )
-                elif part not in {"End_If_Stmt", "Comment"}:
-                    found = _find_first_read([item], names, branches[-1])
-                else:
-                    found = None
-                if found is not None:
-                    return found
-            if any(kind_of(item) == "Else_Stmt" for item in node.content):
-                assigned.update(set.intersection(*branches))
-        elif kind != "Comment":
-            found = find_first(list_names_in(node))
-            if found is not None:
-                return found
-    return None
 
 
 def _find_nest_over_one_array(nest: Base) -> Base:
@@ -1621,6 +1496,10 @@ class _Routine:
     @cached_property
     def names(self) -> Names:
         return Names(self.scope, self.modules)
+
+    @cached_property
+    def later_reads(self) -> LaterReads:
+        return LaterReads(self.names)
 
     def read_candidate(self, nest: Base, in_loop: bool) -> _Candidate:
         """Read the nest's original lines, operators and private names."""
@@ -2562,11 +2441,9 @@ def _is_data_only(nest: Base, names: Names) -> bool:
 
 def _find_scattered_sums(
     nest: Base,
-    names: Names,
+    routine: _Routine,
     operators: Mapping[str, str],
     private: Collection[str],
-    lines: Sequence[str],
-    unordered: bool,
 ) -> _Scattered | None:
     """
     Find what a nest sums into elements that its values choose.
@@ -2585,9 +2462,10 @@ def _find_scattered_sums(
     scalar the nest computes (``k = points(l)%zk``) or reads an element
     (``a(idx(i))``). Every other scalar the nest assigns is its own for one
     iteration (see ``_collect_private_scalars``). The directive names each array
-    with ``+`` (``operators``), unless ``unordered`` says that the order of the
-    routine's sums is free.
+    with ``+`` (``operators``), unless ``routine.unordered`` says that the order
+    of the routine's sums is free.
     """
+    names = routine.names
     scan = _scan(nest)
     if scan.reason is not None:
         return None
@@ -2681,7 +2559,7 @@ def _find_scattered_sums(
                 variable=path[0] if len(path) == 1 else None,
             )
             is not None
-            or not unordered
+            or not routine.unordered
             and not (len(path) == 1 and operators.get(array) == "+")
         ):
             return None
@@ -2697,12 +2575,10 @@ def _find_scattered_sums(
 
     temporaries = _collect_private_scalars(
         nest,
-        names,
+        routine,
         scalars,
         (innermost, loops[-1].variable),
         private,
-        lines,
-        read_line_span(names.node.content[-1])[1],
     )
     if isinstance(temporaries, str):
         return None
@@ -3484,11 +3360,9 @@ def lower_scattered_sums(
             nest = candidate.nest
             found = _find_scattered_sums(
                 nest,
-                routine.names,
+                routine,
                 candidate.operators,
                 candidate.private,
-                lines,
-                routine.unordered,
             )
             written = (
                 _sum_in_copies(
@@ -4820,7 +4694,6 @@ class _RoutineReductions:
         self.lines = routine.rewrite.lines
         self.edits = routine.rewrite.edits
         self.records: list[ReductionRecord] = []
-        self.last_line = read_line_span(routine.scope.node.content[-1])[1]
         self.runs = [
             [self.analyse(candidate) for candidate in run]
             for run in routine.list_runs()
@@ -4846,8 +4719,6 @@ class _RoutineReductions:
                 self.routine,
                 candidate.operators,
                 candidate.private,
-                self.lines,
-                self.last_line,
                 left_out,
             )
         return _Analysed(outer, nest, info)
@@ -5048,12 +4919,11 @@ class _RoutineReductions:
         indent = part["indent"]
         margin = read_indent(self.lines[first - 1])
 
-        def write_loops(
-            body: Sequence[str], first: Sequence[str] = ()
-        ) -> list[str]:
+        def write_loops(body: Sequence[str], host: bool = False) -> list[str]:
+            stated = _put(indent, 0, ["!$fort host"]) if host else []
             return [
-                *head,
-                *_put(indent, 0, [*first, f"{tag}list = {tag}list + 1"]),
+                *(line for opening in head for line in (opening, *stated)),
+                *_put(indent, 0, [f"{tag}list = {tag}list + 1"]),
                 *body,
                 *tail,
             ]
@@ -5061,9 +4931,7 @@ class _RoutineReductions:
         # Counting the arrays is the host's: no nest to try.
         replacement = _put(
             margin, 0, [f"{tag}lists = 0", f"{tag}list = 0"]
-        ) + write_loops(
-            _put(indent, 0, [f"{tag}lists = {tag}list"]), ["!$fort host"]
-        )
+        ) + write_loops(_put(indent, 0, [f"{tag}lists = {tag}list"]), host=True)
 
         for final in part["finals"]:
             replacement += _put(
@@ -5119,6 +4987,7 @@ class _RoutineReductions:
             ],
         )
 
+        # These loops take what they need from the device by themselves.
         replacement += write_loops(
             [
                 *_put(
@@ -5138,7 +5007,8 @@ class _RoutineReductions:
                 ),
                 *part["host"],
                 *advance,
-            ]
+            ],
+            host=True,
         )
 
         self.edits.append(Edit(first, last, replacement))
@@ -5163,6 +5033,10 @@ class _Division(NamedTuple):
 
     # Whether the rest writes array elements.
     writes_elements: bool
+
+    def list_computed(self) -> set[str]:
+        """List the scalars that the rest assigns."""
+        return collect_assigned_names(self.others)
 
     def list_left_out(self) -> set[str]:
         """List the variables that only the rest assigns."""
@@ -5322,7 +5196,7 @@ def _split_accumulations(
     routines: Selected,
     sources: Sequence[str],
     split_sources: SplitSources,
-) -> tuple[str, list[SplitNest]]:
+) -> tuple[str, list[SplitNest | Kept]]:
     """
     Split each nest of the selected routines that accumulates the scalars of its
     ``!$fort reduction`` line beside other assignments in two.
@@ -5367,18 +5241,29 @@ def _split_accumulations(
 
     See ``_divide_accumulations`` for the nests split. One that the rewrite
     takes whole stays whole: ``p = abs(x(i))`` before ``s = max(s, p)``, with a
-    private ``p``. So does one that writes no elements and whose accumulations
-    the rewrite would not take on their own either.
+    private ``p``. So does one of which neither nest could leave the host: the
+    rewrite would not take the accumulations on their own either, and the rest
+    writes no elements or computes a scalar that is read afterwards::
+
+        !$fort reduction(max: s) private(i)
+        do i = 1, size(x)
+          p = abs(x(i))
+          s = max(s, p)
+          x(i) = x(i) + 1
+        end do
+        y(1) = p
+
     ``sources`` are the texts of the project's other sources, for what the names
     of a module stand for.
-    Returns the new text and a record for each nest split.
+    Returns the new text and a record for each nest split, or left whole for a
+    scalar that is read afterwards.
     """
     rewrite = Rewrite.begin(text, routines)
     if rewrite is None or "!$fort reduction" not in text.lower():
         return text, []
 
     lines = rewrite.lines
-    records: list[SplitNest] = []
+    records: list[SplitNest | Kept] = []
     for routine in _list_routines(
         rewrite, sources, split_sources=split_sources
     ):
@@ -5397,18 +5282,26 @@ def _split_accumulations(
                     candidate.operators,
                     calls,
                 )
-                # A nest of scalars alone gains nothing on the device, so the
-                # split is for the accumulations: the rewrite must take theirs.
-                if division is None or not (
-                    division.writes_elements
-                    or isinstance(
-                        reductions.analyse(
-                            candidate, division.list_left_out()
-                        ).info,
-                        _Nest,
-                    )
-                ):
+                if division is None:
                     continue
+
+                # A split must help one of the two nests to leave the host.
+                # The rest gains nothing where it writes no elements, or where
+                # an entry would lose a scalar that is read afterwards.
+                reduced = reductions.analyse(
+                    candidate, division.list_left_out()
+                ).info
+                if not isinstance(reduced, _Nest):
+                    if not division.writes_elements:
+                        continue
+                    if routine.later_reads.reads_certainly(
+                        candidate.nest,
+                        division.list_computed() - candidate.private,
+                    ):
+                        if reduced is not None:
+                            place = routine.read_place(candidate.first)
+                            records.append({**place, "reason": reduced})
+                        continue
 
                 rewrite.edits.append(
                     Edit(
@@ -5451,9 +5344,9 @@ def lower_reductions(
     ``tag``, the prefix of the names the rewrite introduced, with
     ``variables``. ``!$fort reduction`` lines are consumed either way.
 
-    A nest that accumulates beside other assignments is split in two first
-    (see ``_split_accumulations``), with a record of its own that names what
-    one of the two accumulates (``split``).
+    A nest that accumulates beside other assignments is split in two first where
+    that helps (see ``_split_accumulations``), with a record of its own that
+    names what one of the two accumulates (``split``).
     ``sources`` are the texts of the project's other sources, which the split
     reads.
     Both passes that split nests share ``split_sources`` during preparation.

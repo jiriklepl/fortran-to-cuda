@@ -45,7 +45,7 @@ from compiler.resident.array_statements import list_array_assignments
 from compiler.resident.editing import shares_lines
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.reach import compute_closure
-from compiler.scopes.region_context import collect_entry_nests_context
+from compiler.scopes.region_context import collect_preceding
 from compiler.scopes.regions import (
     IncomingScalarReads,
     ListChosenByHelper,
@@ -66,6 +66,7 @@ from compiler.scopes.resident_loops import (
     is_around_nests,
     is_host_stated,
     is_over_parts_of_nests,
+    states_host,
     write_runs_condition,
 )
 from compiler.scopes.resident_parts import (
@@ -94,6 +95,7 @@ from compiler.scopes.resident_syntax import (
     DERIVED_TYPE,
     DO_CONSTRUCT,
     EXISTS,
+    GENERATED,
     OPAQUE,
     REENTRANT,
     is_do_construct,
@@ -170,6 +172,40 @@ _OPENED_CONSTRUCTS = frozenset(
 # The spans of the loops that exported code stands in for, outermost first (see
 # ``mark_as_alternative``).
 Outer = tuple[tuple[int, int], ...]
+
+
+# What a directive names in parentheses, or at the start of a condition: both
+# names for ``!$fort observe(fort_red1_p1) if(fort_red1_base > 0)``.
+_DIRECTIVE_NAME = re.compile(r"\(\s*([a-z_]\w*)", re.IGNORECASE)
+
+
+def _is_about_added(directive: Base) -> bool:
+    """
+    Tell whether a residency directive names only what the compiler added, as
+    ``!$fort release(fort_sct1_p1)`` does.
+    """
+    names = _DIRECTIVE_NAME.findall(str(directive))
+    return bool(names) and all(
+        name.lower().startswith(GENERATED) for name in names
+    )
+
+
+def _manages_access(node: Base) -> bool:
+    """
+    Tell whether host code says by a directive that it takes care of its own
+    **Host access**.
+
+    Two directives in a loop say nothing of the loop's other arrays: one about
+    what the compiler added, and ``!$fort host`` in an inner loop, which speaks
+    of that loop alone.
+    """
+    return is_host_stated(node) or any(
+        is_residency_directive(item)
+        and not states_host(item)
+        and not _is_about_added(item)
+        for item in walk(node)
+        if kind_of(item) == "Comment"
+    )
 
 
 def group_entry_nests(
@@ -891,10 +927,10 @@ class _RoutineScan:
                 # into: recorded with the others.
                 continue
             else:
-                # A nest that carries a residency directive is host code that
-                # manages its own access.
                 self.record_host_statements(
-                    nodes, id(nodes[0]) in follows or carries, outer
+                    nodes,
+                    id(nodes[0]) in follows or any(map(_manages_access, nodes)),
+                    outer,
                 )
 
     def record_nests(
@@ -1160,16 +1196,12 @@ class _SelectedRoutine(_RoutineScan):
         which the entry was to bind a part (``sectioned``).
         """
         selected = group.selected
-        surroundings = collect_entry_nests_context(
-            self.routine, selected, self.spans
-        )
         extracted = extract_entry_nests(
             self.analysis,
             self.routine,
             selected,
-            preceding=surroundings.preceding,
-            following=surroundings.following,
-            cyclic_following=surroundings.cyclic_following,
+            scopes=self.facts.get_routine_scopes(self.routine),
+            preceding=collect_preceding(self.routine, selected, self.spans),
             spans=self.spans,
             readable=lambda parameter: is_readable_scalar(
                 self.analysis, self.routine, parameter

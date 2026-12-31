@@ -42,7 +42,6 @@ from compiler.resident.callees import (
     SourceRoutines,
     resolve_name_at,
 )
-from compiler.resident.editing import OPENMP_ONLY_LINE
 from compiler.resident.names import read_generic_specs
 from compiler.resident.routines import list_routines, read_line_span
 from compiler.scopes.reach import compute_closure
@@ -332,15 +331,11 @@ def find_threaded_routines(facts: ExportFacts) -> ThreadedRoutines:
     for text, tree in zip(
         facts.analysis.texts, facts.analysis.trees, strict=True
     ):
-        source = text.splitlines()
-
         # Only an edit of the project can still write a form that is not
-        # accepted, or a line that does not parse in a build with OpenMP.
-        opaque |= bool(find_refusals(tree).source) or any(
-            map(OPENMP_ONLY_LINE.match, source)
-        )
+        # accepted.
+        opaque |= bool(find_refusals(tree).source)
 
-        directives = list(list_directives(source))
+        directives = list(list_directives(text.splitlines()))
         nodes = {
             routine.qualified: routine.node for routine in list_routines(tree)
         }

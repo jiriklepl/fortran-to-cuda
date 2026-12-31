@@ -238,7 +238,7 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
 - **How it tells** is by `omp_in_parallel()`, so it also stops calls inside `single`, `master` and
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
 - **One thread** has to compute the same in a Selected routine as several do: FTC removes its directives, but
-  keeps its `!$` lines, such as `!$ id = omp_get_thread_num()`.
+  keeps statements such as `!$ id = omp_get_thread_num()`.
 - **Not covered** are [threads that C code starts](#routines-handed-to-c), and a function or binding in a
   clause if it comes from a module that the sources do not show.
 
@@ -281,7 +281,7 @@ end subroutine
 | Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
 | Arrays | No address that outlives the call, as after `kept => d%u` or `call c_routine(d%u)` |
 | Every call | `c_loc(object)` for that argument, in the whole project |
-| Hidden calls | No `!$` statement in the project that names the routine or goes on in the next line |
+| Directives | None in the project names the routine, as `!$omp declare target(save)` does |
 | Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
 | Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
 

@@ -1749,18 +1749,20 @@ def write_step_using(module, selector):
 
 # ``extlib`` is no source of the project: it may bring a function of any name,
 # which hides the array ``v``, the variable ``one`` or the intrinsic ``count``.
+# ``omp_lib`` brings only names such as ``omp_get_max_threads``.
 @pytest.mark.parametrize(
-    ("selector", "reason"),
+    ("module", "selector", "reason"),
     [
-        ("v(i)", "v(i)"),
-        ("one%x(i)", "one % x(i)"),
-        ("v(count(i))", "v(COUNT(i))"),
+        ("extlib", "v(i)", "v(i)"),
+        ("extlib", "one%x(i)", "one % x(i)"),
+        ("extlib", "v(count(i))", "v(COUNT(i))"),
+        ("omp_lib", "omp_get_max_threads()", "omp_get_max_threads()"),
     ],
 )
 def test_selector_stays_where_module_outside_sources_may_hide_its_names(
-    selector, reason
+    module, selector, reason
 ):
-    text = write_step_using("extlib", selector)
+    text = write_step_using(module, selector)
     written, records = expand_associations(
         text, ["m::step"], [ARRAY_V, HOLDERS]
     )
@@ -1770,10 +1772,10 @@ def test_selector_stays_where_module_outside_sources_may_hide_its_names(
     ]
 
 
-# What an intrinsic module may bring is no variable, and its functions are
-# pure: a selector that calls one gives the same value at each use.
+# An intrinsic module brings only names of its own.
 @pytest.mark.parametrize(
-    "module", ["iso_fortran_env", "iso_c_binding", "ieee_arithmetic"]
+    "module",
+    ["iso_fortran_env", "iso_c_binding", "ieee_arithmetic", "omp_lib"],
 )
 def test_use_of_intrinsic_module_hides_no_array(module):
     text = write_step_using(module, "v(i)")
@@ -1788,14 +1790,13 @@ def test_use_of_intrinsic_module_hides_no_array(module):
 # the function of ``functions``, which ``m`` uses.
 # One that says NON_INTRINSIC means no intrinsic module: the module outside the
 # sources may bring a function ``v``.
-# So may an intrinsic module that the standard does not define, such as
-# ``omp_lib``, whose functions need not be pure.
+# So may an intrinsic module that no standard defines.
 @pytest.mark.parametrize(
     ("module_line", "routine_line"),
     [
         ("use functions", "use, intrinsic :: iso_fortran_env"),
         ("use arrays", "use, non_intrinsic :: iso_c_binding"),
-        ("use arrays", "use, intrinsic :: omp_lib"),
+        ("use arrays", "use, intrinsic :: extlib"),
     ],
 )
 def test_use_statement_means_module_of_its_nature(module_line, routine_line):

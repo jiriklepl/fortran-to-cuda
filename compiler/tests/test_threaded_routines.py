@@ -804,8 +804,7 @@ def test_construct_of_edit_counts(tmp_path, directive):
     assert prepared["selection"]["entries"] == (not directive)
 
 
-@pytest.mark.parametrize("line", ["include 'more.inc'", "!$ else"])
-def test_line_of_edit_that_is_not_read_may_hold_call(tmp_path, line):
+def test_included_file_of_edit_may_hold_call(tmp_path):
     _, texts = prepare_sources(
         tmp_path,
         {
@@ -815,7 +814,9 @@ def test_line_of_edit_that_is_not_read_may_hold_call(tmp_path, line):
         COLUMN,
         project_options={
             "edit": lambda texts: {
-                path: text.replace("!$omp simd", f"{line}\n!$omp simd")
+                path: text.replace(
+                    "!$omp simd", "include 'more.inc'\n!$omp simd"
+                )
                 for path, text in texts.items()
             }
         },
@@ -1073,11 +1074,9 @@ def write_column(statements: str) -> str:
         """).format(statements=statements)
 
 
-# `column` without an Entry, as FTC does not see the module.
-# The sum lives from call to call.
+# The sum of `column` lives from call to call.
 SUMMING = write_column(
     dedent("""\
-        use omp_lib
         integer, intent(in) :: n
         real(8), contiguous, intent(inout) :: q(:)
         integer :: k, total
@@ -1196,7 +1195,6 @@ def list_checked(texts) -> set[str]:
     [
         # It lost the directive by which threads share the loop.
         PRINTING,
-        SUMMING,
         # It gets Host access.
         PLAIN_PRINTING,
     ],
@@ -1206,6 +1204,14 @@ def test_check_covers_routine_that_changes(tmp_path, columns):
     assert "!$omp" not in texts["columns.f90"]
     assert list_checked(texts) == {"columns::reset", "columns::column"}
     check_prepared_fortran(tmp_path, prepared)
+
+
+def test_check_covers_routine_that_keeps_sums(tmp_path):
+    # `column` has no Entry, since FTC does not see the module.
+    columns = SUMMING.replace("integer", "use unseen\ninteger", 1)
+    _, texts = prepare_beside_entry(tmp_path, columns)
+    assert "fort_kept1" in texts["columns.f90"]
+    assert list_checked(texts) == {"columns::reset", "columns::column"}
 
 
 @pytest.mark.parametrize(
@@ -1336,7 +1342,7 @@ def test_directive_stays_above_first_loop(tmp_path, directive):
     places = [
         column.index(text)
         for text in (
-            *("!$ integer", "!GCC$ attributes", CHECK, "allocated(f)"),
+            *("integer :: id", "!GCC$ attributes", CHECK, "allocated(f)"),
             *(directive.partition("\n")[0], "do k"),
         )
     ]
