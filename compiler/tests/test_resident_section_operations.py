@@ -363,59 +363,68 @@ def test_call_of_version_runs_host_code_too(tmp_path):
     assert prepared["selection"]["entries"] == 1
 
 
-# The front end takes both sections as they stand, so the loop is one Entry
-# where the CALL leaves it one.
-FIXED_SECTIONS = dedent("""\
-    module work
-      use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
-      implicit none
-      real(8), bind(c) :: low = 0
-    contains
-    subroutine fail(what)
-      character(*), intent(in) :: what
-      print *, what
-      error stop
-    end subroutine
-    subroutine clean(x)
-      real(8), intent(inout) :: x
-      if (ieee_is_nan(x)) x = 0
-    end subroutine
-    subroutine raise(x)
-      real(8), intent(inout) :: x
-      x = max(x, low)
-    end subroutine
-    subroutine step(u, w, n, m)
-      real(8), intent(inout) :: u(:,:), w(:,:)
-      integer, intent(in) :: n, m
-      integer :: k
-      real(8) :: t(3)
-      do k = 1, m
+def write_calling_loop(call: str, statements: str) -> str:
+    """Write a loop over `k` that holds a CALL ahead of the statements."""
+    return dedent("""\
+        module work
+          use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+          implicit none
+          real(8), bind(c) :: low = 0
+        contains
+        subroutine fail(what)
+          character(*), intent(in) :: what
+          print *, what
+          error stop
+        end subroutine
+        subroutine clean(x)
+          real(8), intent(inout) :: x
+          if (ieee_is_nan(x)) x = 0
+        end subroutine
+        subroutine raise(x)
+          real(8), intent(inout) :: x
+          x = max(x, low)
+        end subroutine
+        subroutine step(u, w, n, m)
+          real(8), intent(inout) :: u(:,:), w(:,:)
+          integer, intent(in) :: n, m
+          integer :: k
+          real(8) :: t(3)
+          do k = 1, m
         {call}
-        t = u(1:3,k)
-        w(1:3,k) = t*2
-      end do
-    end subroutine
-    end module
-    """)
+        {statements}
+          end do
+        end subroutine
+        end module
+        """).format(
+        call=indent(call, " " * 4), statements=indent(statements, " " * 4)
+    )
+
+
+# The front end takes both sections as they stand.
+FIXED_SECTIONS = dedent("""\
+    t = u(1:3,k)
+    w(1:3,k) = t*2""")
 
 
 @pytest.mark.parametrize(
     "call",
     [
         "if (n < 1) call fail('n')",
-        """\
-if (n < 1) then
-      call fail('n')
-    end if""",
+        dedent("""\
+            if (n < 1) then
+              call fail('n')
+            else if (k == 2) then
+              w(1,k) = 1
+            end if"""),
         "call clean(u(1,k))",
         "call raise(u(1,k))",
     ],
-    ids=["test ahead of loop", "block", "IEEE function", "BIND(C) variable"],
+    ids=["fixed test", "fixed branch", "IEEE function", "BIND(C) variable"],
 )
-def test_call_that_entry_can_hold_or_avoid_leaves_whole_loop(tmp_path, call):
+def test_call_that_entry_can_hold_or_leave_out_keeps_loop_whole(tmp_path, call):
     prepared, _ = prepare_sources(
         tmp_path,
-        {"work.f90": FIXED_SECTIONS.format(call=call)},
+        {"work.f90": write_calling_loop(call, FIXED_SECTIONS)},
         ("work::step",),
     )
     assert prepared["array_statements"] == []
@@ -423,19 +432,119 @@ def test_call_that_entry_can_hold_or_avoid_leaves_whole_loop(tmp_path, call):
     assert prepared["audit"] == []
 
 
-def test_call_under_changing_test_leaves_loop_on_host(tmp_path):
-    source = (
-        FIXED_SECTIONS.format(call="if (k > n) call fail('k')")
-        .replace("t = u(1:3,k)", "w(:,k) = 0")
-        .replace("w(1:3,k) = t*2", "")
-    )
+@pytest.mark.parametrize("test", ["k > n", "w(1,1) > 9", "size(w, 1) < m"])
+def test_call_under_test_that_entry_cannot_ask_keeps_loop_on_host(
+    tmp_path, test
+):
+    source = write_calling_loop(f"if ({test}) call fail('k')", "u(:,k) = 0")
     prepared, _ = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step",)
     )
-    assert [
-        record.get("lowered") for record in prepared["array_statements"]
-    ] == [True]
+    (record,) = prepared["array_statements"]
+    assert record.get("lowered")
     assert prepared["selection"]["entries"] == 1
+
+
+class ShortArray(NamedTuple):
+    """A module's array of three elements that a nest reads as a whole."""
+
+    declaration: str
+    value: str = "u(1:n,k)*width"
+
+    # Where another module declares the array.
+    imported: bool = False
+
+
+# An entry gets a descriptor of these, so loops can run over them.
+WITH_DESCRIPTOR = {
+    "TARGET": ShortArray("real(8), target :: width(3) = 2"),
+    "LOGICAL": ShortArray(
+        "logical :: width(3) = .true.", "merge(u(1:n,k), 0d0, width)"
+    ),
+    "renamed": ShortArray("real(8) :: weights(3) = 2", imported=True),
+}
+
+
+def prepare_short_array(directory, array):
+    """Prepare a loop that assigns a section with the array in its value."""
+    source = dedent("""\
+        module sizes
+          implicit none
+        {imported}
+        end module
+        module work
+          use sizes{renamed}
+          implicit none
+        {own}
+        contains
+        subroutine step(u, n, m)
+          real(8), intent(inout) :: u(:,:)
+          integer, intent(in) :: n, m
+          integer :: k
+          do k = 1, m
+            u(1:n,k) = {value}
+          end do
+        end subroutine
+        end module
+        """).format(
+        imported=array.declaration if array.imported else "",
+        renamed=", only: width => weights" if array.imported else "",
+        own="" if array.imported else array.declaration,
+        value=array.value,
+    )
+    prepared, _ = prepare_sources(
+        directory, {"work.f90": source}, ("work::step",)
+    )
+    (record,) = prepared["section_operations"]
+    return record, prepared["selection"]["entries"]
+
+
+@pytest.mark.parametrize("array", WITH_DESCRIPTOR.values(), ids=WITH_DESCRIPTOR)
+def test_short_array_with_descriptor_gets_loops(tmp_path, array):
+    record, entries = prepare_short_array(tmp_path, array)
+    assert record.get("loops") == ["assignment"]
+    assert entries == 1
+
+
+def test_section_beside_array_held_by_value_stays_with_reason(tmp_path):
+    record, entries = prepare_short_array(
+        tmp_path, ShortArray("real(8) :: width(3) = 2")
+    )
+    assert record.get("reason") == (
+        "an entry gets width as values, and no loop can ask for its bounds"
+    )
+    assert entries == 0
+
+
+@pytest.mark.parametrize(
+    ("section", "loops"),
+    [("d%u(:,1,k)", ["maxval", "assignment"]), ("d%u(1:3,1,k)", ["maxval"])],
+    ids=["whole dimension", "front end takes"],
+)
+def test_reduction_beside_nest_stays_nest_of_its_own(tmp_path, section, loops):
+    old = "      d%u(:,1,k) = d%u(:,1,k) + ticks\n"
+    new = f"""\
+      do i = 1, 3
+        d%u(i,2,k) = i
+      end do
+      {section} = {section}/maxval(scales(:,k))
+"""
+    source = CALLED.read_text()
+    assert old in source
+    source = (
+        source.replace(old, new)
+        .replace("    integer :: k\n", "    integer :: i, k\n")
+        .replace(
+            "  integer :: ticks = 0\n",
+            "  integer :: ticks = 0\n  real(knd), allocatable :: scales(:,:)\n",
+        )
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"called.f90": source}, ("called::fill_component_beside",)
+    )
+    (record,) = prepared["section_operations"]
+    assert record.get("loops") == loops
+    assert [found.get("compiled") for found in prepared["reductions"]] == [True]
 
 
 def test_component_section_beside_call_and_nest_is_nest_too(tmp_path):

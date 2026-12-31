@@ -33,6 +33,9 @@ from compiler.ir.integers import fits_integer, write_integer
 # default INTEGER.
 NUMERIC_TYPES = frozenset({("real", 4), ("real", 8), ("integer", 4)})
 
+# The most elements of a short array that comes to an entry as values.
+VALUED_ELEMENTS = 16
+
 # The LOGICAL kinds that the variables of an entry's own may have.
 LOGICAL_TYPES = frozenset({("logical", 1), ("logical", 4)})
 

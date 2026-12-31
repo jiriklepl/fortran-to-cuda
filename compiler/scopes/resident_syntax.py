@@ -375,6 +375,20 @@ def find_do_variable(statement: Base) -> str | None:
     return counter.name if counter else None
 
 
+# What a condition that fixed scalars decide does not hold.
+VARYING = frozenset(
+    {
+        "Part_Ref",
+        "Data_Ref",
+        "Function_Reference",
+        "Intrinsic_Function_Reference",
+        "Structure_Constructor",
+        "Array_Constructor",
+        "Procedure_Designator",
+    }
+)
+
+
 def _find_scalar(target: Base) -> str | None:
     """Count only assignments to plain names."""
     return str(target).lower() if kind_of(target) == "Name" else None
