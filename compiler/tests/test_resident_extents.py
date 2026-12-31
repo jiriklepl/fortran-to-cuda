@@ -42,10 +42,10 @@ CLOSED = [
     ("(k - 1)*nb + 1", "k*nb"),
     ("(k - 1)*np + 1", "k*np"),
     ("(k - 1)*3 + 1", "k*mp"),
+    ("(k - 1)*int32 + 1", "k*4"),
     # Only the front end knows the values of these.
     ("(k - 1)*mod(7, 4) + 1", "k*mod(7, 4)"),
     ("(k - 1)*3 + 1", "k*mod(7, 4)"),
-    ("(k - 1)*int32 + 1", "k*4"),
     ("k", "k + widest"),
     ("k", "k + int(half*8)"),
     ("first(k)", "first((k)) + 2"),

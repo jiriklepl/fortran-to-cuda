@@ -140,8 +140,8 @@ class Extents:
         if kind == "Data_Ref":
             return self._read_reference(list_path_parts(node))
         if kind == "Structure_Constructor":
-            # The parser reads a function so that it has no arguments or one
-            # with a keyword.
+            # The parser takes a function without arguments, or with a
+            # keyword, for a structure constructor.
             text = normalize(node)
             return _make_term(text, {text})
         return None
@@ -292,16 +292,24 @@ def _write_call(name: str, arguments: Iterable[Form]) -> str:
 
 def _combine(operator: str, operands: Sequence[Form]) -> Form:
     """Apply a unary or a binary operator."""
-    first, *others = operands
-    if operator in {"+", "-"}:
-        sign = 1 if operator == "+" else -1
-        return first.add(others[0], sign) if others else first.multiply(sign)
+    sign = {"+": 1, "-": -1}.get(operator)
+    if len(operands) == 1:
+        (operand,) = operands
+        return (
+            _make_call(operator, operands)
+            if sign is None
+            else operand.multiply(sign)
+        )
+
+    left, right = operands
+    if sign is not None:
+        return left.add(right, sign)
     if operator == "*":
         return _multiply(operands)
     if operator == "/":
-        return _divide(first, others[0])
+        return _divide(left, right)
     if operator == "**":
-        return _raise(first, others[0])
+        return _raise(left, right)
     return _make_call(operator, operands)
 
 
