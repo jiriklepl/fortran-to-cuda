@@ -46,7 +46,7 @@ FILL = dedent("""\
         n = n + 1
       end if
     {update}  temperature(i,j,k) = t / n
-    {after}end do
+    end do
     {closing}
     end subroutine
     end module
@@ -56,11 +56,9 @@ DIRECTIVE = "!$omp parallel do private(i, j, k, n, t)"
 
 
 def write_fill_source(
-    directive=DIRECTIVE, update="", after="", closing="!$omp end parallel do"
+    directive=DIRECTIVE, update="", closing="!$omp end parallel do"
 ):
-    return FILL.format(
-        directive=directive, update=update, after=after, closing=closing
-    )
+    return FILL.format(directive=directive, update=update, closing=closing)
 
 
 def list_reasons(result):
@@ -127,17 +125,16 @@ def test_list_loop_runs_on_device_on_promise_of_its_directive(tmp_path, source):
 
 
 @pytest.mark.parametrize(
-    ("directive", "update", "after"),
+    ("directive", "update"),
     [
-        ("", "", ""),
-        (DIRECTIVE, "  !$omp atomic write\n", ""),
-        (DIRECTIVE + " lastprivate(l)", "", ""),
+        ("", ""),
+        (DIRECTIVE, "  !$omp atomic write\n"),
+        (DIRECTIVE + " lastprivate(l)", ""),
         (
             dedent("""\
                 !$omp parallel do private(i, j, k, n, t) & ! continued
                 ! The last iteration sets l.
                 !$omp& lastprivate(l)"""),
-            "",
             "",
         ),
         (
@@ -146,26 +143,24 @@ def test_list_loop_runs_on_device_on_promise_of_its_directive(tmp_path, source):
                 ! ordinary comment
                 !$omp& lastprivate(l)"""),
             "",
-            "",
         ),
     ],
     ids=[
         "no directive",
         "atomic",
-        "other clause",
+        "lastprivate",
         "inline",
         "continued",
     ],
 )
-def test_no_promise_without_directive_or_with_other_clause_or_construct(
-    tmp_path, directive, update, after
+def test_no_promise_without_directive_or_with_lastprivate_or_atomic(
+    tmp_path, directive, update
 ):
     result = prepare_source(
         tmp_path,
         write_fill_source(
             directive,
             update,
-            after,
             "!$omp end parallel do" if directive else "",
         ),
         "solid::fill",

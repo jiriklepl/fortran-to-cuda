@@ -16,9 +16,8 @@ from fparser.two.utils import Base, BlockBase, walk
 
 from compiler.frontend.openmp import (
     Directive,
-    join_directive,
-    read_openmp_line,
     read_parts,
+    scan_directives,
 )
 from compiler.frontend.resolver import (
     find_implicit_types,
@@ -167,8 +166,9 @@ REFUSED = {
     "Volatile_Stmt": _VOLATILE,
 }
 
-# The clauses that let one thread run the iterations of a loop in order.
+# The clauses that can make a loop run in order.
 # Whether they do depends on their arguments, which are not evaluated.
+# Only these are refused: any other clause is accepted without a check.
 _ORDERING_CLAUSES = frozenset({"if", "num_threads", "ordered"})
 
 # These concern the whole source, also inside a **Routine**.
@@ -328,33 +328,27 @@ def _list_ordering_clauses(nodes: Sequence[Any]) -> Iterator[Refusal]:
     make a loop run in order: ``num_threads`` of
     ``!$omp parallel do num_threads(1)``.
 
-    A directive that cannot be read is left out: ``configure_sources`` stops
-    at it.
+    A directive that cannot be read is left out, since a preparation stops at
+    it (see ``list_directives``).
     """
     # A comment after a statement is no directive, so its whole line is read.
     lines = [
         get_source_line(node) if kind_of(node) == "Comment" else None
         for node in nodes
     ]
-    remaining = enumerate(lines)
-    for index, line in remaining:
-        opening = read_openmp_line(line) if line is not None else None
-        if opening is None:
-            continue
-
-        directive = join_directive(index, opening, remaining)
+    for index, directive in scan_directives(lines):
         clause = directive and _find_ordering_clause(directive)
         if clause:
             yield Refusal(
                 f"an OpenMP {clause.upper()} clause",
-                get_item_span(nodes[index])[0],
+                _read_first_line(nodes[index]),
             )
 
 
 def _find_ordering_clause(directive: Directive) -> str | None:
     """
     Find the first clause of ``_ORDERING_CLAUSES`` on a PARALLEL directive,
-    combined or not, or on a loop directive.
+    combined or not, or on a DO or DO SIMD directive.
 
     ``!$omp task if(n > 1)`` and ``!$omp cancel parallel if(n > 1)`` are
     neither.

@@ -125,7 +125,11 @@ SOURCE_FORMS = {
 
 
 def write_loop(directive):
-    return f"{directive}\ndo i = 1, n\nx(i) = i\nend do"
+    return dedent("""\
+        {directive}
+        do i = 1, n
+          x(i) = i
+        end do""").format(directive=directive)
 
 
 # A **Routine** with one of these is not selected or followed.
@@ -212,23 +216,29 @@ ROUTINE_FORMS = {
     "threads of team": Form(
         "an OpenMP NUM_THREADS clause",
         "PARALLEL",
-        statement="!$OMP PARALLEL Num_Threads (n)\nx(1) = 1\n!$OMP END PARALLEL",
+        statement=dedent("""\
+            !$OMP PARALLEL Num_Threads (n)
+            x(1) = 1
+            !$OMP END PARALLEL"""),
     ),
     "condition of combined directive": Form(
         "an OpenMP IF clause",
         "parallel workshare",
-        statement=(
-            "!$omp parallel workshare shared(x) if(parallel: n > 1)\nx = 1\n"
-            "!$omp end parallel workshare"
-        ),
+        statement=dedent("""\
+            !$omp parallel workshare shared(x) if(parallel: n > 1)
+            x = 1
+            !$omp end parallel workshare"""),
     ),
     "clause on continued directive": Form(
         "an OpenMP IF clause",
         "!$omp parallel do",
         declaration="integer :: i",
         statement=write_loop(
-            "!$omp parallel do private(i) & ! ordered\n"
-            "! num_threads(1)\n!$omp& schedule(static) i&\n!$omp&f(.false.)"
+            dedent("""\
+                !$omp parallel do private(i) & ! ordered
+                ! num_threads(1)
+                !$omp& schedule(static) i&
+                !$omp&f(.false.)""")
         ),
     ),
     "directive in one word": Form(
@@ -241,18 +251,19 @@ ROUTINE_FORMS = {
         "an OpenMP ORDERED clause",
         "!$omp do",
         declaration="integer :: i",
-        statement=(
-            f"!$omp parallel private(i)\n{write_loop('!$omp do ordered')}\n"
-            "!$omp end parallel"
-        ),
+        statement=dedent("""\
+            !$omp parallel private(i)
+            {loop}
+            !$omp end parallel""").format(loop=write_loop("!$omp do ordered")),
     ),
     "ordered loop inside loop": Form(
         "an OpenMP ORDERED clause",
         "!$omp dosimd",
         declaration="integer :: i, k",
-        statement=(
-            f"do k = 1, n\n{write_loop('!$omp dosimd ordered(1)')}\nend do"
-        ),
+        statement=dedent("""\
+            do k = 1, n
+            {loop}
+            end do""").format(loop=write_loop("!$omp dosimd ordered(1)")),
     ),
 }
 
@@ -484,6 +495,21 @@ def test_refused_internal_routine_keeps_directives_that_host_loses(tmp_path):
 
     (directive,) = re.findall(r"!\$omp.*", texts["flow.f90"])
     assert directive == "!$omp parallel do private(k) num_threads(1)"
+
+
+def test_string_continued_in_directive_stops_preparation(tmp_path):
+    # Taken for a comment, the rest of the string would hide the clause.
+    source = FLOW.format(
+        module="",
+        declaration="integer :: i",
+        statement=write_loop(
+            dedent("""\
+                !$omp parallel do schedule(static, len("a))&
+                !$omp&!")) num_threads(1)""")
+        ),
+    )
+    with pytest.raises(ValueError, match="invalid OpenMP continuation"):
+        prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
 
 
 @pytest.mark.cuda

@@ -1090,8 +1090,8 @@ STEP_AFTER_DIRECTIVE = dedent("""\
 # A directive whose lines go on, with a comment between them.
 CONTINUED = indent(
     dedent("""\
-        !$omp task & ! threads
-        ! of the region
+        !$omp task & ! deferred
+        ! or not
         !$omp& if(nt() > 0)"""),
     "    ",
 )
@@ -1100,7 +1100,8 @@ CONTINUED = indent(
 @pytest.mark.parametrize(
     ("directive", "written"),
     [
-        # gfortran -fopenmp prints 2 for `v`, gfortran without it prints 1.
+        # With `end task` in place of `end parallel`, gfortran -fopenmp prints
+        # 2 for `v`, and gfortran without it prints 1.
         pytest.param(
             "    !$omp task if(nt() > 0)",
             "task if(nt() > 0)",
