@@ -497,10 +497,14 @@ def test_refused_internal_routine_keeps_directives_that_host_loses(tmp_path):
     assert directive == "!$omp parallel do private(k) num_threads(1)"
 
 
-def test_string_continued_in_directive_stops_preparation(tmp_path):
+@pytest.mark.parametrize("routine", ["flow::advance", "flow::other"])
+def test_string_continued_in_directive_stops_preparation_and_is_listed(
+    tmp_path, routine
+):
     # Taken for a comment, the rest of the string would hide the clause.
-    source = FLOW.format(
-        module="",
+    form = Form(
+        "an OpenMP directive whose continuation FTC cannot read",
+        "len(",
         declaration="integer :: i",
         statement=write_loop(
             dedent("""\
@@ -508,8 +512,15 @@ def test_string_continued_in_directive_stops_preparation(tmp_path):
                 !$omp&!")) num_threads(1)""")
         ),
     )
-    with pytest.raises(ValueError, match="invalid OpenMP continuation"):
-        prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
+    place = f"flow.f90:{form.find_line()}: "
+    with pytest.raises(ValueError, match=f"{place}.*{form.message}"):
+        prepare_sources(tmp_path, {"flow.f90": form.write_source()}, (routine,))
+
+    (tmp_path / "sources").mkdir()
+    (tmp_path / "sources/flow.f90").write_text(form.write_source())
+    listed, count = run_check(tmp_path / "sources").stdout.splitlines()
+    assert listed.endswith(f"{place}{form.message}")
+    assert count == "1 refused form in 1 source"
 
 
 @pytest.mark.cuda

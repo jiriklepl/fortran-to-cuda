@@ -79,9 +79,8 @@ See [why](../docs/adr/0001-supported-fortran.md).
 | --- | --- |
 | `FINAL` binding, submodule, separate module procedure, `INCLUDE` line or main program without a `PROGRAM` statement | Preparation stops and names the line. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
-| Code that FTC can't parse, such as `do concurrent (i = 1:n) shared(a)` | The same |
+| Code that FTC can't parse, such as `do concurrent (i = 1:n) shared(a)` or an OpenMP directive with a character constant that continues on the next line | The same |
 | A fixed-form line that starts with `C$OMP`, `C$`, `*$OMP` or `*$` | The same |
-| An OpenMP directive with a character constant that continues on the next line | The same |
 | `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray, assumed rank or a statement function in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
 | `num_threads`, `if` or `ordered` on an OpenMP `parallel`, `do` or `do simd` directive in a Routine | The same. The Routine keeps its directives. |
 

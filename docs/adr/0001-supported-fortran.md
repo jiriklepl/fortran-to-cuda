@@ -11,7 +11,7 @@ everything else with a reason and a line, before it rewrites anything.
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | Preparation stops, since nothing tells which Routines the form affects. |
 | `ENTRY`, `GOTO` or another branch to a label, `COMMON`, `VOLATILE`, coarray, assumed rank or statement function | The Routine can't be selected, followed or used as a Helper. A call to it is an Opaque call. |
 | `num_threads`, `if` or `ordered` on an OpenMP `PARALLEL`, `DO` or `DO SIMD` directive | The same, whatever the argument. These clauses can make a loop run in order, which FTC would lose with the directive. |
-| Code that FTC can't parse, such as `do concurrent (i = 1:n) shared(a)` | Preparation stops. |
+| Code that FTC can't parse, such as `do concurrent (i = 1:n) shared(a)` or an OpenMP directive with a character constant that continues on the next line | Preparation stops. |
 | A fixed-form line that OpenMP reads and that starts with `C$` or `*$` | Preparation stops, since the passes read such a line as a comment. |
 | `EQUIVALENCE` among a Routine's own local variables | Accepted, since ELMM's byte swapping needs it. A Nest that uses such storage stays on the host. |
 

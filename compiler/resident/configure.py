@@ -24,6 +24,7 @@ from compiler.frontend.openmp import (
     Directive,
     list_directives,
     read_parts,
+    scan_directives,
     skip_comments,
 )
 from compiler.frontend.syntax import (
@@ -265,7 +266,8 @@ def configure_sources(
     promising = not any(
         _THREADPRIVATE.match(directive.text)
         for output in outputs
-        for directive in list_directives(output.text.splitlines())
+        for _, directive in scan_directives(output.text.splitlines())
+        if directive is not None
     )
 
     # A loop that calls a routine keeps its promise where neither the routine
@@ -292,7 +294,11 @@ def configure_sources(
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
         tree = parse_configured(text, line_map)
-        for scope in selected.select_from(tree):
+        refusals = find_refusals(tree)
+
+        # A source with a form that stops the preparation stays as it is, for
+        # the check that names the form.
+        for scope in () if refusals.source else selected.select_from(tree):
             first, last = (
                 get_item_span(read_header(scope.node))[0],
                 get_item_span(scope.node.content[-1])[1],
@@ -310,12 +316,11 @@ def configure_sources(
             ]
 
         written = text.splitlines(keepends=True)
-        refused = find_refusals(tree).routines
         for scope in list_routines(tree):
             first, last = read_line_span(scope.node)
             if (
                 scope.qualified in selected.excluded
-                or id(scope.node) in refused
+                or id(scope.node) in refusals.routines
             ):
                 lines[first - 1 : last] = written[first - 1 : last]
 
