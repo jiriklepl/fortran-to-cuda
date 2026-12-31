@@ -1019,26 +1019,40 @@ PLAIN_PRINTING = PRINTING.replace("!$omp", "!")
 CALLED = dedent("""\
     module columns
     implicit none
+    type :: scale
+      real(8) :: factor
+    end type
+    type(scale) :: scales(4)
     contains
     subroutine through(q, n)
     integer, intent(in) :: n
     real(8), contiguous, intent(inout) :: q(:)
-    call column(q, n)
+    call column({arguments})
     end subroutine
     subroutine column({dummies})
     integer, intent(in) :: n
     real(8), contiguous, intent(inout) :: q(:)
-    {declared}
+    {body}
+    end subroutine
+    end module
+    """)
+
+# The rest of `column`.
+SHARING = dedent("""\
     integer :: k
     !$omp do
     do k = 1, n
       q(k) = 3*q(k)
       if (q(k) < 0) print *, 'negative'
     end do
-    !$omp end do
-    end subroutine
-    end module
-    """)
+    !$omp end do""")
+SHARING_INSIDE = dedent("""\
+    call inner()
+    contains
+    subroutine inner()
+    {sharing}
+    end subroutine""").format(sharing=SHARING)
+OPTIONAL = "logical, intent(in), optional :: given"
 
 # Threads run `at`, which can point to any routine.
 RUNNING = dedent("""\
@@ -1122,18 +1136,44 @@ def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
     [
         # `through` takes in the statements of `column`.
         (
-            CALLED.format(dummies="q, n", declared=""),
+            CALLED.format(arguments="q, n", dummies="q, n", body=SHARING),
             {"routines": ("columns::through",), "inline": COLUMN},
             {"columns::through"},
         ),
         # `through` calls a version of `column` without the optional argument.
         (
             CALLED.format(
+                arguments="q, n",
                 dummies="q, n, given",
-                declared="logical, intent(in), optional :: given",
+                body=f"{OPTIONAL}\n{SHARING}",
             ),
             {"routines": ("columns::*",)},
             {"columns::column", "columns::column_fort_1"},
+        ),
+        # The internal routine of `column` lost them.
+        (
+            CALLED.format(
+                arguments="q, n",
+                dummies="q, n, given",
+                body=f"{OPTIONAL}\n{SHARING_INSIDE}",
+            ),
+            {"routines": ("columns::*",)},
+            {"columns::column::inner", "columns::column_fort_1::inner"},
+        ),
+        # The version for an element of `scales` has one without the argument.
+        (
+            CALLED.format(
+                arguments="q, n, scales(1)",
+                dummies="q, n, by, given",
+                body=f"type(scale), intent(in) :: by\n{OPTIONAL}\n"
+                + SHARING.replace("3*", "by%factor*"),
+            ),
+            {"routines": ("columns::*",)},
+            {
+                "columns::column",
+                "columns::column_fort_1",
+                "columns::column_fort_1_fort_1",
+            },
         ),
     ],
 )

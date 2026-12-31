@@ -1879,9 +1879,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         ),
     )
     selected = selection.selected
-    serial |= {
-        version for version, callee in versions.items() if callee in serial
-    }
+    serial = set(_list_copies(serial, versions))
 
     unordered = selection.reorder_sums
     run(
@@ -1950,6 +1948,27 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         passes,
         selection,
         serial | {routine for routine, _ in automatic_arrays},
+    )
+
+
+def _list_copies(
+    routines: Iterable[str], versions: Mapping[str, str]
+) -> list[str]:
+    """
+    List routines with their copies in ``versions``.
+
+    ``versions`` holds the routine that each **Version** copies. For the version
+    ``columns::column_fort_1`` of ``columns::column``, the internal routine
+    ``columns::column::inner`` has the copy ``columns::column_fort_1::inner``.
+    A version can have versions, too.
+    """
+    return compute_closure(
+        routines,
+        lambda routine: [
+            version + routine.removeprefix(callee)
+            for version, callee in versions.items()
+            if f"{routine}::".startswith(f"{callee}::")
+        ],
     )
 
 
