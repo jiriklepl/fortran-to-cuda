@@ -666,6 +666,11 @@ FIXED_BELOW_CALL = [
     dedent("""\
         v(k) = sum(w(first(k):first(k) + 2,k))
         u(1:3,k) = g"""),
+    "u((k - 1)*nb + 1:k*nb,i) = g",
+    "u(first(k):first(k) + nb - 1,k) = g",
+    "u(first(k) + 2:first(k):-1,k) = g",
+    "u(1:3,k) = g*sum(g*w(first(k):first(k) + 2,k))/size(w, 1)",
+    "u(1:3,k) = g*sum(g*w(first(k):first(k) + 2,k))*epsilon(w)",
 ]
 
 
@@ -674,7 +679,8 @@ def test_fixed_extents_below_call_leave_nest_to_front_end(tmp_path, statements):
     source = dedent("""\
         module work
           implicit none
-          real(8) :: g(3) = 1
+          integer, parameter :: nb = 3
+          real(8) :: g(nb) = 1
           integer :: ticks = 0
           type field
             real(8), allocatable :: u(:,:)

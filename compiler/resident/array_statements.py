@@ -75,7 +75,6 @@ from fparser.two import Fortran2003
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.arguments import map_actual_arguments
-from compiler.frontend.lowering import SCALARIZED_ELEMENTS
 from compiler.frontend.syntax import (
     collect_other_names,
     find_parent_of_kind,
@@ -96,6 +95,7 @@ from compiler.frontend.syntax import (
     walk_parent_pairs,
 )
 from compiler.frontend.uses import read_use_statement
+from compiler.ir.intrinsics import MODEL_INQUIRIES
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     INDENT,
@@ -124,6 +124,7 @@ from compiler.scopes.resident_syntax import (
     MANY_ASSIGNING,
     VARYING,
     collect_assigned_scalars,
+    collect_inquired_arguments,
     is_whole_axis,
 )
 
@@ -132,6 +133,7 @@ from .callees import assigns_plain_values
 from .change_summaries import ChangeSummaries, summarize_changes
 from .component_names import NamedComponents, name_components
 from .forms import Form, parse_expression, parse_strict_form, read_form
+from .named_constants import IntegerConstants
 from .names import (
     ELEMENTAL,
     ELEMENTWISE_OPERATIONS,
@@ -1481,57 +1483,6 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
     return not last.add(first, -1).terms
 
 
-def _has_few_elements(section: _Section) -> bool:
-    """
-    Check whether the bounds of a dimension are a small number of elements
-    apart, whatever stands in them, as in ``first(i):first(i) + 2``.
-
-    The front end refuses more than ``SCALARIZED_ELEMENTS``.
-    """
-    step = section.step or "1"
-    if not section.first or not section.last or not step.isdigit():
-        return False
-
-    first, last = (
-        read_form(parse_expression(bound))
-        for bound in (section.first, section.last)
-    )
-    difference = last.add(first, -1)
-    return (
-        not difference.terms and 0 <= difference.constant < SCALARIZED_ELEMENTS
-    )
-
-
-def _shows_shape(reference: Base, names: Names) -> bool:
-    """
-    Check whether a section or a whole array shows that its shape is constant.
-
-    ``u(1:3, i)``, ``u(first(i):first(i) + 2, i)`` and ``u(1:nb*nb, i)`` do
-    with the named constant ``nb``. Whole dimensions do if the declaration of
-    the array has constant bounds.
-    """
-    name = read_base_name(reference)
-    subscripts = (
-        list_subscripts(reference) if kind_of(reference) == "Part_Ref" else []
-    )
-    if all(
-        is_whole_axis(item)
-        for item in subscripts
-        if kind_of(item) == "Subscript_Triplet"
-    ):
-        return _has_constant_shape(name, names)
-
-    return all(
-        _has_constant_extent(section, names)
-        or _has_few_elements(section)
-        or all(
-            _names_constants_only(bound, names)
-            for bound in (section.first, section.last, section.step or "1")
-        )
-        for section in _read_triplets(name, subscripts)
-    )
-
-
 def _has_constant_shape(name: str, names: Names) -> bool:
     """
     Check whether an array is declared with constant bounds.
@@ -2088,59 +2039,160 @@ def _assigns_component_section(assignment: Base) -> bool:
     )
 
 
-def _front_end_takes(statement: Base, names: Names) -> bool:
+def _front_end_refuses(
+    statement: Base, names: Names, constants: IntegerConstants
+) -> bool:
     """
-    Check whether the front end may take an assignment in a nest as it stands.
+    Check whether the front end surely refuses an assignment in a nest.
 
-    It takes a SUM or DOT_PRODUCT of constant extent, and an assignment of
-    constant extent or of whole dimensions of plain arrays. So it refuses a
-    statement for which the answer is no.
+    It refuses a reduction that it does not know, such as COUNT, and an extent
+    that only the run decides, as in ``u(1:n, i) = 0`` or ``sum(w(:, i))``.
+    Whole dimensions of plain arrays outside a reduction get their loops from
+    it, unless another section of the statement names a bound.
     """
     named = name_components(statement, names)
-    value = get_assignment_value(named.assignment)
-    reductions = _list_outermost_reductions(value)
-    reduced = {id(item) for call in reductions for item in walk(call)}
-    if not all(
-        get_reference_name(call) in {"sum", "dot_product"}
-        and all(
-            _shows_shape(reference, named.names)
-            for reference in _list_array_references(call, named.names)
-        )
+    reductions = _list_outermost_reductions(
+        get_assignment_value(named.assignment)
+    )
+    if any(
+        get_reference_name(call) not in {"sum", "dot_product"}
+        or _has_mask(call, named.names)
         for call in reductions
     ):
-        return False
+        return True
 
-    others = [
+    reduced = {id(item) for call in reductions for item in walk(call)}
+    references = list(_list_array_references(named.assignment, named.names))
+    open_shaped = [
         reference
-        for reference in _list_array_references(named.assignment, named.names)
-        if id(reference) not in reduced
+        for reference in references
+        if _has_open_shape(reference, named.names, constants)
     ]
-    return all(
-        _shows_shape(reference, named.names) for reference in others
-    ) or not any(
-        get_reference_name(reference) in named.components
-        or any(
-            kind_of(item) == "Subscript_Triplet" and not is_whole_axis(item)
-            for item in list_subscripts(reference)
-        )
+    if any(id(reference) in reduced for reference in open_shaped):
+        return True
+
+    others = [item for item in references if id(item) not in reduced]
+    return bool(open_shaped) and any(
+        read_base_name(reference) in named.components or _names_bound(reference)
         for reference in others
-        if _is_section(reference)
+    )
+
+
+def _has_mask(call: Base, names: Names) -> bool:
+    """Check whether a reduction has a MASK, by its keyword or its type."""
+    _, *others = list_actual_arguments(call)
+    return any(
+        str(argument.items[0]).lower() == "mask"
+        if kind_of(argument) == "Actual_Arg_Spec"
+        else _is_logical(argument, names)
+        for argument in others
+    )
+
+
+def _names_bound(reference: Base) -> bool:
+    """Check whether a section names a bound or a step, and not only ``:``."""
+    return kind_of(reference) == "Part_Ref" and any(
+        kind_of(item) == "Subscript_Triplet" and not is_whole_axis(item)
+        for item in list_subscripts(reference)
     )
 
 
 def _list_array_references(node: Base, names: Names) -> Iterator[Base]:
-    """List the sections and the whole arrays that a statement names."""
-    designators = {
-        id(item.items[0]) for item in walk(node, Fortran2003.Part_Ref)
+    """
+    List the sections and the whole arrays that a statement reads or assigns.
+
+    An array that is only asked for its size or its type, as in
+    ``size(a, 1)`` and ``epsilon(a)``, is none.
+    """
+    left_out = {
+        *collect_inquired_arguments(node),
+        *(id(item.items[0]) for item in walk(node, Fortran2003.Part_Ref)),
+        *(
+            id(item)
+            for call in walk(node, Fortran2003.Intrinsic_Function_Reference)
+            if get_reference_name(call) in MODEL_INQUIRIES
+            for item in walk(call)
+        ),
     }
     for item in walk(node, (Fortran2003.Part_Ref, Fortran2003.Name)):
+        if id(item) in left_out:
+            continue
         if _is_section(item) or (
             kind_of(item) == "Name"
-            and id(item) not in designators
             and (found := names.find(str(item))) is not None
             and found.bounds is not None
         ):
             yield item
+
+
+def _has_open_shape(
+    reference: Base, names: Names, constants: IntegerConstants
+) -> bool:
+    """
+    Check whether surely only the run decides the shape of an array reference.
+
+    It does for ``u(1:n)``, but not for ``u(first(i):first(i) + 2)``: like the
+    front end, this lets equal terms of both bounds cancel, once the named
+    constants have their values. The answer is no where a constant has none.
+    """
+    name = read_base_name(reference)
+    if _has_constant_shape(name, names) and not _names_bound(reference):
+        return False
+    if kind_of(reference) == "Name":
+        return True
+
+    def read_bound(text: str) -> Form | None:
+        expression = parse_expression(text)
+        if any(
+            get_reference_name(call) in MODEL_INQUIRIES
+            for call in walk(
+                expression, Fortran2003.Intrinsic_Function_Reference
+            )
+        ):
+            return None
+
+        written = normalize(expression)
+        for item in set(list_names_in(expression)):
+            if not _is_named_constant(item, names):
+                continue
+            value = constants.evaluate_bound(
+                parse_expression(item), names.scope
+            )
+            if value is not None:
+                written = re.sub(
+                    rf"(?<![\w%]){item}(?!\w)", f"({value})", written
+                )
+        return read_form(parse_expression(written))
+
+    def varies(form: Form) -> bool:
+        """Tell whether a term names variables and no unknown constant."""
+        return any(
+            named and not any(_is_constant_name(item, names) for item in named)
+            for part in form.terms
+            if (named := form.keep_only(part).list_names())
+        )
+
+    for section in _read_triplets(name, list_subscripts(reference)):
+        first, last, step = (
+            read_bound(text)
+            for text in (section.first, section.last, section.step or "1")
+        )
+        if first is None or last is None or step is None:
+            continue
+        if varies(last.add(first, -1)) or varies(step):
+            return True
+    return False
+
+
+def _is_constant_name(name: str, names: Names) -> bool:
+    """
+    Check whether a name in a bound stands for a constant, or for an array of
+    constant shape that the bound may ask for its size.
+    """
+    found = names.find(name)
+    return found is None or (
+        "parameter" in found.attributes or _has_constant_shape(name, names)
+    )
 
 
 def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
@@ -2495,8 +2547,8 @@ def lower_section_operations(
     none, a reduction whose elements have an order stays unless the statement
     assigns an array: its loops would be a nest that stays on the host.
 
-    In a nest below a CALL, whatever the call runs, a statement without a
-    run-time extent stays for the front end (see ``_front_end_takes``).
+    In a nest below a CALL, whatever the call runs, only a statement that the
+    front end surely refuses gets loops (see ``_front_end_refuses``).
 
     Only the selected routines of the source ``text`` are rewritten:
     ``routines`` are ``module::name`` values or globs, as in a selection.
@@ -2516,6 +2568,7 @@ def lower_section_operations(
     records: list[SectionOperationRecord] = []
     numbers = Numbered(Prefix.SECTION_LOOP)
     modules = Modules.read(text, sources)
+    constants = IntegerConstants(modules.resolver)
 
     # A reduction declaration can copy a kind from the routine's host.
     # A USE without ONLY, even inside a BLOCK, can bring additional names.
@@ -2583,7 +2636,7 @@ def lower_section_operations(
             if (
                 not alone
                 and id(node) in below_calls
-                and _front_end_takes(statement, names)
+                and not _front_end_refuses(statement, names, constants)
             ):
                 continue
 
