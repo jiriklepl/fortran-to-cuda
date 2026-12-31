@@ -15,6 +15,7 @@ import pytest
 from compiler.ir import CompilationError
 from compiler.resident.configure import configure_sources
 from compiler.tests.resident_application_support import (
+    prepare_sources,
     require_fortran,
     run_fortran_program,
 )
@@ -132,6 +133,27 @@ def test_statement_counts_like_any_other(tmp_path, host_runtime):
         name: run._replace(launches=CASES[name].launches)
         for name, run in original.items()
     }
+
+
+def test_line_of_rewrite_counts_like_any_other(tmp_path):
+    text = write_module(
+        write_routine("step", write_nest("PLAIN") + "! Read.\n")
+    )
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {"m.f90": text},
+        ("m::step",),
+        minimum_nests=0,
+        project_options={
+            "rewrites": {
+                tmp_path / "m.f90": (
+                    lambda text: text.replace("! Read.", "!$ y(1) = p"),
+                )
+            }
+        },
+    )
+    assert "!$ y(1)" not in texts["m.f90"]
+    assert prepared["entries"] == []
 
 
 FORMS = dedent("""\
