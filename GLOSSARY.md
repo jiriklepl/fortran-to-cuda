@@ -40,7 +40,7 @@ _Avoid_: selected procedure, marked routine
 
 **Threaded routine**:
 A **Routine** that several threads may run at once, since an OpenMP construct that stays in the prepared sources may
-call it, directly or through other **Routines**. It stays on the host as written, even if the description selects it.
+call it, directly or through other **Routines**. It stays on the host, even if the description selects it.
 _Avoid_: parallel routine
 
 **Followed routine**:

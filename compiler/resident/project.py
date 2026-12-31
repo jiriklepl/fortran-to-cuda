@@ -301,7 +301,7 @@ class Selection:
       the sources that are **Outside code** (see
       ``change_summaries.summarize_changes``).
     - ``threaded`` is for the preparation to fill in: by **Threaded routine**,
-      the reason why it stays as it is written, selected or not (see
+      the reason why it stays on the host, selected or not (see
       ``_configure_beside_threads``).
     """
 
@@ -2444,8 +2444,8 @@ def _explain_threads(
     holders: Sequence[str], chosen: Selected, refused: set[str]
 ) -> str:
     """
-    Explain why a **Threaded routine** stays as it is written that constructs
-    in ``holders`` may reach.
+    Explain why a **Threaded routine** stays on the host that constructs in
+    ``holders`` may reach.
 
     A ``chosen`` holder has a construct only because threads run it, too: then
     those that reach it are among the others. One of the ``refused`` routines

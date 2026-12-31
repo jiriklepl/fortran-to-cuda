@@ -2,8 +2,8 @@
 The **Threaded routines** of some sources.
 
 The arrays that live from call to call, the **Entries** and the residency
-domain serve one thread. A **Threaded routine** therefore stays as it is
-written (see ``find_threaded_routines``).
+domain serve one thread. A **Threaded routine** therefore stays on the host
+(see ``find_threaded_routines``).
 """
 
 from __future__ import annotations
