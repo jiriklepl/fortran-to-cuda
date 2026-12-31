@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from textwrap import dedent, indent
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypedDict
 
 import pytest
 
@@ -336,6 +336,139 @@ def _list_program_findings(prepared: PreparedProject, name: str):
     ]
 
 
+class ProgramPart(NamedTuple):
+    """A preparation of its own in a build with others, and its program."""
+
+    prepared: PreparedProject
+    main: Path
+
+
+class GroupedProgram(NamedTuple):
+    """A program that shares its CUDA build with others."""
+
+    # Its modules by file name.
+    modules: Mapping[str, Path | str]
+
+    text: Path | str
+    routines: tuple[str, ...]
+
+
+def build_grouped(
+    builder,
+    key: str,
+    programs: Mapping[str, GroupedProgram],
+    name: str,
+    *,
+    joint: bool,
+) -> BuiltPrograms:
+    """
+    Build the programs of a group once for all workers.
+
+    Return the preparation of the program ``name`` and the binaries built.
+    ``joint`` prepares the programs as one application. A Nest can then stay
+    on the host because of another program, so test that the preparation is the
+    one that each program gets alone.
+
+    Where the group does not build, only the program ``name`` is built. The
+    test of a faulty program then fails, and those of the others do not.
+    """
+    try:
+        group = _build_once(builder, key, programs, joint)
+    except RuntimeError:
+        alone = {name: programs[name]}
+        group = _build_once(builder, f"{key}-{name}", alone, joint)
+    return BuiltPrograms(
+        json.loads(Path(group["prepared"][name]).read_text()),
+        {program: Path(path) for program, path in group["binaries"].items()},
+    )
+
+
+class _BuiltGroup(TypedDict):
+    """Paths of the programs of a group, as JSON holds them."""
+
+    # The record of each program's preparation.
+    prepared: dict[str, str]
+
+    binaries: dict[str, str]
+
+
+def _build_once(
+    builder, key: str, programs: Mapping[str, GroupedProgram], joint: bool
+) -> _BuiltGroup:
+    """
+    Build programs once for all workers.
+
+    Raises RuntimeError for each worker that asks where the build failed.
+    """
+
+    def fill(directory: Path) -> None:
+        build = _build_jointly if joint else _build_apart
+        try:
+            built = build(directory, builder, key, programs)
+        except Exception as error:
+            # Workers that ask later must not build the same fault again.
+            (directory / "error").write_text(f"{type(error).__name__}: {error}")
+        else:
+            (directory / "built.json").write_text(json.dumps(built))
+
+    entry = fill_cache_entry(builder.cache, key, fill)
+    if (entry / "error").exists():
+        raise RuntimeError((entry / "error").read_text())
+    return json.loads((entry / "built.json").read_text())
+
+
+def _build_jointly(
+    directory: Path, builder, key: str, programs: Mapping[str, GroupedProgram]
+) -> _BuiltGroup:
+    """Prepare the programs of a group as one application and build it."""
+    modules: dict[str, Path | str] = {}
+    routines: dict[str, None] = {}
+    for program in programs.values():
+        modules |= program.modules
+        routines |= dict.fromkeys(program.routines)
+
+    _, binaries = build_programs(
+        directory,
+        builder,
+        modules,
+        {name: program.text for name, program in programs.items()},
+        tuple(routines),
+        name=key,
+    )
+    record = str(directory / "prepared/prepared.json")
+    return {
+        "prepared": dict.fromkeys(programs, record),
+        "binaries": {name: str(path) for name, path in binaries.items()},
+    }
+
+
+def _build_apart(
+    directory: Path, builder, key: str, programs: Mapping[str, GroupedProgram]
+) -> _BuiltGroup:
+    """Prepare each program of a group alone, and build all in one project."""
+    parts: dict[str, ProgramPart] = {}
+    for name, program in programs.items():
+        folder = directory / name
+        folder.mkdir()
+        main = resolve_source(program.text, folder / f"{name}.f90")
+        prepared, _ = prepare_sources(
+            folder,
+            (*_resolve_sources(folder, program.modules), main),
+            program.routines,
+            fortran=builder.get_fortran(),
+        )
+        parts[name] = ProgramPart(prepared, main)
+
+    binaries = builder.build_parts(parts, directory / "built", name=key)
+    return {
+        "prepared": {
+            name: str(directory / name / "prepared/prepared.json")
+            for name in programs
+        },
+        "binaries": {name: str(path) for name, path in binaries.items()},
+    }
+
+
 class ProgramGroup(NamedTuple):
     """Programs that share one module and selection in a CUDA build."""
 
@@ -394,28 +527,15 @@ class ProgramGroup(NamedTuple):
                 grouped, name
             ) == _list_program_findings(single, original_name), name
 
-    def build(self, builder, key: str) -> BuiltPrograms:
-        """Build once for all workers and return the shared binary paths."""
-
-        def fill(directory):
-            _, binaries = build_programs(
-                directory,
-                builder,
-                {"module.f90": self.module},
-                self.name_programs(),
-                self.routines,
-                name=key,
+    def build(self, builder, key: str, name: str) -> BuiltPrograms:
+        """Build the program ``name`` together with the others."""
+        programs = {
+            program: GroupedProgram(
+                {"module.f90": self.module}, text, self.routines
             )
-            (directory / "binaries.json").write_text(
-                json.dumps(binaries, default=str)
-            )
-
-        entry = fill_cache_entry(builder.cache, key, fill)
-        paths = json.loads((entry / "binaries.json").read_text())
-        prepared = json.loads((entry / "prepared/prepared.json").read_text())
-        return BuiltPrograms(
-            prepared, {name: Path(path) for name, path in paths.items()}
-        )
+            for program, text in self.name_programs().items()
+        }
+        return build_grouped(builder, key, programs, name, joint=True)
 
 
 def count_events(trace: Sequence[str], *kinds: str) -> int:

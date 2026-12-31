@@ -99,6 +99,13 @@ TOOLCHAIN_PROJECT = "toolchain"
 # or to look for C++ headers.
 PROBE_TIMEOUT = 60
 
+# The most that kept CUDA objects may take, as ccache reads it.
+CUDA_OBJECTS_LIMIT = "1GB"
+
+# The CMake variable, also of the environment, that names the program through
+# which a build runs nvcc.
+CUDA_LAUNCHER = "CMAKE_CUDA_COMPILER_LAUNCHER"
+
 # What of a directory is no source of a build.
 _NOT_SOURCES = ("__pycache__", "*.o", "*.mod", "*.py")
 
@@ -627,6 +634,52 @@ def write_digest(key: object) -> str:
     return sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def make_cuda_launcher(base: Path, compilers: Iterable[Path]) -> list[str]:
+    """
+    Make the command that runs nvcc through ccache, which keeps CUDA objects.
+
+    A compile gets the kept object of an earlier one with the same source,
+    headers, options and ``compilers``: nvcc and its host compiler. Paths under
+    ``base`` do not count, so builds in other folders share objects. ccache
+    removes the objects used least recently.
+
+    Empty where ccache is missing or the user's cache directory cannot be
+    used. nvcc then runs alone.
+    """
+    ccache = shutil.which("ccache")
+    if ccache is None:
+        return []
+
+    try:
+        home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        objects = home.resolve() / "ftc/cuda-objects"
+        objects.mkdir(parents=True, exist_ok=True)
+
+        # The command becomes part of a CMake file.
+        write_cmake_path(objects)
+    except (OSError, RuntimeError, ValueError):
+        return []
+
+    if not os.access(objects, os.W_OK):
+        return []
+
+    # ccache looks at the file of nvcc alone, and not at a host compiler that
+    # comes as `-ccbin=path`.
+    identity = write_digest([identify_tool(path) for path in compilers])
+
+    # ccache reads these settings in every version, and those of its command
+    # line only from 4.8 on.
+    return [
+        "env",
+        f"CCACHE_DIR={objects}",
+        f"CCACHE_MAXSIZE={CUDA_OBJECTS_LIMIT}",
+        f"CCACHE_BASEDIR={base.resolve()}",
+        "CCACHE_NOHASHDIR=1",
+        f"CCACHE_COMPILERCHECK=string:{identity}",
+        ccache,
+    ]
+
+
 def configure_toolchain(
     cache: Path,
     identity: dict[str, object],
@@ -697,6 +750,7 @@ def build_runtime_library(
             toolchain=toolchain,
             jobs=jobs,
             checks_from=checks_from,
+            keep_objects=cache is not None,
         )
 
     if cache is None:
@@ -738,10 +792,17 @@ def write_runtime_import(output: Path) -> tuple[str, ...]:
     """
     archive = output / f"lib{RUNTIME_PROJECT}_objects.a"
     modules = output / (RUNTIME_PROJECT + "-modules")
+
+    # CUDA sources do not get the folder: it can be another one in each run,
+    # and would then keep builds from sharing their objects.
+    # A `>` would end the expression.
+    folder = write_cmake_path(modules)[1:-1].replace(">", "$<ANGLE-R>")
+    include = f'"$<$<COMPILE_LANGUAGE:Fortran>:{folder}>"'
+
     properties = {
         "IMPORTED_LOCATION": write_cmake_path(archive),
         "IMPORTED_LINK_INTERFACE_LANGUAGES": f'"{RUNTIME_LANGUAGES}"',
-        "INTERFACE_INCLUDE_DIRECTORIES": write_cmake_path(modules),
+        "INTERFACE_INCLUDE_DIRECTORIES": include,
         "INTERFACE_LINK_LIBRARIES": '"CUDA::cudart;OpenMP::OpenMP_Fortran"',
     }
     return (
@@ -783,6 +844,7 @@ def configure_and_compile(
     toolchain: Toolchain,
     jobs: int = 2,
     checks_from: Path | None = None,
+    keep_objects: bool = False,
     configure_timeout: float = CONFIGURE_TIMEOUT,
     compile_timeout: float = COMPILE_TIMEOUT,
 ) -> Path:
@@ -791,8 +853,9 @@ def configure_and_compile(
 
     Returns the build directory, ``directory/build``. A configure starts from
     the compiler checks of the build directory ``checks_from``, where given (see
-    ``copy_compiler_checks``). Raises ValueError where the environment sets one
-    of ``HIDDEN_OPTIONS``.
+    ``copy_compiler_checks``). With ``keep_objects``, CUDA sources get the
+    objects that earlier builds compiled (see ``make_cuda_launcher``).
+    Raises ValueError where the environment sets one of ``HIDDEN_OPTIONS``.
     """
     if jobs < 1:
         raise ValueError("Build jobs must be positive")
@@ -806,6 +869,19 @@ def configure_and_compile(
     directory = directory.resolve()
     output = directory / OUTPUT
     command = write_configure_command(directory, toolchain=toolchain)
+
+    # Forget the launcher of an earlier build, which ``output`` or
+    # ``checks_from`` still names.
+    # CMake then takes one that the user sets in the environment.
+    command.append("-U" + CUDA_LAUNCHER)
+    if keep_objects and not os.environ.get(CUDA_LAUNCHER):
+        # The prepared sources of a build can lie beside its directory.
+        launcher = make_cuda_launcher(
+            directory.parent, (toolchain.nvcc, toolchain.cxx)
+        )
+        if launcher:
+            command.append(f"-D{CUDA_LAUNCHER}=" + ";".join(launcher))
+
     if checks_from is not None:
         output.mkdir(parents=True, exist_ok=True)
         copy_compiler_checks(checks_from, output)
@@ -914,6 +990,7 @@ def build_project(
         toolchain=toolchain,
         jobs=jobs,
         checks_from=library.checks_from,
+        keep_objects=cache is not None,
     )
 
     if any(

@@ -90,7 +90,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--build-cache",
         type=Path,
         metavar="DIRECTORY",
-        help="Where builds share the compiled runtime library and compiler checks",
+        help="Where builds share the compiled runtime library and compiler checks. With ccache installed, "
+        "CUDA objects are reused as well, from ~/.cache/ftc/cuda-objects",
     )
     parser.add_argument(
         "--fast-fp",

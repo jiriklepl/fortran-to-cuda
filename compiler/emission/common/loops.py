@@ -64,8 +64,10 @@ def write_loop_snapshot(
     def evaluate(expression: str) -> str:
         return f"({active}) ? ({expression}) : 0" if active else expression
 
+    # The text must not depend on the folder that a program is prepared in.
+    # Builds in other folders can then use the compiled object again.
     location = (
-        str(loop.location)
+        str(loop.location.drop_folders())
         .replace("\\", "\\\\")
         .replace('"', '\\"')
         .replace("\n", "\\n")

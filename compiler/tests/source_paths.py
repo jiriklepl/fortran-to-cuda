@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-RUNTIME = Path(__file__).resolve().parents[1] / "runtime"
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT / "compiler/runtime"
 SOURCES = Path(__file__).resolve().parent / "sources"
 
 LANGUAGE = SOURCES / "language"

@@ -21,6 +21,7 @@ from compiler.emission.common.resources import read_scoped_runtime
 from compiler.emission.cuda.scoped import generate_scoped
 from compiler.frontend import lower_file
 from compiler.offload.config import OffloadConfig
+from compiler.tests.native_support import compile_cuda
 from compiler.tests.resident_application_support import (
     build_programs,
     read_compiler_reports,
@@ -63,27 +64,20 @@ def test_runtime_decides_whether_sections_of_one_array_share_launch(
         DRIVER.read_text().replace("ENTRY", generated.report["entry"])
     )
     target = tmp_path / "test"
-    build = subprocess.run(
-        [
-            nvcc,
+    command = [nvcc, "-ccbin", host, "-Xcompiler=-fopenmp"]
+    objects = []
+    for name in ("entry", "scoped_runtime", "driver"):
+        objects.append(tmp_path / f"{name}.o")
+        compile_cuda(
+            command,
+            tmp_path / f"{name}.cu",
+            objects[-1],
             "-std=c++17",
-            "-ccbin",
-            host,
-            "-Xcompiler=-fopenmp",
             "-Xcompiler=-ffp-contract=off",
             "--fmad=false",
-            "entry.cu",
-            "scoped_runtime.cu",
-            "driver.cu",
-            "-o",
-            str(target),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    assert build.returncode == 0, build.stdout + build.stderr
+            base=tmp_path,
+        )
+    subprocess.run([*command, *objects, "-o", target], check=True, timeout=300)
     result = subprocess.run(
         [str(target)], capture_output=True, text=True, timeout=60
     )

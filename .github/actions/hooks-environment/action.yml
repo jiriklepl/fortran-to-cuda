@@ -6,7 +6,7 @@ description: Python with the dev group in .venv, and gfortran for the tests.
 
 inputs:
   compilers:
-    description: Install gfortran, g++, nvcc and valgrind for the tests.
+    description: Install gfortran, g++, nvcc, ccache and valgrind for the tests.
     default: "false"
 
 runs:
@@ -38,7 +38,7 @@ runs:
         sudo apt-get update
         # The array binding tests exercise every GNU Fortran version from 11 to 16.
         sudo apt-get install --yes --no-install-recommends \
-          gfortran-{11..16} g++-14 valgrind cuda-compiler-13-4=13.4.3-1
+          gfortran-{11..16} g++-14 valgrind ccache cuda-compiler-13-4=13.4.3-1
         mkdir -p "$RUNNER_TEMP/bin"
         ln -s "$(command -v gfortran-15)" "$RUNNER_TEMP/bin/gfortran"
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"

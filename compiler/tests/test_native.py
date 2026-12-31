@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from compiler.tests.cli_support import (
     preserved_outputs,
     run_compiler,
 )
+from compiler.tests.native_support import compile_cuda, get_nvcc_command
 from compiler.tests.source_paths import NATIVE, STENCILS
 
 LONG_ROUTINE = "native_long_routine_" + "x" * 43
@@ -100,13 +100,6 @@ def _run(
         f"Command: {command}\n{result.stdout}\n{result.stderr}"
     )
     return result
-
-
-def _require_tool(name: str) -> str:
-    executable = shutil.which(name)
-    if executable is None:
-        pytest.skip(f"Native capability unavailable: {name} is not installed")
-    return executable
 
 
 def _generate(
@@ -215,28 +208,22 @@ def test_rejected_program_preserves_outputs(
 
 @pytest.fixture(scope="module")
 def cuda_object(generated: Generated) -> Path:
-    compiler = _require_tool("nvcc")
     directory = generated.directory.parent / "cuda"
     directory.mkdir()
     destination = directory / "generated.o"
-    _run(
-        [
-            compiler,
-            "-std=c++17",
-            "-O0",
-            "--fmad=false",
-            "--ftz=false",
-            "--prec-div=true",
-            "--prec-sqrt=true",
-            "-Xcompiler=-ffp-contract=off,-fopenmp",
-            "-I",
-            generated.directory,
-            "-c",
-            generated.directory / "shared_entry.cu",
-            "-o",
-            destination,
-        ],
-        directory,
+    compile_cuda(
+        get_nvcc_command(None),
+        generated.directory / "shared_entry.cu",
+        destination,
+        "-std=c++17",
+        "-O0",
+        "--fmad=false",
+        "--ftz=false",
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "-Xcompiler=-ffp-contract=off,-fopenmp",
+        *("-I", generated.directory),
+        base=generated.directory,
     )
     return destination
 

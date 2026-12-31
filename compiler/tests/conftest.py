@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -13,6 +14,7 @@ from compiler.resident.build import (
     FORTRAN_OPTIONS,
     NATIVE,
     RESIDENT,
+    RUNTIME_TARGET,
     Executable,
     Library,
     Toolchain,
@@ -22,6 +24,7 @@ from compiler.resident.build import (
 from compiler.resident.project import PreparedProject
 from compiler.tests import scoped_runtime_support as scoped
 from compiler.tests.resident_application_support import (
+    ProgramPart,
     count_build_jobs,
     require_cuda_toolchain,
 )
@@ -50,6 +53,64 @@ def build_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if os.environ.get("PYTEST_XDIST_WORKER"):
         root = root.parent
     return root / "build-cache"
+
+
+class _Targets(NamedTuple):
+    """What a build compiles for the programs of one preparation."""
+
+    libraries: list[Library]
+    executables: list[Executable]
+
+
+def _write_targets(
+    prepared: PreparedProject,
+    programs: Mapping[str, Path],
+    *,
+    suffix: str = "",
+    native: bool = True,
+) -> _Targets:
+    """
+    Write the targets of programs and, with ``native``, of their controls.
+
+    In a build of several preparations, ``suffix`` tells their libraries apart.
+    """
+    known = {
+        Path(item["original"]).resolve(): Path(item["resident"])
+        for item in prepared["sources"]
+    }
+    mains = {target: source.resolve() for target, source in programs.items()}
+    missing = [str(path) for path in mains.values() if path not in known]
+    if missing:
+        raise ValueError(
+            "Program sources are not project sources: " + ", ".join(missing)
+        )
+
+    # The build links the runtime library to the library named RESIDENT alone.
+    link = ("CUDA::cudart", RUNTIME_TARGET) if suffix else ("CUDA::cudart",)
+
+    resident = Library(
+        RESIDENT + suffix,
+        tuple(list_resident_sources(prepared, programs=mains.values())),
+        link=link,
+    )
+    targets = _Targets(
+        [resident],
+        [
+            Executable(target, known[source], resident.name)
+            for target, source in mains.items()
+        ],
+    )
+    if native:
+        library = Library(
+            NATIVE + suffix,
+            tuple(path for path in known if path not in mains.values()),
+        )
+        targets.libraries.append(library)
+        targets.executables.extend(
+            Executable(target + "-native", source, library.name)
+            for target, source in mains.items()
+        )
+    return targets
 
 
 @dataclass(frozen=True)
@@ -81,45 +142,61 @@ class ResidentBuilder:
         strict_fp: bool = True,
     ) -> dict[str, Path]:
         """Build each program and, by default, its ``-native`` control."""
-        known = {
-            Path(item["original"]).resolve(): Path(item["resident"])
-            for item in prepared["sources"]
-        }
-        mains = {
-            target: source.resolve() for target, source in programs.items()
-        }
-        missing = [str(path) for path in mains.values() if path not in known]
-        if missing:
-            raise ValueError(
-                "Program sources are not project sources: " + ", ".join(missing)
-            )
+        return self._build(
+            [_write_targets(prepared, programs, native=native)],
+            directory,
+            name=name,
+            definitions=prepared["defines"],
+            fortran_options=fortran_options,
+            strict_fp=strict_fp,
+        )
 
-        resident = list_resident_sources(prepared, programs=mains.values())
-        libraries = [Library(RESIDENT, tuple(resident), link=("CUDA::cudart",))]
-        executables = [
-            Executable(target, known[source], RESIDENT)
-            for target, source in mains.items()
-        ]
-        if native:
-            sources = tuple(
-                path for path in known if path not in mains.values()
-            )
-            libraries.append(Library(NATIVE, sources))
-            executables += [
-                Executable(target + "-native", source, NATIVE)
-                for target, source in mains.items()
-            ]
+    def build_parts(
+        self, parts: Mapping[str, ProgramPart], directory: Path, *, name: str
+    ) -> dict[str, Path]:
+        """
+        Build programs with a preparation each, and their ``-native``
+        controls, in one project. All have the same definitions.
+        """
+        (definitions,) = {
+            tuple(part.prepared["defines"]) for part in parts.values()
+        }
+        return self._build(
+            [
+                _write_targets(
+                    part.prepared, {program: part.main}, suffix=f"_{program}"
+                )
+                for program, part in parts.items()
+            ],
+            directory,
+            name=name,
+            definitions=definitions,
+        )
 
+    def _build(
+        self,
+        targets: Sequence[_Targets],
+        directory: Path,
+        *,
+        name: str,
+        definitions: Sequence[str],
+        fortran_options: Sequence[str] = FORTRAN_OPTIONS,
+        strict_fp: bool = True,
+    ) -> dict[str, Path]:
+        """Build the targets in one project, and return the programs."""
+        executables = [exe for part in targets for exe in part.executables]
         output = build_project(
             directory,
             name,
-            libraries,
+            [library for part in targets for library in part.libraries],
             executables,
             toolchain=self.toolchain,
             jobs=self.jobs,
             cache=self.cache,
-            include_directories=sorted({path.parent for path in known}),
-            definitions=prepared["defines"],
+            # Prepared sources are preprocessed, and originals find what they
+            # include beside themselves.
+            include_directories=(),
+            definitions=definitions,
             fortran_options=fortran_options,
             strict_fp=strict_fp,
         )

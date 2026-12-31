@@ -3,9 +3,12 @@
 import os
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+
+from compiler.resident.build import make_cuda_launcher
 
 
 def require_cxx() -> str:
@@ -49,6 +52,40 @@ def compile_cpp(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return target
+
+
+def compile_cuda(
+    nvcc: Sequence[str | Path],
+    source: Path,
+    target: Path,
+    *options: str | Path,
+    base: Path,
+) -> None:
+    """
+    Compile a CUDA source, or take the object that an earlier run compiled.
+
+    ``nvcc`` is a command as ``get_nvcc_command`` gives it.
+    ``base`` holds the source and the headers that the test brings. Where it
+    lies does not count: a test's own directory differs from run to run, and
+    the repository from worktree to worktree. Link in a step of its own, as
+    only objects are kept.
+    """
+    # The command must name its host compiler, which nvcc would else choose.
+    host = nvcc[nvcc.index("-ccbin") + 1]
+    compilers = (Path(nvcc[0]), Path(host))
+    result = subprocess.run(
+        [
+            *make_cuda_launcher(base, compilers),
+            *nvcc,
+            *options,
+            *("-c", source, "-o", target),
+        ],
+        cwd=base,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def get_nvcc_command(arch: str | None) -> list[str]:
