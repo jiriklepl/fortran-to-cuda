@@ -2313,12 +2313,12 @@ class Names(VisibleNames):
 
         # A saved variable keeps its value from one call to the next.
         saved = name not in self.dummies and self.keeps_value(declared)
-        if name in self.own and not saved and name not in self._named_inside:
+        if name in self.own and not saved and name not in self.named_inside:
             return Reach.NOTHING
         return Reach.CALLS
 
     @cached_property
-    def _named_inside(self) -> set[str]:
+    def named_inside(self) -> set[str]:
         """
         The names that the routine's internal routines name without declaring
         them: those of the routine, or of its hosts, that they may change.

@@ -62,7 +62,10 @@ class Example(NamedTuple):
         )
 
 
-_ASSIGNMENTS = RESIDENT / "later_reads/assignments.f90"
+_MODULES = [
+    RESIDENT / "later_reads" / name
+    for name in ("assignments.f90", "callbacks.f90")
+]
 _CALLED = dedent("""\
     subroutine set_all(values)
       integer, intent(out) :: values(:)
@@ -83,10 +86,28 @@ _CALLED = dedent("""\
       values = 3
     end subroutine
     """)
+
+# Internal routines that name ``p``.
 _SHOW = dedent("""\
     contains
     subroutine show()
       y(1) = p
+    end subroutine
+    """)
+_ADD = dedent("""\
+    contains
+    integer function add(left, right)
+      type(count), intent(in) :: left
+      integer, intent(in) :: right
+      add = p + left%value + right
+    end function
+    """)
+_SET = dedent("""\
+    contains
+    subroutine set_from(left, right)
+      integer, intent(out) :: left
+      type(count), intent(in) :: right
+      left = p + right%value
     end subroutine
     """)
 
@@ -133,6 +154,60 @@ READ = {
         procedure(), pointer :: run
         """,
         internal=_SHOW,
+    ),
+    "routine_of_defined_operator": Example(
+        """\
+        PLAIN
+        y(1) = none + 0
+        """,
+        declarations="""\
+        use counts, only: count
+        integer :: p
+        type(count) :: none
+        interface operator(+)
+          procedure add
+        end interface
+        """,
+        internal=_ADD,
+    ),
+    "routine_of_defined_assignment": Example(
+        """\
+        PLAIN
+        y(1) = none
+        """,
+        declarations="""\
+        use counts, only: count
+        integer :: p
+        type(count) :: none
+        interface assignment(=)
+          procedure set_from
+        end interface
+        """,
+        internal=_SET,
+    ),
+    "routine_given_earlier": Example(
+        """\
+        call keep(show)
+        PLAIN
+        call call_kept()
+        """,
+        declarations="""\
+        use callbacks
+        integer :: p
+        """,
+        internal=_SHOW,
+    ),
+    "routine_that_pointer_kept": Example(
+        """\
+        kept => show
+        PRIVATE_ARRAY
+        call kept()
+        """,
+        declarations="""\
+        use callbacks
+        integer :: p
+        """,
+        internal=_SHOW.replace("= p", "= w(2)"),
     ),
     "saved": Example(
         """\
@@ -359,6 +434,15 @@ UNREAD = {
         """,
         y=3,
         launches=1,
+    ),
+    "other_variable_of_internal_routine": Example(
+        """\
+        PLAIN
+        call show()
+        """,
+        y=3,
+        launches=1,
+        internal=_SHOW.replace("y(1)", "integer :: p\n  p = 3\n  y(1)"),
     ),
     "routine_that_sets_scalar": Example(
         """\
@@ -612,7 +696,8 @@ def _write_module(examples):
     routines = "".join(
         example.write(name) for name, example in examples.items()
     )
-    return _ASSIGNMENTS.read_text() + write_module(_CALLED + routines)
+    modules = "".join(path.read_text() for path in _MODULES)
+    return modules + write_module(_CALLED + routines)
 
 
 @pytest.mark.native

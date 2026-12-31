@@ -344,11 +344,15 @@ def collect_later_reads(
     the entry nests before it sets them.
 
     ``nests`` run one after another. A variable counts as read where the flow
-    of control is unknown. ``scopes`` are those of the routine.
-
-    Reads in an internal routine that a generic name or an operator calls are
-    missed.
+    of control is unknown, and where an internal routine names it: a generic
+    name, an operator, an assignment or a procedure pointer can run that one
+    unseen. ``scopes`` are those of the routine.
     """
+    named_inside = {
+        binding.root
+        for name, binding in routine.scope.bindings.items()
+        if name in scopes.names.named_inside
+    }
 
     def describe(part: Base) -> Effects:
         """Describe a part of the routine (see ``control_flow.Describe``)."""
@@ -371,7 +375,8 @@ def collect_later_reads(
         return Effects(_collect_reads(analysis, routine, part))
 
     flow = ControlFlow(list_children(routine.execution))
-    return flow.find_later_reads(nests, roots, describe).possible
+    later = flow.find_later_reads(nests, roots - named_inside, describe)
+    return later.possible | roots & named_inside
 
 
 def collect_upward_reads(
