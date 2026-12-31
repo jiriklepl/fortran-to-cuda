@@ -13,7 +13,6 @@ from collections.abc import Collection
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
-    find_parent_of_kind,
     find_part,
     is_declared_pure,
     kind_of,
@@ -29,16 +28,15 @@ from compiler.resident.routines import (
 
 def _read_statements(routine: Base) -> list[str]:
     """
-    Read a routine's executable statements.
+    Read the statements of a routine's execution part.
 
-    A declaration changes nothing alone: one may have got TARGET, and what a
-    pass declares, a statement uses.
+    Its declarations are left out: many get TARGET, which changes nothing for
+    threads, and what else a pass declares, a statement uses.
     """
     return [
         str(node)
         for node in walk(find_part(routine, "Execution_Part"))
         if kind_of(node).endswith("_Stmt")
-        and find_parent_of_kind(node, "Specification_Part") is None
     ]
 
 
