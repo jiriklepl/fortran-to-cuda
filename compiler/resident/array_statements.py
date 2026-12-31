@@ -1493,22 +1493,6 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
     return not last.add(first, -1).terms
 
 
-def _has_open_extent(section: _Section, names: Names) -> bool:
-    """Check whether the extent of a dimension names a variable: ``1:n``."""
-    if section.whole is not None:
-        return False
-
-    first, last = (
-        _read_affine_form(section.first, names),
-        _read_affine_form(section.last, names),
-    )
-    return (
-        first is not None
-        and last is not None
-        and bool(last.add(first, -1).terms)
-    )
-
-
 def _has_few_elements(section: _Section) -> bool:
     """
     Check whether a dimension has a small number of elements, whatever stands
@@ -1526,6 +1510,32 @@ def _has_few_elements(section: _Section) -> bool:
     difference = last.add(first, -1)
     return (
         not difference.terms and 0 <= difference.constant < SCALARIZED_ELEMENTS
+    )
+
+
+def _shows_extent(section: _Section, names: Names) -> bool:
+    """
+    Check whether the bounds of a dimension show that its extent is constant.
+
+    They do for ``1:3``, ``first(i):first(i) + 2`` and ``1:nb*nb`` with the
+    named constant ``nb``.
+    """
+    return (
+        _has_constant_extent(section, names)
+        or _has_few_elements(section)
+        or (
+            bool(section.first and section.last)
+            and _names_constants_only(section.first, names)
+            and _names_constants_only(section.last, names)
+        )
+    )
+
+
+def _names_constants_only(text: str, names: Names) -> bool:
+    """Check whether an expression names nothing but scalar constants."""
+    return all(
+        _is_named_constant(item, names)
+        for item in list_names_in(parse_alone(Fortran2003.Expr, text))
     )
 
 
@@ -1549,11 +1559,7 @@ def _is_held_by_value(name: str, names: Names) -> bool:
         return _is_short_input(name, variable, found, names)
 
     return names.is_private(name) and all(
-        bound
-        and all(
-            _is_named_constant(item, names)
-            for item in list_names_in(parse_alone(Fortran2003.Expr, bound))
-        )
+        bool(bound) and _names_constants_only(bound, names)
         for axis in found.axes
         for bound in axis
     )
@@ -1567,7 +1573,8 @@ def _is_short_input(
 
     See ``regions._collect_module_values``: it is a numeric array of a few
     elements between constant bounds, which the routine sees under its own
-    name and does not assign.
+    name and does not assign. A kind that no entry takes is not told apart,
+    since nothing with such an array becomes an entry.
     """
     scope = names.modules.find_module(variable.module or "")
     attributes = {
@@ -1648,13 +1655,12 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
     Check whether some operand has an extent that is no known constant.
 
     Such an operand is no fixed vector: one of the dimensions it runs over has
-    an extent that only the run decides. ``first(i):first(i) + 2`` has three
-    elements, whatever ``first(i)`` is.
-    None has where one operand takes whole dimensions of an array that the
-    entry holds by value (see ``_is_held_by_value``), since all have its shape.
+    an extent that only the run decides.
     A SPREAD is judged by the reference it repeats.
 
-    Raises ``Unchanged`` where another operand's bounds do not show that shape,
+    None has beside whole dimensions of an array that an entry holds by value
+    (see ``_is_held_by_value``), since all operands have one shape.
+    Raises ``Unchanged`` where the bounds of another operand do not show that,
     as in ``u(1:n) * g``: neither the front end nor loops can take the two.
     """
     sources = [
@@ -1663,33 +1669,39 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
         else operand
         for operand in operands
     ]
-    held = next(
-        (
-            name
-            for source in sources
-            if _takes_whole_axes(source)
-            and _is_held_by_value(name := read_base_name(source), names)
-        ),
-        None,
-    )
-    if held is not None:
-        if any(
-            _has_open_extent(section, names)
-            for source in sources
-            for section in _list_sections(source, names)
-        ):
+    held = [
+        source
+        for source in sources
+        if _is_held_by_value(read_base_name(source), names)
+    ]
+    others = [source for source in sources if source not in held]
+    whole = next(filter(_takes_whole_axes, held), None)
+    if whole is not None:
+        if not _all_show_extents(others, names):
             raise Unchanged(
-                f"an entry gets {held} as values, and no loop can ask for its bounds"
+                f"an entry gets {read_base_name(whole)} as values, and no loop can ask for its bounds"
             )
         return False
 
-    # Only loops can ask an array for the bounds that ``:`` leaves out.
-    asks = any(map(_takes_whole_axes, sources))
+    # Loops can hardly index an array that is held by value.
+    # The front end takes a part of one, such as ``t(1:3)``, beside sections
+    # that show their extents.
+    if held and _all_show_extents(sources, names):
+        return False
+
     return not all(
         _has_constant_extent(section, names)
-        or (not asks and _has_few_elements(section))
         for source in sources
         for section in _read_declared_shape(source, names)
+    )
+
+
+def _all_show_extents(references: Iterable[Base], names: Names) -> bool:
+    """Check whether the bounds of every reference show constant extents."""
+    return all(
+        _shows_extent(section, names)
+        for reference in references
+        for section in _read_declared_shape(reference, names)
     )
 
 
@@ -2413,7 +2425,13 @@ def _write_component_statement(
     except Unchanged:
         numbers.taken = taken
         written = _write_section_statement(
-            statement, names, numbers, reserved, indent, False, alone=True
+            statement,
+            names,
+            numbers,
+            reserved,
+            indent,
+            nested=False,
+            alone=True,
         )
         if written is None:
             raise
@@ -2586,19 +2604,23 @@ def lower_section_operations(
             if not alone and not in_loop:
                 continue
 
+            component = (
+                in_loop
+                and id(node) in outside
+                and _assigns_component_section(statement)
+            )
+
             first, last = read_line_span(node)
             indent = read_indent(lines[first - 1])
             inner = indent + (INDENT if condition is not None else "")
             taken = numbers.taken
             try:
-                written = (
-                    _write_component_statement(
+                if component:
+                    written = _write_component_statement(
                         statement, names, numbers, reserved, inner
                     )
-                    if in_loop
-                    and id(node) in outside
-                    and _assigns_component_section(statement)
-                    else _write_section_statement(
+                else:
+                    written = _write_section_statement(
                         statement,
                         names,
                         numbers,
@@ -2607,7 +2629,6 @@ def lower_section_operations(
                         nested=not alone,
                         alone=alone,
                     )
-                )
 
                 # A section assignment in a WHERE or FORALL construct beside a
                 # nest is written as in a nest, only to record why it stays.

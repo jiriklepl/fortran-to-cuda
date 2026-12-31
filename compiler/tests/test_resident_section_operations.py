@@ -477,9 +477,9 @@ def prepare_short_array(directory, array):
           implicit none
         {own}
         contains
-        subroutine step(u, n, m)
+        subroutine step(u, first, n, m)
           real(8), intent(inout) :: u(:,:)
-          integer, intent(in) :: n, m
+          integer, intent(in) :: first(:), n, m
           integer :: k
           do k = 1, m
             u(1:n,k) = {value}
@@ -506,14 +506,37 @@ def test_short_array_with_descriptor_gets_loops(tmp_path, array):
     assert entries == 1
 
 
-def test_section_beside_array_held_by_value_stays_with_reason(tmp_path):
+@pytest.mark.parametrize("bounds", ["1:n", "2:", ":n/2", "first(k):n"])
+def test_section_beside_array_held_by_value_stays_with_reason(tmp_path, bounds):
     record, entries = prepare_short_array(
-        tmp_path, ShortArray("real(8) :: width(3) = 2")
+        tmp_path,
+        ShortArray("real(8) :: width(3) = 2", f"u({bounds},k)*width"),
     )
     assert record.get("reason") == (
         "an entry gets width as values, and no loop can ask for its bounds"
     )
     assert entries == 0
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "u(:,k) = w(first(k):first(k) + 2,k)",
+        "u(first(k):first(k) + 1,2*k:2*k + 1) = 0",
+        "w(1,k) = sum(u(first(k):first(k) + 1,first(k):first(k) + 1))",
+        "u(max(k,1):max(1,k) + 2,k) = 0",
+    ],
+)
+def test_short_section_beside_no_held_array_gets_loops(tmp_path, statement):
+    source = write_calling_loop("", statement).replace(
+        "integer :: k\n", "integer :: k, first(9) = 1\n"
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+    (record,) = prepared["section_operations"]
+    assert "loops" in record
+    assert prepared["selection"]["entries"] == 1
 
 
 @pytest.mark.parametrize(

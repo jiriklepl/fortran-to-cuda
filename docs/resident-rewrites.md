@@ -207,7 +207,8 @@ Sections in inner loops become loops whatever a `CALL` in an outer loop does. St
 are treated as outside loops if its routine surely can't be a Helper, since it changes a module variable or does
 I/O, for example. So the assignment below becomes a Nest. If the loop holds no inner loop, a REAL `SUM` or
 `DOT_PRODUCT` beside such a `CALL` stays with a `reason` unless the statement assigns an array.
-A `CALL` that a test ahead of the loop could leave out, as in `if (n < 1) call fail()`, doesn't count.
+A `CALL` doesn't count under a test of scalars that the loop neither changes nor passes to a `CALL`, as in
+`if (n < 1) call fail()`.
 
 ```fortran
 do k = 1, 2
