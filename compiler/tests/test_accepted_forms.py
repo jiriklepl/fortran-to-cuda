@@ -168,6 +168,12 @@ ROUTINE_FORMS = {
         "select rank",
         statement="select rank (x)\nrank (1)\nx(1) = 1\nend select",
     ),
+    "statement function": Form(
+        "a statement function",
+        "half(y) =",
+        declaration="real(8) :: half, y",
+        statement="half(y) = y/2\nx(1) = half(x(1))",
+    ),
     "unknown form": Form(
         "an unknown form (Type_Param_Name_List)",
         "type :: t(k)",
@@ -204,6 +210,12 @@ HIDDEN_FORMS = {
         "a branch to a label",
         "!$ call",
         statement="!$ call check(n, *10)\n10 continue",
+    ),
+    "statement function": Form(
+        "a statement function",
+        "!$ half",
+        declaration="real(8) :: half, y",
+        statement="!$ half(y) = y/2",
     ),
     "equivalence in module": Form(
         "EQUIVALENCE outside a routine",
@@ -286,7 +298,7 @@ def test_pattern_leaves_out_and_reports_routine_with_refused_form(
     assert report["selection"]["entries"] == 1
 
     # The refused **Routine** keeps its statements.
-    for line in (form.declaration + form.statement).splitlines():
+    for line in f"{form.declaration}\n{form.statement}".splitlines():
         assert line in texts["flow.f90"]
 
 
@@ -417,11 +429,119 @@ def test_forms_that_resemble_refused_ones_are_accepted(tmp_path):
     assert report["refused"] == []
 
 
+@pytest.mark.parametrize(
+    ("host", "own", "accepted"),
+    [
+        ("implicit none", "integer :: f(9), i\ni = 1", True),
+        ("implicit none", "integer :: f, i\ndimension f(9)", True),
+        ("implicit none", "integer, dimension(9) :: f\ninteger :: i", True),
+        ("implicit none", "integer :: i", True),
+        ("integer :: f(9)", "integer :: i", True),
+        ("use other, only: f => g", "integer :: i", True),
+        ("implicit none", "integer :: f, i", False),
+        ("integer :: f(9)", "integer :: f, i", False),
+    ],
+)
+def test_first_assignment_to_element_is_told_from_statement_function(
+    tmp_path, host, own, accepted
+):
+    source = dedent("""\
+        module flow
+          use other
+          {host}
+        contains
+          subroutine step()
+            {own}
+            f(i) = 2*i
+          end subroutine
+        end module
+        """)
+    if host.startswith("use"):
+        source = source.replace("  use other\n", "")
+    report, _ = prepare_sources(
+        tmp_path,
+        {"flow.f90": source.format(host=host, own=own)},
+        ("flow::*",),
+    )
+    assert [item["form"] for item in report["refused"]] == (
+        [] if accepted else ["a statement function"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("host", "own"),
+    [
+        ("", "use other"),
+        ("implicit none", "implicit integer (f)"),
+        # The module may bring an array that hides the variable of the host.
+        ("integer :: f", "use other"),
+    ],
+)
+def test_unclear_first_assignment_stops_preparation(tmp_path, host, own):
+    source = dedent(f"""\
+        module flow
+          {host}
+        contains
+          subroutine step()
+            {own}
+            f(i) = 2*i
+          end subroutine
+        end module
+        """)
+    with pytest.raises(
+        ValueError,
+        match=r"flow\.f90:6: .*declare its name or add IMPLICIT NONE",
+    ):
+        prepare_sources(tmp_path, {"flow.f90": source}, ("flow::*",))
+
+
+def test_rewritten_routine_is_not_taken_for_statement_function(tmp_path):
+    # The copy for a call without ``value`` starts with the second statement.
+    fields = dedent("""\
+        module fields
+          real(8), allocatable :: u(:), v(:)
+        end module
+        """)
+    source = dedent("""\
+        module flow
+          use fields
+        contains
+          subroutine step(n)
+            integer, intent(in) :: n
+            integer :: i
+            do i = 1, n
+              v(i) = 2*v(i)
+            end do
+            call set_wall(n)
+            do i = 1, n
+              v(i) = v(i) + 1
+            end do
+          end subroutine
+          subroutine set_wall(n, value)
+            integer, intent(in) :: n
+            real(8), intent(in), optional :: value
+            integer :: i
+            if (present(value)) u(1) = value
+            u(n) = 0
+            do i = 1, n
+              u(i) = u(i) + 1
+            end do
+          end subroutine
+        end module
+        """)
+    report, _ = prepare_sources(
+        tmp_path, {"fields.f90": fields, "flow.f90": source}, ("flow::*",)
+    )
+    assert report["refused"] == []
+    assert report["selection"]["entries"] >= 3
+
+
 def test_calls_of_refused_routines_end_epoch(tmp_path):
     report, _ = prepare_sources(tmp_path, (WORK,), ("work::*", "fields::*"))
 
     assert {item["routine"] for item in report["refused"]} == {
         "legacy::first",
+        "legacy::halve",
         "legacy::jump",
         "legacy::label_jump",
         "legacy::launch",
@@ -435,6 +555,7 @@ def test_calls_of_refused_routines_end_epoch(tmp_path):
         "work::by_function": "leave",
         "work::by_label": "leave",
         "work::by_name": "leave",
+        "work::by_statement_function": "leave",
         "work::that_frees": "leave",
         "work::that_launches": "leave",
     }
@@ -453,7 +574,7 @@ def test_refused_routines_between_entries_match_native(
         ("work::*", "fields::*"),
     )
     # Each call ends the stay, so only the Entries before it launch.
-    check_queue_modes(binaries, "main", tmp_path, launches=8)
+    check_queue_modes(binaries, "main", tmp_path, launches=9)
 
 
 # Threads that run `flow::other`.
