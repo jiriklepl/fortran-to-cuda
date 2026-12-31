@@ -1,4 +1,4 @@
-"""OpenMP-only statements count in the callee and around each call."""
+"""Statements that only OpenMP compiles count like any other."""
 
 from textwrap import dedent
 
@@ -16,7 +16,7 @@ MAIN = dedent("""\
 
 
 @pytest.mark.parametrize(
-    ("body", "expected", "keep"),
+    ("body", "expected", "reason"),
     [
         (
             dedent("""\
@@ -25,7 +25,7 @@ MAIN = dedent("""\
                 g = g + k
                 """),
             "110 0",
-            True,
+            None,
         ),
         (
             dedent("""\
@@ -33,7 +33,7 @@ MAIN = dedent("""\
                 g = g + n
                 """),
             "105 0",
-            True,
+            None,
         ),
         (
             dedent("""\
@@ -41,7 +41,7 @@ MAIN = dedent("""\
                 g = g + n
                 """),
             "105 10",
-            True,
+            None,
         ),
         (
             dedent("""\
@@ -49,7 +49,7 @@ MAIN = dedent("""\
                 !$ h = 2 * n
                 """),
             "105 10",
-            True,
+            None,
         ),
         (
             dedent("""\
@@ -58,7 +58,7 @@ MAIN = dedent("""\
                 end if
                 """),
             "100 10",
-            True,
+            None,
         ),
         (
             dedent("""\
@@ -67,7 +67,7 @@ MAIN = dedent("""\
                 g = g + n
                 """),
             "105 10",
-            True,
+            None,
         ),
         (
             dedent("""\
@@ -75,7 +75,7 @@ MAIN = dedent("""\
                 !$ return
                 """),
             "105 0",
-            True,
+            "RETURN",
         ),
         (
             dedent("""\
@@ -83,7 +83,7 @@ MAIN = dedent("""\
                 g = g + k
                 """),
             "110 0",
-            False,
+            None,
         ),
         (
             dedent("""\
@@ -92,12 +92,12 @@ MAIN = dedent("""\
                 g = g + n
                 """),
             "105 0",
-            False,
+            None,
         ),
     ],
 )
-def test_openmp_only_lines_anywhere_in_callee_keep_call(
-    tmp_path, body, expected, keep
+def test_openmp_only_lines_anywhere_in_callee_count(
+    tmp_path, body, expected, reason
 ):
     source = dedent(f"""\
         module m
@@ -121,17 +121,15 @@ def test_openmp_only_lines_anywhere_in_callee_keep_call(
     _, (record,) = check_inlining(
         tmp_path, source, MAIN, expected, flags=("-fopenmp",)
     )
-    if keep:
+    if reason:
         assert "reason" in record
-        assert "OpenMP-only" in record["reason"]
+        assert reason in record["reason"]
     else:
         assert record.get("inlined")
 
 
 @pytest.mark.parametrize("inline", [("m::step::add",), ()])
-def test_openmp_only_assignment_to_section_keeps_internal_call(
-    tmp_path, inline
-):
+def test_openmp_only_assignment_to_section_is_inlined(tmp_path, inline):
     source = dedent("""\
         module m
           implicit none
@@ -166,8 +164,7 @@ def test_openmp_only_assignment_to_section_keeps_internal_call(
         inline=inline,
         flags=("-fopenmp",),
     )
-    assert "reason" in record
-    assert "OpenMP-only" in record["reason"]
+    assert record.get("inlined")
 
 
 @pytest.mark.parametrize(
@@ -186,7 +183,7 @@ def test_openmp_only_assignment_to_section_keeps_internal_call(
             "5 0",
             "BLOCK",
         ),
-        ("!$ use omp_lib", "", "", "5 0", "sources do not show"),
+        ("!$ use omp_lib", "", "", "5 0", None),
         ("!$ use omp_lib, only: omp_get_thread_num", "", "", "5 0", None),
         ("", "!$ h = 4", "", "5 4", None),
     ],
@@ -221,7 +218,6 @@ def test_openmp_only_lines_around_call_check_names(
     if reason:
         assert "reason" in record
         assert reason in record["reason"]
-        assert "OpenMP-only" in record["reason"]
     else:
         assert record.get("inlined")
 
@@ -258,7 +254,6 @@ def test_openmp_only_name_in_callers_host_hides_module_variable(tmp_path):
     )
     assert "reason" in record
     assert "host names g" in record["reason"]
-    assert "OpenMP-only" in record["reason"]
 
 
 @pytest.mark.parametrize(
@@ -300,7 +295,6 @@ def test_unrequested_call_checks_only_scopes_outside_callee(
     if keep:
         assert "reason" in record
         assert "ASSOCIATE" in record["reason"]
-        assert "OpenMP-only" in record["reason"]
     else:
         assert record.get("inlined")
 

@@ -973,6 +973,11 @@ def get_conditional_statement(statement: Base) -> Base:
     return statement.items[1]
 
 
+def get_selector(statement: Base) -> Base:
+    """Read what a SELECT CASE statement chooses by: ``k`` of ``(k)``."""
+    return statement.items[0]
+
+
 def get_pointer_target(statement: Base) -> Base:
     """
     Read the target of a pointer assignment statement: ``b`` in ``p => b``.
@@ -1022,6 +1027,14 @@ def find_do_counter(node: Base) -> DoCounter | None:
 
     variable, limits = control.items[1]
     return DoCounter(variable, *limits)
+
+
+def find_loop_condition(control: Base) -> Base | None:
+    """
+    Find the condition of the ``Loop_Control`` of a DO WHILE, such as ``k > 0``.
+    None for a counted DO.
+    """
+    return control.items[0]
 
 
 def get_counted_variable(control: Base) -> Base:

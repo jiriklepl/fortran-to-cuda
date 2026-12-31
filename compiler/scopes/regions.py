@@ -47,6 +47,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.ir.integers import INTEGER_MAX, fits_integer
+from compiler.resident.associations import Scopes
 from compiler.scopes.constant_parameters import (
     ConstantParameters,
     outline_constants,
@@ -65,6 +66,7 @@ from compiler.scopes.line_maps import (
     map_printed_lines,
 )
 from compiler.scopes.liveness import (
+    collect_later_reads,
     collect_upward_reads,
     find_upward_reads,
     write_loop_control,
@@ -1612,21 +1614,17 @@ def _find_result_roots(analysis: SourceEffects, routine: Routine) -> set[str]:
 def _collect_privacy(
     analysis: SourceEffects,
     routine: Routine,
+    scopes: Scopes,
     loops: Sequence[Base],
     effects: _Effects,
-    following: Sequence[Base],
-    cyclic_following: Sequence[Base],
 ) -> _Privacy:
     """
     Collect what the loops keep to themselves.
 
-    Raises an error where something after the loops reads what the entry nests
-    would have to give back: a private array that they write, or a scalar that
-    they set. Only a DO variable may be read afterwards: the loops without
+    Raises an error where something that may run after the loops reads what the
+    entry nests would have to give back: a private array that they write, or a
+    scalar that they set. Only a DO variable may be read then: the loops without
     their statements leave it with its final value (``final_iterators``).
-    ``following`` are the statements after the entry nests, and
-    ``cyclic_following`` those ahead of them in a loop around them, which run
-    after the entry nests when that loop comes round again.
     """
     private = {id(loop): _read_openmp_private(loop) for loop in loops}
     undefined = _collect_undefined_scalars(
@@ -1642,10 +1640,12 @@ def _collect_privacy(
 
     # The result of a function is read where the function returns.
     returned = _find_result_roots(analysis, routine)
-    live = (
-        collect_upward_reads(following_analysis, routine, following)
-        | collect_upward_reads(following_analysis, routine, cyclic_following)
-        | returned
+    live = returned | collect_later_reads(
+        following_analysis,
+        routine,
+        scopes,
+        loops,
+        effects.scalar_writes | effects.written_private_arrays,
     )
 
     # A scalar that a loop's OpenMP directive made private has no value after
@@ -2365,9 +2365,8 @@ def extract_entry_nests(
     routine: Routine,
     node: tuple[Base, ...],
     *,
+    scopes: Scopes,
     preceding: Sequence[Base] = (),
-    following: Sequence[Base] = (),
-    cyclic_following: Sequence[Base] = (),
     spans: Callable[[Base], tuple[int, int]] = read_statement_span,
     readable: Callable[[DummyArgument], bool] = lambda _parameter: False,
 ) -> EntryNestsExtraction:
@@ -2375,13 +2374,11 @@ def extract_entry_nests(
     Extract serial counted loops of a routine as a candidate for an entry.
 
     ``node`` are the chosen statements: DO constructs that stand one after the
-    other in the routine, with the comments between them. ``preceding`` and
-    ``following`` are the statements of the routine ahead of them and after
-    them, and ``cyclic_following`` those ahead of them in a loop around them,
-    which run after them when that loop comes round again. ``spans`` gives the
-    source lines of a node (see ``segments.Spans``), and ``readable`` whether
-    the caller can read a scalar input wherever the entry nests are reached,
-    which the entry then takes by VALUE.
+    other in the routine, with the comments between them. ``scopes`` are those
+    of the routine. ``preceding`` are the statements of the routine ahead of
+    them. ``spans`` gives the source lines of a node (see ``segments.Spans``),
+    and ``readable`` whether the caller can read a scalar input wherever the
+    entry nests are reached, which the entry then takes by VALUE.
 
     Raises an error where the loops cannot be an entry. The ordinary frontend
     still has to accept the entry that is returned.
@@ -2389,12 +2386,10 @@ def extract_entry_nests(
     _check_routine(analysis, routine)
     selection = _select(routine, node, spans)
     loops = selection.loops
-    _check_origin(routine, (*loops, *preceding, *following, *cyclic_following))
+    _check_origin(routine, (*loops, *preceding))
 
     effects = _collect_effects(analysis, routine, loops)
-    privacy = _collect_privacy(
-        analysis, routine, loops, effects, following, cyclic_following
-    )
+    privacy = _collect_privacy(analysis, routine, scopes, loops, effects)
     interface = _classify_interface(
         analysis, routine, selection, effects, privacy, preceding
     )

@@ -20,6 +20,10 @@ Call these in order.
 | Which names alias? | `resident.names.Names.find_entity` | A Routine and its hosts. Local and host variables share `module=None`. |
 | Where was a variable declared? | `Names.find_variable` | Preserves the declaring scope |
 | Which references does a statement change? | `frontend.changed_references.list_changed_references` | Syntax only. Each comes with its kind: store, allocate, deallocate or associate. Nothing for what a called Routine changes or the objects of a namelist group. |
+| Which values can later statements read before they set them? | `frontend.control_flow.ControlFlow` | One Routine's statements, along loops, branches, `EXIT` and `CYCLE`. The caller describes each statement. Any other statement gives an unknown answer. |
+| Can later statements read what a reduction or scattered sum leaves in a scalar? | `resident.later_reads.LaterReads` | One Routine's own scalars, by name. Ask `may_be_hidden` first for reads that no name shows. |
+| Can later statements read what an Entry keeps to itself? | `scopes.liveness.collect_later_reads` | One Routine's scalars and private arrays. An unknown answer counts as a read, and so does a variable that an internal Routine names, whatever calls that Routine, or that `DATA` or a statement of its `BLOCK` such as `SAVE` keeps until the next call. A CALL of a generic name reads all that it names and sets nothing. Raises for a CALL whose arguments do not fit the Routine that FTC finds: by a generic name anywhere in the Routine, by another name only where it may follow the Nests. |
+| Can an assignment call a Routine? | `resident.callees.may_run_defined_assignment` | Interfaces of `assignment(=)` that the statement sees. The result of a source function counts as unknown. |
 | Which names can change? | `resident.associations.list_changed_names` | Names as written, each with its reference. Adds namelist `READ` objects and every name in a `CALL`. |
 | Through which Dummy arguments can a call change its Actual arguments? | `resident.callees.list_changed_dummies` | A Routine or interface body. A Dummy argument with attributes in a separate statement counts. |
 
@@ -141,7 +145,6 @@ A call keeps every binding of the name, plus Outside code where a missing module
 
 - no declaration in the sources gives the Receiver a derived type, as for `class(*)`;
 - its type extends, at some step, a type that no source defines;
-- a line that only OpenMP compiles, such as `!$ use shapes`, may declare or rename a type or binding;
 - `ASSOCIATE` or `SELECT TYPE` binds the name that the Receiver starts from;
 - any type has a procedure pointer component of the name;
 - the sources show no routine for the binding in the types above.

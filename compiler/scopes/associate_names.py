@@ -99,6 +99,19 @@ def _find_selector(
     return None
 
 
+def means_same_ahead(
+    analysis: SourceEffects, name: Base, statement: Base
+) -> bool:
+    """
+    Tell whether an associate name in ``statement`` means the same ahead of it:
+    no construct that the statement is or holds gives the name.
+    """
+    wanted = str(name).lower()
+    return _find_selector(analysis, wanted, name) is _find_selector(
+        analysis, wanted, statement
+    )
+
+
 def find_leading_name(reference: Base) -> Base:
     """Find the name that a reference begins with: ``p`` in ``p(i)%left``."""
     first = (
@@ -263,6 +276,23 @@ def find_stand_in(
     return followed._replace(
         hidden=analysis._find_binding(scope, variable)
         is not analysis._find_binding(followed.scope, variable)
+    )
+
+
+def find_selected_variable(
+    analysis: SourceEffects, routine: Routine, name: Base
+) -> Binding | None:
+    """
+    Find the variable that an associate name stands for, whole or in part.
+
+    It is ``xis`` for ``q`` in ``associate (q => xis(2:6))``. None for a name
+    that is no associate name where it stands, or that stands for a value.
+    """
+    followed = follow_selectors(analysis, routine, name)
+    if followed is None:
+        return None
+    return analysis._find_binding(
+        followed.scope, find_leading_name(followed.reference)
     )
 
 

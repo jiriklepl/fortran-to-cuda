@@ -380,9 +380,10 @@ def export_resident_entries(
     Besides ``entries`` and ``rejected``, the result lists ``host_statements``:
     the statements of the selected routines that stay host code and name arrays,
     each with its span, the arrays and whether a residency directive directly
-    precedes it or sits inside it (``acknowledged``). They run beside the
-    entries, so each one that touches an array an entry binds needs the host to
-    hold current values.
+    precedes it or sits inside it (``acknowledged``). Inside, a directive that
+    names only what the compiler added does not count, and neither does the
+    ``!$fort host`` of an inner loop. They run beside the entries, so each one
+    that touches an array an entry binds needs the host to hold current values.
 
     A loop whose body holds a nest beside other statements, or one nest
     while its iterations may depend on each other (see ``resident_loops``), may

@@ -15,8 +15,9 @@ from fparser.common.readfortran import FortranStringReader
 from fparser.two.Fortran2003 import (
     Block_Nonlabel_Do_Construct,
     Nonlabel_Do_Stmt,
+    Program,
 )
-from fparser.two.utils import Base, walk
+from fparser.two.utils import Base, FortranSyntaxError, walk
 
 from compiler.frontend.openmp import (
     Directive,
@@ -30,10 +31,11 @@ from compiler.frontend.syntax import (
     parse_fortran,
     require_part,
 )
-from compiler.ir import FileLine
+from compiler.ir import CompilationError, FileLine, SourceLocation
 from compiler.resident.editing import (
     normalize_line_ends,
     read_code,
+    replace_openmp_sentinels,
     separate_statements,
     split_comment,
 )
@@ -135,6 +137,9 @@ _ROUTINE_END = re.compile(r"(?i)^[ \t]*end[ \t]*(?:subroutine|function)\b")
 # The directive that gives each thread its own copy of a variable.
 _THREADPRIVATE = re.compile(r"(?i)threadprivate\b")
 
+# How a ``FortranSyntaxError`` names the line where the parser gave up.
+_SYNTAX_ERROR = re.compile(r"at line (?P<line>\d+)\n>>>\s*(?P<code>.*)")
+
 # The preprocessor's options: those of an optimized OpenMP build, so that a
 # source sees the macros it is built with.
 PREPROCESSOR_OPTIONS = (
@@ -222,8 +227,9 @@ def configure_sources(
     Writes one preprocessed copy of every file into ``directory``; the originals
     are untouched. Included files are searched for in each source's own
     directory, then in the ``include`` directories. The preprocessor is the
-    compiler ``fortran``, and it runs on ``jobs`` sources at a time. Statements
-    that share a line are put on lines of their own.
+    compiler ``fortran``, and it runs on ``jobs`` sources at a time. Lines that
+    only OpenMP compiles, such as ``!$ n = 1``, become ordinary ones.
+    Statements that share a line are put on lines of their own.
 
     OpenMP directives are blanked only inside the routines named in
     ``routines`` (``module::name``, ``module::host::name`` for an internal
@@ -270,31 +276,33 @@ def configure_sources(
     for output in outputs:
         source, before, command = output.source, output.before, output.command
 
+        # Every build of the copies uses OpenMP, so the lines that only OpenMP
+        # compiles become ordinary ones.
+        #
         # One statement to a line, so that an edit of the lines of a statement
         # changes no other, and lines that end where the parser's do.
-        normalized = normalize_line_ends(output.text)
+        normalized = replace_openmp_sentinels(normalize_line_ends(output.text))
         with trace_changes():
             text = separate_statements(normalized)
             line_map = follow_line_map(normalized, output.line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
-        if selected.may_hold(text):
-            for scope in selected.select_from(parse_fortran(text)):
-                first, last = (
-                    get_item_span(read_header(scope.node))[0],
-                    get_item_span(scope.node.content[-1])[1],
+        for scope in selected.select_from(parse_configured(text, line_map)):
+            first, last = (
+                get_item_span(read_header(scope.node))[0],
+                get_item_span(scope.node.content[-1])[1],
+            )
+            ends = _find_loop_ends(scope.node) if promising else None
+            removed += [
+                {
+                    "line": index + 1,
+                    "directive": directive,
+                    "routine": scope.qualified,
+                }
+                for index, directive in serialize_openmp(
+                    lines, first - 1, last, ends=ends, free=free
                 )
-                ends = _find_loop_ends(scope.node) if promising else None
-                removed += [
-                    {
-                        "line": index + 1,
-                        "directive": directive,
-                        "routine": scope.qualified,
-                    }
-                    for index, directive in serialize_openmp(
-                        lines, first - 1, last, ends=ends, free=free
-                    )
-                ]
+            ]
 
         target = directory / make_distinct_name(source)
         target.write_text("".join(lines))
@@ -320,6 +328,24 @@ def configure_sources(
         "routines": sorted(selected.patterns),
         "sources": records,
     }
+
+
+def parse_configured(text: str, line_map: LineMap) -> Program:
+    """
+    Parse a configured text. A line that the parser cannot read, such as
+    ``do concurrent (i = 1:n) shared(n, d)``, raises an error that names its
+    place in the user's source.
+    """
+    try:
+        return parse_fortran(text)
+    except FortranSyntaxError as error:
+        found = _SYNTAX_ERROR.match(str(error))
+        if found is None:
+            raise
+        raise CompilationError(
+            f"invalid Fortran syntax: {found['code']}",
+            SourceLocation(line_map[int(found["line"]) - 1], ()),
+        ) from error
 
 
 def read_line_markers(output: str) -> tuple[str, LineMap]:

@@ -99,6 +99,7 @@ from compiler.scopes.associate_names import (
     StandIn,
     find_leading_name,
     find_stand_in,
+    means_same_ahead,
 )
 from compiler.scopes.numerical import find_known_access
 from compiler.scopes.resident_addresses import (
@@ -1651,15 +1652,18 @@ class _ArrayUses:
                 self.elsewhere.add(access.binding.root)
                 self.moved.add(id(find_leading_name(ref)))
 
-    def note_name_as_written(self, binding: Binding, name: Base) -> Binding:
+    def note_name_as_written(
+        self, binding: Binding, name: Base, node: Base
+    ) -> Binding:
         """
-        Return the binding of an array that ``name`` names, under the name the
-        access to the array writes it with.
+        Return the binding of an array that ``name`` names in ``node``, under
+        the name the access to the array writes it with.
 
         That is the name the source gives the array here, also an associate
         name of the whole array (see ``ArrayUses.objects``). An associate name
         of a part of an array, or of a field, is no array of its own: the
-        access names the array or the field as the selector does.
+        access names the array or the field as the selector does. So it does
+        where a construct in ``node`` gives the name, since it stands ahead.
         """
         stand_in = find_stand_in(self.analysis, self.routine, name)
         if stand_in is None:
@@ -1667,7 +1671,8 @@ class _ArrayUses:
 
         if stand_in.names_whole_variable:
             self.objects[binding.root] = str(stand_in.reference)
-            return rename_binding_as_written(binding, name)
+            if means_same_ahead(self.analysis, name, node):
+                return rename_binding_as_written(binding, name)
 
         return binding
 
@@ -1755,7 +1760,7 @@ class _ArrayUses:
                 self.calls.add(OPAQUE)
             if _is_array_or_pointer(binding):
                 self.arrays[binding.root] = self.note_name_as_written(
-                    binding, name
+                    binding, name, node
                 )
                 if id(name) not in self.passed:
                     self.elsewhere.add(binding.root)

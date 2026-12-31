@@ -188,10 +188,12 @@ def is_host_stated(loop: Base) -> bool:
 
     It does with ``!$fort host`` among its own statements.
     """
-    return any(
-        kind_of(item) == "Comment" and str(item).split() == _HOST_DIRECTIVE
-        for item in list_children(loop)
-    )
+    return any(map(states_host, list_children(loop)))
+
+
+def states_host(node: Base) -> bool:
+    """Tell whether a node is the comment line ``!$fort host``."""
+    return kind_of(node) == "Comment" and str(node).split() == _HOST_DIRECTIVE
 
 
 def _may_call_function(

@@ -18,6 +18,12 @@ INTRINSIC_MODULES = frozenset(
     {"iso_fortran_env", "iso_c_binding", *IEEE_MODULES, "ieee_features"}
 )
 
+# The module of the OpenMP library.
+# It defines no operator, no assignment and no type with bindings.
+# Its names begin with ``OPENMP_PREFIXES``.
+OPENMP_MODULE = "omp_lib"
+OPENMP_PREFIXES = ("omp_", "ompx_", "openmp_")
+
 
 def is_intrinsic_module(module: str, nature: str) -> bool:
     """
@@ -29,7 +35,7 @@ def is_intrinsic_module(module: str, nature: str) -> bool:
     Such a module brings the names that the standard fixes, and the
     compiler's own (see ``may_bring_intrinsic_name``).
     None of them is a variable, and its functions and operators are pure.
-    Another intrinsic module, such as ``omp_lib``, promises neither.
+    The functions of another, such as those of ``OPENMP_MODULE``, need not be.
     """
     return module in INTRINSIC_MODULES and nature != "non_intrinsic"
 

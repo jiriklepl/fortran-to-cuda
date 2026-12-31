@@ -38,6 +38,7 @@ FTC extracts Nests from Selected routines and groups adjacent ones into Entries.
 Preparation removes OpenMP directives in Selected routines so one caller dispatches Entries
 during an active epoch. Inactive epochs and rejected Nests use the original loop bodies,
 which can now run serially. Empty iteration spaces need no launch.
+Statements that only OpenMP compiles, such as `!$ y(1) = p`, become ordinary ones. Compile prepared sources with OpenMP.
 [Directives](../docs/residency.md#directives) control when arrays stay on the GPU.
 
 ### Select routines
@@ -76,7 +77,7 @@ See [why](../docs/adr/0001-supported-fortran.md).
 | --- | --- |
 | `FINAL` binding, submodule, separate module procedure, `INCLUDE` line or main program without a `PROGRAM` statement | Preparation stops and names the line. |
 | `COMMON`, `EQUIVALENCE`, `VOLATILE` or a coarray outside every Routine | The same |
-| On a line that only OpenMP compiles, such as `!$ goto 10`, any refused form or code FTC can't parse | The same |
+| Code that FTC can't parse, such as `do concurrent (i = 1:n) shared(a)` | The same |
 | `ENTRY`, a branch to a label, `COMMON`, `VOLATILE`, a coarray, assumed rank or a statement function in a Routine | FTC doesn't select or follow the Routine and [ends the epoch](../docs/residency.md#host-access) before a call to it. |
 
 `refused` in `prepared.json` lists each refused Routine. Preparation stops if the description names one

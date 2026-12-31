@@ -1059,14 +1059,45 @@ class SourceEffects:
             )
 
         if name in scope.generics:
-            return [m + "::" + p for m, p in scope.generics[name]]
+            found = [m + "::" + p for m, p in scope.generics[name]]
+            unsure = any(
+                self._may_name_other_routine(scope, *specific)
+                for specific in scope.generics[name]
+            )
+            if unsure:
+                found.append("::".join((_UNRESOLVED, scope.module, name)))
+            return found
 
         return None
 
+    def _may_name_other_routine(
+        self, scope: Scope, module: str, name: str
+    ) -> bool:
+        """
+        Tell whether an interface of a scope may name another routine by
+        ``name`` than the one that ``module`` writes: an internal routine, or
+        one that USE brings.
+        """
+        if name in scope.routines:
+            meant = [scope.routines[name]]
+        elif name in scope.generics:
+            # The lookup finds the generic instead.
+            meant = []
+        else:
+            meant = self._list_candidates(scope, name)
+        return meant != [f"{module}::{name}"]
+
     def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
         """
-        List the routines a name may mean, including each specific of a
-        generic interface. Return an empty list for an unresolved name.
+        List the routines that a name may mean, such as ``["flow::scale"]``.
+
+        The list is empty if FTC finds none. An entry that begins with
+        ``_UNRESOLVED`` stands for a routine that FTC cannot tell.
+
+        For a generic name, the list has the routines that the interfaces of
+        the innermost scope with that name give, each taken for one of that
+        scope's module. If one of them may be another routine, such an entry is
+        added. Routines that USE or a host adds to the interfaces are missing.
         """
         name = str(name).lower()
         while True:

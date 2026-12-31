@@ -2354,6 +2354,18 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
         ):
             continue
 
+        # What stands ahead of the first CASE goes above the IF.
+        # There, ``!$fort host`` would speak of the loop around the construct.
+        start = read_line_span(opening)[1] + 1
+        stop = min(
+            read_line_span(item)[0]
+            for item in construct.content[1:]
+            if kind_of(item) != "Comment"
+        )
+        ahead = [(number, lines[number - 1]) for number in range(start, stop)]
+        if any(line.split() == ["!$fort", "host"] for _, line in ahead):
+            continue
+
         def write_condition(case: Base, selector: str = selector) -> str:
             terms: list[str] = []
             for value in case.items[0].items[0].items:
@@ -2369,13 +2381,25 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
                     terms.append(f"{selector} == ({value})")
             return " .or. ".join(terms)
 
-        def emit_body(items: Iterable[Base]) -> list[tuple[int, str]]:
+        def emit_body(
+            case: Base, items: Iterable[Base]
+        ) -> list[tuple[int, str]]:
             # Lines are written whole and once: the second statement of a line,
             # or the comment after a statement, is written with it.
             emitted: list[tuple[int, str]] = []
-            written = 0
+            _, written = read_line_span(case)
             for item in items:
                 start, stop = read_line_span(item)
+
+                # The parser puts the comments above a loop into the loop.
+                # Those that are directives belong to it.
+                directives = [
+                    get_item_span(child)[0]
+                    for child in list_children(item)
+                    if kind_of(child) == "Comment"
+                    and str(child).startswith("!$")
+                ]
+                start = min([start, *directives])
                 for number in range(max(start, written + 1), stop + 1):
                     emitted.append((number, lines[number - 1]))
                     written = number
@@ -2386,7 +2410,7 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
 
         # Each line with the line it comes from: the default moves to the end.
         # The IF comes from the SELECT CASE statement, whose selector it reads.
-        output: list[tuple[int, str]] = []
+        output: list[tuple[int, str]] = list(ahead)
         for position, (case, body) in enumerate(cases):
             origin, branch = (
                 (first, "if")
@@ -2396,13 +2420,13 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
             output.append(
                 (origin, f"{indent}{branch} ({write_condition(case)}) then\n")
             )
-            output += emit_body(body)
+            output += emit_body(case, body)
 
         if default is not None:
             case, body = default
             if cases:
                 output.append((read_line_span(case)[0], f"{indent}else\n"))
-            output += emit_body(body)
+            output += emit_body(case, body)
 
         if cases:
             output.append((last, f"{indent}end if\n"))

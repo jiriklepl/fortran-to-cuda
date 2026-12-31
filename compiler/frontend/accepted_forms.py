@@ -113,8 +113,9 @@ Write_Stmt
 """
 ACCEPTED = frozenset(_ACCEPTED_KINDS.split())
 
-# Directives have checks of their own, and so has a comment that OpenMP compiles
-# (see ``compiler.resident.refusals``).
+# Directives have checks of their own.
+# A line that only OpenMP compiles, such as ``!$ n = 1``, is no comment here
+# (see ``compiler.resident.editing.replace_openmp_sentinels``).
 # A BLOCK DATA unit only gives variables of COMMON blocks their first values.
 # No accepted routine reads such a variable, so its COMMON is no refusal.
 _UNREAD = frozenset({"Comment", "Directive", "Block_Data"})

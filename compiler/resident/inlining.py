@@ -100,6 +100,7 @@ from compiler.resident.editing import (
     read_indent,
     shares_lines,
     uncomment_openmp_line,
+    uncomment_openmp_lines,
 )
 from compiler.resident.named_constants import NO_CONSTANTS, IntegerConstants
 from compiler.resident.routines import (
@@ -143,7 +144,6 @@ from .change_summaries import (
     list_referenced_variables,
     may_change_variable,
     summarize_changes,
-    write_openmp_source,
 )
 from .configure import serialize_openmp
 from .names import Modules, Names, Unchanged, Variable, list_subscripts
@@ -1498,7 +1498,7 @@ def inline_calls(
 
     # Read the scopes that an OpenMP build sees.
     # Edit the original lines so conditional statements keep their sentinels.
-    source = write_openmp_source(text)
+    source = uncomment_openmp_lines(text)
     reading = rewrite if source == text else Rewrite(source, rewrite.selected)
 
     summaries = summaries.with_openmp

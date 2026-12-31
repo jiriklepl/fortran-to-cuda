@@ -22,18 +22,31 @@ from compiler.frontend.component_bindings import (
     find_references,
     find_source_scope,
 )
+from compiler.frontend.control_flow import ControlFlow, Effects
+from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    DoCounter,
+    find_do_counter,
     find_part,
+    get_designator,
     kind_of,
     list_children,
+    list_data_objects,
+    list_entity_names,
+    read_base_name,
     require_part,
+    walk_nodes,
 )
 from compiler.ir import CompilationError
+from compiler.resident.associations import Scopes
+from compiler.resident.callees import may_run_defined_assignment
+from compiler.scopes.associate_names import find_selected_variable
 from compiler.scopes.helper_closure import (
     find_helper_of,
     resolve_helper_actuals,
 )
+from compiler.scopes.resident_calls import list_scope_nodes
 from compiler.scopes.segments import (
     IF_PARTS,
     list_loop_body,
@@ -58,8 +71,10 @@ def _collect_named(
         }
     except CompilationError:
         found = (
-            analysis._find_binding(routine.scope, name)
-            for name in walk(node, F.Name)
+            analysis._find_binding(
+                find_source_scope(analysis, name, routine.scope), name
+            )
+            for name in walk_nodes(node, F.Name)
         )
         return {binding.root for binding in found if binding is not None}
 
@@ -70,13 +85,19 @@ def _collect_reads(
     """
     Collect the roots of the variables that ``node`` may read.
 
-    It may read them itself or through a routine of the host that it names.
+    It may read them itself, by an associate name, or through a routine of the
+    host that it names.
     """
     result = _collect_named(analysis, routine, node)
+    for name in walk_nodes(node, F.Name):
+        # Where a selector is no plain scalar, the scope of the ASSOCIATE binds
+        # none of its names.
+        selected = find_selected_variable(analysis, routine, name)
+        if selected is not None:
+            result.add(selected.root)
 
-    # Passing an internal routine to a native call may expose its captures even
-    # though no variable occurs in the actual argument text.
-    for name in walk(node, F.Name):
+        # Passing an internal routine to a native call may expose its captures
+        # even though no variable occurs in the actual argument text.
         helper = find_helper_of(analysis, routine, name)
         if helper is not None:
             result.update(
@@ -249,19 +270,6 @@ def write_loop_control(
     )
 
 
-def _is_counted(loop: Base) -> bool:
-    """
-    Tell whether a DO construct counts with a variable between bounds.
-
-    ``do i = 1, n`` does; ``do while (x > 0)`` and a plain ``do`` do not.
-    """
-    try:
-        read_loop_iterator(loop)
-    except CompilationError:
-        return False
-    return True
-
-
 def _find_defined_binding(
     analysis: SourceEffects, routine: Routine, name: Base | str, at: Base
 ) -> Binding | None:
@@ -274,6 +282,185 @@ def _find_defined_binding(
     return analysis._find_binding(
         find_source_scope(analysis, at, routine.scope), name
     )
+
+
+def _describe_counter(
+    analysis: SourceEffects, routine: Routine, counter: DoCounter
+) -> Effects:
+    """
+    Describe what a counted DO does before its first iteration: it reads its
+    bounds and sets its variable.
+    """
+    reads = set[str]().union(
+        *(_collect_reads(analysis, routine, limit) for limit in counter.limits)
+    )
+    index = _find_defined_binding(
+        analysis, routine, counter.variable, counter.variable
+    )
+    return Effects(reads, {index.root} if index else set())
+
+
+def _names_one_routine(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> bool:
+    """
+    Tell whether a CALL surely runs the routine that ``find_helper_of`` finds,
+    if it finds one.
+
+    For the generic name in ``call put(p)``, it may run another one, since
+    ``find_helper_of`` looks at the interfaces of one scope, and USE or a host
+    may add routines to them. For a type-bound one, as in ``call b%put(p)``, it
+    finds none.
+    """
+    resolver = analysis.resolver
+    found = resolver.find_meaning(
+        list_scope_nodes(find_source_scope(analysis, call, routine.scope)),
+        str(get_designator(call)).lower(),
+    )
+    return (
+        found is None or found is not UNKNOWN and not resolver.is_generic(found)
+    )
+
+
+def _collect_replaced(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> set[str]:
+    """
+    Collect the variables of which a CALL surely gives every value anew.
+
+    It does for a variable that is whole the INTENT(OUT) dummy argument, both
+    scalars or ``q(:)`` of its rank. ``q(n)`` may take a part of an array.
+    ``collect_later_reads`` needs this. Within a nest,
+    ``_collect_reads_and_sets`` counts any whole INTENT(OUT) or INTENT(INOUT)
+    argument as set, since the numerical frontend proves each element there.
+    """
+    helper, actuals = resolve_helper_actuals(
+        analysis, routine, call, allow_omitted_optional=True
+    )
+    if helper is None:
+        return set()
+
+    replaced: set[str] = set()
+    for dummy, actual in zip(helper.arguments, actuals, strict=True):
+        binding = helper.scope.bindings.get(dummy)
+        if (
+            binding is not None
+            and binding.intent == "out"
+            and kind_of(actual) == "Name"
+            and (
+                target := _find_defined_binding(analysis, routine, actual, call)
+            )
+            and target.rank == binding.rank
+            and all(
+                kind_of(axis) == "Assumed_Shape_Spec"
+                for axis in binding.shape_nodes
+            )
+        ):
+            replaced.add(target.root)
+    return replaced
+
+
+def _collect_kept(analysis: SourceEffects, routine: Routine) -> set[str]:
+    """
+    Collect the variables that a statement in the execution part of a routine
+    may keep until the next call.
+
+    It is a DATA statement, or one in a BLOCK that gives a variable more than
+    its type or shape, such as ``save p``. A SAVE without names keeps every
+    variable of the BLOCK. Where the routine's own specification part holds such
+    a statement, no **Nest** of the routine becomes an **Entry**.
+    """
+    kept: set[str] = set()
+    for node in walk(routine.execution):
+        if kind_of(node) == "Data_Stmt":
+            found = [
+                _find_defined_binding(
+                    analysis, routine, read_base_name(item), node
+                )
+                for item in list_data_objects(node)
+            ]
+            kept.update(binding.root for binding in found if binding)
+        elif (
+            kind_of(node) == "Block_Construct"
+            and (declarations := find_part(node, "Specification_Part"))
+            is not None
+        ):
+            named = analysis.resolver.find_scope_names(node).attributed
+            saves_all = any(
+                kind_of(statement) == "Save_Stmt"
+                and not list_entity_names(statement)
+                for statement in list_children(declarations)
+            )
+            scope = find_source_scope(analysis, declarations, routine.scope)
+            kept.update(
+                binding.root
+                for name, binding in scope.bindings.items()
+                if saves_all or name in named
+            )
+    return kept
+
+
+def collect_later_reads(
+    analysis: SourceEffects,
+    routine: Routine,
+    scopes: Scopes,
+    nests: Sequence[Base],
+    roots: AbstractSet[str],
+) -> set[str]:
+    """
+    Collect those of the variables ``roots`` that the routine may read after
+    the entry nests before it sets them.
+
+    ``nests`` run one after another. A variable counts as read where the flow
+    of control is unknown, where the next call may read it, and where an
+    internal routine names it: a generic name, an operator, an assignment or a
+    procedure pointer can run that one unseen. ``scopes`` are those of the
+    routine.
+
+    Raises if the arguments of a CALL do not fit the routine that FTC finds for
+    it. That counts anywhere in the routine for a generic name, and only where
+    the CALL may follow the entry nests for any other name.
+    """
+    # Host access takes a CALL for the routine that FTC finds.
+    # For a generic name, arguments that do not fit show that another routine
+    # may run, so Host access may miss what that one reads or sets.
+    # Such a CALL counts anywhere, since the next call of this routine may
+    # reach it.
+    for call in walk(routine.execution, F.Call_Stmt):
+        if not _names_one_routine(analysis, routine, call):
+            resolve_helper_actuals(
+                analysis, routine, call, allow_omitted_optional=True
+            )
+
+    always = _collect_kept(analysis, routine) | {
+        binding.root
+        for name, binding in routine.scope.bindings.items()
+        if name in scopes.names.named_inside
+    }
+
+    def describe(part: Base) -> Effects:
+        """Describe a part of the routine (see ``control_flow.Describe``)."""
+        kind = kind_of(part)
+        if kind == "Assignment_Stmt" and not may_run_defined_assignment(
+            part, scopes
+        ):
+            reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
+            return Effects(reads.keys(), sets)
+        if kind == "Call_Stmt" and _names_one_routine(analysis, routine, part):
+            reads, _ = _collect_reads_and_sets(analysis, routine, (part,))
+            return Effects(
+                reads.keys(), _collect_replaced(analysis, routine, part)
+            )
+        if kind == "Loop_Control" and (counter := find_do_counter(part)):
+            return _describe_counter(analysis, routine, counter)
+
+        # The writes of any other statement may be conditional: they do not
+        # establish a subsequent definition.
+        return Effects(_collect_reads(analysis, routine, part))
+
+    flow = ControlFlow(list_children(routine.execution))
+    later = flow.find_later_reads(nests, roots - always, describe)
+    return later.possible | roots & always
 
 
 def collect_upward_reads(
@@ -353,26 +540,12 @@ def _collect_reads_and_sets(
             )
             if binding:
                 defined.add(binding.root)
-        elif kind == "Block_Nonlabel_Do_Construct" and not _is_counted(node):
-            # A loop that does not count may run any number of times: what it
-            # names counts as read, and it sets nothing for sure.
-            expose(_collect_reads(analysis, routine, node), node)
-        elif kind == "Block_Nonlabel_Do_Construct":
-            name, bounds = read_loop_iterator(node)
-            expose(
-                set[str]().union(
-                    *(
-                        _collect_reads(analysis, routine, bound)
-                        for bound in bounds
-                    )
-                ),
-                require_part(node, "Nonlabel_Do_Stmt"),
-            )
-
-            index = _find_defined_binding(analysis, routine, name, node)
-            if index:
-                defined.add(index.root)
-
+        elif kind == "Block_Nonlabel_Do_Construct" and (
+            counter := find_do_counter(node)
+        ):
+            counted = _describe_counter(analysis, routine, counter)
+            expose(counted.reads, require_part(node, "Nonlabel_Do_Stmt"))
+            defined.update(counted.sets)
             expose_each(
                 find_upward_reads(analysis, routine, list_loop_body(node))
             )
