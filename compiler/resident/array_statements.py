@@ -96,6 +96,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.frontend.uses import read_use_statement
 from compiler.ir.intrinsics import MODEL_INQUIRIES
+from compiler.ir.kinds import DEFAULT_KIND
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     INDENT,
@@ -120,6 +121,7 @@ from compiler.resident.routines import (
     normalize,
     read_line_span,
 )
+from compiler.scopes.numerical import LOGICAL_TYPES, NUMERIC_TYPES
 from compiler.scopes.resident_syntax import (
     MANY_ASSIGNING,
     VARYING,
@@ -146,14 +148,10 @@ from .names import (
 from .repeated_reads import check_repeated_reads
 from .specialize import Decider
 
-# A REAL type, and the kind that an INTEGER or a LOGICAL type names.
-_REAL = re.compile(r"real(\(.*\)|\*[48])?|doubleprecision")
-_SELECTED_KIND = re.compile(
-    r"(?:integer\*|(?:integer|logical)\((?:kind=)?)(.+?)\)?"
+# The type of a number or a LOGICAL, and the kind that it names.
+_SCALAR_TYPE = re.compile(
+    r"(integer|real|logical)(?:(?:\*|\((?:kind=)?)(.+?)\)?)?"
 )
-
-# The kind of the default INTEGER and LOGICAL.
-_DEFAULT_KIND = 4
 
 
 class _Section(NamedTuple):
@@ -2085,9 +2083,9 @@ def _may_need_its_if(
     An entry can leave the statement out by a condition that no iteration
     changes, together with the condition itself (see ``DecidedBranches``).
     With loops in an IF construct, the condition stays in the nest. That
-    takes default INTEGER, REAL and LOGICAL variables, and named constants
-    that are numbers, but neither ``debug`` nor ``scheme == 'up'`` with a
-    LOGICAL constant and a CHARACTER variable.
+    takes scalars that an entry can have, and named constants that are
+    numbers, but neither ``debug`` nor ``scheme == 'up'`` with a LOGICAL
+    constant and a CHARACTER variable.
     """
     loop = next(
         above for above in walk_ancestors(node) if kind_of(above) == LOOP
@@ -2096,44 +2094,68 @@ def _may_need_its_if(
         return False
 
     def is_taken(name: str) -> bool:
-        found = names.find(name)
+        found = names.locate(name)
         if found is None:
             return False
-        dtype = normalize(found.dtype)
-        if dtype.startswith("logical") and "parameter" in found.attributes:
+        module, declaration = found
+        dtype = normalize(declaration.dtype)
+        if (
+            dtype.startswith("logical")
+            and "parameter" in declaration.attributes
+        ):
             return False
-        return _REAL.fullmatch(dtype) is not None or _has_default_kind(
-            dtype, names, constants
-        )
 
-    return bool(
-        walk(
-            condition,
-            (
-                Fortran2003.Char_Literal_Constant,
-                Fortran2003.Logical_Literal_Constant,
-            ),
-        )
-    ) or not all(map(is_taken, list_names_in(condition)))
+        # The names in the kind mean what they do where the type is written.
+        node = None if module is None else names.modules.find_module(module)
+        chain = names.chain if node is None else [node]
+        return _is_entry_type(dtype, chain, constants)
+
+    if walk(
+        condition,
+        (
+            Fortran2003.Char_Literal_Constant,
+            Fortran2003.Logical_Literal_Constant,
+        ),
+    ):
+        return True
+
+    for literal in walk(condition):
+        kind = get_literal_kind(literal)
+
+        # The front end takes no kind of an INTEGER literal, such as ``1_4``.
+        if kind is not None and not (
+            kind_of(literal) == "Real_Literal_Constant"
+            and _is_entry_type(
+                f"real({normalize(kind)})", names.chain, constants
+            )
+        ):
+            return True
+
+    return not all(map(is_taken, list_names_in(condition)))
 
 
-def _has_default_kind(
-    dtype: str, names: Names, constants: IntegerConstants
+def _is_entry_type(
+    dtype: str, chain: Sequence[Base], constants: IntegerConstants
 ) -> bool:
     """
-    Check whether a type is the default INTEGER or LOGICAL, as ``integer(ip)``
-    is with 4 for ``ip``.
+    Check whether an entry can have a scalar of a type that stands in the
+    first scope of ``chain``.
+
+    The front end has to know the kind: ``integer(ip)`` counts with 4 for
+    ``ip``, but not with ``selected_int_kind(9)``.
     """
-    if dtype in {"integer", "logical"}:
+    if dtype == "doubleprecision":
         return True
-    selected = _SELECTED_KIND.fullmatch(dtype)
+    found = _SCALAR_TYPE.fullmatch(dtype)
+    if found is None:
+        return False
+    name, kind = found.groups()
     return (
-        selected is not None
-        and constants.evaluate_bound(
-            parse_expression(selected[1]), names.scope, any_kind=True
-        )
-        == _DEFAULT_KIND
-    )
+        name,
+        DEFAULT_KIND
+        if kind is None
+        else constants.evaluate_kind(parse_expression(kind), chain),
+    ) in NUMERIC_TYPES | LOGICAL_TYPES
 
 
 def _names_bound(reference: Base) -> bool:

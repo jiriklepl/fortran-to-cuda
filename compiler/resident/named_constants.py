@@ -178,7 +178,18 @@ class IntegerConstants:
         With ``any_kind``, a constant declared with a kind has its value too,
         such as that of ``integer(4), parameter :: k = 6``.
         """
-        return self._evaluate(bound, routine.chain, frozenset(), any_kind)
+        return self._evaluate(
+            bound, routine.chain, frozenset(), any_kind=any_kind
+        )
+
+    def evaluate_kind(self, kind: Base, chain: Sequence[Base]) -> int | None:
+        """
+        Evaluate the kind of a type in the first scope of ``chain``, if the
+        front end knows it.
+
+        It knows ``kind(1)``, but not ``selected_int_kind(9)``.
+        """
+        return self._evaluate(kind, chain, frozenset(), any_kind=False)
 
     def may_be_constant(self, bound: Base, routine: Routine) -> bool:
         """
@@ -204,6 +215,7 @@ class IntegerConstants:
         expression: Base,
         chain: Sequence[Base],
         active: frozenset[tuple[int, str]],
+        *,
         any_kind: bool,
     ) -> int | None:
         """
@@ -233,7 +245,10 @@ class IntegerConstants:
                         else chain[find_index_of(chain, node) :]
                     )
                     value = self._evaluate(
-                        initializer, visible, active | {key}, any_kind
+                        initializer,
+                        visible,
+                        active | {key},
+                        any_kind=any_kind,
                     )
             else:
                 value = found

@@ -18,7 +18,8 @@ SOURCE = dedent("""\
       integer, parameter :: ip = 4
       integer(4), parameter :: np = 3
       integer(kind=ip), parameter :: mp = np
-      integer, parameter :: unknown = max(2, 3)
+      integer, parameter :: widest = max(2, 3)
+      real(8), parameter :: half = 0.5d0
       type csr
         integer, allocatable :: ia(:)
         integer :: n
@@ -40,11 +41,12 @@ CLOSED = [
     ("(k - 1)*nb + 1", "k*nb"),
     ("(k - 1)*np + 1", "k*np"),
     ("(k - 1)*3 + 1", "k*mp"),
-    # The constants have values that are not known here.
-    ("(k - 1)*unknown + 1", "k*unknown"),
-    ("(k - 1)*3 + 1", "k*unknown"),
+    # Only the front end knows the values of these.
     ("(k - 1)*mod(7, 4) + 1", "k*mod(7, 4)"),
-    ("k", "k + unknown"),
+    ("(k - 1)*3 + 1", "k*mod(7, 4)"),
+    ("(k - 1)*missing + 1", "k*missing"),
+    ("k", "k + widest"),
+    ("k", "k + int(half*8)"),
     ("first(k)", "first((k)) + 2"),
     ("k/nb", "k/3 + 2"),
     ("k*k", "k**two + 2"),
@@ -60,15 +62,28 @@ CLOSED = [
     ("1", "levels(2)"),
     ("1", "kind(u)"),
     ("1", "missing"),
-    ("1", "merge(n, m, k == 1)"),
+    ("merge(n, m, k == 1)", "merge(n, m, k == 1) + 2"),
+    ("merge(n, m, k == 1)", "merge(n, m, 1 == k) + 2"),
+    ("1", "len_trim('abc')"),
+    ("size(u, 1)", "size(u(:, 1)) + 2"),
+    ("size(u, 1)", "size(u(:, 1), 1) + 2"),
 ]
 
 OPEN = [
     ("1", "n"),
     ("1", "n/2"),
     ("1", "n*np"),
-    ("1", "n*unknown"),
+    ("1", "n*mod(7, 4)"),
     ("1", "int(0.5*n)"),
+    ("int(half*n) + 1", "n"),
+    ("ceiling(n/2.0)", "n"),
+    ("nint(0.25d0*n)", "nint(0.75d0*n)"),
+    ("nint(m/half)", "nint(n/half)"),
+    # The front end does not know the value of this constant either.
+    ("(k - 1)*widest + 1", "k*widest"),
+    ("first(widest)", "a%ia(widest)"),
+    ("n*widest + 1", "m*widest"),
+    ("(k - 1)*levels(1) + 1", "k*levels(1)"),
     ("1", "int(n, kind=4)"),
     ("1", "nint(0.5d0*n)"),
     ("1", "dims(1)"),
@@ -80,6 +95,9 @@ OPEN = [
     ("a%ia(k)", "a%ia(k + 1) - 1"),
     ("1", "a%n"),
     ("1", "size(u, dim=dim)"),
+    ("1", "merge(n, m, k == 1)"),
+    ("1", "nint(0.5*n, kind=4)"),
+    ("pick(k)", "pick(k + 1)"),
     ("1", "size(u)"),
     ("1", "size(a%ia)"),
     ("k*(k - 1)/2 + 1", "k*(k + 1)/2"),

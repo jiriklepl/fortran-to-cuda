@@ -6,7 +6,7 @@ each bound as a sum of terms, lets equal terms cancel and refuses a section
 where one is left (see ``collect_integer_terms`` in ``frontend.lowering``).
 The forms here do the same, and count at least the terms as equal that the
 front end does: ``n*k`` and ``k*n`` have one text, and so have ``k*k`` and
-``k**2``. Terms with a constant whose value is not known here, as in
+``k**2``. A term with a value that only the front end may know, as in
 ``k*kind(x)``, may be equal to any other.
 """
 
@@ -29,7 +29,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.ir.integers import truncate_quotient
 from compiler.ir.intrinsics import ARRAY_INQUIRIES, MODEL_INQUIRIES
-from compiler.resident.routines import Declaration, normalize
+from compiler.resident.routines import Declaration, list_names_in, normalize
 
 from .forms import Form, parse_expression, read_form
 from .named_constants import IntegerConstants
@@ -41,7 +41,10 @@ _HIGHEST_POWER = 16
 # Joins the factors of a term, and stands in no expression.
 _TIMES = " x "
 
-# Stands among the names in a term for a constant whose value is not known.
+# Stands among the variables in a term for a constant that the front end may
+# evaluate and the forms do not, such as ``mod(7, 4)``.
+# It evaluates no REAL, no element of an array and no named constant without a
+# value here.
 _UNKNOWN = ""
 
 
@@ -58,16 +61,13 @@ class Extents:
 
         It does for ``1`` and ``n``, and not for ``(k - 1)*nb + 1`` and
         ``k*nb`` with a named constant ``nb``.
-        The answer is no where a part of a bound is not understood, or where
-        the unknown value of a constant could make the terms cancel.
+        The answer is no where the terms may cancel with a value that only the
+        front end knows.
         """
         low, high, stride = (
             self._read(parse_expression(text))
             for text in (first, last, step or "1")
         )
-        if low is None or high is None or stride is None:
-            return False
-
         return _varies(high.add(low, -1)) or _varies(stride)
 
     def has_constant_shape(self, name: str) -> bool:
@@ -79,37 +79,47 @@ class Extents:
         """
         found = self.names.find(name)
         return found is not None and self._has_constant_axes(
-            found, constant=self._is_in_module(name)
+            found, always=self._is_in_module(name)
         )
 
     def _is_in_module(self, name: str) -> bool:
         return self.names.find_module_variable(name) is not None
 
-    def _has_constant_axes(self, found: Declaration, *, constant: bool) -> bool:
+    def _has_constant_axes(self, found: Declaration, *, always: bool) -> bool:
         """
         Check whether a declaration gives an array constant bounds.
 
-        ``constant`` tells whether those that it gives always are.
+        ``always`` tells that Fortran allows no others where it stands, such
+        as in a module.
         """
         if not found.axes:
             return False
         return "parameter" in found.attributes or all(
-            bound not in {"", "*"} and (constant or self._is_constant(bound))
+            bound not in {"", "*"} and (always or self._is_constant(bound))
             for axis in found.axes
             for bound in axis
         )
 
     def _is_constant(self, text: str) -> bool:
-        form = self._read(parse_expression(text))
-        return form is not None and not _list_varying_terms(form)
+        return not _list_varying_terms(self._read(parse_expression(text)))
 
-    def _read(self, node: Base) -> Form | None:
+    def _is_variable(self, name: str) -> bool:
+        found = self.names.find(name)
+        return found is not None and "parameter" not in found.attributes
+
+    def _read(self, node: Base) -> Form:
         """
         Read an expression as a form with the values of its integer constants.
 
-        Returns None for an expression that is not understood.
+        One that is not understood, such as ``k == 1``, is a term by its text.
         """
-        node = unwrap_parentheses(node)
+        form = self._find_form(unwrap_parentheses(node))
+        if form is not None:
+            return form
+        variables = filter(self._is_variable, list_names_in(node))
+        return _make_term(normalize(node), {*variables, _UNKNOWN})
+
+    def _find_form(self, node: Base) -> Form | None:
         kind = kind_of(node)
         if kind == "Name":
             return self._read_name(node)
@@ -123,9 +133,7 @@ class Extents:
             "Add_Operand",
             "Mult_Operand",
         }:
-            operands = self._read_all(list_operands(node))
-            if operands is None:
-                return None
+            operands = [self._read(operand) for operand in list_operands(node)]
             operator = get_operator(node)
             if len(operands) == 1:
                 return operands[0].multiply(-1 if operator == "-" else 1)
@@ -142,17 +150,18 @@ class Extents:
     def _read_name(self, node: Base) -> Form:
         name = str(node).lower()
         found = self.names.find(name)
-        if found is None:
-            return _make_term(name, ())
-        if "parameter" not in found.attributes:
-            return _make_term(name, (name,))
+        if found is None or not found.dtype:
+            # The second is the name that an inquiry such as ``kind(x)`` has.
+            return _make_term(name, {_UNKNOWN})
+        if self._is_variable(name):
+            return _make_term(name, {name})
 
         value = self.constants.evaluate_bound(
             node, self.names.scope, any_kind=True
         )
         return _make_term(name, ()) if value is None else Form(constant=value)
 
-    def _read_reference(self, parts: Sequence[Base]) -> Form | None:
+    def _read_reference(self, parts: Sequence[Base]) -> Form:
         """Read an element, a component or a function's result."""
         base, *_ = parts
         name = (
@@ -160,30 +169,25 @@ class Extents:
             if kind_of(base) == "Name"
             else get_reference_name(base)
         )
-        found = self.names.find(name)
-        variables = (
-            {name}
-            if found is not None and "parameter" not in found.attributes
-            else set()
-        )
+        variables = {name} if self._is_variable(name) else set[str]()
 
         written: list[str] = []
         for part in parts:
             if kind_of(part) == "Name":
                 written.append(str(part).lower())
                 continue
-            forms = self._read_all(list_subscripts(part))
-            if forms is None:
-                return None
+            forms = list(map(self._read, list_subscripts(part)))
             written.append(_write_call(get_reference_name(part), forms))
             variables.update(*(form.list_names() for form in forms))
+        if not variables and self.names.find(name) is None:
+            variables = {_UNKNOWN}
         return _make_term("%".join(written), variables)
 
     def _read_intrinsic(self, node: Base) -> Form | None:
         name = get_reference_name(node)
         if name in MODEL_INQUIRIES:
             # Such as ``kind(x)``, whose value is constant whatever ``x`` is.
-            return _make_term(normalize(node), ())
+            return _make_term(normalize(node), {_UNKNOWN})
 
         arguments = list_actual_arguments(node)
         if name in ARRAY_INQUIRIES:
@@ -192,9 +196,7 @@ class Extents:
             # The kind of the result makes no difference.
             return self._read(arguments[0])
 
-        forms = self._read_all(arguments)
-        if not forms:
-            return None
+        forms = list(map(self._read, arguments))
         if name in {"min", "max"}:
             distinct = {form.write_expression(): form for form in forms}
             if len(distinct) == 1:
@@ -203,10 +205,8 @@ class Extents:
                 choose = min if name == "min" else max
                 return Form(constant=choose(form.constant for form in forms))
             forms = [distinct[text] for text in sorted(distinct)]
-        return _make_term(
-            _write_call(name, forms),
-            {item for form in forms for item in form.list_names()},
-        )
+        variables = {item for form in forms for item in form.list_names()}
+        return _make_term(_write_call(name, forms), variables or {_UNKNOWN})
 
     def _read_inquiry(
         self, name: str, arguments: Sequence[Base]
@@ -218,56 +218,45 @@ class Extents:
 
         asked = normalize(array)
         *holders, last = list_path_parts(array)
-        if holders and kind_of(last) == "Name":
-            located = self.names.locate_reference(array)
-        else:
-            # A section such as ``a(:, 1)`` is not looked up.
-            located = self.names.locate(asked)
-        found = None if located is None else located.declaration
+        if kind_of(last) != "Name":
+            # Such as the section ``a(:, 1)``.
+            return None
+        found = (
+            self.names.locate_reference(array)
+            if holders
+            else self.names.locate(asked)
+        )
 
         if others:
             keyword = get_keyword(others[0]) or "dim"
-            dimension = self._read(get_actual_value(others[0]))
-            if dimension is None or keyword.lower() != "dim":
+            if keyword.lower() != "dim":
                 return None
+            dimension = self._read(get_actual_value(others[0]))
         elif found is None:
             return None
         else:
             # 0 stands for all dimensions together.
-            dimension = Form(constant=1 if found.rank == 1 else 0)
+            dimension = Form(constant=1 if found.declaration.rank == 1 else 0)
 
         # Those that a type gives its components are constant too.
         fixed = found is not None and self._has_constant_axes(
-            found, constant=bool(holders) or self._is_in_module(asked)
+            found.declaration,
+            always=bool(holders) or self._is_in_module(asked),
         )
         return _make_term(
             f"{name}({asked},{dimension.write_expression()})",
             () if fixed else {asked, *dimension.list_names()},
         )
 
-    def _read_all(self, nodes: Iterable[Base]) -> list[Form] | None:
-        """Read all expressions. Returns None if one is not understood."""
-        forms: list[Form] = []
-        for node in nodes:
-            form = self._read(node)
-            if form is None:
-                return None
-            forms.append(form)
-        return forms
-
 
 def _make_term(text: str, variables: Iterable[str]) -> Form:
-    """
-    Make the form of one term. Without variables, it is a constant whose
-    value is not known.
-    """
-    names = frozenset(variables) or frozenset({_UNKNOWN})
-    return Form({text: 1}, 0, {text: names})
+    """Make the form of one term. Without variables, it is a constant."""
+    return Form({text: 1}, 0, {text: frozenset(variables)})
 
 
 def _list_varying_terms(form: Form) -> list[frozenset[str]]:
     """List the names in each term that names a variable."""
-    return [names for names in form.inside.values() if names != {_UNKNOWN}]
+    return [names for names in form.inside.values() if names - {_UNKNOWN}]
 
 
 def _varies(form: Form) -> bool:
@@ -275,7 +264,7 @@ def _varies(form: Form) -> bool:
     Check whether the value of a form surely varies.
 
     One term with a variable does. Several may still cancel if one of them has
-    an unknown value in it, as ``3*k`` and ``k*nb`` do with 3 for ``nb``.
+    an unknown value in it, as ``3*k`` and ``k*mod(7, 4)`` do.
     """
     terms = _list_varying_terms(form)
     return len(terms) == 1 or (

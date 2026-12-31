@@ -698,12 +698,17 @@ OPEN_BELOW_CALL = [
     "u(:,k) = 2*d%v",
     "u(1:size(d%v),k) = 0",
     "u(1:nint(0.5d0*m),k) = 0",
+    "u(int(half*m) + 1:m,k) = 0",
+    "u(first(widest):m,k) = 0",
     # Inquiries about a type alone.
     "d%u(1:m,k) = max(d%u(1:m,k), tiny(1d0))",
     "d%u(:,k) = max(d%u(:,k), epsilon(1d0))",
     "u(1:m,k) = d%u(1:m,k)/(d%u(1:m,k) + epsilon(1d0))",
     "d%u(1:m,k) = real(k, kind(1d0))",
     "if (mode == 1) u(1:m,k) = 0",
+    "if (s > 1.0_wp) u(1:m,k) = 0",
+    # The module of `level` alone knows the name of its kind.
+    "if (level == 1) u(1:m,k) = 0",
 ]
 
 
@@ -724,11 +729,16 @@ def test_open_extent_below_call_gets_loops(tmp_path, statement):
     assert prepared["selection"]["entries"] == 1
 
 
-def test_one_line_if_that_entry_must_leave_out_stays(tmp_path):
+# An entry takes neither the constant nor a kind that only Fortran evaluates.
+@pytest.mark.parametrize(
+    "condition",
+    ["debug", "wide == 1", "far > 1", "s > 1.0_rk", "mode == 1_ik"],
+)
+def test_one_line_if_that_entry_must_leave_out_stays(tmp_path, condition):
     prepared = prepare_below_call(
         tmp_path,
-        dedent("""\
-            if (debug) u(1:m,k) = 0
+        dedent(f"""\
+            if ({condition}) u(1:m,k) = 0
             v(k) = 1"""),
     )
     (record,) = prepared["section_operations"]
@@ -741,10 +751,20 @@ def test_one_line_if_that_entry_must_leave_out_stays(tmp_path):
 def prepare_below_call(directory, statements):
     """Prepare a nest that stands in a loop with a CALL."""
     source = dedent("""\
-        module work
+        module state
           implicit none
-          integer, parameter :: nb = 3, dim = 3, ip = 4
+          integer, parameter :: lk = 4
+          integer(lk) :: level = 1
+        end module
+        module work
+          use state, only: level
+          implicit none
+          integer, parameter :: nb = 3, dim = 3, ip = 4, wp = 8
           integer(4), parameter :: np = 3
+          integer, parameter :: widest = max(2, 3)
+          integer, parameter :: ik = selected_int_kind(9)
+          integer, parameter :: rk = selected_real_kind(15)
+          real(8), parameter :: half = 0.5d0
           logical, parameter :: debug = .false.
           real(8) :: g(nb) = 1
           integer :: ticks = 0
@@ -757,11 +777,14 @@ def prepare_below_call(directory, statements):
           integer, intent(in) :: i
           ticks = ticks + i
         end subroutine
-        subroutine step(d, u, w, v, first, m, mode)
+        subroutine step(d, u, w, v, first, m, mode, wide, far, s)
           type(field), intent(inout) :: d
           real(8), intent(inout) :: u(:,:), w(:,:), v(:)
           integer, intent(in) :: first(:), m
           integer(ip), intent(in) :: mode
+          integer(ik), intent(in) :: wide
+          real(rk), intent(in) :: far
+          real(8), intent(in) :: s
           integer :: i, k
           do i = 1, 2
             call tick(i)
