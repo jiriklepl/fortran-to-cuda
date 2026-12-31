@@ -106,8 +106,8 @@ def _describe(value: object) -> str:
     """
     Describe the code of a module, or a constant in it, for a key.
 
-    Equal code gives equal text in every process and worktree. Comments, line
-    numbers and the place of the file do not count.
+    Equal code gives equal text in every process and worktree, wherever its
+    file is. A moved class counts as a change, since it holds its line number.
     """
     if isinstance(value, CodeType):
         constants = [_describe(constant) for constant in value.co_consts]
@@ -130,7 +130,7 @@ def _describe(value: object) -> str:
 
     # The order of a set differs between processes.
     if isinstance(value, frozenset):
-        return repr(sorted(_describe(item) for item in value))
+        return "set" + repr(sorted(_describe(item) for item in value))
     if isinstance(value, tuple):
         return repr([_describe(item) for item in value])
     return repr(value)

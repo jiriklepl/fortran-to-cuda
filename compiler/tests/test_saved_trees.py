@@ -503,6 +503,17 @@ def open_trees(limit: int = saved_trees.LIMIT) -> SavedTrees:
     return SavedTrees(syntax.__name__, code, limit)
 
 
+def test_parsers_differing_in_kind_of_constant_share_no_tree():
+    tree = parse_fortran_once("end\n")
+    trees = [
+        SavedTrees(syntax.__name__, compile(code, "parser.py", "exec"))
+        for code in ("x in {1, 2}", "x in (1, 2)")
+    ]
+    trees[0].save("text", False, tree)
+    assert trees[0].load("text", False) is not None
+    assert trees[1].load("text", False) is None
+
+
 def measure(folder: Path) -> int:
     """Measure what the files of a folder take of the disk, as `du` does."""
     return sum(file.stat().st_blocks * 512 for file in list_files(folder))
