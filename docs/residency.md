@@ -190,7 +190,7 @@ directives of Selected routines, so their constructs do not count.
 | Threads of a construct | Effect |
 | --- | --- |
 | May call a Selected routine, directly or through other Routines | It is a Threaded routine and stays on the host as if it were not selected: no Entry, no kept array, and its OpenMP directives stay. |
-| Make an Opaque call | Selected routines keep their Entries. The program stops if an OpenMP `parallel` construct calls one that has an Entry or a kept array, or that lost OpenMP directives, and names it. |
+| Make an Opaque call | Selected routines keep their Entries. The program stops if an OpenMP `parallel` construct calls one that has the run-time check, and names it. |
 
 `selection.rejected` lists the Nests of such a Threaded routine and its array assignments that can become
 Nests, or its statements as a whole if it has neither. Each reason names the Routines with the constructs.
@@ -227,9 +227,17 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   selected.
 - **Helpers.** An Entry can still take in a Threaded routine, unless its own OpenMP directives go beyond
   `simd`.
-- **Versions** of a Threaded routine stay on the host, too, even if one thread alone calls them.
-- **The run-time check** uses `omp_in_parallel()`. It also stops calls inside `single`, `master` and
+- **Versions** and internal Routines of a Threaded routine stay on the host, too, even if one thread alone
+  calls them.
+- **The run-time check** is there only if threads make an Opaque call. Then it stands in every Selected
+  routine whose statements FTC changes or whose OpenMP directives it removes, and in all Versions of
+  Selected routines. PURE Routines and main programs need none, nor does a Routine that only an edit changes.
+  Host access or a call to a Version counts as a change even in a Routine without an Entry, so the program
+  can stop at a call that would do no harm. Leave such a Routine out of the selection.
+- **How it tells** is by `omp_in_parallel()`, so it also stops calls inside `single`, `master` and
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
+- **One thread** has to compute the same in a Selected routine as several do: FTC removes its directives, but
+  keeps its `!$` lines, such as `!$ id = omp_get_thread_num()`.
 - **Not covered** are threads that C code starts, and a function or binding in a clause if it comes from a
   module that the sources do not show.
 
