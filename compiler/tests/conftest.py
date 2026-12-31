@@ -106,7 +106,9 @@ class ResidentBuilder:
             toolchain=self.toolchain,
             jobs=self.jobs,
             cache=self.cache,
-            include_directories=sorted({path.parent for path in known}),
+            # Prepared sources are preprocessed, and originals find what they
+            # include beside themselves.
+            include_directories=(),
             definitions=prepared["defines"],
             fortran_options=fortran_options,
             strict_fp=strict_fp,

@@ -11,6 +11,7 @@ from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.offload.config import OffloadConfig
 from compiler.tests.cli_support import run_compiler
+from compiler.tests.resident_application_support import prepare_sources
 from compiler.tests.source_paths import NATIVE
 
 FILL = NATIVE / "fill_array.f90"
@@ -42,6 +43,51 @@ def test_emitted_entry_describes_files_written_without_runtime(
     assert emitted.outputs == {
         path.name: path.read_text() for path in emitted.directory.iterdir()
     }
+
+
+def test_generated_cuda_does_not_depend_on_folder_of_source(
+    tmp_path: Path,
+) -> None:
+    # An inlined Helper gives its loop a location in two files.
+    rows = dedent("""\
+        module rows
+        contains
+        subroutine fill_row(a, j, step)
+        real, intent(inout) :: a(:, :)
+        integer, intent(in) :: j, step
+        integer :: i
+        do i = 1, size(a, 1), step
+          a(i, j) = i + j
+        end do
+        end subroutine
+        end module
+        """)
+    field = dedent("""\
+        module field
+        use rows
+        contains
+        subroutine fill(a, step)
+        real, intent(inout) :: a(:, :)
+        integer, intent(in) :: step
+        integer :: j
+        do j = 1, size(a, 2), step
+          call fill_row(a, j, step)
+        end do
+        end subroutine
+        end module
+        """)
+    prepared = []
+    for name in ("one", "other"):
+        project, _ = prepare_sources(
+            tmp_path / name,
+            {"rows.f90": rows, "field.f90": field},
+            ("field::fill",),
+        )
+        (entry,) = project["entries"]
+        prepared.append((Path(entry) / "shared_entry.cu").read_text())
+
+    assert "DO stride must be nonzero" in prepared[0]
+    assert prepared[0] == prepared[1]
 
 
 def _compile_fortran_runtime(executable: str, output: Path) -> None:
