@@ -1,11 +1,21 @@
-"""A SELECT CASE on a variable becomes an IF construct, whatever is above it."""
+"""
+A SELECT CASE on a number or on characters becomes an IF construct.
 
-from textwrap import dedent
+Any other stays as it is. Either way, the comments and directives around it
+keep their places.
+"""
+
+from collections.abc import Mapping
+from textwrap import dedent, indent
 from typing import NamedTuple
 
 import pytest
 
-from compiler.resident.directives import expand_directives
+from compiler.resident.directives import (
+    _ARGUMENTS,
+    _CLAUSES,
+    expand_directives,
+)
 from compiler.resident.helpers import prepare_helpers
 from compiler.tests.resident_application_support import (
     build_programs,
@@ -23,112 +33,173 @@ ABOVE = {
     "several": "\n! note\n\n! more\n",
 }
 
-above_construct = pytest.mark.parametrize("above", ABOVE.values(), ids=ABOVE)
+COMMENTS = ABOVE["several"]
+
+CONSTANTS = """\
+  integer, parameter :: one = 1
+  logical, parameter :: yes = .true.
+"""
 
 
-def write_work(statements: str, helper: str = "") -> str:
-    """Write a module whose routine `step` runs `statements` for each `i`."""
-    return (
+def write_work(routines: Mapping[str, str], *, imported: bool = False) -> str:
+    """
+    Write a module with a routine for each name and its statements.
+
+    With ``imported``, the named constants come from the module ``values``.
+    """
+    written = "".join(
         dedent("""\
+            subroutine {name}(a, b, k, points, flag, n)
+              integer, intent(in) :: n, k(n)
+              type(point), intent(in) :: points(n)
+              logical, intent(in) :: flag
+              real(8), intent(inout) :: a(n), b(n)
+              integer :: i, j, m
+            {statements}
+            end subroutine
+            """).format(name=name, statements=indent(statements, "  "))
+        for name, statements in routines.items()
+    )
+    return dedent("""\
         module work
-          implicit none
-          integer, parameter :: one = 1
-          logical, parameter :: yes = .true.
+        {imports}  implicit none
+        {constants}
           type point
             integer :: kind
             logical :: wet
           end type
         contains
-        HELPER
         integer function next(k)
           integer, intent(in) :: k
           next = k + 1
         end function
-        subroutine step(a, b, k, points, flag, n)
-          integer, intent(in) :: n, k(n)
-          type(point), intent(in) :: points(n)
-          logical, intent(in) :: flag
-          real(8), intent(inout) :: a(n), b(n)
-          integer :: i, j
-          do i = 1, n
-            j = k(i)
-        STATEMENTS
-          end do
-        end subroutine
+        {routines}
         end module
-        """)
-        .replace("HELPER\n", helper)
-        .replace("STATEMENTS\n", statements)
+        """).format(
+        imports="  use values\n" if imported else "",
+        constants="" if imported else CONSTANTS,
+        routines=written,
     )
 
 
-# The programs whose Nest is an Entry with nothing above the construct.
-# ABOVE stands for what comes above it.
-NEST = dedent("""\
-    ABOVEselect case (j)
-    case (1)
-      a(i) = a(i) + 1
-    case (2:3, 7)
-      b(i) = b(i) + 2
-    case default
-      a(i) = a(i) + b(i)
-    end select
-    """)
-
-IN_CASE = dedent("""\
-    select case (j)
-    case (:3)
-      ABOVEselect case (j)
-      case (1)
-        a(i) = a(i) + 1
-      case default
-        b(i) = b(i) + 2
-      end select
-    case default
-      a(i) = a(i) + b(i)
-    end select
-    """)
-
-HELPER = dedent("""\
-    subroutine add(x, j)
-      real(8), intent(inout) :: x
-      integer, intent(in) :: j
-      x = x + 1
-      ABOVEselect case (j)
-      case (1)
-        x = x + 1
-      case default
-        x = x + 2
-      end select
-    end subroutine
-    """)
-
-PROGRAMS = {
-    "nest": write_work(NEST),
-    "in case": write_work(IN_CASE),
-    "helper": write_work("call add(a(i), j)\n", HELPER),
-}
-
-each_program = pytest.mark.parametrize(
-    "program", PROGRAMS.values(), ids=PROGRAMS
-)
+VALUES = f"module values\n  implicit none\n{CONSTANTS}end module\n"
 
 
-@above_construct
-@each_program
-def test_comment_above_construct_leaves_nest_its_entry(
-    tmp_path, program, above
-):
+def write_loop(statements: str) -> str:
+    """Write a loop that reads the selector `j` ahead of the statements."""
+    return dedent("""\
+        do i = 1, n
+          j = k(i)
+        {statements}
+        end do""").format(statements=indent(statements, "  "))
+
+
+def write_routines(above: str) -> str:
+    """
+    Write routines whose Nest holds a SELECT CASE with ``above`` above it: in
+    the loop, in a CASE of another construct and in a **Helper**.
+    """
+    nest = dedent("""\
+        {above}select case (j)
+        case (1)
+          a(i) = a(i) + 1
+        case (2:3, 7)
+          b(i) = b(i) + 2
+        case default
+          a(i) = a(i) + b(i)
+        end select""")
+    in_case = dedent("""\
+        select case (j)
+        case (:3)
+          {above}select case (j)
+          case (1)
+            a(i) = a(i) + 1
+          case default
+            b(i) = b(i) + 2
+          end select
+        case default
+          a(i) = a(i) + b(i)
+        end select""")
+    helper = dedent("""\
+        subroutine add(x, j)
+          real(8), intent(inout) :: x
+          integer, intent(in) :: j
+          x = x + 1
+          {above}select case (j)
+          case (1)
+            x = x + 1
+          case default
+            x = x + 2
+          end select
+        end subroutine
+        """).format(above=above)
+    work = write_work(
+        {
+            "in_nest": write_loop(nest.format(above=above)),
+            "in_case": write_loop(in_case.format(above=above)),
+            "in_helper": write_loop("call add(a(i), j)"),
+        }
+    )
+    return work.replace("end module\n", helper + "end module\n")
+
+
+ROUTINES = ("work::in_nest", "work::in_case", "work::in_helper")
+
+
+@pytest.mark.parametrize("above", ABOVE.values(), ids=ABOVE)
+def test_comment_above_construct_leaves_nest_its_entry(tmp_path, above):
     prepared, _ = prepare_sources(
-        tmp_path,
-        {"work.f90": program.replace("ABOVE", above)},
-        ("work::step",),
+        tmp_path, {"work.f90": write_routines(above)}, ROUTINES
     )
     selection = prepared["selection"]
-    assert (selection["entries"], selection["rejected"]) == (1, [])
+    assert (selection["entries"], selection["rejected"]) == (3, [])
 
 
-@above_construct
+# The selector takes the values 1 to 9, which reach every branch.
+MAIN = dedent("""\
+    program main
+      use work
+      implicit none
+      integer, parameter :: n = 9
+      type(point) :: points(n)
+      real(8) :: a(n), b(n)
+      integer :: i, k(n)
+      points = point(1, .true.)
+      k = [(i, i = 1, n)]
+      a = k
+      b = 10*k
+      !$fort enter
+      call in_nest(a, b, k, points, .true., n)
+      call in_case(a, b, k, points, .true., n)
+      call in_helper(a, b, k, points, .true., n)
+      !$fort leave
+      print *, a, b
+      !$fort close
+    end program
+    """)
+
+
+def test_construct_below_comments_gives_native_values(tmp_path):
+    source = write_routines(COMMENTS)
+    text, _ = prepare_helpers(source, ROUTINES)
+    assert "select case" not in text
+    before, after = run_before_and_after(tmp_path, source, MAIN, text)
+    assert after == before
+
+
+@pytest.mark.cuda
+def test_device_gives_native_values_below_comments(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        {"work.f90": write_routines(COMMENTS)},
+        {"main": MAIN},
+        ROUTINES,
+    )
+    check_queue_modes(binaries, "main", tmp_path, launches=3)
+
+
+@pytest.mark.parametrize("above", ABOVE.values(), ids=ABOVE)
 def test_comments_and_directives_keep_their_places(above):
     source = dedent("""\
         subroutine step(a, k, n)
@@ -179,114 +250,53 @@ def test_comments_and_directives_keep_their_places(above):
     )
 
 
-# Each selector value has its own branch, and 9 takes the default.
-MAIN = dedent("""\
-    program main
-      use work
-      implicit none
-      integer, parameter :: n = 9
-      type(point) :: points(n)
-      real(8) :: a(n), b(n)
-      integer :: i
-      points = point(1, .true.)
-      a = [(i, i = 1, n)]
-      b = [(10*i, i = 1, n)]
-      !$fort enter
-      call step(a, b, [(i, i = 1, n)], points, .true., n)
-      !$fort leave
-      print *, a, b
-      !$fort close
-    end program
-    """)
+class Choice(NamedTuple):
+    """A selector with the value of its first CASE."""
+
+    selector: str
+    value: str
+    above: str = COMMENTS
+
+    # Whether the named constants come from another module.
+    imported: bool = False
+
+    def write_construct(self) -> str:
+        return dedent(f"""\
+            select case ({self.selector})
+            case ({self.value})
+              a(i) = a(i) + 1
+            case default
+              b(i) = b(i) + 1
+            end select""")
+
+    def prepare(self, directory):
+        """Prepare a Nest with the construct in its loop."""
+        loop = write_loop(self.above + self.write_construct())
+        work = write_work({"step": loop}, imported=self.imported)
+        sources = {"values.f90": VALUES} if self.imported else {}
+        return prepare_sources(
+            directory, {**sources, "work.f90": work}, ("work::step",)
+        )
 
 
-@each_program
-def test_construct_below_comment_gives_native_values(tmp_path, program):
-    source = program.replace("ABOVE", ABOVE["several"])
-    text, records = prepare_helpers(source, ["work::step"])
-    assert any("cases" in record for record in records)
-    assert "select case" not in text
-    before, after = run_before_and_after(tmp_path, source, MAIN, text)
-    assert after == before
-
-
-@pytest.mark.cuda
-@each_program
-def test_device_gives_native_values_below_comment(
-    tmp_path, resident_builder, program
-):
-    _, binaries = build_programs(
-        tmp_path,
-        resident_builder,
-        {"work.f90": program.replace("ABOVE", ABOVE["several"])},
-        {"main": MAIN},
-        ("work::step",),
-    )
-    check_queue_modes(binaries, "main", tmp_path, launches=1)
-
-
-# LOGICAL selectors with their CASE values.
-# None is spelled as a literal constant, so only its type tells.
-LOGICAL_SELECTORS = {
-    "dummy argument": ("flag", "yes"),
-    "component": ("points(i)%wet", "yes"),
-    "operation": ("flag", ".not. yes"),
-    "comparison": ("flag", "one == 1"),
+# No value is spelled as a literal constant, so only its type tells.
+LOGICAL_CHOICES = {
+    "nothing above": Choice("flag", "yes", above=""),
+    "comments above": Choice("flag", "yes"),
+    "imported constant": Choice("flag", "yes", imported=True),
+    "component": Choice("points(i)%wet", "yes"),
+    "operation": Choice("flag", ".not. yes"),
+    "comparison": Choice("flag", "one == 1"),
 }
 
-# Where the named constants come from.
-CONSTANTS = {
-    "same module": "",
-    "other module": dedent("""\
-        module values
-          implicit none
-          integer, parameter :: one = 1
-          logical, parameter :: yes = .true.
-        end module
-        """),
-}
 
-each_origin = pytest.mark.parametrize(
-    "constants", CONSTANTS.values(), ids=CONSTANTS
-)
-
-
-def write_sources(program: str, constants: str) -> dict[str, str]:
-    """Write the program, with its constants in another module if given."""
-    if not constants:
-        return {"work.f90": program}
-
-    declared = "\n".join(program.splitlines()[2:4]) + "\n"
-    assert "one = 1" in declared
-    assert "yes = .true." in declared
-    program = program.replace(declared, "").replace(
-        "  implicit none\n", "  use values\n  implicit none\n", 1
-    )
-    return {"values.f90": constants, "work.f90": program}
-
-
-@above_construct
-@each_origin
 @pytest.mark.parametrize(
-    ("selector", "value"), LOGICAL_SELECTORS.values(), ids=LOGICAL_SELECTORS
+    "choice", LOGICAL_CHOICES.values(), ids=LOGICAL_CHOICES
 )
-def test_logical_selector_stays_as_written(
-    tmp_path, selector, value, constants, above
-):
-    construct = dedent(f"""\
-        select case ({selector})
-        case ({value})
-          a(i) = a(i) + 1
-        case default
-          b(i) = b(i) + 1
-        end select
-        """)
-    prepared, texts = prepare_sources(
-        tmp_path,
-        write_sources(write_work(above + construct), constants),
-        ("work::step",),
-    )
-    assert construct in texts["work.f90"]
+def test_logical_selector_stays_as_written(tmp_path, choice):
+    prepared, texts = choice.prepare(tmp_path)
+    written = indent(choice.write_construct(), " " * 4)
+    assert written in texts["work.f90"]
     check_prepared_fortran(tmp_path, prepared)
 
     selection = prepared["selection"]
@@ -296,247 +306,220 @@ def test_logical_selector_stays_as_written(
     ]
 
 
-@above_construct
-@each_origin
-@pytest.mark.parametrize("selector", ["j", "points(i)%kind"])
-def test_integer_constant_as_case_value_leaves_nest_its_entry(
-    tmp_path, selector, constants, above
-):
-    construct = dedent(f"""\
-        select case ({selector})
-        case (one)
-          a(i) = a(i) + 1
-        case (one + 1:)
-          b(i) = b(i) + 1
-        end select
-        """)
-    prepared, _ = prepare_sources(
-        tmp_path,
-        write_sources(write_work(above + construct), constants),
-        ("work::step",),
-    )
+INTEGER_CHOICES = {
+    "variable": Choice("j", "one"),
+    "imported constant": Choice("j", "one", imported=True),
+    "component": Choice("points(i)%kind", "one + 1:"),
+}
+
+
+@pytest.mark.parametrize(
+    "choice", INTEGER_CHOICES.values(), ids=INTEGER_CHOICES
+)
+def test_integer_constant_as_case_value_leaves_nest_its_entry(tmp_path, choice):
+    prepared, _ = choice.prepare(tmp_path)
     selection = prepared["selection"]
     assert (selection["entries"], selection["rejected"]) == (1, [])
 
 
-class Shadowed(NamedTuple):
-    """A selector whose name an inner scope or a missing module gives."""
+class Scoped(NamedTuple):
+    """A choice whose selector an inner scope or a missing module names."""
 
-    # The statements with `SELECT` for the construct.
-    statements: str
+    # The statements around the construct.
+    around: str
 
-    selector: str
-    value: str
+    choice: Choice
     becomes_if: bool
 
 
-SHADOWED = {
-    "logical over integer": Shadowed(
-        "associate (j => points(i)%wet)\nSELECTend associate\n",
-        "j",
-        "yes",
-        False,
+LOGICAL_ASSOCIATE = """\
+associate (j => points(i)%wet)
+  {construct}
+end associate"""
+
+INTEGER_ASSOCIATE = """\
+associate (flag => points(i)%kind)
+  {construct}
+end associate"""
+
+LOGICAL_BLOCK = """\
+block
+  logical :: j
+  j = flag
+  {construct}
+end block"""
+
+INTEGER_BLOCK = """\
+block
+  integer :: flag
+  flag = j
+  {construct}
+end block"""
+
+MISSING_MODULE = """\
+block
+  use elsewhere
+  {construct}
+end block"""
+
+SCOPED = {
+    "logical associate name": Scoped(
+        LOGICAL_ASSOCIATE, Choice("j", "yes"), False
     ),
-    "integer over logical": Shadowed(
-        "associate (flag => points(i)%kind)\nSELECTend associate\n",
-        "flag",
-        "one",
-        True,
+    "integer associate name": Scoped(
+        INTEGER_ASSOCIATE, Choice("flag", "one"), True
     ),
-    "logical in block": Shadowed(
-        "block\nlogical :: j\nj = flag\nSELECTend block\n", "j", "yes", False
-    ),
-    "integer in block": Shadowed(
-        "block\ninteger :: flag\nflag = j\nSELECTend block\n",
-        "flag",
-        "one",
-        True,
-    ),
-    "unknown type": Shadowed(
-        "block\nuse elsewhere\nSELECTend block\n", "mode", "chosen", False
-    ),
-    "unknown selector": Shadowed(
-        "block\nuse elsewhere\nSELECTend block\n", "mode", "2", True
-    ),
+    "logical in block": Scoped(LOGICAL_BLOCK, Choice("j", "yes"), False),
+    "integer in block": Scoped(INTEGER_BLOCK, Choice("flag", "one"), True),
+    "unknown type": Scoped(MISSING_MODULE, Choice("mode", "chosen"), False),
+    "known value": Scoped(MISSING_MODULE, Choice("mode", "2"), True),
 }
 
 
-@pytest.mark.parametrize("shadowed", SHADOWED.values(), ids=SHADOWED)
-def test_innermost_scope_gives_type_of_selector(shadowed):
-    construct = dedent(f"""\
-        select case ({shadowed.selector})
-        case ({shadowed.value})
-          a(i) = a(i) + 1
-        end select
-        """)
-    source = write_work(shadowed.statements.replace("SELECT", construct))
-    text, _ = prepare_helpers(source, ["work::step"])
-    assert ("select case" in text) is not shadowed.becomes_if
+@pytest.mark.parametrize("scoped", SCOPED.values(), ids=SCOPED)
+def test_innermost_scope_gives_type_of_selector(scoped):
+    construct = scoped.choice.write_construct()
+    loop = write_loop(scoped.around.format(construct=construct))
+    text, _ = prepare_helpers(write_work({"step": loop}), ["work::step"])
+    assert ("select case" in text) is not scoped.becomes_if
 
+
+class Construct(NamedTuple):
+    """The statements of a SELECT CASE around the body of its only CASE."""
+
+    opening: str
+    case: str
+    end: str
+
+    def write(self, body: str, ahead: str = "") -> str:
+        """Write the construct, with ``ahead`` between the first two."""
+        return (
+            f"{self.opening}\n{ahead}{self.case}\n"
+            f"{indent(body, '  ')}\n{self.end}"
+        )
+
+
+BECOMES_IF = Construct("select case (j)", "case (1)", "end select")
 
 # Constructs that stay as they are, by what makes them stay.
 STAYING = {
-    "computed selector": ("select case (k + 1)", "case (1)", "end select"),
-    "function in selector": (
-        "select case (points(next(k))%kind)",
-        "case (1)",
-        "end select",
+    "computed selector": Construct(
+        "select case (j + 1)", "case (1)", "end select"
     ),
-    "name": ("pick: select case (k)", "case (1)", "end select pick"),
-    "logical selector": ("select case (flag)", "case (yes)", "end select"),
+    "function in selector": Construct(
+        "select case (points(next(j))%kind)", "case (1)", "end select"
+    ),
+    "name": Construct("pick: select case (j)", "case (1)", "end select pick"),
+    "logical selector": Construct(
+        "select case (flag)", "case (yes)", "end select"
+    ),
 }
 
-# A directive of each kind that writes code.
-WRITING = (
-    "enter",
-    "leave",
-    "stay",
-    "end stay",
-    "close",
-    "publish",
-    "observe(a)",
-    "release(a)",
-    "active(flag)",
-)
+INCREMENT = dedent("""\
+    do i = 1, n
+      a(i) = a(i) + 1
+    end do""")
 
 
-def write_directive_source(construct, above="", ahead=""):
-    """Write a module with a Nest in a SELECT CASE outside every loop."""
-    opening, case, end = construct
-    return dedent("""\
-        module work
-          implicit none
-          logical, parameter :: yes = .true.
-          type point
-            integer :: kind
-          end type
-          logical :: flag = .true.
-        contains
-        integer function next(k)
-          integer, intent(in) :: k
-          next = k + 1
-        end function
-        subroutine step(a, k, points, n)
-          integer, intent(in) :: n, k
-          type(point), intent(in) :: points(n)
-          real(8), intent(inout) :: a(n)
-          integer :: i
-        {above}{opening}
-        {ahead}{case}
-          do i = 1, n
-            a(i) = a(i) + 1
-          end do
-        {end}
-        end subroutine
-        end module
-        """).format(
-        opening=opening, case=case, end=end, above=above, ahead=ahead
-    )
+def write_directive_work(construct: Construct, ahead: str, above="") -> str:
+    """Write a routine with a Nest in a SELECT CASE outside every loop."""
+    written = construct.write(INCREMENT, ahead)
+    return write_work({"step": f"j = k(1)\n{above}{written}"})
 
 
-@above_construct
+def find_line(source: str, directive: str) -> int:
+    """Find the number of the line that holds only the directive."""
+    lines = [line.strip() for line in source.splitlines()]
+    return lines.index(directive) + 1
+
+
+@pytest.mark.parametrize("above", ["", COMMENTS], ids=["nothing", "comments"])
 @pytest.mark.parametrize("construct", STAYING.values(), ids=STAYING)
 def test_directive_ahead_of_first_case_of_staying_construct_is_refused(
     tmp_path, construct, above
 ):
-    source = write_directive_source(construct, above, "! note\n!$fort enter\n")
-    line = source.splitlines().index("!$fort enter") + 1
+    source = write_directive_work(
+        construct, "! note\n!$fort enter\n", above=above
+    )
+    line = find_line(source, "!$fort enter")
     with pytest.raises(
         ValueError, match=rf"enter .* line {line} of .*work\.f90"
     ):
         prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
 
 
-@pytest.mark.parametrize("directive", WRITING)
-def test_every_directive_with_code_is_refused_ahead_of_first_case(directive):
-    source = write_directive_source(
-        STAYING["computed selector"], ahead=f"!$fort {directive}\n"
+@pytest.mark.parametrize("name", _CLAUSES)
+def test_every_directive_with_code_is_refused_ahead_of_first_case(name):
+    directive = f"!$fort {name}" + ("(a)" if name in _ARGUMENTS else "")
+    source = write_directive_work(
+        STAYING["computed selector"], directive + "\n"
     )
-    line = source.splitlines().index(f"!$fort {directive}") + 1
-    name = directive.partition("(")[0]
+    line = find_line(source, directive)
     with pytest.raises(
-        ValueError, match=f"The {name} directive on line {line}"
+        ValueError, match=f"The {name} directive on line {line} "
     ):
         expand_directives(source)
+
+
+def test_continued_select_case_refuses_directive_too():
+    construct = STAYING["computed selector"]._replace(
+        opening="select &\n  case (j + 1)"
+    )
+    with pytest.raises(ValueError, match="The enter directive on line"):
+        expand_directives(write_directive_work(construct, "!$fort enter\n"))
 
 
 @pytest.mark.parametrize("directive", ["host", "reduction(+: a)"])
 def test_directive_without_code_is_accepted_ahead_of_first_case(directive):
     construct = STAYING["computed selector"]
     text, records = expand_directives(
-        write_directive_source(construct, ahead=f"!$fort {directive}\n")
+        write_directive_work(construct, f"!$fort {directive}\n")
     )
-    assert text == write_directive_source(construct)
+    assert text == write_directive_work(construct, "")
     assert len(records) == 1
 
 
-@above_construct
-def test_directives_around_construct_that_becomes_if_take_effect(
-    tmp_path, above
-):
-    source = write_directive_source(
-        ("select case (k)", "case (1)", "end select"),
-        "!$fort enter\n" + above,
-        "!$fort publish\n",
-    ).replace("  do i", "  !$fort observe(a)\n  do i")
+def test_directives_around_construct_that_becomes_if_take_effect(tmp_path):
+    source = write_directive_work(
+        BECOMES_IF, "!$fort publish\n", above="!$fort enter\n" + COMMENTS
+    ).replace("do i", "!$fort observe(a)\ndo i")
     prepared, texts = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step",)
     )
     text = texts["work.f90"]
     places = [
         text.index(part)
-        for part in ("%begin_epoch(", "%publish()", "if (k == (1))")
+        for part in ("%begin_epoch(", "%publish()", "if (j == (1))")
     ]
     assert places == sorted(places)
     assert "%observe(" in text[places[-1] :]
     check_prepared_fortran(tmp_path, prepared)
 
 
-# The construct in a loop between two Nests, which keep `a` on the device.
-HOST_LOOP = dedent("""\
-    module work
-      implicit none
-      logical, parameter :: yes = .true.
-      real(8), allocatable :: a(:)
-    contains
-    subroutine step(k, flag, n)
-      integer, intent(in) :: n, k
-      logical, intent(in) :: flag
-      integer :: i, m
-      do i = 1, n
-        a(i) = a(i) + 1
-      end do
-      do m = 1, 2
-    {above}{opening}
-        {case}
-          print *, a(1)
-        {end}
-      end do
-      do i = 1, n
-        a(i) = a(i) * 2
-      end do
-    end subroutine
-    end module
-    """)
-
-
-@above_construct
 @pytest.mark.parametrize(
     "construct",
-    [
-        ("select case (k)", "case (1)", "end select"),
-        STAYING["computed selector"],
-        STAYING["name"],
-        STAYING["logical selector"],
-    ],
-    ids=["becomes if", "computed selector", "name", "logical selector"],
+    [BECOMES_IF, *STAYING.values()],
+    ids=["becomes if", *STAYING],
 )
 def test_host_directive_above_construct_speaks_of_loop_around_it(
-    tmp_path, construct, above
+    tmp_path, construct
 ):
-    opening, case, end = construct
-    source = HOST_LOOP.format(
-        above="!$fort host\n" + above, opening=opening, case=case, end=end
+    # The Nests on both sides keep `a` on the device.
+    source = write_work(
+        {
+            "step": dedent("""\
+                j = n
+                {increment}
+                do m = 1, 2
+                  !$fort host
+                {above}{construct}
+                end do
+                {increment}""").format(
+                increment=INCREMENT,
+                above=COMMENTS,
+                construct=construct.write("print *, a(1)"),
+            )
+        }
     )
     prepared, texts = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step",)

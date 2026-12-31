@@ -101,7 +101,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import count, dropwhile, groupby
+from itertools import count, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -120,13 +120,17 @@ from compiler.frontend.syntax import (
     find_statement_of,
     get_condition,
     get_conditional_statement,
+    get_construct_name,
     get_item_span,
     get_parent,
     get_reference_name,
+    get_selector,
     kind_of,
     list_actual_arguments,
+    list_case_values,
     list_children,
     list_dummy_argument_names,
+    list_parts_past_comments,
     list_written_in,
     parse_alone,
     parse_fortran,
@@ -2313,24 +2317,20 @@ def _rewrite_select_case(
         if kind_of(construct) != "Case_Construct":
             continue
 
-        # The parser puts the comments above the construct into it.
-        # They belong to none of its statements and stay where they are.
-        opening, *parts = dropwhile(
-            lambda item: kind_of(item) == "Comment", construct.content
-        )
-        if not _is_variable(opening.items[0]) or getattr(
-            opening.item, "name", None
-        ):
+        # The comments above the construct stay where they are.
+        opening, *statements = list_parts_past_comments(construct)
+        choice = get_selector(opening)
+        if not _is_variable(choice) or get_construct_name(opening) is not None:
             continue
 
-        selector = str(opening.items[0])
+        selector = str(choice)
         cases: list[tuple[Base, list[Base]]] = []
         default: tuple[Base, list[Base]] | None = None
         current: tuple[Base, list[Base]] | None = None
-        for item in parts[:-1]:
+        for item in statements[:-1]:
             if kind_of(item) == "Case_Stmt":
                 current = (item, [])
-                if item.items[0].items[0] is None:
+                if list_case_values(item) is None:
                     default = current
                 else:
                     cases.append(current)
@@ -2344,14 +2344,14 @@ def _rewrite_select_case(
         values = [
             bound
             for case, _body in cases
-            for value in list_children(case.items[0].items[0])
+            for value in list_case_values(case) or ()
             for bound in (
                 value.items if kind_of(value) == "Case_Value_Range" else [value]
             )
             if bound is not None
         ]
         if cases and not compares_by_equality(
-            [opening.items[0], *values], Scopes(scope, Names(scope, modules))
+            [choice, *values], Scopes(scope, Names(scope, modules))
         ):
             continue
 
@@ -2373,7 +2373,7 @@ def _rewrite_select_case(
         start = read_line_span(opening)[1] + 1
         stop = min(
             read_line_span(item)[0]
-            for item in parts
+            for item in statements
             if kind_of(item) != "Comment"
         )
         ahead = [(number, lines[number - 1]) for number in range(start, stop)]
@@ -2382,7 +2382,7 @@ def _rewrite_select_case(
 
         def write_condition(case: Base, selector: str = selector) -> str:
             terms: list[str] = []
-            for value in case.items[0].items[0].items:
+            for value in list_case_values(case) or ():
                 if kind_of(value) == "Case_Value_Range":
                     low, high = value.items
                     parts = (
@@ -2405,7 +2405,8 @@ def _rewrite_select_case(
             for item in items:
                 start, stop = read_line_span(item)
 
-                # The comments above a construct are part of it here too.
+                # The parser puts the comments above a construct into it, so
+                # its lines start at the first of them.
                 comments = [
                     get_item_span(child)[0]
                     for child in list_children(item)

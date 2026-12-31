@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from itertools import dropwhile, takewhile
+from itertools import takewhile
 from typing import NamedTuple, TypedDict
 
 from fparser.two.Fortran2003 import Case_Construct
@@ -61,6 +61,7 @@ from compiler.frontend.syntax import (
     get_item_span,
     get_source_line,
     kind_of,
+    list_parts_past_comments,
     parse_fortran,
 )
 from compiler.resident.routines import (
@@ -356,25 +357,21 @@ def _generate(
     )
 
 
-# A text without this has no SELECT CASE.
-_SELECT_CASE = re.compile(r"\bselect[ \t]*case\b", re.IGNORECASE)
-
-
-def _find_lines_without_code(text: str) -> set[int]:
+def _find_lines_ahead_of_first_case(text: str) -> set[int]:
     """
-    Find the comment lines between SELECT CASE and its first CASE.
+    Find the comment lines between each SELECT CASE and its first CASE.
 
     Fortran allows no statement there.
+    SELECT TYPE has the same rule, but no description needs a directive there.
     """
-    if _SELECT_CASE.search(text) is None:
+    # Most texts need no parsing, and a text may be a part of a program.
+    # The word alone decides, since the statement can go on in another line.
+    if "select" not in text.lower():
         return set()
 
     lines: set[int] = set()
     for construct in walk(parse_fortran(text), Case_Construct):
-        parts = dropwhile(
-            lambda item: kind_of(item) == "Comment", construct.content
-        )
-        next(parts)
+        _opening, *parts = list_parts_past_comments(construct)
         lines.update(
             get_item_span(item)[0]
             for item in takewhile(
@@ -417,7 +414,7 @@ def expand_directives(
     records: list[DirectiveRecord] = []
 
     # Found once a directive writes code, since most texts have none.
-    without_code: set[int] | None = None
+    ahead_of_first_case: set[int] | None = None
     for number, line in enumerate(text.splitlines(keepends=True), 1):
         match = FORT_LINE.match(line.rstrip("\r\n"))
         if match is None:
@@ -444,9 +441,9 @@ def expand_directives(
 
         line_name = name_line(number)
         name, names, clauses = _parse_directive(match.group("body"), line_name)
-        if without_code is None:
-            without_code = _find_lines_without_code(text)
-        if number in without_code:
+        if ahead_of_first_case is None:
+            ahead_of_first_case = _find_lines_ahead_of_first_case(text)
+        if number in ahead_of_first_case:
             raise ValueError(
                 f"The {name} directive on {line_name} stands between SELECT CASE and the first CASE, "
                 "where Fortran allows no code"
