@@ -476,16 +476,11 @@ def export_resident_entries(
     ]
     facts.callbacks = collect_callbacks(facts, selected_routines)
 
-    # The preparation can write a call of a new Version where threads run it.
-    threaded_routines = {*threaded, *find_threaded_routines(facts).holders}
     followed, reaching, launching = find_followed_routines(
-        facts, selected_routines, excluded=threaded_routines
+        facts, selected_routines, excluded=threaded
     )
     held, held_reaching = find_held_routines(
-        facts,
-        stays,
-        launching,
-        {*selected_routines, *followed, *threaded_routines},
+        facts, stays, launching, {*selected_routines, *followed, *threaded}
     )
     followed, reaching = (
         sorted({*followed, *held}),
