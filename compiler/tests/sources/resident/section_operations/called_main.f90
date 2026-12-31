@@ -34,8 +34,12 @@ program main
   print *, "fill_component_beside", ticks, d%u
   call fill_array_beside(w)
   print *, "fill_array_beside", ticks, w
+  call mask_beside(u, n)
+  print *, "mask_beside", ticks, u
   call fill_beside_helper(u, w, n, m)
   print *, "fill_beside_helper", ticks, u, w
+  call scale_beside_helper(u, w, m)
+  print *, "scale_beside_helper", ticks, u, w
   !$fort leave
   !$fort close
 end program

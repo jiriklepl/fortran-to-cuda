@@ -1929,12 +1929,21 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             ("tag", "fields", "tables"),
         ),
         _Pass("constant_arrays", apply_to_each(fold_constant_arrays)),
-        _Pass("section_operations", apply_to_each(lower_section_operations)),
+        _Pass(
+            "section_operations",
+            apply_to_each(
+                partial(lower_section_operations, summaries=summaries)
+            ),
+        ),
         _Pass(
             "array_statements",
             # Kept automatic arrays have the shape of their declaration.
             apply_to_each(
-                partial(lower_array_statements, shaped=automatic_arrays)
+                partial(
+                    lower_array_statements,
+                    shaped=automatic_arrays,
+                    summaries=summaries,
+                )
             ),
             ("tag", "arrays", "text"),
         ),

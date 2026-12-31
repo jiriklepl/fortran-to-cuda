@@ -14,6 +14,7 @@ from compiler.resident.array_statements import (
     _has_constant_extent,
     _read_affine_form,
     _Section,
+    lower_array_statements,
     lower_section_operations,
 )
 from compiler.resident.names import Modules, Names
@@ -199,27 +200,6 @@ def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
     assert "  r = r + " + new + " * dz(k)\n" in read_routine_text(text, "rate")
 
 
-def test_sum_beside_call_stays_with_reason():
-    called = FLOWS.replace(
-        "  r = r + sum(a(:,k)) * dz(k)\n",
-        """\
-  r = r + sum(a(:,k)) * dz(k)
-  call note(r)
-""",
-    )
-    text, records = lower_section_operations(called, ["flows::rate"])
-    assert [record["line"] for record in records] == [15, 20, 24, 25, 29]
-    assert records[0].get("reason") == (
-        "the loops of sum beside a CALL would be no Entry of their own"
-    )
-    assert (
-        """\
-  r = r + sum(a(:,k)) * dz(k)
-  call note(r)
-"""
-    ) in read_routine_text(text, "rate")
-
-
 CALLED = RESIDENT / "section_operations/called.f90"
 
 CALLED_MAIN = RESIDENT / "section_operations/called_main.f90"
@@ -232,64 +212,71 @@ class CalledLoops(NamedTuple):
     line: int
     loops: tuple[str, ...] = ("assignment",)
 
-
-# The section stands in inner loops without a CALL.
-INNER_LOOPS = [
-    CalledLoops("fill_part", 26),
-    CalledLoops("scale_part", 40),
-    CalledLoops("sum_part", 55, ("sum",)),
-    CalledLoops("sum_whole", 71, ("sum",)),
-    CalledLoops("fill_one_loop", 85),
-    CalledLoops("fill_component", 98),
-]
-
-# The section stands directly beside the CALL.
-LOOPS_BESIDE_CALL = [
-    CalledLoops("fill_beside", 126),
-    CalledLoops("fill_whole_beside", 135),
-    CalledLoops("fill_component_beside", 145),
-    CalledLoops("fill_array_beside", 153),
-    CalledLoops("fill_beside_helper", 171),
-    CalledLoops("fill_beside_helper", 172, ("sum", "assignment")),
-]
-
-
-@pytest.mark.parametrize(
-    "expected",
-    [INNER_LOOPS, LOOPS_BESIDE_CALL],
-    ids=["inner loops", "beside call"],
-)
-def test_section_in_loop_with_call_becomes_entry(tmp_path, expected):
-    routines = dict.fromkeys(f"called::{found.routine}" for found in expected)
-    prepared, _ = prepare_sources(tmp_path, (CALLED,), tuple(routines))
-    assert prepared["section_operations"] == [
-        {
-            "routine": f"called::{found.routine}",
-            "line": found.line,
-            "loops": list(found.loops),
+    def write_place(self):
+        return {
+            "routine": f"called::{self.routine}",
+            "line": self.line,
             "source": str(CALLED),
         }
-        for found in expected
+
+
+# These stand in a loop that can form a Nest: one without a CALL, or with one
+# that reaches a **Helper**.
+# So does the section of a component beside a CALL.
+IN_NESTS = [
+    CalledLoops("fill_part", 27),
+    CalledLoops("scale_part", 41),
+    CalledLoops("sum_part", 56, ("sum",)),
+    CalledLoops("sum_whole", 72, ("sum",)),
+    CalledLoops("fill_one_loop", 86),
+    CalledLoops("fill_component", 99),
+    CalledLoops("fill_component_beside", 146),
+    CalledLoops("fill_beside_helper", 183),
+    CalledLoops("fill_beside_helper", 184, ("sum", "assignment")),
+]
+
+# These stand beside a CALL that runs host code.
+# Their loops are Nests of their own.
+BESIDE_CALL = [
+    CalledLoops("fill_beside", 127),
+    CalledLoops("fill_whole_beside", 136),
+    CalledLoops("fill_array_beside", 154),
+    CalledLoops("mask_beside", 165),
+]
+
+# The front end takes the sections in these as they stand.
+UNCHANGED = ["fill_constant", "scale_beside_helper"]
+
+CALLED_ROUTINES = {
+    *(found.routine for found in (*IN_NESTS, *BESIDE_CALL)),
+    *UNCHANGED,
+}
+
+
+def test_call_in_loop_leaves_sections_their_entries(tmp_path):
+    prepared, _ = prepare_sources(tmp_path, (CALLED,), ("called::*",))
+    assert prepared["section_operations"] == [
+        {**found.write_place(), "loops": list(found.loops)}
+        for found in IN_NESTS
+    ]
+    assert prepared["array_statements"] == [
+        {**found.write_place(), "lowered": True} for found in BESIDE_CALL
     ]
     selection = prepared["selection"]
-    assert (selection["entries"], selection["rejected"]) == (len(routines), [])
-
-
-def test_section_of_constant_extent_in_inner_loops_stays_for_front_end(
-    tmp_path,
-):
-    prepared, _ = prepare_sources(
-        tmp_path, (CALLED,), ("called::fill_constant",)
+    assert (selection["entries"], selection["rejected"]) == (
+        len(CALLED_ROUTINES),
+        [],
     )
-    assert prepared["section_operations"] == []
-    assert prepared["selection"]["entries"] == 1
+
+    # No section is left to the host.
+    assert prepared["audit"] == []
 
 
 @pytest.mark.parametrize(
     ("statement", "reason"),
     [
         (
-            "u(1:n,1,k) = u(2:n + 1,1,k)",
+            "u(1:n,1,k) = u(n:1:-1,1,k)",
             "it reads other elements of u than it assigns",
         ),
         (
@@ -300,29 +287,174 @@ end where""",
             "it stands in a WHERE construct, which allows no loop",
         ),
         (
-            "u(1,1,k) = count(u(:,2,k) > 0)",
-            "the loops of count beside a CALL would be no Entry of their own",
+            "u(1,1,k) = sum(u(:,2,k))",
+            "the loops of sum beside a CALL would stay on the host",
         ),
         (
-            "u(1,1,k) = maxval(u(:,2,k))",
-            "maxval of reals in a nest: its loops cannot give the NaN or the infinity it gives where it takes no other element",
+            """\
+do i = 1, n
+  where (u(1:n,i,k) > 0) u(1:n,i,k) = 0
+end do""",
+            "no loops replace a one-line WHERE or FORALL in a nest",
+        ),
+        (
+            """\
+do i = 1, n
+  forall (l = 1:2) u(1:n,l,k) = i
+end do""",
+            "no loops replace a one-line WHERE or FORALL in a nest",
         ),
     ],
 )
-def test_section_that_stays_beside_call_has_reason(statement, reason):
+def test_section_that_stays_below_call_has_one_reason(
+    tmp_path, statement, reason
+):
     source = CALLED.read_text()
     old = "      u(1:n,1,k) = u(1:n,1,k) + ticks\n"
     assert old in source
-    text, records = lower_section_operations(
-        source.replace(old, indent(statement, " " * 6) + "\n"),
-        ["called::fill_beside"],
+    stated = indent(statement, " " * 6) + "\n"
+    source = source.replace(old, stated).replace(
+        "    integer :: k\n", "    integer :: i, k, l\n"
     )
-    assert [record.get("reason") for record in records] == [reason]
-    assert indent(statement, " " * 6) in text
+    prepared, texts = prepare_sources(
+        tmp_path, {"called.f90": source}, ("called::fill_beside",)
+    )
+    assert [
+        record.get("reason")
+        for name in ("section_operations", "array_statements")
+        for record in prepared[name]
+    ] == [reason]
+    assert stated in texts["called.f90"]
+
+
+def test_count_beside_call_is_reduction_on_device(tmp_path):
+    source = CALLED.read_text().replace(
+        "u(1:n,1,k) = u(1:n,1,k) + ticks", "u(1,1,k) = count(u(:,2,k) > 0)"
+    )
+    prepared, _ = prepare_sources(
+        tmp_path, {"called.f90": source}, ("called::fill_beside",)
+    )
+    assert [record.get("compiled") for record in prepared["reductions"]] == [
+        True
+    ]
+
+
+# The bounds of `t` and `g` are constant expressions with names, and `step`
+# does not see `np`.
+CONSTANT_SHAPE = dedent("""\
+    module sizes
+      implicit none
+      integer, parameter :: np = 3
+      real(8), parameter :: g(np) = [1, 2, 3]
+    end module
+    module work
+      use sizes, only: g
+      implicit none
+      integer, parameter :: nb = 2
+    contains
+    subroutine step(v, w, m)
+      real(8), intent(out) :: v(:)
+      real(8), intent(in) :: w(:,:)
+      integer, intent(in) :: m
+      real(8) :: t(nb*nb)
+      integer :: j
+      do j = 1, m
+        t(:) = w(1,j)
+        v(j) = {value} + t(1)
+      end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "value", ["sum(t)", "sum(g*w(1:3,j))", "dot_product(g, w(1:3,j))"]
+)
+def test_front_end_takes_whole_array_of_constant_shape(tmp_path, value):
+    source = CONSTANT_SHAPE.format(value=value)
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+    assert prepared["section_operations"] == []
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["rejected"]) == (1, [])
+
+
+# An intrinsic assignment of arrays, since the defined one takes scalars.
+DEFINED_ASSIGNMENT = dedent("""\
+    module work
+      implicit none
+      integer :: ticks = 0
+      type cell
+        integer :: v = 0
+      end type
+      interface assignment(=)
+        module procedure set_cell
+      end interface
+    contains
+    subroutine set_cell(a, b)
+      type(cell), intent(out) :: a
+      type(cell), intent(in) :: b
+      a%v = b%v + 100
+    end subroutine
+    subroutine tick(k)
+      integer, intent(in) :: k
+      ticks = ticks + k
+    end subroutine
+    subroutine step(p, q, n)
+      integer, intent(in) :: n
+      type(cell), intent(inout) :: p(:)
+      type(cell), intent(in) :: q(:)
+      integer :: j, k
+    {statements}
+    end subroutine
+    end module
+    """)
+
+DEFINED_MAIN = dedent("""\
+    program main
+      use work
+      implicit none
+      type(cell) :: p(3), q(3)
+      q%v = 7
+      call step(p, q, 3)
+      print *, p%v
+    end program
+    """)
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        "p(1:n) = q(1:n)",
+        """\
+do k = 1, 2
+  call tick(k)
+  p = q
+end do""",
+        """\
+do k = 1, 2
+  p(1:n) = q(1:n)
+end do""",
+    ],
+    ids=["outside loops", "beside call", "in loop"],
+)
+def test_assignment_defined_for_elements_leaves_arrays_to_fortran(
+    tmp_path, statements
+):
+    source = DEFINED_ASSIGNMENT.format(statements=statements)
+    text, sections = lower_section_operations(source, ["work::step"])
+    text, statements = lower_array_statements(text, ["work::step"])
+    assert [record.get("reason") for record in (*sections, *statements)] == [
+        "only numbers assigned to numbers and LOGICAL values to LOGICAL variables become loops"
+    ]
+    before, after = run_before_and_after(tmp_path, source, DEFINED_MAIN, text)
+    assert after == before == ["7", "7", "7"]
 
 
 def test_calls_and_section_loops_keep_order(tmp_path):
     text, _ = lower_section_operations(CALLED.read_text(), ["called::*"])
+    text, _ = lower_array_statements(text, ["called::*"])
     before, after = run_before_and_after(
         tmp_path, CALLED.read_text(), CALLED_MAIN, text
     )
@@ -341,8 +473,8 @@ def test_device_gives_values_of_loops_with_calls(tmp_path, resident_builder):
     assert prepared["selection"]["rejected"] == []
 
     # Each routine with host code launches in both iterations around the call,
-    # and the loop with the **Helper** launches once as a whole.
-    check_queue_modes(binaries, "main", tmp_path, launches=11 * 2 + 1)
+    # and the two loops with a **Helper** launch once as a whole.
+    check_queue_modes(binaries, "main", tmp_path, launches=12 * 2 + 2)
 
 
 NORMS_SOURCE = RESIDENT / "section_operations/norms.f90"

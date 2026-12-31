@@ -194,10 +194,9 @@ If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` n
 A section also stays if an interface of the program may define its assignment or one of its operators.
 FTC has to know that it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
-A `CALL` keeps the loop around it on the host unless it reaches a **Helper**. Sections in the loop's inner loops
-still become loops, and so do assignments to sections and whole arrays directly beside the `CALL`.
-Their loops can be Nests like handwritten ones. A statement there that only reduces sections, such as
-`s = sum(u(:,1,k))`, stays with a `reason`.
+A `CALL` that reaches no **Helper** keeps the loop around it on the host. Sections in the inner loops of that loop
+still become loops. Statements directly beside the `CALL` are treated as outside loops, so the assignment below
+becomes a Nest. A REAL `SUM` or `DOT_PRODUCT` there stays with a `reason` unless the statement assigns an array.
 
 ```fortran
 do k = 1, 2
@@ -208,12 +207,12 @@ end do
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.
-**FTC rewrites REAL `MAXVAL` and `MINVAL` only outside Nests.** Calls in the loop can prevent this rewrite.
+**FTC rewrites REAL `MAXVAL` and `MINVAL` only outside Nests.**
 Assignments in `WHERE` constructs and in both forms of `FORALL` stay as written, since Fortran allows
 no loop there. `array_statements` gives the `reason` for each assignment that it would consider if it stood
 outside the construct, unless `section_operations` already gives one.
 Outside those constructs, a one-line `where (b > 0) a = b` can still become a Nest,
-also as the action of a one-line `IF`.
+also as the action of a one-line `IF`. In a Nest it stays with a `reason`.
 
 ### Scratch storage
 

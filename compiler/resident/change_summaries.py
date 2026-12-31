@@ -69,6 +69,7 @@ from compiler.frontend.openmp import (
 from compiler.frontend.resolver import Declared, Resolver, Unknown
 from compiler.frontend.syntax import (
     KEYWORD_ARGUMENTS,
+    find_header,
     find_parent_begun_by,
     find_parent_of_kind,
     find_part,
@@ -77,8 +78,10 @@ from compiler.frontend.syntax import (
     get_parent,
     get_pointer_target,
     get_reference_name,
+    is_declared_pure,
     kind_of,
     list_children,
+    list_dummy_argument_names,
     list_implicit_statements,
     parse_fortran,
     read_implicit_types,
@@ -999,6 +1002,45 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
             callees.reason is not None
             or bool(callees.outside)
             or _has_pointer_result(callees, self.routines)
+        )
+
+    def runs_host_code(self, call: Base, scopes: Scopes) -> bool:
+        """
+        Tell whether a CALL surely runs a routine that can be no **Helper**.
+
+        That is **Outside code**, or a routine that changes a variable no
+        argument hands it, does I/O or has a dummy argument without INTENT
+        (see ``helper_closure.is_pure``).
+        False where the sources do not tell which routine it runs.
+        """
+        found = _Changes()
+        _add_calls(call, [call], scopes, self.routines, found)
+        return any(
+            item.calls_outside()
+            or (item.callee in self and not self._may_be_helper(item.callee))
+            for item in found.calls
+        )
+
+    def _may_be_helper(self, qualified: str) -> bool:
+        """Tell whether a routine of the sources may be a **Helper**."""
+        scopes = self._scopes[qualified]
+        header = find_header(scopes.routine.node)
+        if header is None or is_declared_pure(scopes.routine.node):
+            return True
+
+        summary = self[qualified]
+        if summary.variables:
+            return False
+
+        # A dummy routine has no INTENT, and what it runs is not known.
+        declared = map(scopes.names.find, list_dummy_argument_names(header))
+        return not summary.is_known() or (
+            not self.may_access_external_state(qualified)
+            and all(
+                found is None
+                or re.search(r"\b(intent|value)\b", found.attributes)
+                for found in declared
+            )
         )
 
     def list_statement_changes(

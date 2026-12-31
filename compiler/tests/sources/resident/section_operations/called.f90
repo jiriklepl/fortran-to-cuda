@@ -1,6 +1,7 @@
 module called
   implicit none
   integer, parameter :: knd = kind(1d0)
+  real(knd), parameter :: factors(3) = [1, 2, 3]
   integer :: ticks = 0
 
   type field
@@ -155,7 +156,18 @@ contains
     end do
   end subroutine
 
-  ! The call reaches a **Helper**, so the whole loop can be one Entry.
+  subroutine mask_beside(u, n)
+    real(knd), intent(inout) :: u(:,:,:)
+    integer, intent(in) :: n
+    integer :: k
+    do k = 1, 2
+      call tick(k)
+      where (u(1:n,1,k) > ticks) u(1:n,1,k) = ticks
+    end do
+  end subroutine
+
+  ! In the routines below, the call reaches a **Helper**.
+  ! The whole loop is one Entry.
   subroutine halve(x)
     real(knd), intent(inout) :: x
     x = x/2
@@ -171,6 +183,18 @@ contains
         u(1:n,j,k) = u(1:n,j,k) + w(j,k)
         u(1:n,j,k) = u(1:n,j,k) + sum(u(:,j,k))
       end do
+    end do
+  end subroutine
+
+  ! The front end takes both sections as they stand.
+  subroutine scale_beside_helper(u, w, m)
+    real(knd), intent(inout) :: u(:,:,:), w(:,:)
+    integer, intent(in) :: m
+    integer :: k
+    do k = 1, m
+      call halve(w(1,k))
+      w(:,k) = w(:,k)*2
+      u(1:3,1,k) = factors*w(1,k)
     end do
   end subroutine
 end module
