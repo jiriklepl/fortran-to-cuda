@@ -293,11 +293,13 @@ def configure_sources(
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
         tree = parse_configured(text, line_map)
-        refusals = find_refusals(tree)
 
-        # A source with a form that stops the preparation stays as it is, for
-        # the check that names the form.
-        for scope in () if refusals.source else selected.select_from(tree):
+        # A source with a directive that cannot be read stays as it is, for the
+        # check that names its line (see ``refusals.list_refused_forms``).
+        unread = any(
+            directive is None for _, directive in scan_directives(lines)
+        )
+        for scope in () if unread else selected.select_from(tree):
             first, last = (
                 get_item_span(read_header(scope.node))[0],
                 get_item_span(scope.node.content[-1])[1],
@@ -315,11 +317,12 @@ def configure_sources(
             ]
 
         written = text.splitlines(keepends=True)
+        refused = find_refusals(tree).routines
         for scope in list_routines(tree):
             first, last = read_line_span(scope.node)
             if (
                 scope.qualified in selected.excluded
-                or id(scope.node) in refusals.routines
+                or id(scope.node) in refused
             ):
                 lines[first - 1 : last] = written[first - 1 : last]
 

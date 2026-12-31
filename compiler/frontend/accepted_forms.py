@@ -119,7 +119,7 @@ Write_Stmt
 """
 ACCEPTED = frozenset(_ACCEPTED_KINDS.split())
 
-# OpenMP directives have a check of their own (see ``_check_directives``).
+# Of OpenMP directives, only clauses are read (see ``_list_ordering_clauses``).
 # A line that only OpenMP compiles, such as ``!$ n = 1``, is no comment here
 # (see ``compiler.resident.editing.replace_openmp_sentinels``).
 # A BLOCK DATA unit only gives variables of COMMON blocks their first values.
@@ -144,7 +144,6 @@ _UNCLEAR_FUNCTION = (
     "an assignment that may define a statement function"
     " (declare its name or add IMPLICIT NONE)"
 )
-_UNREAD_DIRECTIVE = "an OpenMP directive whose continuation FTC cannot read"
 _VOLATILE = "VOLATILE"
 REFUSED = {
     "Alt_Return_Spec": _BRANCH,
@@ -180,7 +179,6 @@ _ORDERING_CLAUSES = frozenset({"if", "num_threads", "ordered"})
 _SOURCE_FORMS = frozenset(
     {
         _UNCLEAR_FUNCTION,
-        _UNREAD_DIRECTIVE,
         _FINAL,
         _INCLUDE,
         _SEPARATE,
@@ -293,16 +291,11 @@ def _read_refusals(tree: Base) -> Refusals:
             pending.extend((item, routine) for item in children)
             # Only a block holds comments beside statements.
             if isinstance(node, BlockBase):
-                for refusal in _check_directives(children):
+                for refusal in _list_ordering_clauses(children):
                     add(refusal, routine)
             continue
 
         add(Refusal(form, _read_first_line(node)), routine)
-
-        # The directives in a refused construct are read all the same.
-        for block in walk(node, BlockBase):
-            for refusal in _check_directives(list_children(block)):
-                add(refusal, routine)
 
     for node, host in hosts:
         if host is not None and id(host) in routines:
@@ -329,13 +322,14 @@ def _name_refused_form(node: Base, kind: str) -> str | None:
     return None
 
 
-def _check_directives(nodes: Sequence[Any]) -> Iterator[Refusal]:
+def _list_ordering_clauses(nodes: Sequence[Any]) -> Iterator[Refusal]:
     """
-    List what is not accepted of the OpenMP directives among sibling nodes.
+    List the first clause of each OpenMP directive among sibling nodes that can
+    make a loop run in order: ``num_threads`` of
+    ``!$omp parallel do num_threads(1)``.
 
-    That is the first clause of each that can make a loop run in order, such as
-    ``num_threads`` of ``!$omp parallel do num_threads(1)``, or a directive
-    whose lines cannot be joined.
+    A directive that cannot be read is left out: it stops the preparation (see
+    ``compiler.resident.refusals.list_refused_forms``).
     """
     # A comment after a statement is no directive, so its whole line is read.
     lines = [
@@ -343,15 +337,12 @@ def _check_directives(nodes: Sequence[Any]) -> Iterator[Refusal]:
         for node in nodes
     ]
     for index, directive in scan_directives(lines):
-        line = _read_first_line(nodes[index])
-        if directive is None:
-            # What follows may be the rest of it.
-            yield Refusal(_UNREAD_DIRECTIVE, line)
-            return
-
-        clause = _find_ordering_clause(directive)
-        if clause is not None:
-            yield Refusal(f"an OpenMP {clause.upper()} clause", line)
+        clause = directive and _find_ordering_clause(directive)
+        if clause:
+            yield Refusal(
+                f"an OpenMP {clause.upper()} clause",
+                _read_first_line(nodes[index]),
+            )
 
 
 def _find_ordering_clause(directive: Directive) -> str | None:

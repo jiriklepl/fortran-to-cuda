@@ -498,35 +498,47 @@ def test_refused_internal_routine_keeps_directives_that_host_loses(tmp_path):
 
 
 @pytest.mark.parametrize("routine", ["flow::advance", "flow::other"])
-@pytest.mark.parametrize(
-    "around",
-    ["{loop}", "select rank (x)\nrank (1)\n{loop}\nend select"],
-    ids=["alone", "in refused construct"],
-)
+@pytest.mark.parametrize("place", ["routine", "refused", "interface"])
 def test_string_continued_in_directive_stops_preparation_and_is_listed(
-    tmp_path, around, routine
+    tmp_path, place, routine
 ):
     # Taken for a comment, the rest of the string would hide the clause.
+    loop = write_loop(
+        dedent("""\
+            !$omp parallel do schedule(static, len("a))&
+            !$omp&!")) num_threads(1)""")
+    )
+    statements = {
+        "routine": {"statement": loop},
+        "refused": {
+            "statement": f"select rank (x)\nrank (1)\n{loop}\nend select"
+        },
+        "interface": {
+            "module": dedent("""\
+                interface
+                  subroutine outside(n)
+                    !$omp declare variant(inside) &
+                    !$omp& match(implementation={vendor("a&
+                    !$omp&md")})
+                    integer, intent(in) :: n
+                  end subroutine
+                end interface""")
+        },
+    }
     form = Form(
         "an OpenMP directive whose continuation FTC cannot read",
-        "len(",
+        "!$omp",
         declaration="integer :: i",
-        statement=around.format(
-            loop=write_loop(
-                dedent("""\
-                    !$omp parallel do schedule(static, len("a))&
-                    !$omp&!")) num_threads(1)""")
-            )
-        ),
+        **statements[place],
     )
-    place = f"flow.f90:{form.find_line()}: "
-    with pytest.raises(ValueError, match=f"{place}.*{form.message}"):
+    line = f"flow.f90:{form.find_line()}: "
+    with pytest.raises(ValueError, match=f"{line}.*{form.message}"):
         prepare_sources(tmp_path, {"flow.f90": form.write_source()}, (routine,))
 
     (tmp_path / "sources").mkdir()
     (tmp_path / "sources/flow.f90").write_text(form.write_source())
     listed = run_check(tmp_path / "sources").stdout.splitlines()
-    assert sum(line.endswith(f"{place}{form.message}") for line in listed) == 1
+    assert sum(item.endswith(f"{line}{form.message}") for item in listed) == 1
 
 
 @pytest.mark.cuda
