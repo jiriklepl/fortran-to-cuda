@@ -3,9 +3,12 @@
 import os
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+
+from compiler.resident.build import find_cuda_launcher
 
 
 def require_cxx() -> str:
@@ -49,6 +52,37 @@ def compile_cpp(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return target
+
+
+def compile_cuda(
+    nvcc: Sequence[str | Path],
+    source: Path,
+    target: Path,
+    *options: str | Path,
+    base: Path,
+    timeout: int = 300,
+) -> None:
+    """
+    Compile a CUDA source, or take the object that an earlier run compiled.
+
+    ``base`` holds the source and the headers that the test brings. Where it
+    lies does not count: a test's own directory differs from run to run, and
+    the repository from worktree to worktree. Link in a step of its own, as
+    only objects are kept.
+    """
+    result = subprocess.run(
+        [
+            *find_cuda_launcher(base),
+            *nvcc,
+            *options,
+            *("-c", source, "-o", target),
+        ],
+        cwd=base,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def get_nvcc_command(arch: str | None) -> list[str]:

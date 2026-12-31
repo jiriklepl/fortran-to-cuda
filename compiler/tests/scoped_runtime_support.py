@@ -16,8 +16,9 @@ import pytest
 
 from compiler.emission.common.resources import read_scoped_runtime
 from compiler.resident.build import fill_cache_entry
+from compiler.tests.native_support import compile_cuda
 from compiler.tests.resident_application_support import find_fortran_compiler
-from compiler.tests.source_paths import SCOPED
+from compiler.tests.source_paths import ROOT, SCOPED
 
 _, manifest = read_scoped_runtime()
 RECTANGLE_LIMIT = manifest["rectangle_limit"]
@@ -640,21 +641,13 @@ class ScopedCudaRuntime:
         objects = []
         for source in sources:
             target = directory / (source.stem + ".o")
-            run_build(
-                [
-                    *self.nvcc,
-                    *options,
-                    "-I",
-                    RUNTIME,
-                    "-I",
-                    SCOPED,
-                    "-DFORT_SCOPE_TEST_FAULTS",
-                    "-c",
-                    source,
-                    "-o",
-                    target,
-                ],
-                directory=directory,
+            compile_cuda(
+                self.nvcc,
+                source,
+                target,
+                *options,
+                *("-I", RUNTIME, "-I", SCOPED, "-DFORT_SCOPE_TEST_FAULTS"),
+                base=ROOT,
             )
             objects.append(target)
         executable = directory / "run"
@@ -673,9 +666,13 @@ class ScopedCudaRuntime:
             pytest.skip("CUDA/Fortran toolchain unavailable")
         openmp = "-fopenmp" in options
         flags = ["-Xcompiler=-fopenmp"] if openmp else []
-        run_build(
-            [*self.nvcc, *flags, "-I", RUNTIME, "-c", helper, "-o", "helper.o"],
-            directory=directory,
+        compile_cuda(
+            self.nvcc,
+            helper,
+            directory / "helper.o",
+            *flags,
+            *("-I", RUNTIME),
+            base=ROOT,
         )
         objects = []
         for source in (
@@ -725,17 +722,12 @@ def build_cuda_runtime(cache: Path) -> ScopedCudaRuntime:
     command = (nvcc, "-std=c++17", "-ccbin", host, f"-arch={arch}")
 
     def fill(directory: Path):
-        run_build(
-            [
-                *command,
-                "-Xcompiler=-fPIC,-fopenmp",
-                "-DFORT_SCOPE_TEST_FAULTS",
-                "-c",
-                RUNTIME / "scoped_runtime.cu",
-                "-o",
-                "runtime.o",
-            ],
-            directory=directory,
+        compile_cuda(
+            command,
+            RUNTIME / "scoped_runtime.cu",
+            directory / "runtime.o",
+            *("-Xcompiler=-fPIC,-fopenmp", "-DFORT_SCOPE_TEST_FAULTS"),
+            base=ROOT,
         )
 
     entry = fill_cache_entry(cache, "scoped-cuda", fill)

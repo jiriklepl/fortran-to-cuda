@@ -11,6 +11,7 @@ from compiler.driver.kernel_entry import emit_entry
 from compiler.driver.options import CompilerOptions
 from compiler.offload.config import OffloadConfig
 from compiler.tests.cli_support import run_compiler
+from compiler.tests.native_support import compile_cuda
 from compiler.tests.resident_application_support import prepare_sources
 from compiler.tests.source_paths import NATIVE
 
@@ -126,16 +127,13 @@ def test_custom_common_header_compiles(compiler: str, tmp_path: Path) -> None:
     assert generation.returncode == 0, generation.stdout + generation.stderr
     assert (tmp_path / "custom_support.cuh").is_file()
     assert not (tmp_path / "common_functions.cuh").exists()
-    source = "shared_entry.cu"
-    compilation = subprocess.run(
-        [executable, "-std=c++17", "-c", source, "-o", "generated.o"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
+    compile_cuda(
+        [executable],
+        tmp_path / "shared_entry.cu",
+        tmp_path / "generated.o",
+        "-std=c++17",
+        base=tmp_path,
     )
-    assert compilation.returncode == 0, compilation.stdout + compilation.stderr
 
 
 def _write_entry_source(name: str) -> str:
@@ -264,18 +262,25 @@ def test_generic_array_abi_compiles(compiler: str, tmp_path: Path) -> None:
     assert generation.returncode == 0, generation.stdout + generation.stderr
     if compiler == "gfortran":
         _compile_fortran_runtime(executable, output)
-        arguments = ["-c", "shared_interface.f90"]
+        compilation = subprocess.run(
+            [executable, "-c", "shared_interface.f90", "-o", "generated.o"],
+            cwd=output,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert compilation.returncode == 0, (
+            compilation.stdout + compilation.stderr
+        )
     else:
-        arguments = ["-std=c++17", "-c", "shared_entry.cu"]
-    compilation = subprocess.run(
-        [executable, *arguments, "-o", "generated.o"],
-        cwd=output,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    assert compilation.returncode == 0, compilation.stdout + compilation.stderr
+        compile_cuda(
+            [executable],
+            output / "shared_entry.cu",
+            output / "generated.o",
+            "-std=c++17",
+            base=output,
+        )
 
 
 @pytest.mark.native

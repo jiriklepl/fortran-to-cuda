@@ -3,6 +3,7 @@ Exact power-of-two division keeps scalar types and exceptional bit patterns.
 """
 
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -11,7 +12,7 @@ from compiler.emission import read_common_header
 from compiler.emission.common.c_family import render_expression
 from compiler.emission.numerical_contract import list_cuda_compile_options
 from compiler.ir import Binary, Literal, Reference, ScalarType, Symbol
-from compiler.tests.native_support import require_nvcc
+from compiler.tests.native_support import compile_cuda, require_nvcc
 from compiler.tests.source_paths import LANGUAGE
 
 
@@ -63,22 +64,22 @@ def test_cuda_exact_division_matches_original_bits_across_exponents_and_special_
             "NVCC options from the environment would change what is compiled"
         )
     (tmp_path / "runtime.hpp").write_text(read_common_header())
-    source = LANGUAGE / "exact_division.cu"
-    command = [
-        *nvcc,
-        "-std=c++17",
-        "-O3",
-        "-Xcompiler=-fopenmp",
-        "-I",
-        str(tmp_path),
+    source = tmp_path / "exact_division.cu"
+    shutil.copyfile(LANGUAGE / source.name, source)
+    compile_cuda(
+        nvcc,
+        source,
+        tmp_path / "division.o",
+        *("-std=c++17", "-O3", "-Xcompiler=-fopenmp", "-I", tmp_path),
         *list_cuda_compile_options(),
-        str(source),
-        "-o",
-        str(tmp_path / "division"),
-    ]
-    build = subprocess.run(command, text=True, capture_output=True, timeout=120)
-    (tmp_path / "compile.log").write_text(build.stdout + build.stderr)
-    assert build.returncode == 0, build.stdout + build.stderr
+        base=tmp_path,
+    )
+    subprocess.run(
+        [*nvcc, "-Xcompiler=-fopenmp", "division.o", "-o", "division"],
+        cwd=tmp_path,
+        check=True,
+        timeout=120,
+    )
     result = subprocess.run(
         [str(tmp_path / "division")], text=True, capture_output=True, timeout=60
     )

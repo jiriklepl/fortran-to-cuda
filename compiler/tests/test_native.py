@@ -16,6 +16,7 @@ from compiler.tests.cli_support import (
     preserved_outputs,
     run_compiler,
 )
+from compiler.tests.native_support import compile_cuda
 from compiler.tests.source_paths import NATIVE, STENCILS
 
 LONG_ROUTINE = "native_long_routine_" + "x" * 43
@@ -219,24 +220,19 @@ def cuda_object(generated: Generated) -> Path:
     directory = generated.directory.parent / "cuda"
     directory.mkdir()
     destination = directory / "generated.o"
-    _run(
-        [
-            compiler,
-            "-std=c++17",
-            "-O0",
-            "--fmad=false",
-            "--ftz=false",
-            "--prec-div=true",
-            "--prec-sqrt=true",
-            "-Xcompiler=-ffp-contract=off,-fopenmp",
-            "-I",
-            generated.directory,
-            "-c",
-            generated.directory / "shared_entry.cu",
-            "-o",
-            destination,
-        ],
-        directory,
+    compile_cuda(
+        [compiler],
+        generated.directory / "shared_entry.cu",
+        destination,
+        "-std=c++17",
+        "-O0",
+        "--fmad=false",
+        "--ftz=false",
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "-Xcompiler=-ffp-contract=off,-fopenmp",
+        *("-I", generated.directory),
+        base=generated.directory,
     )
     return destination
 

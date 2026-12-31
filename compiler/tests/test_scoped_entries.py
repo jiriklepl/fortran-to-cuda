@@ -22,6 +22,7 @@ from compiler.tests.cli_support import (
     assert_standalone_outputs,
     run_compiler,
 )
+from compiler.tests.native_support import compile_cuda
 from compiler.tests.resident_application_support import find_fortran_compiler
 from compiler.tests.scoped_runtime_support import (
     SIZE,
@@ -121,17 +122,12 @@ def _build_entries(directory, scoped_cuda, fortran):
         reports[name] = json.loads(result.stdout)
         assert_standalone_outputs(output, reports[name]["outputs"])
         target = output / "shared.o"
-        _run(
-            [
-                *scoped_cuda.nvcc,
-                "-O2",
-                "-Xcompiler=-fPIC,-fopenmp",
-                "-c",
-                str(output / "shared_entry.cu"),
-                "-o",
-                str(target),
-            ],
-            directory=directory,
+        compile_cuda(
+            scoped_cuda.nvcc,
+            output / "shared_entry.cu",
+            target,
+            *("-O2", "-Xcompiler=-fPIC,-fopenmp"),
+            base=output,
         )
         if name == "producer":
             _run(
@@ -162,18 +158,14 @@ def _build_entries(directory, scoped_cuda, fortran):
     probe.write_text(
         '#include <cuda_runtime.h>\nextern "C" int gpu_count() { int n=0; return cudaGetDeviceCount(&n)==cudaSuccess?n:0; }\n'
     )
-    _run(
-        [
-            *scoped_cuda.nvcc,
-            "-Xcompiler=-fPIC",
-            "-c",
-            str(probe),
-            "-o",
-            "probe.o",
-        ],
-        directory=directory,
-    )
     objects.append(str(directory / "probe.o"))
+    compile_cuda(
+        scoped_cuda.nvcc,
+        probe,
+        directory / "probe.o",
+        "-Xcompiler=-fPIC",
+        base=directory,
+    )
     library = directory / "generated.so"
     _run(
         [
@@ -818,12 +810,19 @@ def test_entry_built_for_runtime_1_refuses_runtime_2(
     )
 
     library = tmp_path / "legacy.so"
+    compile_cuda(
+        scoped_cuda.nvcc,
+        client / "shared_entry.cu",
+        client / "shared_entry.o",
+        "-Xcompiler=-fPIC,-fopenmp",
+        base=client,
+    )
     _run(
         [
             *scoped_cuda.nvcc,
             "-shared",
-            "-Xcompiler=-fPIC,-fopenmp",
-            client / "shared_entry.cu",
+            "-Xcompiler=-fopenmp",
+            client / "shared_entry.o",
             scoped_cuda.runtime_object,
             "-o",
             library,

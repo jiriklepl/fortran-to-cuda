@@ -42,7 +42,11 @@ from compiler.tests.ir_support import (
     make_integer,
     narrow,
 )
-from compiler.tests.native_support import compile_cpp, require_nvcc
+from compiler.tests.native_support import (
+    compile_cpp,
+    compile_cuda,
+    require_nvcc,
+)
 
 
 class LoopBounds(NamedTuple):
@@ -462,20 +466,16 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
     path = tmp_path / "decoder.cu"
     path.write_text(source)
     binary = tmp_path / "decoder"
-    compiled = subprocess.run(
-        [
-            *nvcc,
-            "-O3",
-            "-std=c++17",
-            str(path),
-            "-o",
-            str(binary),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
+    compile_cuda(
+        nvcc,
+        path,
+        tmp_path / "decoder.o",
+        *("-O3", "-std=c++17"),
+        base=tmp_path,
     )
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    subprocess.run(
+        [*nvcc, tmp_path / "decoder.o", "-o", binary], check=True, timeout=120
+    )
     run = subprocess.run(
         [str(binary)], capture_output=True, text=True, timeout=60
     )
