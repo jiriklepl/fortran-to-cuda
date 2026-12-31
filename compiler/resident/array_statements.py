@@ -95,7 +95,7 @@ from compiler.frontend.syntax import (
     walk_parent_pairs,
 )
 from compiler.frontend.uses import read_use_statement
-from compiler.ir.intrinsics import ARRAY_INQUIRIES, MODEL_INQUIRIES
+from compiler.ir.intrinsics import MODEL_INQUIRIES
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     INDENT,
@@ -132,7 +132,8 @@ from .associations import Scopes
 from .callees import assigns_plain_values
 from .change_summaries import ChangeSummaries, summarize_changes
 from .component_names import NamedComponents, name_components
-from .forms import Form, parse_expression, parse_strict_form, read_form
+from .extents import Extents
+from .forms import Form, parse_strict_form
 from .named_constants import IntegerConstants
 from .names import (
     ELEMENTAL,
@@ -140,7 +141,6 @@ from .names import (
     Modules,
     Names,
     Unchanged,
-    list_path_parts,
     list_subscripts,
 )
 from .repeated_reads import check_repeated_reads
@@ -1484,37 +1484,6 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
     return not last.add(first, -1).terms
 
 
-def _has_constant_shape(name: str, names: Names) -> bool:
-    """
-    Check whether an array is declared with constant bounds.
-
-    Those of a module's array and of a named constant always are, where the
-    declaration gives any. The routine may not see the names in them.
-    """
-    found = names.find(name)
-    if found is None or not found.axes:
-        return False
-    if "parameter" in found.attributes:
-        return True
-
-    in_module = names.find_module_variable(name) is not None
-    return all(
-        bound not in {"", "*"}
-        and (in_module or _names_constants_only(bound, names))
-        for axis in found.axes
-        for bound in axis
-    )
-
-
-def _names_constants_only(text: str, names: Names) -> bool:
-    """Check whether a bound is known and names nothing but named constants."""
-    return bool(text) and all(
-        (found := names.find(item)) is not None
-        and "parameter" in found.attributes
-        for item in list_names_in(parse_alone(Fortran2003.Expr, text))
-    )
-
-
 def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
     """
     List the dimensions that a reference runs over, with declared bounds.
@@ -2064,6 +2033,11 @@ def _front_end_refuses(
     it, unless another section of the statement names a bound.
     """
     named = name_components(statement, names)
+    if any("%" not in component for component in named.components.values()):
+        # Something other than a component has a name of its own here.
+        return False
+
+    extents = Extents(named.names, constants)
     reductions = _list_outermost_reductions(
         get_assignment_value(named.assignment)
     )
@@ -2085,7 +2059,7 @@ def _front_end_refuses(
     open_shaped = [
         reference
         for reference in references
-        if _has_open_shape(reference, named.names, constants)
+        if _has_open_shape(reference, extents)
     ]
     if any(id(reference) in reduced for reference in open_shaped):
         return True
@@ -2095,6 +2069,51 @@ def _front_end_refuses(
         read_base_name(reference) in named.components or _names_bound(reference)
         for reference in others
     )
+
+
+def _may_need_its_if(condition: Base, node: Base, names: Names) -> bool:
+    """
+    Check whether an entry may only exist without a one-line IF.
+
+    An entry can leave the statement out by a condition that no iteration
+    changes, together with the condition itself (see ``DecidedBranches``).
+    With loops in an IF construct, the condition stays in the nest. That
+    takes default INTEGER, REAL and LOGICAL variables, and named constants
+    that are numbers, but neither ``debug`` nor ``scheme == 'up'`` with a
+    LOGICAL constant and a CHARACTER variable.
+    """
+    loop = next(
+        above for above in walk_ancestors(node) if kind_of(above) == LOOP
+    )
+    if not _leaves_alone(loop, [condition], names):
+        return False
+
+    def is_taken(name: str) -> bool:
+        found = names.find(name)
+        if found is None:
+            return False
+        dtype = normalize(found.dtype)
+        return _NUMBER.fullmatch(dtype) is not None or (
+            _LOGICAL.fullmatch(dtype) is not None
+            and "parameter" not in found.attributes
+        )
+
+    return bool(
+        walk(
+            condition,
+            (
+                Fortran2003.Char_Literal_Constant,
+                Fortran2003.Logical_Literal_Constant,
+            ),
+        )
+    ) or not all(map(is_taken, list_names_in(condition)))
+
+
+# The types of the scalars that a condition in an entry may name.
+_NUMBER = re.compile(
+    r"integer(\((kind=)?4\)|\*4)?|real(\(.*\)|\*[48])?|doubleprecision"
+)
+_LOGICAL = re.compile(r"logical(\((kind=)?4\))?")
 
 
 def _names_bound(reference: Base) -> bool:
@@ -2134,159 +2153,18 @@ def _list_array_references(node: Base, names: Names) -> Iterator[Base]:
             yield item
 
 
-def _has_open_shape(
-    reference: Base, names: Names, constants: IntegerConstants
-) -> bool:
+def _has_open_shape(reference: Base, extents: Extents) -> bool:
     """
-    Check whether surely only the run decides the shape of an array reference.
-
-    It does for ``u(1:n)``, but not for ``u(first(i):first(i) + 2)``: like the
-    front end, this lets equal terms of both bounds cancel, once the named
-    constants have their values.
+    Check whether surely only the run decides the shape of an array reference:
+    of ``u(1:n)``, but not of ``u(first(i):first(i) + 2)``.
     """
     name = read_base_name(reference)
-    if _has_constant_shape(name, names) and not _names_bound(reference):
+    if extents.has_constant_shape(name) and not _names_bound(reference):
         return False
-    if kind_of(reference) == "Name":
-        return True
-
-    for section in _read_triplets(name, list_subscripts(reference)):
-        first, last, step = (
-            _read_valued_form(text, names, constants)
-            for text in (section.first, section.last, section.step or "1")
-        )
-        if first is None or last is None or step is None:
-            continue
-        if _varies_surely(last.add(first, -1), names) or _varies_surely(
-            step, names
-        ):
-            return True
-    return False
-
-
-def _read_valued_form(
-    text: str, names: Names, constants: IntegerConstants
-) -> Form | None:
-    """
-    Read a bound with the values of its named constants.
-
-    With ``nb`` equal to 3, ``(k - 1)*nb`` is ``3*k - 3``.
-    Returns None for a bound that asks for a type, as ``kind(x)`` does: its
-    value is constant, whatever ``x`` is.
-    """
-    expression = parse_expression(text)
-    if any(
-        get_reference_name(call) in MODEL_INQUIRIES
-        for call in walk(expression, Fortran2003.Intrinsic_Function_Reference)
-    ):
-        return None
-
-    values = {
-        name: f"({value})"
-        for name in set(list_names_in(expression))
-        if _is_named_constant(name, names)
-        and (
-            value := constants.evaluate_bound(
-                parse_expression(name), names.scope
-            )
-        )
-        is not None
-    }
-    (written,) = rename_in_lines([normalize(expression)], values)
-    return read_form(parse_expression(written))
-
-
-def _varies_surely(form: Form, names: Names) -> bool:
-    """
-    Check whether the value of a form surely depends on the run.
-
-    It does where a term with a variable is left. Two terms such as ``k/3``
-    and ``k/(3)`` may be equal though, so among terms that share a variable
-    only names and references that surely differ count, such as ``first(k)``
-    and ``first(k + 1)``.
-    """
-    terms = [
-        (part, variables)
-        for part in map(parse_expression, form.terms)
-        if (variables := _list_variables(part, names)) != frozenset()
-    ]
-    for part, variables in terms:
-        if variables is None:
-            continue
-        if kind_of(part) == "Name":
-            return True
-
-        rivals = [
-            _write_reference(other)
-            for other, theirs in terms
-            if other is not part
-            and kind_of(other) != "Name"
-            and (theirs is None or not variables.isdisjoint(theirs))
-        ]
-        written = _write_reference(part)
-        if not rivals or (
-            written is not None and not {None, written} & set(rivals)
-        ):
-            return True
-    return False
-
-
-def _list_variables(expression: Base, names: Names) -> frozenset[str] | None:
-    """
-    List the variables whose values an expression reads.
-
-    Returns None where one of its names is not known, or stands for a constant
-    whose value is not.
-    An array of constant shape that is only asked for its size is none.
-    """
-    other = collect_other_names(expression)
-    inquired = collect_inquired_arguments(expression)
-    found: set[str] = set()
-    for item in walk(expression, Fortran2003.Name):
-        name = str(item).lower()
-        if id(item) in other or (
-            id(item) in inquired and _has_constant_shape(name, names)
-        ):
-            continue
-        declared = names.find(name)
-        if declared is None or "parameter" in declared.attributes:
-            return None
-        found.add(name)
-    return frozenset(found)
-
-
-def _write_reference(expression: Base) -> str | None:
-    """
-    Write a reference so that equal ones have equal texts.
-
-    It may be a component ``d%n``, an element ``first(k + 1)`` or an inquiry
-    ``size(w, 1)``. Returns None for anything else.
-    """
-    kind = kind_of(expression)
-    if kind == "Data_Ref":
-        parts = list_path_parts(expression)
-        return (
-            normalize(expression)
-            if all(kind_of(part) == "Name" for part in parts)
-            else None
-        )
-
-    if kind == "Part_Ref":
-        arguments = list_subscripts(expression)
-    elif (
-        kind == "Intrinsic_Function_Reference"
-        and get_reference_name(expression) in ARRAY_INQUIRIES
-        and len(list_actual_arguments(expression)) == 2
-    ):
-        arguments = list_actual_arguments(expression)
-    else:
-        return None
-
-    forms = [parse_strict_form(str(argument)) for argument in arguments]
-    if any(form is None for form in forms):
-        return None
-    written = ",".join(form.write_expression() for form in forms if form)
-    return f"{get_reference_name(expression)}({written})"
+    return kind_of(reference) == "Name" or any(
+        extents.is_open(section.first, section.last, section.step)
+        for section in _read_triplets(name, list_subscripts(reference))
+    )
 
 
 def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
@@ -2635,7 +2513,8 @@ def lower_section_operations(
     assigns an array: its loops would be a nest that stays on the host.
 
     In a nest below a CALL, whatever the call runs, only a statement that the
-    front end surely refuses gets loops (see ``_front_end_refuses``).
+    front end surely refuses gets loops (see ``_front_end_refuses``). One that
+    it may take stays without a record.
 
     Only the selected routines of the source ``text`` are rewritten:
     ``routines`` are ``module::name`` values or globs, as in a selection.
@@ -2720,10 +2599,9 @@ def lower_section_operations(
             alone = id(node) in outside or id(node) in in_constructs
             if not alone and not in_loop:
                 continue
-            if (
-                not alone
-                and id(node) in below_calls
-                and not _front_end_refuses(statement, names, constants)
+            below_call = not alone and id(node) in below_calls
+            if below_call and not _front_end_refuses(
+                statement, names, constants
             ):
                 continue
 
@@ -2761,6 +2639,15 @@ def lower_section_operations(
                     )
 
                 if written is not None:
+                    if (
+                        below_call
+                        and condition is not None
+                        and _may_need_its_if(condition, node, names)
+                    ):
+                        raise Unchanged(
+                            "an entry may have to leave out its IF, and no loops can stand in a one-line IF"
+                        )
+
                     kept = _explain_missing_loops(node, execution)
                     if kept is not None:
                         raise Unchanged(kept)

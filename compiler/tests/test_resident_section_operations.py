@@ -684,7 +684,11 @@ OPEN_BELOW_CALL = [
     "u(1:first(1),k) = 0",
     "u(1:m/2,k) = 0",
     "u(1:d%w,k) = 0",
-    "u(first(k):first(k + 1),k) = 0",
+    "u(first(k):first(k + 1) - 1,k) = 0",
+    "u((k - 1)*m + 1:k*m,k) = 0",
+    "u(max(1,k - 1):min(m,k + 1),k) = 0",
+    # The keyword is no name of the constant.
+    "u(1:size(u, dim=1),k) = 0",
     "u(2:,k) = 0",
     "u(:,k) = 2*d%v",
 ]
@@ -707,12 +711,27 @@ def test_open_extent_below_call_gets_loops(tmp_path, statement):
     assert prepared["selection"]["entries"] == 1
 
 
+def test_one_line_if_that_entry_must_leave_out_stays(tmp_path):
+    prepared = prepare_below_call(
+        tmp_path,
+        dedent("""\
+            if (debug) u(1:m,k) = 0
+            v(k) = 1"""),
+    )
+    (record,) = prepared["section_operations"]
+    assert record.get("reason") == (
+        "an entry may have to leave out its IF, and no loops can stand in a one-line IF"
+    )
+    assert prepared["selection"]["entries"] == 1
+
+
 def prepare_below_call(directory, statements):
     """Prepare a nest that stands in a loop with a CALL."""
     source = dedent("""\
         module work
           implicit none
-          integer, parameter :: nb = 3
+          integer, parameter :: nb = 3, dim = 3
+          logical, parameter :: debug = .false.
           real(8) :: g(nb) = 1
           integer :: ticks = 0
           type field
