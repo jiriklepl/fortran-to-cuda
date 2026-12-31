@@ -306,9 +306,11 @@ class _AffineRegionModel:
 
         The conflict relations say for which parameter values two iterations
         touch the same element. Outside those values the region is independent.
-        A case in which one of the region's loops has a single iteration is
-        left out: such a condition would only say that a loop is too short to
-        conflict with itself. So is a case in which a statement that takes part
+        A case in which one of the region's loops has a single iteration in
+        every row is left out: such a condition would only say that a loop is
+        too short to conflict with itself. The counters of the loops around it
+        stay fixed in a row: where ``n`` is 2, ``do i = 1+mod(j+k,2), n, 2`` has
+        one iteration in each. So is a case in which a statement that takes part
         in a conflict does not run, because a loop around it has no iteration:
         such a condition would only say that the region does not do the work
         that conflicts.
@@ -351,16 +353,18 @@ class _AffineRegionModel:
         iterations = isl.Set.from_union_set(self.parallel.range())
         pairs = isl.Map.from_domain_and_range(iterations, iterations)
 
-        # Per loop of the region: the pairs of iterations that differ along it.
-        apart = [
-            pairs.order_lt(
+        # Per loop of the region: the pairs of iterations in one row that differ
+        # along it.
+        apart = list[isl.Map]()
+        for axis in range(iterations.dim(isl.dim_type.set)):
+            row = _select_agreeing(pairs, range(axis))
+            differing = row.order_lt(
                 isl.dim_type.in_, axis, isl.dim_type.out, axis
             ).union(
-                pairs.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+                row.order_gt(isl.dim_type.in_, axis, isl.dim_type.out, axis)
             )
-            for axis in range(iterations.dim(isl.dim_type.set))
-        ]
-        apart = [item for item in apart if not item.is_empty()]
+            if not differing.is_empty():
+                apart.append(differing)
 
         # Per statement of a conflict, the instances that the loops around it
         # run.

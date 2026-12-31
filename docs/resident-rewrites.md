@@ -43,7 +43,9 @@ See also [protected scalar arguments](residency.md#caller-owned-domains).
 
 `conditions` in an Entry report lists scalar tests for conditional independence, such as a halo copy
 whose sides coincide for a one-cell grid. Invariant expressions such as `mod(step, 2) + 1` can serve
-as parameters. A condition allowing only a single iteration is insufficient.
+as parameters. A condition allowing only a single iteration of a Mapped loop is insufficient.
+Iterations are counted within one row, where the counters of the loops around it stay fixed.
+For example, `n <= 2` leaves `do i = 1+mod(j+k,2), n, 2` one iteration in each row.
 On a failed check the caller runs the original statements with Host access.
 
 ## Index checks
