@@ -25,6 +25,7 @@ from compiler.tests.test_threaded_routines import (
     PLAIN,
     PRINTING,
     SHARED,
+    SUMMING,
     TEAMS,
     WORK,
     write_opaque_sweep,
@@ -117,6 +118,14 @@ OPAQUE_CASES = {
             declared="procedure(column), pointer :: at",
         )
     ),
+    # The sum that `column` keeps has no Entry either.
+    "sums": ThreadCase(
+        SUMMING
+        + write_sweep(
+            "at => column\n" + TEAMS.replace("column", "at"),
+            declared="procedure(column), pointer :: at",
+        )
+    ),
     "serial": ThreadCase(
         COLUMNS
         + write_sweep(CONSTRUCTS["serial"])
@@ -203,7 +212,7 @@ def test_threads_compute_values_of_native_program(threaded, name):
     check_runs(threaded, f"outside_{name}", 0, runs)
 
 
-@pytest.mark.parametrize("name", ["threads", "lost"])
+@pytest.mark.parametrize("name", ["threads", "lost", "sums"])
 @pytest.mark.parametrize("place", ["epoch", "outside"])
 def test_check_stops_call_of_several_threads_alone(checked, place, name):
     launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0

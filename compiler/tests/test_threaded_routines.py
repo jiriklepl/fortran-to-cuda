@@ -1015,6 +1015,46 @@ PRINTING = SHARED.replace(
 )
 PLAIN_PRINTING = PRINTING.replace("!$omp", "!")
 
+
+def write_column(statements: str) -> str:
+    """Write `columns` with a routine `column` that runs the statements."""
+    return dedent("""\
+        module columns
+        implicit none
+        contains
+        subroutine column(q, n)
+        {statements}
+        end subroutine
+        end module
+        """).format(statements=statements)
+
+
+# `column` without an Entry, as FTC does not see the module.
+# The sum lives from call to call.
+SUMMING = write_column(
+    dedent("""\
+        use omp_lib
+        integer, intent(in) :: n
+        real(8), contiguous, intent(inout) :: q(:)
+        integer :: k, total
+        total = 0
+        do k = 1, n
+          total = total + nint(q(k))
+        end do
+        do k = 1, n
+          if (total > 0) q(k) = 3*q(k)
+        end do""")
+)
+
+# FTC only makes the array a TARGET.
+UNCHANGED = write_column(
+    dedent("""\
+        integer, intent(in) :: n
+        real(8), contiguous, intent(inout) :: q(:)
+        real(8), allocatable :: f(:)
+        if (n < 0) print *, 'negative'""")
+)
+
 # The same behind another routine.
 CALLED = dedent("""\
     module columns
@@ -1082,7 +1122,7 @@ RESET = dedent("""\
     """)
 
 
-def prepare_beside_entry(directory, columns: str):
+def prepare_beside_entry(directory, columns: str, **options):
     """
     Prepare `columns` with an Entry of another routine, and an Opaque call of
     threads.
@@ -1094,8 +1134,9 @@ def prepare_beside_entry(directory, columns: str):
             "share.f90": RUNNING,
         },
         ("columns::*",),
+        project_options=options,
     )
-    assert prepared.project["selection"]["entries"] >= 1
+    assert prepared.project["selection"]["entries"] == 1
     return prepared
 
 
@@ -1106,8 +1147,18 @@ def list_checked(texts) -> set[str]:
     )
 
 
-def test_check_covers_routine_that_lost_directives(tmp_path):
-    prepared, texts = prepare_beside_entry(tmp_path, PRINTING)
+@pytest.mark.parametrize(
+    "columns",
+    [
+        # It lost the directive by which threads share the loop.
+        PRINTING,
+        SUMMING,
+        # It gets Host access.
+        PLAIN_PRINTING,
+    ],
+)
+def test_check_covers_routine_that_changes(tmp_path, columns):
+    prepared, texts = prepare_beside_entry(tmp_path, columns)
     assert "!$omp" not in texts["columns.f90"]
     assert list_checked(texts) == {"columns::reset", "columns::column"}
     check_prepared_fortran(tmp_path, prepared)
@@ -1116,7 +1167,7 @@ def test_check_covers_routine_that_lost_directives(tmp_path):
 @pytest.mark.parametrize(
     "columns",
     [
-        PLAIN_PRINTING,
+        UNCHANGED,
         # No threads share the iterations of a SIMD loop, whose directive is
         # all that a PURE routine may have.
         PLAIN.replace("subroutine column", "pure subroutine column", 1).replace(
@@ -1131,6 +1182,20 @@ def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
     check_prepared_fortran(tmp_path, prepared)
 
 
+def test_edit_changes_no_routine_for_one_thread(tmp_path):
+    def edit(texts):
+        return {
+            path: text.replace("'negative'", "'none'")
+            for path, text in texts.items()
+        }
+
+    _, texts = prepare_beside_entry(tmp_path, UNCHANGED, edit=edit)
+    column = read_routine_text(texts["columns.f90"], "column")
+    assert "TARGET :: f(:)" in column
+    assert "print *, 'none'" in column
+    assert list_checked(texts) == {"columns::reset"}
+
+
 @pytest.mark.parametrize(
     ("columns", "selection", "checked"),
     [
@@ -1140,7 +1205,8 @@ def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
             {"routines": ("columns::through",), "inline": COLUMN},
             {"columns::through"},
         ),
-        # `through` calls a version of `column` without the optional argument.
+        # The call in `through` now names a version of `column` without the
+        # optional argument.
         (
             CALLED.format(
                 arguments="q, n",
@@ -1148,7 +1214,7 @@ def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
                 body=f"{OPTIONAL}\n{SHARING}",
             ),
             {"routines": ("columns::*",)},
-            {"columns::column", "columns::column_fort_1"},
+            {"columns::through", "columns::column", "columns::column_fort_1"},
         ),
         # The internal routine of `column` lost them.
         (
@@ -1158,7 +1224,12 @@ def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
                 body=f"{OPTIONAL}\n{SHARING_INSIDE}",
             ),
             {"routines": ("columns::*",)},
-            {"columns::column::inner", "columns::column_fort_1::inner"},
+            {
+                "columns::through",
+                "columns::column::inner",
+                "columns::column_fort_1",
+                "columns::column_fort_1::inner",
+            },
         ),
         # The version for an element of `scales` has one without the argument.
         (
@@ -1170,6 +1241,7 @@ def test_no_check_of_routine_that_threads_can_share(tmp_path, columns):
             ),
             {"routines": ("columns::*",)},
             {
+                "columns::through",
                 "columns::column",
                 "columns::column_fort_1",
                 "columns::column_fort_1_fort_1",

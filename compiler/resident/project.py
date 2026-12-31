@@ -1764,8 +1764,8 @@ class _Rewrites(NamedTuple):
     passes: dict[str, _Outcome]
     selection: Selection
 
-    # The routines that only one thread at a time may run: those with arrays
-    # that live from call to call, and those without their OpenMP directives.
+    # The routines that may be written for one thread: the selected ones, those
+    # inside them that lost OpenMP directives, and the copies of both.
     serial: set[str]
 
 
@@ -1796,12 +1796,6 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             summaries=summaries,
         )
     )
-
-    # Inlined statements lose their directives, too.
-    serial = {
-        *sources.serialized,
-        *(record["caller"] for record in inlined if record.get("inlined")),
-    }
 
     # Specialization changes nothing that a summary counts.
     # Summaries hold for each assumption and calls in private array loops.
@@ -1914,7 +1908,12 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
         },
     )
     selected = selection.selected
-    serial = set(_list_copies(serial, versions))
+    named = (
+        scope.qualified
+        for text in sources.texts.values()
+        for scope in selected.select_from(parse_fortran(text))
+    )
+    serial = set(_list_copies({*named, *sources.serialized}, versions))
 
     unordered = selection.reorder_sums
     run(
@@ -1978,12 +1977,7 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
             ("tag",),
         ),
     )
-    return _Rewrites(
-        inlined,
-        passes,
-        selection,
-        serial | {routine for routine, _ in automatic_arrays},
-    )
+    return _Rewrites(inlined, passes, selection, serial)
 
 
 def _list_copies(
@@ -2131,14 +2125,14 @@ def prepare(
             project, directory, fortran=fortran, jobs=jobs
         )
         timer.end_step("reach")
-    project, sources, edited, opaque = _configure_beside_threads(
+    project, sources, own, opaque = _configure_beside_threads(
         project, directory, fortran=fortran, jobs=jobs
     )
     timer.end_step("configure")
 
     # Host code that runs while a stay is open is looked at, wherever the source
     # or the edit opens it.
-    stays = find_stay_holders({**sources.texts, **edited}.values())
+    stays = find_stay_holders(own.values())
 
     inlined, passes, selection, serial = rewrite_sources(
         sources, project.selection
@@ -2225,23 +2219,22 @@ def prepare(
         # to their arrays, written as the sources are written out: whether an
         # array is a target shows there.
         copies = CopyWriter(sources.files, host.copies, host.findings)
+
+        def finish(original: Path, text: str) -> str:
+            text = copies(original, text)
+            if opaque:
+                text = write_thread_checks(
+                    text, own[original], serial, sources.serialized
+                )
+            return text
+
         records, directives = _write_sources(
             project,
             directory / SOURCES,
             texts,
             touched,
-            copies,
+            finish,
             sources.name_lines,
-            checked={
-                *serial,
-                *(
-                    entry["entry_nests"]["routine"]
-                    for package in host.packages
-                    for entry in package["entries"]
-                ),
-            }
-            if opaque
-            else (),
         )
         timer.end_step("write")
 
@@ -2370,8 +2363,9 @@ class _ConfiguredProject(NamedTuple):
 
     sources: _Sources
 
-    # The texts that the project's edit changes, as it changes them.
-    edited: Mapping[Path, str]
+    # The user's text of each source, with the project's edit: no pass has
+    # changed it, though selected routines lack their directives.
+    own: Mapping[Path, str]
 
     # Whether threads make an **Opaque call**, which may run any routine.
     opaque: bool
@@ -2397,14 +2391,11 @@ def _configure_beside_threads(
         # entry has been compiled.
         # The edit itself is made to the texts as they come out of the
         # preparation.
-        edited = (
-            {}
-            if project.edit is None
-            else _apply_edit(project.edit, sources.texts)
-        )
+        own = dict(sources.texts)
+        if project.edit is not None:
+            own.update(_apply_edit(project.edit, own))
         threads = list_threaded_routines(
-            {**sources.texts, **edited}.values(),
-            outside_code=project.selection.outside_code,
+            own.values(), outside_code=project.selection.outside_code
         )
         before = project.selection.threaded
         refused = {item["routine"] for item in sources.refused}
@@ -2421,7 +2412,7 @@ def _configure_beside_threads(
             name in chosen or name.rpartition("::")[0] in chosen
             for name in threaded.keys() - before.keys()
         ):
-            return _ConfiguredProject(project, sources, edited, threads.opaque)
+            return _ConfiguredProject(project, sources, own, threads.opaque)
 
         for name in (CONFIGURED, REWRITTEN):
             rmtree(directory / name, ignore_errors=True)
@@ -2944,8 +2935,6 @@ def _write_sources(
     touched: Collection[Path],
     finish: Callable[[Path, str], str],
     name_lines: Callable[[Path, str], Callable[[int], str]],
-    *,
-    checked: Collection[str] = (),
 ) -> tuple[list[ResidentSource], int]:
     """
     Write each changed source into ``output``.
@@ -2955,8 +2944,6 @@ def _write_sources(
     (``finish`` gets a source's original path and its text). An error in a
     directive names its line as ``name_lines(original, text)`` names the lines
     of a source's text.
-    The ``checked`` routines stop the program where several threads call them
-    (see ``write_thread_checks``). None of them is in an unchanged source.
 
     Returns one record per source and the number of directives expanded.
     """
@@ -3023,8 +3010,6 @@ def _write_sources(
                 name = make_distinct_name(original)
             names.add(name)
             resident = output / name
-            if checked:
-                bound = write_thread_checks(bound, checked)
             resident.write_text(bound)
         records.append(
             {

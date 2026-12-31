@@ -1,16 +1,19 @@
 """
 The checks that stop a program where several threads call a selected routine.
 
-A selected routine shares the arrays that it keeps, and the domain, with all
-its calls. Where threads make an **Opaque call**, nothing tells before the
-program runs which routines they reach.
+The passes write a selected routine for one thread: its calls share the arrays
+and sums that it keeps, and the domain. Where threads make an **Opaque call**,
+nothing tells before the program runs which routines they reach.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection
 
+from fparser.two.utils import Base, walk
+
 from compiler.frontend.syntax import (
+    find_parent_of_kind,
     find_part,
     is_declared_pure,
     kind_of,
@@ -24,7 +27,24 @@ from compiler.resident.routines import (
 )
 
 
-def write_thread_checks(text: str, routines: Collection[str]) -> str:
+def _read_statements(routine: Base) -> list[str]:
+    """
+    Read a routine's executable statements.
+
+    A declaration changes nothing alone: one may have got TARGET, and what a
+    pass declares, a statement uses.
+    """
+    return [
+        str(node)
+        for node in walk(find_part(routine, "Execution_Part"))
+        if kind_of(node).endswith("_Stmt")
+        and find_parent_of_kind(node, "Specification_Part") is None
+    ]
+
+
+def write_thread_checks(
+    text: str, own: str, routines: Collection[str], lost: Collection[str]
+) -> str:
     """
     Let ``routines`` of a source stop the program where several threads call
     them.
@@ -36,15 +56,25 @@ def write_thread_checks(text: str, routines: Collection[str]) -> str:
           call resident_require_one_thread('columns::column')
         end block
 
+    Threads can run a routine as before, without a check, if its statements are
+    those of ``own``, the user's text of the source, and it is not among those
+    that ``lost`` OpenMP directives. A **Version** is not in ``own``.
+
     A main program needs no check: one thread runs it. Nor does a PURE routine:
     it keeps no array, and OpenMP allows it no directive that threads share.
     """
+    kept = {
+        scope.qualified: _read_statements(scope.node)
+        for scope in list_routines(parse_fortran(own))
+        if scope.qualified not in lost
+    }
     edits: list[Edit] = []
     for scope in list_routines(parse_fortran(text)):
         execution = find_part(scope.node, "Execution_Part")
         if (
             scope.qualified in routines
             and execution is not None
+            and kept.get(scope.qualified) != _read_statements(scope.node)
             and kind_of(read_header(scope.node)) != "Program_Stmt"
             and not is_declared_pure(scope.node)
         ):
