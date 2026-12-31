@@ -164,8 +164,23 @@ Ordinary local working arrays can stay as written. A self-reference must use the
 provably disjoint sections. For `a(-1:0,:,:) = a(n-1:n,:,:)`, the original assignment runs when
 a runtime bounds test cannot exclude overlap.
 
+Fortran reads subscripts, bounds and the right side before it assigns an element. Loops read them while they
+assign, so FTC keeps an assignment, outside and inside loops, that may change one of them.
+
+| Kept | Rewritten |
+| --- | --- |
+| `k(:,k(1,1)) = 2` | `k(:,m) = 2` |
+| `u(:,1) = u(:,1)*s` with a pointer `s` | `u(:,1) = u(:,1)*dt` with an ordinary `dt` |
+| `u(:,j) = w(:,j)` or `u(:,1) = u(:,1)*t` if both are `TARGET` and a Dummy argument may stand for the other | The same if only one is a `TARGET`, or both are module variables |
+| `k(1:size(k,k(1,1)),1:2) = 2`, whose dimension is a read | `k(1:size(k,1),1:2) = 2` |
+| `k(1:f(),1:m) = 0` if `f` may read `k` or is not `PURE` | `k(1:f(),1) = 0`, whose loop calls `f` once |
+
 Inside loops, a section adds a dimension. Small fixed extents can snapshot the right side.
 `sum(w(i-1:i+1))` has three terms. `sum(a(:,k))` can need an explicit accumulator loop.
+`d%u(:,i,j) = 0` becomes a loop over the bounds of the component `u` of a scalar object `d`.
+If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` names the component.
+A section also stays if an interface of the program may define its assignment or one of its operators.
+FTC has to know that it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.

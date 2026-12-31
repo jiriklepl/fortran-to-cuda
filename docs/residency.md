@@ -89,6 +89,7 @@ statement, arrays and access. Look for an access repeated inside a time loop.
 | `arrays` | Only affected arrays or fields | Host reads, writes or a fallback Nest |
 | `publish` | All current device values return to the host | Unresolved effects or storage the caller cannot name |
 | `leave` | All values return and the epoch ends | Host code can re-enter Entries or deallocate kept storage, as in a call to a Routine with a [refused form](../compiler/README.md#refused-forms) |
+| `release` | Nothing | [Storage ends](#deallocation), as at `DEALLOCATE` or where a Routine with a local array returns |
 
 Host access finishes before the statement, so an early return needs no cleanup.
 Reads refresh host values and keep device copies. Possible writes first refresh the host
@@ -110,6 +111,16 @@ FTC releases an array before deallocation only when the host cannot read the old
 or keep using the allocation. If one object in a multi-object `DEALLOCATE` with `STAT=` fails,
 another can stay allocated. `MOVE_ALLOC(from,to)` retires the old target and keeps the
 source allocation's registration under the new name.
+
+- **Local arrays.** Entries may bind an array that a Selected or Followed routine declares for itself, also in a
+  local object, as `box%w`. FTC then releases it where control leaves the Routine or `BLOCK`, for example before
+  `END SUBROUTINE` or `RETURN`. The epoch ends there instead if the name means something else, as inside
+  `associate (v => grid(:,1))`. For any other Routine that hands such an array to Entries, it ends before the
+  Routine is called. An array with `SAVE` lasts and stays registered.
+- **Local arrays that FTC leaves out.** Some get neither a release nor an end of the epoch, so a later array at the
+  same address can get their values. They are the result of a function, an array with an attribute in a statement
+  of its own such as `allocatable :: v`, an array without a type declaration, and arrays in an allocatable object or
+  in an element such as `boxes(1)%w`.
 
 ### Callbacks
 
@@ -167,6 +178,71 @@ handled at the call. A host OpenMP construct in a Followed routine normally gets
   a condition or loop, the host takes any array that might survive. For example, before
   `if (allocated(a)) deallocate(a, b)`, FTC releases `a` and the host takes `b`.
 
+### Routines handed to C
+
+C may run a Routine on a thread of its own. FTC therefore neither follows a Routine that a call hands to C, nor what
+this Routine calls. They ask for no Host access, and their effects are handled at the calls of other Routines.
+`reach` leaves out the Routine that is handed over, but selects what your selection calls as well. The epoch then
+ends at a call that hands over a Routine that may run one of its Entries.
+
+| Handed to C | Example |
+| --- | --- |
+| Its address, under any names | `kept = address(note)` after `use iso_c_binding, only: address => c_funloc` |
+| The Routine itself, to Outside code with `BIND(C)` | `call register(save)` |
+| The same in a line that only OpenMP compiles | `!$ call register(c_funloc(save))` |
+
+For `c_funloc(run)` with a Dummy argument `run`, the Routines count that known calls hand over. For a procedure
+pointer, those count that `run => note` gives it, in any Routine. Where FTC finds none, each Routine counts that
+something besides a call names. FTC assumes that any other library runs the [callbacks](#callbacks) it gets only
+during calls of that library, the first or a later one.
+
+### Objects passed by C address
+
+`call save(c_loc(d))` counts as passing `d` itself, and so does handing C a routine with its object,
+as in `call start_thread(c_funloc(save), c_loc(d))`. Before the call, FTC refreshes the arrays of `d`
+on the host and marks their device copies outdated. No other array comes back.
+
+```fortran
+subroutine save(p) bind(c)
+  type(c_ptr), value :: p
+  type(frame), pointer :: d
+  call c_f_pointer(p, d)
+  write (unit) d%u
+end subroutine
+```
+
+| Part | Requirement |
+| --- | --- |
+| Argument | A `type(c_ptr), value` used only in one `c_f_pointer` call without `shape` |
+| Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
+| Arrays | No address that outlives the call, as after `kept => d%u` or `call c_routine(d%u)` |
+| Every call | `c_loc(object)` for that argument, in the whole project |
+| Hidden calls | No `!$` statement in the project that names the routine or goes on in the next line |
+| Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
+| Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
+
+An array element, a `CLASS` object outside `type is` and an address kept in a variable do not count.
+Nests that fill such an object's arrays then stay on the host. The reason in `rejected` starts with
+`host code that the selection calls reaches fields`.
+
+**For a routine handed to C, FTC trusts the program in two ways.**
+
+- **Address** — C runs the routine only with the address in the same call. FTC cannot notice C code or
+  `extra_sources` that later pass another one.
+- **Join** — The program joins the thread before it uses the object's arrays again, on the host or in a Nest.
+  Host access happens only at the call that hands the routine over, and the thread asks for nothing itself.
+  If C keeps the routine for later calls instead, put `!$fort publish` before each of them.
+
+**Join the thread before any Nest that names these arrays**, even one without iterations. FTC may take their values
+to the device there, and later Nests would then miss what the thread changes. A Nest that uses such an array only
+under a condition, as in `if (a(i) > 0) a(i) = d%u(i)`, stays on the host. So does one over a component of an
+array of objects, as in `objs(k)%w(i) = 0`, if the thread's object may be or hold such an element: the device copy
+holds that component for all elements. The reason starts with `a thread may still use`.
+
+FTC publishes all values at a call where it cannot name every array of the object, such as a `PRIVATE`
+component of another module. It also does so before a call of a routine without its own Host access
+that passes such an address on.
+
 ### Dummy arrays and `TARGET`
 
 FTC follows each Entry binding and explicit registration back to the Dummy arguments that can supply
@@ -195,9 +271,19 @@ Check `copies` for `tested` or `untested` calls. An audit finding with `unless` 
    A pointer's original target remains available for Copy-back.
 3. For sections, a simply contiguous slice of a contiguous array needs no copy. Read-only sections may
    use a managed temporary. A section that an Entry-bearing callee may change can end the epoch.
+   So can an Element field such as `points%x`, which any dummy array takes through a copy.
 4. Where no temporary is possible, the epoch ends on test failure or before an untestable call.
    Examples include function references, optional dummies, components and types outside REAL,
    INTEGER, LOGICAL and COMPLEX.
+5. A value such as `[first, w(1:n)]`, `2 * w` or `(w)` ends with the call. If the callee may run an Entry,
+   FTC keeps the value in a managed temporary. If FTC cannot tell its rank, or if it is the result of a function
+   as in `call divide(p, add(v, w))`, the epoch ends before the call. The target of a pointer that a function
+   returns lasts, so it goes to the callee as it stands.
+6. Some arguments get neither a temporary nor an end of the epoch, so a later copy at the same address can get
+   their values. Assign such a value to a local array or object first.
+   - `z%re`, and `w(k)` with an index array `k` for a dummy such as `v(:)`
+   - an associate name of a value, a section or an Element field, as in `associate (v => 2 * w)`
+   - an object such as `box(2 * w)`, and a value that a defined operation or assignment takes
 
 ### Temporary storage
 

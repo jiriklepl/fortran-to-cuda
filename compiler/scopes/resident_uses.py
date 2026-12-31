@@ -41,6 +41,7 @@ from compiler.frontend.component_bindings import (
     Member,
     bind_component,
     find_component_access,
+    find_component_declaration,
     find_declaring_type,
     find_member,
     find_source_scope,
@@ -100,6 +101,10 @@ from compiler.scopes.associate_names import (
     find_stand_in,
 )
 from compiler.scopes.numerical import find_known_access
+from compiler.scopes.resident_addresses import (
+    AddressedObject,
+    get_address_proof,
+)
 from compiler.scopes.resident_calls import (
     bind_actuals,
     calls_pure_scalar_function,
@@ -422,6 +427,10 @@ class ArrayUses(NamedTuple):
     # Element fields of arrays copied with a whole object.
     copied_fields: frozenset[str] = frozenset()
 
+    # The arrays of objects that proven calls hand over by address (see
+    # ``resident_addresses``).
+    addressed: frozenset[str] = frozenset()
+
     # Actual arguments read in declarations and the calls that read them.
     declaration_arguments: frozenset[str] = frozenset()
     declaration_sites: frozenset[int] = frozenset()
@@ -481,6 +490,7 @@ class _ArrayUses:
         # See ``ArrayUses``.
         self.objects: dict[str, str] = {}
         self.through: set[str] = set()
+        self.addressed: set[str] = set()
 
         # Associate names for the original targets of scalar pointers.
         self.captured_owners: dict[str, str] = {}
@@ -681,6 +691,17 @@ class _ArrayUses:
                 self.held_arrays[id(name)] = arrays
         return arrays
 
+    def find_object(self, name: Base) -> Binding | None:
+        """Find the object that a name, a component or an element denotes."""
+        if kind_of(name) == "Data_Ref":
+            access = self.find_access(name)
+            return access.binding if access is not None else None
+        if kind_of(name) == "Name":
+            return self.find_binding(name)
+        if kind_of(name) == "Part_Ref":
+            return self.find_binding(find_leading_name(name))
+        return None
+
     def _list_object_arrays(
         self, name: Base, *, outside: bool = False
     ) -> list[Binding]:
@@ -691,15 +712,7 @@ class _ArrayUses:
         follow a pointer that Host access cannot name, publish before the call.
         """
         scope = find_source_scope(self.analysis, name, self.routine.scope)
-        if kind_of(name) == "Data_Ref":
-            access = self.find_access(name)
-            binding = access.binding if access is not None else None
-        elif kind_of(name) == "Name":
-            binding = self.find_binding(name)
-        elif kind_of(name) == "Part_Ref":
-            binding = self.find_binding(find_leading_name(name))
-        else:
-            return []
+        binding = self.find_object(name)
         if (
             binding is None
             or (dtype := DERIVED_TYPE.fullmatch(binding.dtype.lower())) is None
@@ -745,8 +758,10 @@ class _ArrayUses:
             self.analysis, scope, binding, listed, check="pointers"
         ):
             self.calls.add(OPAQUE)
-        elif holds_unlisted_array(
-            self.analysis, scope, binding, listed, check="copies"
+        elif id(name) not in get_address_proof(self.facts).objects and (
+            holds_unlisted_array(
+                self.analysis, scope, binding, listed, check="copies"
+            )
         ):
             self.indirect_allocation = True
             self._note_copied_fields(binding.declaring_scope or scope, dtype[1])
@@ -1669,6 +1684,41 @@ class _ArrayUses:
         declaring = scopes.names.modules.read_declaring(found)
         return found.name in declaring.equivalenced
 
+    def _note_addressed_object(
+        self, name: Base, addressed: AddressedObject, arrays: Sequence[Binding]
+    ) -> None:
+        """
+        Note the arrays of an object that a proven call hands over by address.
+
+        ``c_loc`` counts as a change of them. Publish where they have no names
+        here, such as PRIVATE ones of another module and those of ``f%frame``
+        where ``type is (sframe)`` gives ``f`` its type.
+        """
+        roots = {array.root for array in arrays}
+        self.addressed |= roots
+
+        found = self.find_object(name)
+        typename = (
+            DERIVED_TYPE.fullmatch(found.dtype.lower())
+            if found is not None
+            else None
+        )
+        if found is not None and typename is not None:
+            scope = find_source_scope(self.analysis, name, self.routine.scope)
+            schema = self.analysis.derived_types.resolve(
+                found.declaring_scope or scope, typename[1]
+            )
+            if (
+                schema is not None
+                and schema.node is addressed.type.derived.definition
+                and not addressed.type.extends_unknown()
+                and not _leaves_out_array(
+                    self.analysis, schema, found.root, roots
+                )
+            ):
+                return
+        self.calls.add(OPAQUE)
+
     def note_names_in(self, node: Base, inquired: Collection[int]) -> None:
         """
         Note the arrays and the pointers that ``node`` names, and the arrays of
@@ -1712,13 +1762,17 @@ class _ArrayUses:
                 elif id(name) in self.sectioned:
                     self.sections.add(binding.root)
 
+        objects = get_address_proof(self.facts).objects
         for name in walk_nodes(node, (Name, Data_Ref)):
             if id(name) in skipped:
                 continue
-            for held in self.list_held_arrays(name):
+            arrays = self.list_held_arrays(name)
+            for held in arrays:
                 self.arrays.setdefault(held.root, held)
                 if id(name) not in self.passed:
                     self.elsewhere.add(held.root)
+            if id(name) in objects:
+                self._note_addressed_object(name, objects[id(name)], arrays)
 
         for statement in walk(node, Assignment_Stmt):
             target = get_assignment_target(statement)
@@ -1734,8 +1788,13 @@ class _ArrayUses:
         Note what one statement, or one construct with all it holds, does with
         arrays.
         """
-        self.others = collect_other_names(node)
+        self.others = collect_other_names(node) | self.facts.associated_names
         self.note_associate_names(node)
+        for item in walk(node):
+            for binding in self.facts.ending_arrays.get(id(item), ()):
+                self.arrays[binding.root] = binding
+                self.elsewhere.add(binding.root)
+                self.released.add(binding.root)
         for site in list_call_sites(self.facts, self.routine, node):
             self._note_call(site)
         self.passed.difference_update(self.scalar_arguments)
@@ -1789,6 +1848,7 @@ class _ArrayUses:
                 if root in named
             },
             through=self.through & named,
+            addressed=frozenset(self.addressed & named),
             pointers={
                 root
                 for root, binding in self.arrays.items()
@@ -1797,6 +1857,58 @@ class _ArrayUses:
                 )
             },
         )
+
+
+def _leaves_out_array(
+    analysis: SourceEffects,
+    schema: ComponentSchema,
+    resource: str,
+    listed: Collection[str],
+) -> bool:
+    """
+    Tell whether ``listed`` leaves out an array that an object itself holds.
+
+    With only ``d%u`` listed, ``d%box%w`` is left out. What a pointer, an
+    allocatable object or an array of objects leads to does not count: a
+    reference to it names no array of ``d`` (see ``list_fields_inside``).
+    """
+    resolve = analysis.derived_types.resolve
+    for current in list_type_hierarchy(schema, resolve):
+        scopes = list(list_scope_nodes(current.scope))
+        for name, component in current.members.items():
+            member = f"{resource}%{name}"
+            dtype = str(component.dtype).lower()
+            if (
+                member in listed
+                or "pointer" in component.flags
+                or dtype.startswith(("character", "complex"))
+            ):
+                continue
+
+            typename = DERIVED_TYPE.fullmatch(dtype)
+            if typename is None:
+                if component.axes:
+                    return True
+                continue
+            if (
+                component.axes
+                or "allocatable" in component.flags
+                or is_interoperable_pointer(
+                    analysis.resolver.find_origins(
+                        scopes, typename[1], type_name=True
+                    )
+                )
+            ):
+                continue
+
+            nested = resolve(current.scope, typename[1])
+            if (
+                nested is None
+                or nested.reason
+                or _leaves_out_array(analysis, nested, member, listed)
+            ):
+                return True
+    return False
 
 
 def _is_unit(reference: Base) -> bool:
@@ -2064,6 +2176,32 @@ def collect_array_uses(
     for node in nodes:
         uses.scan(node)
     return uses.build_uses()
+
+
+def list_addressed_fields(
+    analysis: SourceEffects, scope: Scope, uses: ArrayUses
+) -> list[str]:
+    """
+    Name the arrays that calls hand over by the types that declare them.
+
+    For ``c_loc(d)`` with ``type(frame) :: d``: ``frame%u`` and its defining
+    name, as Entries record what they keep (see ``records.list_field_names``).
+    """
+    found: set[str] = set()
+    for root in uses.addressed:
+        owner = uses.arrays[root].component_object
+        member = root.rsplit("%", 1)[-1]
+        typename = DERIVED_TYPE.fullmatch(owner.dtype.lower())
+        declared = find_component_declaration(
+            analysis,
+            owner.declaring_scope or scope,
+            typename[1] if typename is not None else None,
+            member,
+        )
+        if declared is not None:
+            found.add(f"{declared.schema.name}%{member}")
+            found.add(write_field_origin(declared.schema, member))
+    return sorted(found)
 
 
 def can_name_resource(
@@ -2642,6 +2780,7 @@ class _OptionalArrayKeys(TypedDict, total=False):
     object: str
     object_rank: int
     pointer: bool
+    addressed: bool
     owner_checks: list[str]
 
 
@@ -2724,6 +2863,11 @@ def list_touched_arrays(
             **(
                 _OptionalArrayKeys(pointer=True)
                 if root in uses.pointers
+                else _OptionalArrayKeys()
+            ),
+            **(
+                _OptionalArrayKeys(addressed=True)
+                if root in uses.addressed
                 else _OptionalArrayKeys()
             ),
             "access": "release"

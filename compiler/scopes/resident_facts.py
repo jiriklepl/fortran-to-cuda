@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from compiler.frontend.source_effects import Binding, Routine
     from compiler.resident.associations import Scopes
     from compiler.resident.change_summaries import CallModel
+    from compiler.scopes.resident_addresses import AddressProof
 
 
 class CallSite(NamedTuple):
@@ -126,6 +127,9 @@ class ExportFacts:
     # An Opaque call may reach an unguarded caller of an Entry.
     unguarded_reentry: bool = False
 
+    # By statement identity, the arrays whose storage ends there.
+    ending_arrays: dict[int, list[Binding]] = field(default_factory=dict)
+
     # By call identity, callbacks that Outside code may run.
     callbacks: dict[int, set[str]] = field(default_factory=dict)
 
@@ -138,6 +142,14 @@ class ExportFacts:
 
     # Sites after adding known callback targets and checking generic calls.
     resolved_sites: dict[str, list[CallSite]] = field(default_factory=dict)
+
+    # The callees that calls provably hand objects by their C addresses.
+    # See ``resident_addresses.get_address_proof``.
+    address_proof: AddressProof | None = None
+
+    # The names in C_F_POINTER calls of the pointers that stand for those
+    # objects (``resident_addresses.bind_objects``).
+    associated_names: set[int] = field(default_factory=set)
 
     given: dict[DummyRoutine, Callees] | None = None
     complete_callbacks: set[DummyRoutine] = field(default_factory=set)

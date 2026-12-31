@@ -25,6 +25,7 @@ from fparser.two.utils import Base, walk
 from compiler.frontend.arguments import find_sole_actual, pair_actuals
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
+    NodeOrSequence,
     collect_other_names,
     find_do_counter,
     find_part,
@@ -104,16 +105,12 @@ EXISTS = {
 # The attributes of an array that may not be there when it is named.
 ABSENT = frozenset(EXISTS)
 
+# The statements through which control goes on outside the statements around
+# them.
+JUMPING = frozenset({"Return_Stmt", "Exit_Stmt", "Cycle_Stmt"})
+
 # The statements through which control leaves the statements around them.
-LEAVING = frozenset(
-    {
-        "Return_Stmt",
-        "Stop_Stmt",
-        "Error_Stop_Stmt",
-        "Exit_Stmt",
-        "Cycle_Stmt",
-    }
-)
+LEAVING = JUMPING | {"Stop_Stmt", "Error_Stop_Stmt"}
 
 # What names the routine of a function reference: fparser reads one without
 # arguments as a constructor of a type.
@@ -121,6 +118,49 @@ FUNCTION_NAMES = frozenset({"Name", "Type_Name"})
 
 # A declared derived type, with its name.
 DERIVED_TYPE = re.compile(r"(?:type|class)\s*\(\s*(\w+)\s*\)")
+
+# The intrinsic types at the start of a **Type spec** without blanks.
+_INTRINSIC = re.compile("(integer|logical|character)|real|double|complex")
+
+
+def read_storage_family(type_spec: str) -> str | None:
+    """
+    Name the types whose variables can have storage in common.
+
+    REAL and COMPLEX are one family, since a pointer may stand for ``z%re``.
+    None for a derived type, whose components have any type.
+    """
+    found = _INTRINSIC.match(re.sub(r"\s", "", type_spec).lower())
+    return None if found is None else found[1] or "real"
+
+
+class Reachable(NamedTuple):
+    """How another name can stand for a variable while a routine runs."""
+
+    is_target: bool
+    is_dummy: bool
+
+    # Whether the variable may exist before the call.
+    # A **Dummy argument** can stand for no other.
+    outlives_call: bool
+
+
+def may_share_storage(one: Reachable, other: Reachable) -> bool:
+    """
+    Tell whether two variables may be one, where neither is a pointer.
+
+    A **Dummy argument** can stand for the other variable, or both for one of
+    the caller's: ``t`` is an element of ``u`` after ``call scale(u, u(1, 1))``.
+    Two variables of modules are apart.
+    """
+    return (
+        one.is_target
+        and other.is_target
+        and one.outlives_call
+        and other.outlives_call
+        and (one.is_dummy or other.is_dummy)
+    )
+
 
 # The constructs and statements under which a statement runs only where a
 # condition holds.
@@ -485,7 +525,7 @@ def find_allocation_test(condition: Base) -> Base | None:
 
 
 def collect_inquired_arguments(
-    node: Base,
+    node: NodeOrSequence,
     inquiries: Collection[str] = INQUIRIES,
     *,
     find_binding: Callable[[Base], Binding | None] | None = None,

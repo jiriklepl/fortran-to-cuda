@@ -109,7 +109,7 @@ def test_object_that_is_assigned_whole_gives_up_what_entries_keep_of_its_arrays(
         assert finding["access"] == "publish"
         return
     assert (finding["access"], finding["arrays"]) == (
-        "arrays",
+        "release",
         ["current%energy", "current%flux"],
     )
     step = read_routine_text(text, "step")

@@ -226,6 +226,9 @@ class EntryNestsExtraction:
     # as the routine names them.
     valued: tuple[str, ...] = ()
 
+    # The routine's own arrays whose values it passes, by resource.
+    own_valued: tuple[tuple[str, str], ...] = ()
+
     # The loops whose OpenMP directive promised that their iterations are
     # independent, by their lines in ``source``.
     independent: tuple[IndependentLoop, ...] = ()
@@ -2473,6 +2476,11 @@ def extract_entry_nests(
         evaluated=interface.constants.evaluated,
         valued=tuple(
             sorted(effects.used[root].name for root in interface.module_values)
+        ),
+        own_valued=tuple(
+            (root, valued.array.name)
+            for root, valued in interface.valued.items()
+            if root not in interface.module_values
         ),
         independent=_locate_promised_loops(source, promises)
         if any(promises)

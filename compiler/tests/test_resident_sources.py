@@ -435,6 +435,65 @@ def test_whole_section_matches_omitted_subscripts(tmp_path, operand, whole):
         )
 
 
+@pytest.mark.parametrize(
+    ("statement", "kept"),
+    [
+        ("k(:, k(1, 1)) = 2", True),
+        ("k(:, j) = list(:, k(1, 1))", True),
+        ("k(:, j) = list(k(1, 1), 1)", True),
+        ("k(:, read_first(k)) = 2", True),
+        ("own(:, read_own()) = 2", True),
+        ("k(:, list(1, 1)) = 2", False),
+        ("k(:, size(k, 2)) = 2", False),
+        ("k(:, read_first(list)) = 2", False),
+        ("own(:, count_columns()) = 2", False),
+    ],
+)
+def test_whole_section_stays_where_subscript_reads_assigned_array(
+    tmp_path, statement, kept
+):
+    source = tmp_path / "columns.f90"
+    source.write_text(
+        dedent("""\
+            module columns
+            implicit none
+            integer, allocatable :: own(:, :)
+            contains
+            subroutine mark(k, list)
+            integer, intent(inout) :: k(:, :)
+            integer, intent(in) :: list(:, :)
+            integer :: j
+            do j = 1, 1
+              {statement}
+            end do
+            end subroutine
+            pure integer function read_first(k)
+            integer, intent(in) :: k(:, :)
+            read_first = k(1, 1)
+            end function
+            pure integer function read_own()
+            read_own = own(1, 1)
+            end function
+            pure integer function count_columns()
+            count_columns = size(own, 2)
+            end function
+            end module
+            """).format(statement=statement)
+    )
+    exported = export_resident_entries(
+        [source], ["columns::mark"], tmp_path / "exported"
+    )
+    name = statement.partition("(")[0]
+    assert [refused["reason"] for refused in exported["rejected"]] == (
+        [
+            f"nested array operation reads {name} in a subscript while assigning to it"
+        ]
+        if kept
+        else []
+    )
+    assert len(exported["entries"]) == (not kept)
+
+
 RENAMED = dedent("""\
     module fields
     real(8) :: u(10)

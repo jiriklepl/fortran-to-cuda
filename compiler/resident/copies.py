@@ -44,9 +44,9 @@ domain as host code does. The domain forgets the temporary before it is
 deallocated, so that no storage it keeps stands at an address that is freed.
 A dummy argument that the callee only reads is not copied back, and one it
 only defines is not copied in. Where the audit sees the array used at the
-call (a section), the call leaves the access to the array to what the audit
-generates around it. Where no temporary can stand in for a copy, the stay on
-the device ends before the statement in its place.
+call (a section, or a value such as ``2 * phi``), the call leaves the access to
+the array to what the audit generates around it. Where no temporary can stand in
+for a copy, the stay on the device ends before the statement in its place.
 """
 
 from __future__ import annotations
@@ -393,7 +393,7 @@ def _rewrite_statement(
     # declared with here: the export says which where it settles the end of the
     # stay.
     why = (
-        "it hands sections alone"
+        "it hands no whole array"
         if not whole
         else next(
             (item["leave"] for argument in whole if not argument["tested"]), ""
