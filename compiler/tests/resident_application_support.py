@@ -372,12 +372,11 @@ def build_grouped(
     Where the group does not build, only the program ``name`` is built. The
     test of a faulty program then fails, and those of the others do not.
     """
-    group = _build_once(builder, key, programs, joint)
-    if isinstance(group, str):
+    try:
+        group = _build_once(builder, key, programs, joint)
+    except RuntimeError:
         alone = {name: programs[name]}
         group = _build_once(builder, f"{key}-{name}", alone, joint)
-    if isinstance(group, str):
-        raise RuntimeError(group)
     return BuiltPrograms(
         json.loads(Path(group["prepared"][name]).read_text()),
         {program: Path(path) for program, path in group["binaries"].items()},
@@ -395,8 +394,12 @@ class _BuiltGroup(TypedDict):
 
 def _build_once(
     builder, key: str, programs: Mapping[str, GroupedProgram], joint: bool
-) -> _BuiltGroup | str:
-    """Build programs once for all workers. Return the error of a failure."""
+) -> _BuiltGroup:
+    """
+    Build programs once for all workers.
+
+    Raises RuntimeError for each worker that asks where the build failed.
+    """
 
     def fill(directory: Path) -> None:
         build = _build_jointly if joint else _build_apart
@@ -404,10 +407,13 @@ def _build_once(
             built = build(directory, builder, key, programs)
         except Exception as error:
             # Workers that ask later must not build the same fault again.
-            built = f"{type(error).__name__}: {error}"
-        (directory / "built.json").write_text(json.dumps(built))
+            (directory / "error").write_text(f"{type(error).__name__}: {error}")
+        else:
+            (directory / "built.json").write_text(json.dumps(built))
 
     entry = fill_cache_entry(builder.cache, key, fill)
+    if (entry / "error").exists():
+        raise RuntimeError((entry / "error").read_text())
     return json.loads((entry / "built.json").read_text())
 
 

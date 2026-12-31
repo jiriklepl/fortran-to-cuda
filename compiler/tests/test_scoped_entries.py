@@ -126,7 +126,8 @@ def _build_entries(directory, scoped_cuda, fortran):
             scoped_cuda.nvcc,
             output / "shared_entry.cu",
             target,
-            *("-O2", "-Xcompiler=-fPIC,-fopenmp"),
+            "-O2",
+            "-Xcompiler=-fPIC,-fopenmp",
             base=output,
         )
         if name == "producer":

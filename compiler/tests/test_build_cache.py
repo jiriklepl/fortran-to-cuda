@@ -214,34 +214,36 @@ def test_runtime_library_is_compiled_once_per_key(tmp_path, fake_toolchain):
     assert fake_toolchain[-2][0] != toolchain
 
 
+@pytest.mark.parametrize("cached", [True, False])
 def test_only_build_with_cache_keeps_objects(
-    tmp_path, monkeypatch, fake_toolchain
+    cached, tmp_path, monkeypatch, fake_toolchain
 ):
-    kept = {}
-    monkeypatch.setattr(
-        resident_build,
-        "configure_and_compile",
-        lambda directory, keep_objects=False, **options: kept.update(
-            {directory.name.partition("-")[0]: keep_objects}
+    kept = []
+
+    def record(directory, *, keep_objects=False, **options):
+        # The empty project of the toolchain has no CUDA source.
+        if not directory.name.startswith("toolchain-"):
+            kept.append(keep_objects)
+
+    monkeypatch.setattr(resident_build, "configure_and_compile", record)
+    build_project(
+        tmp_path / "app",
+        "app",
+        [],
+        [],
+        toolchain=Toolchain.resolve(
+            fortran="fc", cxx="cxx", nvcc="nvcc", architecture="86"
         ),
+        jobs=1,
+        cache=tmp_path / "cache" if cached else None,
+        definitions=(),
+        fortran_options=(),
+        strict_fp=True,
+        include_directories=(),
     )
-    for cache in (tmp_path / "cache", None):
-        build_project(
-            tmp_path / "app",
-            "app",
-            [],
-            [],
-            toolchain=Toolchain.resolve(
-                fortran="fc", cxx="cxx", nvcc="nvcc", architecture="86"
-            ),
-            jobs=1,
-            cache=cache,
-            definitions=(),
-            fortran_options=(),
-            strict_fp=True,
-            include_directories=(),
-        )
-        assert (kept["runtime"], kept["app"]) == (cache is not None,) * 2
+
+    # The runtime library, then the application
+    assert kept == [cached, cached]
 
 
 def test_runtime_library_is_static_library_of_runtime_sources(

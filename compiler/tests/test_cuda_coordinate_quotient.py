@@ -470,7 +470,8 @@ def test_actual_device_decoder_matches_full_width_divmod(tmp_path):
         nvcc,
         path,
         tmp_path / "decoder.o",
-        *("-O3", "-std=c++17"),
+        "-O3",
+        "-std=c++17",
         base=tmp_path,
     )
     subprocess.run(

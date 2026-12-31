@@ -369,17 +369,17 @@ WRITING_SOLVERS = {
 }
 
 UPDATING_SOLVERS = {
-    "plain": Solver(write_labelled_solver(), 0, ("6", "3")),
-    "while": Solver(write_while_solver(), 0, ("6", "3")),
+    "plain": Solver(write_labelled_solver(), 0, printed=("6", "3")),
+    "while": Solver(write_while_solver(), 0, printed=("6", "3")),
 }
 
 UNRESOLVED_CALL_SOLVERS = {
     f"unresolved-{type_spec}": Solver(
         write_unresolved_call_solver(type_spec),
         launches,
-        ("7", "4"),
-        ("*",),
-        (RESIDENT / "components/increment.f90",),
+        printed=("7", "4"),
+        routines=("*",),
+        others=(RESIDENT / "components/increment.f90",),
     )
     for type_spec, launches in (("integer", 2), ("integer(c_int)", 0))
 }
@@ -388,8 +388,8 @@ READING_SOLVERS = {
     f"{name}-{type_spec}": Solver(
         write_reading_solver(statement, type_spec, loop=True),
         0,
-        ("5", "2"),
-        ("*",),
+        printed=("5", "2"),
+        routines=("*",),
     )
     for name, statement in {
         "argument": "t = consume((d%bcs))",

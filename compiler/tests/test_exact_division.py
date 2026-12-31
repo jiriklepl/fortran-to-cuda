@@ -64,13 +64,18 @@ def test_cuda_exact_division_matches_original_bits_across_exponents_and_special_
             "NVCC options from the environment would change what is compiled"
         )
     (tmp_path / "runtime.hpp").write_text(read_common_header())
+    # Its header is a file of this test, and `compile_cuda` wants both in one
+    # place.
     source = tmp_path / "exact_division.cu"
     shutil.copyfile(LANGUAGE / source.name, source)
     compile_cuda(
         nvcc,
         source,
         tmp_path / "division.o",
-        *("-std=c++17", "-O3", "-Xcompiler=-fopenmp", "-I", tmp_path),
+        "-std=c++17",
+        "-O3",
+        "-Xcompiler=-fopenmp",
+        *("-I", tmp_path),
         *list_cuda_compile_options(),
         base=tmp_path,
     )

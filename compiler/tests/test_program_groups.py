@@ -72,8 +72,8 @@ def write_program(number: int, statement: str) -> GroupedProgram:
     )
 
 
-@pytest.fixture
-def builder(tmp_path: Path) -> RecordingBuilder:
+@pytest.fixture(name="builder")
+def record_builds(tmp_path: Path) -> RecordingBuilder:
     return RecordingBuilder(tmp_path / "cache", [])
 
 

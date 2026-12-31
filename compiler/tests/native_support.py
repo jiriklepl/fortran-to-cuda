@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from compiler.resident.build import find_cuda_launcher
+from compiler.resident.build import make_cuda_launcher
 
 
 def require_cxx() -> str:
@@ -60,7 +60,6 @@ def compile_cuda(
     target: Path,
     *options: str | Path,
     base: Path,
-    timeout: int = 300,
 ) -> None:
     """
     Compile a CUDA source, or take the object that an earlier run compiled.
@@ -70,9 +69,12 @@ def compile_cuda(
     the repository from worktree to worktree. Link in a step of its own, as
     only objects are kept.
     """
+    # A command without a host compiler takes `g++`.
+    named = [shutil.which(str(word)) for word in (*nvcc, "g++")]
+    compilers = [Path(path) for path in named if path is not None]
     result = subprocess.run(
         [
-            *find_cuda_launcher(base),
+            *make_cuda_launcher(base, compilers),
             *nvcc,
             *options,
             *("-c", source, "-o", target),
@@ -80,7 +82,7 @@ def compile_cuda(
         cwd=base,
         capture_output=True,
         text=True,
-        timeout=timeout,
+        timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 

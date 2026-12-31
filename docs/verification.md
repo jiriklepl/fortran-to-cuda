@@ -77,13 +77,16 @@ Without it, each run compiles everything.
 | Topic | Behavior |
 | --- | --- |
 | Folder | `$XDG_CACHE_HOME/ftc/cuda-objects` (default `~/.cache/ftc/cuda-objects`). Worktrees and test runs share it, also at the same time. |
-| Size | At most 5 GB. The objects used least recently go first. You can delete the folder at any time. |
+| Size | At most 1 GB. All CUDA objects of the tests take 22 MB. The objects used least recently go first. You can delete the folder at any time. |
 | Compiled again | Any change to the source, an included header, an option, a definition, `nvcc` or its host compiler |
 | Turn off | `CCACHE_DISABLE=1` |
+| Your own `CMAKE_CUDA_COMPILER_LAUNCHER` | CMake builds use it instead |
 | Counts of reused and compiled sources | `ccache --dir ~/.cache/ftc/cuda-objects --show-stats` |
 
 In a test that calls `nvcc`, compile with `compile_cuda` from
 [native_support.py](../compiler/tests/native_support.py) and link in a separate step. Only objects are kept.
+
+### Programs that share a build
 
 Programs of several tests can share one build through `build_grouped` in
 [resident_application_support.py](../compiler/tests/resident_application_support.py).

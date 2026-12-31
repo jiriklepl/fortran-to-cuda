@@ -72,7 +72,9 @@ def test_runtime_decides_whether_sections_of_one_array_share_launch(
             command,
             tmp_path / f"{name}.cu",
             objects[-1],
-            *("-std=c++17", "-Xcompiler=-ffp-contract=off", "--fmad=false"),
+            "-std=c++17",
+            "-Xcompiler=-ffp-contract=off",
+            "--fmad=false",
             base=tmp_path,
         )
     subprocess.run([*command, *objects, "-o", target], check=True, timeout=300)

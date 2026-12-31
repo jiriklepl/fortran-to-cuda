@@ -54,13 +54,13 @@ def _write_targets(
     prepared: PreparedProject,
     programs: Mapping[str, Path],
     *,
-    part: str | None = None,
+    suffix: str = "",
     native: bool = True,
 ) -> _Targets:
     """
     Write the targets of programs and, with ``native``, of their controls.
 
-    In a build of several preparations, ``part`` tells their libraries apart.
+    In a build of several preparations, ``suffix`` tells their libraries apart.
     """
     known = {
         Path(item["original"]).resolve(): Path(item["resident"])
@@ -74,11 +74,12 @@ def _write_targets(
         )
 
     # The build links the runtime library to the library named RESIDENT alone.
-    suffix, link = ("", ()) if part is None else (f"_{part}", (RUNTIME_TARGET,))
+    link = ("CUDA::cudart", RUNTIME_TARGET) if suffix else ("CUDA::cudart",)
+
     resident = Library(
         RESIDENT + suffix,
         tuple(list_resident_sources(prepared, programs=mains.values())),
-        link=("CUDA::cudart", *link),
+        link=link,
     )
     targets = _Targets(
         [resident],
@@ -143,17 +144,21 @@ class ResidentBuilder:
     ) -> dict[str, Path]:
         """
         Build programs with a preparation each, and their ``-native``
-        controls, in one project.
+        controls, in one project. All have the same definitions.
         """
+        (definitions,) = {
+            tuple(part.prepared["defines"]) for part in parts.values()
+        }
         return self._build(
             [
                 _write_targets(
-                    part.prepared, {program: part.main}, part=program
+                    part.prepared, {program: part.main}, suffix=f"_{program}"
                 )
                 for program, part in parts.items()
             ],
             directory,
             name=name,
+            definitions=definitions,
         )
 
     def _build(
@@ -162,7 +167,7 @@ class ResidentBuilder:
         directory: Path,
         *,
         name: str,
-        definitions: Sequence[str] = (),
+        definitions: Sequence[str],
         fortran_options: Sequence[str] = FORTRAN_OPTIONS,
         strict_fp: bool = True,
     ) -> dict[str, Path]:

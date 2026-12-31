@@ -646,7 +646,8 @@ class ScopedCudaRuntime:
                 source,
                 target,
                 *options,
-                *("-I", RUNTIME, "-I", SCOPED, "-DFORT_SCOPE_TEST_FAULTS"),
+                *("-I", RUNTIME, "-I", SCOPED),
+                "-DFORT_SCOPE_TEST_FAULTS",
                 base=ROOT,
             )
             objects.append(target)
@@ -726,7 +727,8 @@ def build_cuda_runtime(cache: Path) -> ScopedCudaRuntime:
             command,
             RUNTIME / "scoped_runtime.cu",
             directory / "runtime.o",
-            *("-Xcompiler=-fPIC,-fopenmp", "-DFORT_SCOPE_TEST_FAULTS"),
+            "-Xcompiler=-fPIC,-fopenmp",
+            "-DFORT_SCOPE_TEST_FAULTS",
             base=ROOT,
         )
 
