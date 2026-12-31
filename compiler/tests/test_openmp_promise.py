@@ -379,6 +379,26 @@ def test_call_to_routine_without_openmp_keeps_promise(tmp_path):
     assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
 
 
+@pytest.mark.parametrize("comment", ["! note", "! note\f more"])
+def test_no_promise_beside_threadprivate_variable(tmp_path, comment):
+    # Some line readers also end a line at a form feed.
+    source = write_fill_source().replace(
+        "contains\n",
+        dedent("""\
+            real(8), save :: c = 0, d = 0
+            !$omp threadprivate(c, &
+            {comment}
+            !$omp& d)
+            contains
+            """).format(comment=comment),
+        1,
+    )
+    prepare_source(tmp_path, source, "solid::fill")
+    (configured,) = (tmp_path / "prepared" / "configured").glob("*.f90")
+    assert "!$fort private(i, j, k, n, t)" in configured.read_text()
+    assert "!$fort independent" not in configured.read_text()
+
+
 def test_routines_without_openmp_neither_contain_nor_call_openmp():
     text = (LANGUAGE / "openmp_promise.f90").read_text()
     assert find_routines_without_openmp([text]) == {

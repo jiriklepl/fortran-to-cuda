@@ -263,11 +263,11 @@ def configure_sources(
     # A THREADPRIVATE variable is a copy for each thread, which no promise of a
     # loop's directive speaks of: where a source declares one, no directive
     # promises that its loop's iterations are independent.
+    # A directive that cannot be read may declare one.
     promising = not any(
-        _THREADPRIVATE.match(directive.text)
+        directive is None or _THREADPRIVATE.match(directive.text)
         for output in outputs
         for _, directive in scan_directives(output.text.splitlines())
-        if directive is not None
     )
 
     # A loop that calls a routine keeps its promise where neither the routine
