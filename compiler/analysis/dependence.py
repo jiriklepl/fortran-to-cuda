@@ -145,6 +145,44 @@ def _select_agreeing(pairs: isl.Map, axes: Iterable[int]) -> isl.Map:
     )
 
 
+def _measure_rows(iterations: isl.Set) -> list[isl.Set]:
+    """
+    Measure the distances between the iterations of each loop within one row,
+    where the counters of the loops around it stay fixed.
+
+    For ``do i = 1, n``: 1 to ``n - 1``.
+    """
+    pairs = isl.Map.from_domain_and_range(iterations, iterations)
+    depth = iterations.dim(isl.dim_type.set)
+    return [
+        _select_agreeing(pairs, range(axis))
+        .order_lt(isl.dim_type.in_, axis, isl.dim_type.out, axis)
+        .deltas()
+        .project_out(isl.dim_type.set, axis + 1, depth - axis - 1)
+        .project_out(isl.dim_type.set, 0, axis)
+        for axis in range(depth)
+    ]
+
+
+def _is_capped(spans: isl.Set) -> bool:
+    """
+    Tell whether a loop runs at most a constant number of iterations per row.
+
+    ``spans`` holds each distance between two iterations of a row, together with
+    the loop's step. The number is constant where each step has a greatest
+    distance, whatever the parameters are.
+
+    For ``do i = 1, n, s``, it is where ``n <= 4`` or ``n <= 4*s``, but not
+    where ``n >= m``.
+    """
+    spans = spans.project_out(
+        isl.dim_type.param, 0, spans.dim(isl.dim_type.param)
+    )
+    return spans.move_dims(
+        isl.dim_type.param, 0, isl.dim_type.set, 1, 1
+    ).is_bounded()
+
+
 def _list_pieces(relation: isl.UnionMap) -> list[isl.Map]:
     """
     List the maps of a relation, one for each pair of statements it relates.
@@ -272,6 +310,9 @@ class _AffineRegionModel:
     # The parallel iteration that each instance belongs to.
     parallel: isl.UnionMap
 
+    # The loops around one parallel iteration.
+    iteration: _Frame
+
     # The conflict relations, each with its kind, in the order of
     # ``CONFLICT_KINDS``.
     conflicts: tuple[tuple[str, isl.UnionMap], ...]
@@ -306,14 +347,19 @@ class _AffineRegionModel:
 
         The conflict relations say for which parameter values two iterations
         touch the same element. Outside those values the region is independent.
-        Two kinds of case are left out. In one, a loop of the region has at most
-        one iteration in every row, where the counters of the loops around it
-        stay fixed: such a condition would only say that the loop is too short
-        to conflict with itself. Where ``n`` is 2, that is so for
-        ``do i = 1+mod(j+k,2), n, 2``. In the other, a statement that takes part
-        in a conflict does not run, because a loop around it has no iteration:
-        such a condition would only say that the region does not do the work
-        that conflicts.
+        Each case is judged alone, and three kinds are left out:
+
+        - A loop of the region has at most one iteration in every row, where the
+          counters of the loops around it stay fixed. The case only says that
+          the loop is too short to conflict with itself. Where ``n`` is 2, that
+          is so for ``do i = 1+mod(j+k,2), n, 2``.
+        - The case caps a loop of the region at a constant number of iterations
+          per row, although nothing else does. Only tiny grids meet it. For
+          ``do i = 1, n``, that is so where ``n <= 4``, but not for
+          ``do i = 1, 2``.
+        - A statement that takes part in a conflict does not run, because a loop
+          around it has no iteration. The case only says that the region does
+          not do the work that conflicts.
 
         Returns the condition as a set of parameter values and as an expression,
         or None when nothing is left, or when the condition needs a value that
@@ -350,23 +396,26 @@ class _AffineRegionModel:
             return None
 
         known = dict(self.known)
-        iterations = isl.Set.from_union_set(self.parallel.range())
-        pairs = isl.Map.from_domain_and_range(iterations, iterations)
 
-        # Per loop of the region: the pairs of iterations in one row that differ
-        # along it.
-        apart = list[isl.Map]()
-        for axis in range(iterations.dim(isl.dim_type.set)):
-            same_row = _select_agreeing(pairs, range(axis))
-            differing = same_row.order_lt(
-                isl.dim_type.in_, axis, isl.dim_type.out, axis
-            ).union(
-                same_row.order_gt(
-                    isl.dim_type.in_, axis, isl.dim_type.out, axis
-                )
-            )
-            if not differing.is_empty():
-                apart.append(differing)
+        # Per loop of the region: the distances between the iterations of a row
+        # that run a statement, and between those that the loops' own bounds
+        # allow.
+        # They differ where a branch inside the loops leaves iterations out.
+        run = _measure_rows(isl.Set.from_union_set(self.parallel.range()))
+        allowed = _measure_rows(self.space.build_loop_set(self.iteration))
+        rows = [distances for distances in run if not distances.is_empty()]
+
+        steps = [
+            self.space.build_step_set(step)
+            for step in self.iteration.steps
+            if step is not None
+        ]
+        uncapped = [
+            spans
+            for measured in (run, allowed)
+            for distances, step in zip(measured, steps, strict=True)
+            if not _is_capped(spans := distances.flat_product(step))
+        ]
 
         # Per statement of a conflict, the instances that the loops around it
         # run.
@@ -375,7 +424,14 @@ class _AffineRegionModel:
         cases, expressions = list[isl.Set](), list[Expr]()
         for basic in free.get_basic_sets():
             case = isl.Set.from_basic_set(basic)
-            if any(item.intersect_params(case).is_empty() for item in apart):
+            if any(
+                distances.intersect_params(case).is_empty()
+                for distances in rows
+            ):
+                continue
+            if any(
+                _is_capped(spans.intersect_params(case)) for spans in uncapped
+            ):
                 continue
             if any(
                 instances.intersect_params(case).is_empty()
@@ -648,6 +704,10 @@ class _Axis(NamedTuple):
     order: str
     order_conditions: tuple[str, ...]
 
+    # The value of the loop's step.
+    # None where it is not known, but never for a mapped loop.
+    step: Affine | None
+
 
 @dataclass(frozen=True)
 class _Frame:
@@ -665,6 +725,9 @@ class _Frame:
 
     # The constraints of the loops alone.
     extent: tuple[str, ...] = ()
+
+    # The steps of the loops.
+    steps: tuple[Affine | None, ...] = ()
 
     # The terms of the time at which the statement runs, outermost first: the
     # order of each loop around it and its position in each block.
@@ -710,6 +773,7 @@ class _Frame:
             (*self.coordinates, axis.name),
             (*self.conditions, *axis.constraints),
             (*self.extent, *axis.constraints),
+            (*self.steps, axis.step),
             (*self.order, axis.order),
             (*self.order_conditions, *axis.order_conditions),
             self.facts,
@@ -1121,6 +1185,7 @@ class _EventModel:
                 else tuple(axes),
                 axis if sign > 0 else f"-{axis}",
                 (),
+                step,
             )
 
         # The stride is affine but its sign is not known: the bounds are stated
@@ -1148,11 +1213,12 @@ class _EventModel:
                         f"((({stride}) > 0 and {order_axis} = {axis}) or (({stride}) < 0 and {order_axis} = -{axis}))"
                     ),
                 ),
+                step,
             )
 
         # An unknown sequential stride/bound only widens this thread's domain.
         # Across-thread order is determined by the mapped prefix before it.
-        return _Axis(axis, tuple(axes), axis, ())
+        return _Axis(axis, tuple(axes), axis, (), step)
 
     def build_iteration_frame(
         self, environment: Mapping[Symbol, Affine]
@@ -1527,18 +1593,34 @@ class _Space:
         Build the set of the instances of an event that the loops around it
         run, whatever the branches it is in decide.
         """
-        constraint = (
-            " and ".join((*self.events[index].frame.extent, *self.sizes))
-            or "true"
-        )
+        return self.build_loop_set(self.events[index].frame)
+
+    def build_loop_set(self, frame: _Frame) -> isl.Set:
+        """
+        Build the set of the points that the loops of the frame run, whatever
+        its branches decide.
+        """
+        constraint = " and ".join((*frame.extent, *self.sizes)) or "true"
         return isl.Set.read_from_str(
             isl.DEFAULT_CONTEXT,
             self.prefix
-            + "{ "
-            + self.write_instance(index)
-            + " : "
+            + "{ ["
+            + ",".join(frame.coordinates)
+            + "] : "
             + constraint
             + " }",
+        )
+
+    def build_step_set(self, step: Affine) -> isl.Set:
+        """
+        Build the set of the one value of a loop's step.
+
+        For ``do i = 1, n, 2``: ``{ [step] : step = (2) }``.
+        """
+        terms = Constraints()
+        constraint = terms.bind(f"step = ({terms.render(step)})")
+        return isl.Set.read_from_str(
+            isl.DEFAULT_CONTEXT, self.prefix + "{ [step] : " + constraint + " }"
         )
 
 
@@ -2056,6 +2138,7 @@ def _region_model(
         written.exact,
         schedule,
         parallel,
+        iteration,
         tuple(conflicts.items()),
         known,
         space,
