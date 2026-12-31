@@ -57,7 +57,7 @@ NESTS = {
         write_mean("x(i,j,merge(n,k-1,k==1))"), "[i,j,k]", directive=PROMISE
     ),
     # One thread runs the iterations in order: its directive promises nothing.
-    # Each point reads the new value of the one two planes before it.
+    # From k = 3 on, each point reads the new value from two planes before it.
     "one_thread": Nest(
         write_mean("x(i,j,merge(n,k-2,k<=2))"),
         "[i,j]",
