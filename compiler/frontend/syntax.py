@@ -12,6 +12,7 @@ parsed. A tree is shared with other callers and must not be changed.
 from __future__ import annotations
 
 import re
+import sys
 from collections import OrderedDict, defaultdict
 from collections.abc import (
     Callable,
@@ -25,7 +26,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cache
-from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, NamedTuple, cast, overload
 
 from fparser.common.readfortran import (
@@ -370,9 +370,11 @@ def load_parser() -> type[Program]:
 
 
 # The trees that processes share on disk.
-_SAVED_TREES = SavedTrees(Path(__file__).read_bytes())
+# The frame has the code of this module that the process runs, also where the
+# file was edited while the process started.
+_SAVED_TREES = SavedTrees(__name__, sys._getframe().f_code)
 
-# The trees of the texts parsed last, by their text; the one used last comes
+# The trees of the texts read last, by their text; the one used last comes
 # last.
 _TREES: OrderedDict[str, Program] = OrderedDict()
 
@@ -411,6 +413,10 @@ def _parse_source(text: str, cut_from_module: bool = False) -> Program:
 
     ``cut_from_module`` is ``run_parser``'s. The tree is the caller's own.
     """
+    # Passes build nodes of their own, which takes a parser that is set up.
+    # A loaded tree must leave it so too.
+    load_parser()
+
     tree = _SAVED_TREES.load(text, cut_from_module)
     if tree is None:
         tree = run_parser(lambda: open_text_reader(text), cut_from_module)

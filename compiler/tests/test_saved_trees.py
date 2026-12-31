@@ -25,7 +25,7 @@ from fparser.common.readfortran import FortranFileReader
 from fparser.two.Fortran2003 import Assignment_Stmt
 from fparser.two.utils import Base, FortranSyntaxError
 
-from compiler.frontend import syntax
+from compiler.frontend import saved_trees, syntax
 from compiler.frontend.saved_trees import SavedTrees
 from compiler.frontend.syntax import (
     list_source_lines,
@@ -82,6 +82,10 @@ PARSE = dedent("""\
     """)
 
 
+# What turns saved trees off in a process.
+OFF = {saved_trees.VARIABLE: "0"}
+
+
 class Parsed(NamedTuple):
     """What one process did with some texts."""
 
@@ -92,22 +96,22 @@ class Parsed(NamedTuple):
     shown: list[list[str]]
 
 
-@pytest.fixture(autouse=True)
-def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+@pytest.fixture(autouse=True, name="cache")
+def set_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Save the trees of this test in a folder of its own."""
-    monkeypatch.delenv("FTC_SAVED_TREES", raising=False)
+    monkeypatch.delenv(saved_trees.VARIABLE, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     return tmp_path / "cache/ftc/saved-trees"
 
 
 def parse_in_new_process(
-    *texts: str, script: str = PARSE, root: Path = ROOT, **variables: str
+    *texts: str, script: str = PARSE, root: Path = ROOT, off: bool = False
 ) -> Parsed:
     """Parse texts with the compiler in the folder `root`."""
     result = subprocess.run(
         [sys.executable, "-c", script],
         cwd=root,
-        env={**os.environ, "PYTHONPATH": str(root), **variables},
+        env={**os.environ, "PYTHONPATH": str(root), **(OFF if off else {})},
         input=json.dumps(texts),
         capture_output=True,
         text=True,
@@ -159,16 +163,19 @@ def test_routine_cut_from_module_has_tree_of_its_own():
         end subroutine
         """)
     whole, cut = parse_fortran(text), parse_fortran_once(text)
+
     assert repr(parse_fortran_once(text)) == repr(cut)
     assert repr(take_fortran_tree(text)) == repr(whole)
+
+    # Only a routine of the module can take one argument.
     wrong = text.replace(", 2)", ")")
     parse_fortran_once(wrong)
     with pytest.raises(FortranSyntaxError):
         parse_fortran(wrong)
 
 
-@pytest.fixture
-def compiler_copy(tmp_path: Path) -> Path:
+@pytest.fixture(name="compiler_copy")
+def copy_compiler(tmp_path: Path) -> Path:
     """Copy the compiler, so that a test can edit it."""
     root = tmp_path / "copy"
     shutil.copytree(
@@ -179,6 +186,10 @@ def compiler_copy(tmp_path: Path) -> Path:
     return root
 
 
+# Code that an edit adds to the module of the parser.
+EDIT = "_EDITED = {'rank', 'block'}\n"
+
+
 def test_edited_parser_parses_again(compiler_copy: Path):
     parse_in_new_process(SOURCE)
 
@@ -186,7 +197,7 @@ def test_edited_parser_parses_again(compiler_copy: Path):
     assert parse_in_new_process(SOURCE, root=compiler_copy).parsed == 0
 
     with (compiler_copy / "compiler/frontend/syntax.py").open("a") as parser:
-        parser.write("# An edit.\n")
+        parser.write(EDIT)
     assert parse_in_new_process(SOURCE, root=compiler_copy).parsed == 1
 
 
@@ -196,7 +207,7 @@ def test_edit_during_process_leaves_its_trees_under_old_parser(
     edit = dedent(f"""\
         from compiler.frontend import syntax
         with open({str(compiler_copy / "compiler/frontend/syntax.py")!r}, "a") as parser:
-            parser.write("# An edit.\\n")
+            parser.write({EDIT!r})
         """)
     edited = parse_in_new_process(
         SOURCE, script=edit + PARSE, root=compiler_copy
@@ -208,17 +219,58 @@ def test_edit_during_process_leaves_its_trees_under_old_parser(
     assert parse_in_new_process(SOURCE, root=compiler_copy).parsed == 1
 
 
-def list_nodes(tree: Base) -> list[tuple[object, ...]]:
-    """List what passes read of each node: its kind, parts, parent and lines."""
+def test_edit_while_parser_loads_leaves_its_trees_under_old_parser(
+    compiler_copy: Path,
+):
+    # Python has read the module when the module's own imports run.
+    edit = dedent(f"""\
+        import builtins
+
+        load = builtins.__import__
+        parser = {str(compiler_copy / "compiler/frontend/syntax.py")!r}
+
+        def edit_and_load(name, globals=None, *arguments):
+            if globals and globals.get("__name__") == "compiler.frontend.syntax":
+                builtins.__import__ = load
+                with open(parser, "a") as file:
+                    file.write({EDIT!r})
+            return load(name, globals, *arguments)
+
+        builtins.__import__ = edit_and_load
+        """)
+    parse_in_new_process(SOURCE, script=edit + PARSE, root=compiler_copy)
+    assert parse_in_new_process(SOURCE).parsed == 0
+    assert parse_in_new_process(SOURCE, root=compiler_copy).parsed == 1
+
+
+class Node(NamedTuple):
+    """What passes read of a node."""
+
+    kind: type[Base]
+    text: str
+
+    # The places in the tree of what the node stands in, from its parent out.
+    ancestors: list[int]
+
+    # Its lines in the source, their numbers and its label.
+    # None for a construct or a part of a statement.
+    lines: list[str] | None
+    span: tuple[int, int] | None
+    label: int | None
+
+
+def list_nodes(tree: Base) -> list[Node]:
+    """List the nodes of a tree in tree order."""
     nodes = list(walk_nodes(tree))
     places = {id(node): place for place, node in enumerate(nodes)}
     return [
-        (
+        Node(
             type(node),
             str(node),
             [places[id(ancestor)] for ancestor in walk_ancestors(node)],
-            node.item and list_source_lines(node),
-            node.item and (node.item.span, getattr(node.item, "label", None)),
+            list_source_lines(node) if node.item else None,
+            node.item.span if node.item else None,
+            getattr(node.item, "label", None),
         )
         for node in nodes
     ]
@@ -231,6 +283,17 @@ def test_loaded_tree_equals_parsed_one():
     assert list_nodes(loaded) == list_nodes(parsed)
 
 
+def test_loaded_tree_leaves_parser_ready_for_nodes():
+    # Passes also build nodes without a parse of a source.
+    script = PARSE + dedent("""\
+        from fparser.two.Fortran2003 import Data_Ref
+
+        assert str(Data_Ref("s%on")) == "s % on"
+        """)
+    assert parse_in_new_process(SOURCE, script=script).parsed == 1
+    assert parse_in_new_process(SOURCE, script=script).parsed == 0
+
+
 def test_changed_tree_leaves_saved_one():
     tree = take_fortran_tree(SOURCE)
     before = repr(tree)
@@ -238,7 +301,7 @@ def test_changed_tree_leaves_saved_one():
     assert repr(take_fortran_tree(SOURCE)) == before
 
 
-def test_node_copies_as_before():
+def test_copied_node_shares_parts():
     for tree in (parse_fortran_once(SOURCE), parse_fortran_once(SOURCE)):
         assignment = next(walk_nodes(tree, Assignment_Stmt))
         twin = copy.copy(assignment)
@@ -247,10 +310,15 @@ def test_node_copies_as_before():
         assert all(map(operator.is_, twin.items, assignment.items))
 
 
-def test_error_of_invalid_text_stays_same(cache: Path):
-    errors = [parse_failing("module m\nif if\nend module\n") for _ in range(2)]
-    assert errors[0] == errors[1]
+def test_error_of_invalid_text_stays_same(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+):
+    invalid = "module m\nif if\nend module\n"
+    errors = [parse_failing(invalid) for _ in range(2)]
     assert list_files(cache) == []
+
+    monkeypatch.setenv(saved_trees.VARIABLE, "0")
+    assert errors == [parse_failing(invalid)] * 2
 
 
 def parse_failing(text: str) -> str:
@@ -318,26 +386,29 @@ def test_damaged_file_counts_as_missing(damaged: bytes | None, cache: Path):
 
 
 @pytest.mark.parametrize("mode", [0o777, 0o770])
-def test_folder_others_can_write_is_unused(mode: int, cache: Path):
+@pytest.mark.parametrize("inner", [False, True], ids=["outer", "inner"])
+def test_folder_others_can_write_is_unused(mode: int, inner: bool, cache: Path):
     parse_in_new_process(SOURCE)
     files = list_files(cache)
-    cache.chmod(mode)
-    assert parse_in_new_process(SOURCE, SOURCE + "\n").parsed == 2
+    folder = files[0].parent if inner else cache
+    folder.chmod(mode)
+    assert parse_in_new_process(SOURCE).parsed == 1
     assert list_files(cache) == files
 
-    cache.chmod(0o700)
+    folder.chmod(0o700)
     assert parse_in_new_process(SOURCE).parsed == 0
 
 
 def test_folder_of_other_user_is_unused(monkeypatch: pytest.MonkeyPatch):
     first = parse_fortran_once(SOURCE)
-    monkeypatch.setattr(os, "getuid", lambda: os.stat("/").st_uid + 12345)
-    parsed = count_parses(monkeypatch)
+    other = os.getuid() + 1
+    monkeypatch.setattr(os, "getuid", lambda: other)
+    parsed = record_parses(monkeypatch)
     assert repr(parse_fortran_once(SOURCE)) == repr(first)
     assert len(parsed) == 1
 
 
-def count_parses(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+def record_parses(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Record the parses that this process makes from now on."""
     parsed: list[bool] = []
     run_parser = syntax.run_parser
@@ -350,22 +421,30 @@ def count_parses(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     return parsed
 
 
-@pytest.mark.parametrize("place", ["file", "read-only", "no home"])
+@pytest.mark.parametrize("place", ["file", "read-only"])
 def test_folder_that_cannot_be_written_never_fails(
     place: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     home = tmp_path / "home"
     if place == "file":
         home.write_text("")
-    elif place == "read-only":
-        home.mkdir(mode=0o500)
     else:
-        monkeypatch.delenv("XDG_CACHE_HOME")
-        monkeypatch.setattr(Path, "home", raise_no_home)
-    if place != "no home":
-        monkeypatch.setenv("XDG_CACHE_HOME", str(home))
+        home.mkdir(mode=0o500)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home))
+    check_every_parse_runs(monkeypatch)
 
-    parsed = count_parses(monkeypatch)
+
+def test_user_without_home_never_fails(monkeypatch: pytest.MonkeyPatch):
+    def raise_no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setattr(Path, "home", raise_no_home)
+    check_every_parse_runs(monkeypatch)
+
+
+def check_every_parse_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    parsed = record_parses(monkeypatch)
     for _ in range(2):
         parse_fortran_once(SOURCE)
     assert len(parsed) == 2
@@ -384,16 +463,12 @@ def test_folder_that_cannot_be_changed_still_gives_trees(
         raise PermissionError(errno.EROFS, "Read-only file system")
 
     monkeypatch.setattr(os, "utime", refuse)
-    parsed = count_parses(monkeypatch)
+    parsed = record_parses(monkeypatch)
     parse_fortran_once(SOURCE)
     assert parsed == []
 
     for folder in folders:
         folder.chmod(0o700)
-
-
-def raise_no_home() -> Path:
-    raise RuntimeError("Could not determine home directory.")
 
 
 def test_full_disk_never_fails_and_leaves_no_file(cache: Path):
@@ -418,8 +493,14 @@ def test_tree_that_cannot_be_pickled_is_not_saved(cache: Path):
     tree = parse_fortran_once("end\n")
     files = list_files(cache)
     cast(Any, tree).extra = Deep()
-    SavedTrees(b"parser").save("end\n", False, tree)
+    open_trees().save("end\n", False, tree)
     assert list_files(cache) == files
+
+
+def open_trees(limit: int = saved_trees.LIMIT) -> SavedTrees:
+    """Open the saved trees of a made-up parser."""
+    code = compile("", "parser.py", "exec")
+    return SavedTrees(syntax.__name__, code, limit)
 
 
 def measure(folder: Path) -> int:
@@ -429,19 +510,20 @@ def measure(folder: Path) -> int:
 
 def test_least_recently_used_trees_leave_when_folder_is_full(cache: Path):
     tree = parse_fortran_once("end\n")
-    trees = SavedTrees(b"parser")
+    trees = open_trees()
     texts = [f"text {number}" for number in range(2000)]
     trees.save(texts[0], False, tree)
     size = measure(cache) // 2
 
-    # Room for about two trees in each part of the folder.
-    small = SavedTrees(b"parser", limit=256 * 5 * size // 2)
+    # Each of the folders that share the limit has room for two trees.
+    limit = saved_trees.FOLDERS * 2 * size
+    small = open_trees(limit)
     for text in texts:
         small.save(text, False, tree)
 
         # Each use keeps a tree.
         assert small.load(texts[0], False) is not None
-    assert 256 * size < measure(cache) <= 256 * 5 * size // 2
+    assert limit // 2 < measure(cache) <= limit
     assert small.load(texts[-1], False) is not None
     assert small.load(texts[1], False) is None
 
@@ -449,18 +531,18 @@ def test_least_recently_used_trees_leave_when_folder_is_full(cache: Path):
 def test_tree_larger_than_its_share_is_not_saved(cache: Path):
     tree = parse_fortran_once("end\n")
     files = list_files(cache)
-    SavedTrees(b"parser", limit=256).save("text", False, tree)
+    open_trees(saved_trees.FOLDERS).save("text", False, tree)
     assert list_files(cache) == files
 
 
 def test_concurrent_writers_stay_within_limit(cache: Path):
     write = dedent("""\
         import sys
-        from compiler.frontend.saved_trees import SavedTrees
         from compiler.frontend.syntax import parse_fortran_once
+        from compiler.tests.test_saved_trees import open_trees
 
         tree = parse_fortran_once("end\\n")
-        trees = SavedTrees(b"parser", limit=int(sys.argv[1]))
+        trees = open_trees(int(sys.argv[1]))
         for number in range(1500):
             # Half of the texts are those of the other writers.
             name = number if number % 2 else f"{sys.argv[2]} {number}"
@@ -468,7 +550,8 @@ def test_concurrent_writers_stay_within_limit(cache: Path):
             loaded = trees.load(f"text {number - 1}", False)
             assert loaded is None or repr(loaded) == repr(tree)
         """)
-    limit = 256 * 3 * 4096
+    parse_fortran_once("end\n")
+    limit = saved_trees.FOLDERS * 3 * measure(cache)
     writers = [
         subprocess.Popen(
             [sys.executable, "-c", write, str(limit), str(writer)],
@@ -508,7 +591,7 @@ def test_preparation_writes_same_files_with_and_without_trees(
         del record["seconds"]
         return files | {"resident/prepared.json": record}
 
-    without = prepare(FTC_SAVED_TREES="0")
+    without = prepare(**OFF)
     assert list_files(cache) == []
 
     new = prepare()
@@ -521,8 +604,8 @@ def test_preparation_writes_same_files_with_and_without_trees(
 
 
 def test_variable_turns_saved_trees_off(cache: Path):
-    assert parse_in_new_process(SOURCE, FTC_SAVED_TREES="0").parsed == 1
+    assert parse_in_new_process(SOURCE, off=True).parsed == 1
     assert not cache.exists()
 
     parse_in_new_process(SOURCE)
-    assert parse_in_new_process(SOURCE, FTC_SAVED_TREES="0").parsed == 1
+    assert parse_in_new_process(SOURCE, off=True).parsed == 1

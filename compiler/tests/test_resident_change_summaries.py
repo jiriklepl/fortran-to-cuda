@@ -4089,6 +4089,7 @@ class HostTyping(NamedTuple):
         HostTyping("implicit none", "implicit none (external)", known=True),
     ],
 )
+@pytest.mark.usefixtures("parse_anew")
 def test_host_implicit_typing_controls_possible_host_writes(case):
     # The host mentions k as a keyword.
     # Only implicit typing could make an undeclared name of the host
@@ -4116,6 +4117,7 @@ def test_host_implicit_typing_controls_possible_host_writes(case):
     )
 
 
+@pytest.mark.usefixtures("parse_anew")
 def test_contiguous_statement_preserves_intent_in_across_calls():
     source = dedent("""\
         module m
@@ -4135,6 +4137,7 @@ def test_contiguous_statement_preserves_intent_in_across_calls():
     assert not summary.variables
 
 
+@pytest.mark.usefixtures("parse_anew")
 def test_contiguous_statement_in_block_has_no_writes():
     source = dedent("""\
         module m

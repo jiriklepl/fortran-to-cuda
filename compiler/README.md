@@ -24,6 +24,7 @@ python -m compiler.resident app/app.toml --input NAME=PATH --output out/app \
 ```
 
 Use a fresh output directory **outside the directory containing the TOML file**.
+FTC also keeps up to 1 GB of [parse trees](#saved-trees) in `~/.cache/ftc`, which speed up later preparations.
 
 | Option | Use |
 | --- | --- |
@@ -487,7 +488,5 @@ also from other worktrees.
 | --- | --- |
 | Turn off | `FTC_SAVED_TREES=0` neither reads nor writes saved trees. CI sets it, so it parses every source. |
 | Size | At most 1 GB. The trees used least recently go first. You can delete the folder at any time. |
-| Parsed again | Any change to the text, to the version of Python or fparser, or to [`syntax.py`](frontend/syntax.py) or [`saved_trees.py`](frontend/saved_trees.py) |
+| Parsed again | Any change to the text, to the version of Python or fparser, or to the code of [`syntax.py`](frontend/syntax.py) or [`saved_trees.py`](frontend/saved_trees.py) |
 | Not used | A folder that another user owns or can write to, and a damaged file |
-
-A test of the parser itself needs the `parse_anew` fixture. Otherwise its second run loads the trees and tests nothing.
