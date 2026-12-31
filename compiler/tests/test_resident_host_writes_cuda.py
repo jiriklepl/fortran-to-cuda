@@ -408,15 +408,24 @@ SOLVERS = {
 
 
 SOLVER_PROGRAMS = {name: f"sum_{number}" for number, name in enumerate(SOLVERS)}
-SOLVER_GROUP = {
-    program: GroupedProgram(
-        {"solver.f90": SOLVERS[name].text}
-        | {path.name: path for path in SOLVERS[name].others},
-        RESIDENT / "components/sum.f90",
-        tuple(f"fft_dp::{routine}" for routine in SOLVERS[name].routines),
-    )
-    for name, program in SOLVER_PROGRAMS.items()
-}
+
+# Few enough programs that the test workers can build groups side by side.
+SOLVERS_PER_GROUP = 14
+
+
+def group_solvers(name: str) -> dict[str, GroupedProgram]:
+    """Write the program of a solver and the others that it is built with."""
+    names = list(SOLVERS)
+    first = names.index(name) // SOLVERS_PER_GROUP * SOLVERS_PER_GROUP
+    return {
+        SOLVER_PROGRAMS[other]: GroupedProgram(
+            {"solver.f90": SOLVERS[other].text}
+            | {path.name: path for path in SOLVERS[other].others},
+            RESIDENT / "components/sum.f90",
+            tuple(f"fft_dp::{routine}" for routine in SOLVERS[other].routines),
+        )
+        for other in names[first : first + SOLVERS_PER_GROUP]
+    }
 
 
 def check_component_sum(resident_builder, name: str) -> None:
@@ -426,8 +435,13 @@ def check_component_sum(resident_builder, name: str) -> None:
 
     # One solver can keep the Nests of a whole application on the host.
     # Prepared together, each would hide whether the others do so too.
+    group = group_solvers(name)
     _, binaries = build_grouped(
-        resident_builder, "solvers", SOLVER_GROUP, program, joint=False
+        resident_builder,
+        f"solvers_{next(iter(group))}",
+        group,
+        program,
+        joint=False,
     )
 
     native = run_program(binaries[f"{program}-native"])
