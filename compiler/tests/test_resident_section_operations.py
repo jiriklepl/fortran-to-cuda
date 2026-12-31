@@ -671,11 +671,44 @@ FIXED_BELOW_CALL = [
     "u(first(k) + 2:first(k):-1,k) = g",
     "u(1:3,k) = g*sum(g*w(first(k):first(k) + 2,k))/size(w, 1)",
     "u(1:3,k) = g*sum(g*w(first(k):first(k) + 2,k))*epsilon(w)",
+    # `w` is also an array here.
+    "u(d%w:d%w + 2,k) = g",
+    # Terms that are equal, though not written alike.
+    "u(first(k):first((k)) + 2,k) = g",
+    "u(k/nb:k/3 + 2,k) = g",
+    "u(k*k:k**2 + 2,k) = g",
+]
+
+# Only the run decides an extent of these.
+OPEN_BELOW_CALL = [
+    "u(1:first(1),k) = 0",
+    "u(1:m/2,k) = 0",
+    "u(1:d%w,k) = 0",
+    "u(first(k):first(k + 1),k) = 0",
+    "u(2:,k) = 0",
+    "u(:,k) = 2*d%v",
 ]
 
 
 @pytest.mark.parametrize("statements", FIXED_BELOW_CALL)
 def test_fixed_extents_below_call_leave_nest_to_front_end(tmp_path, statements):
+    prepared = prepare_below_call(tmp_path, statements)
+    assert prepared["section_operations"] == []
+    assert prepared["array_statements"] == []
+    assert prepared["selection"]["entries"] == 1
+    assert prepared["audit"] == []
+
+
+@pytest.mark.parametrize("statement", OPEN_BELOW_CALL)
+def test_open_extent_below_call_gets_loops(tmp_path, statement):
+    prepared = prepare_below_call(tmp_path, statement)
+    (record,) = prepared["section_operations"]
+    assert record.get("loops") == ["assignment"]
+    assert prepared["selection"]["entries"] == 1
+
+
+def prepare_below_call(directory, statements):
+    """Prepare a nest that stands in a loop with a CALL."""
     source = dedent("""\
         module work
           implicit none
@@ -683,7 +716,8 @@ def test_fixed_extents_below_call_leave_nest_to_front_end(tmp_path, statements):
           real(8) :: g(nb) = 1
           integer :: ticks = 0
           type field
-            real(8), allocatable :: u(:,:)
+            real(8), allocatable :: u(:,:), v(:)
+            integer :: w = 1
           end type
         contains
         subroutine tick(i)
@@ -705,12 +739,9 @@ def test_fixed_extents_below_call_leave_nest_to_front_end(tmp_path, statements):
         end module
         """).format(statements=indent(statements, " " * 6))
     prepared, _ = prepare_sources(
-        tmp_path, {"work.f90": source}, ("work::step",)
+        directory, {"work.f90": source}, ("work::step",)
     )
-    assert prepared["section_operations"] == []
-    assert prepared["array_statements"] == []
-    assert prepared["selection"]["entries"] == 1
-    assert prepared["audit"] == []
+    return prepared
 
 
 # The bounds of `t`, `c`, `g` and `h` are constant expressions with names, and

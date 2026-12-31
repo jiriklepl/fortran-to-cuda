@@ -95,7 +95,7 @@ from compiler.frontend.syntax import (
     walk_parent_pairs,
 )
 from compiler.frontend.uses import read_use_statement
-from compiler.ir.intrinsics import MODEL_INQUIRIES
+from compiler.ir.intrinsics import ARRAY_INQUIRIES, MODEL_INQUIRIES
 from compiler.resident.editing import (
     CHARACTER_LITERAL,
     INDENT,
@@ -140,6 +140,7 @@ from .names import (
     Modules,
     Names,
     Unchanged,
+    list_path_parts,
     list_subscripts,
 )
 from .repeated_reads import check_repeated_reads
@@ -1671,6 +1672,31 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
     )
 
 
+def _read_reduction_arguments(call: Base, names: Names) -> dict[str, Base]:
+    """
+    Read the arguments of a reduction by their keywords (see
+    ``_read_arguments``).
+    """
+    keywords = _REDUCTIONS[get_reference_name(call)]
+    given = list_actual_arguments(call)
+    if (
+        keywords[1] == "dim"
+        and len(given) > 1
+        and kind_of(given[1]) != "Actual_Arg_Spec"
+        and _is_logical(given[1], names)
+    ):
+        # The form without DIM: a LOGICAL second argument is the mask.
+        keywords = tuple(keyword for keyword in keywords if keyword != "dim")
+    return _read_arguments(call, keywords)
+
+
+def _is_known_to_front_end(function: str, arguments: Collection[str]) -> bool:
+    """Check whether the front end computes a reduction of fixed vectors."""
+    return function == "dot_product" or (
+        function == "sum" and "mask" not in arguments
+    )
+
+
 def _write_reduction(
     call: Base, names: Names, number: int, indent: str, alone: bool = False
 ) -> _Written | None:
@@ -1704,18 +1730,7 @@ def _write_reduction(
     In a nest, where that cannot be, it stays as it is.
     """
     function = get_reference_name(call)
-    keywords = _REDUCTIONS[function]
-    given = list_actual_arguments(call)
-    if (
-        keywords[1] == "dim"
-        and len(given) > 1
-        and kind_of(given[1]) != "Actual_Arg_Spec"
-        and _is_logical(given[1], names)
-    ):
-        # The form without DIM: a LOGICAL second argument is the mask.
-        keywords = tuple(keyword for keyword in keywords if keyword != "dim")
-
-    arguments = _read_arguments(call, keywords)
+    arguments = _read_reduction_arguments(call, names)
     if "dim" in arguments or "kind" in arguments:
         raise Unchanged(
             f"{function} with DIM or KIND gives no scalar of its own type"
@@ -1744,9 +1759,7 @@ def _write_reduction(
 
     # The front end computes these two itself where their operands are fixed
     # vectors.
-    taken_if_fixed = function == "dot_product" or (
-        function == "sum" and parts[1] is None
-    )
+    taken_if_fixed = _is_known_to_front_end(function, arguments)
     if taken_if_fixed and not _runs_long(
         [item for found in operands for item in found], names
     ):
@@ -2054,11 +2067,17 @@ def _front_end_refuses(
     reductions = _list_outermost_reductions(
         get_assignment_value(named.assignment)
     )
-    if any(
-        get_reference_name(call) not in {"sum", "dot_product"}
-        or _has_mask(call, named.names)
-        for call in reductions
-    ):
+    try:
+        known = all(
+            _is_known_to_front_end(
+                get_reference_name(call),
+                _read_reduction_arguments(call, named.names),
+            )
+            for call in reductions
+        )
+    except Unchanged:
+        return False
+    if not known:
         return True
 
     reduced = {id(item) for call in reductions for item in walk(call)}
@@ -2078,17 +2097,6 @@ def _front_end_refuses(
     )
 
 
-def _has_mask(call: Base, names: Names) -> bool:
-    """Check whether a reduction has a MASK, by its keyword or its type."""
-    _, *others = list_actual_arguments(call)
-    return any(
-        str(argument.items[0]).lower() == "mask"
-        if kind_of(argument) == "Actual_Arg_Spec"
-        else _is_logical(argument, names)
-        for argument in others
-    )
-
-
 def _names_bound(reference: Base) -> bool:
     """Check whether a section names a bound or a step, and not only ``:``."""
     return kind_of(reference) == "Part_Ref" and any(
@@ -2105,6 +2113,7 @@ def _list_array_references(node: Base, names: Names) -> Iterator[Base]:
     ``size(a, 1)`` and ``epsilon(a)``, is none.
     """
     left_out = {
+        *collect_other_names(node),
         *collect_inquired_arguments(node),
         *(id(item.items[0]) for item in walk(node, Fortran2003.Part_Ref)),
         *(
@@ -2133,7 +2142,7 @@ def _has_open_shape(
 
     It does for ``u(1:n)``, but not for ``u(first(i):first(i) + 2)``: like the
     front end, this lets equal terms of both bounds cancel, once the named
-    constants have their values. The answer is no where a constant has none.
+    constants have their values.
     """
     name = read_base_name(reference)
     if _has_constant_shape(name, names) and not _names_bound(reference):
@@ -2141,58 +2150,143 @@ def _has_open_shape(
     if kind_of(reference) == "Name":
         return True
 
-    def read_bound(text: str) -> Form | None:
-        expression = parse_expression(text)
-        if any(
-            get_reference_name(call) in MODEL_INQUIRIES
-            for call in walk(
-                expression, Fortran2003.Intrinsic_Function_Reference
-            )
-        ):
-            return None
-
-        written = normalize(expression)
-        for item in set(list_names_in(expression)):
-            if not _is_named_constant(item, names):
-                continue
-            value = constants.evaluate_bound(
-                parse_expression(item), names.scope
-            )
-            if value is not None:
-                written = re.sub(
-                    rf"(?<![\w%]){item}(?!\w)", f"({value})", written
-                )
-        return read_form(parse_expression(written))
-
-    def varies(form: Form) -> bool:
-        """Tell whether a term names variables and no unknown constant."""
-        return any(
-            named and not any(_is_constant_name(item, names) for item in named)
-            for part in form.terms
-            if (named := form.keep_only(part).list_names())
-        )
-
     for section in _read_triplets(name, list_subscripts(reference)):
         first, last, step = (
-            read_bound(text)
+            _read_valued_form(text, names, constants)
             for text in (section.first, section.last, section.step or "1")
         )
         if first is None or last is None or step is None:
             continue
-        if varies(last.add(first, -1)) or varies(step):
+        if _varies_surely(last.add(first, -1), names) or _varies_surely(
+            step, names
+        ):
             return True
     return False
 
 
-def _is_constant_name(name: str, names: Names) -> bool:
+def _read_valued_form(
+    text: str, names: Names, constants: IntegerConstants
+) -> Form | None:
     """
-    Check whether a name in a bound stands for a constant, or for an array of
-    constant shape that the bound may ask for its size.
+    Read a bound with the values of its named constants.
+
+    With ``nb`` equal to 3, ``(k - 1)*nb`` is ``3*k - 3``.
+    Returns None for a bound that asks for a type, as ``kind(x)`` does: its
+    value is constant, whatever ``x`` is.
     """
-    found = names.find(name)
-    return found is None or (
-        "parameter" in found.attributes or _has_constant_shape(name, names)
-    )
+    expression = parse_expression(text)
+    if any(
+        get_reference_name(call) in MODEL_INQUIRIES
+        for call in walk(expression, Fortran2003.Intrinsic_Function_Reference)
+    ):
+        return None
+
+    values = {
+        name: f"({value})"
+        for name in set(list_names_in(expression))
+        if _is_named_constant(name, names)
+        and (
+            value := constants.evaluate_bound(
+                parse_expression(name), names.scope
+            )
+        )
+        is not None
+    }
+    (written,) = rename_in_lines([normalize(expression)], values)
+    return read_form(parse_expression(written))
+
+
+def _varies_surely(form: Form, names: Names) -> bool:
+    """
+    Check whether the value of a form surely depends on the run.
+
+    It does where a term with a variable is left. Two terms such as ``k/3``
+    and ``k/(3)`` may be equal though, so among terms that share a variable
+    only names and references that surely differ count, such as ``first(k)``
+    and ``first(k + 1)``.
+    """
+    terms = [
+        (part, variables)
+        for part in map(parse_expression, form.terms)
+        if (variables := _list_variables(part, names)) != frozenset()
+    ]
+    for part, variables in terms:
+        if variables is None:
+            continue
+        if kind_of(part) == "Name":
+            return True
+
+        rivals = [
+            _write_reference(other)
+            for other, theirs in terms
+            if other is not part
+            and kind_of(other) != "Name"
+            and (theirs is None or not variables.isdisjoint(theirs))
+        ]
+        written = _write_reference(part)
+        if not rivals or (
+            written is not None and not {None, written} & set(rivals)
+        ):
+            return True
+    return False
+
+
+def _list_variables(expression: Base, names: Names) -> frozenset[str] | None:
+    """
+    List the variables whose values an expression reads.
+
+    Returns None where one of its names is not known, or stands for a constant
+    whose value is not.
+    An array of constant shape that is only asked for its size is none.
+    """
+    other = collect_other_names(expression)
+    inquired = collect_inquired_arguments(expression)
+    found: set[str] = set()
+    for item in walk(expression, Fortran2003.Name):
+        name = str(item).lower()
+        if id(item) in other or (
+            id(item) in inquired and _has_constant_shape(name, names)
+        ):
+            continue
+        declared = names.find(name)
+        if declared is None or "parameter" in declared.attributes:
+            return None
+        found.add(name)
+    return frozenset(found)
+
+
+def _write_reference(expression: Base) -> str | None:
+    """
+    Write a reference so that equal ones have equal texts.
+
+    It may be a component ``d%n``, an element ``first(k + 1)`` or an inquiry
+    ``size(w, 1)``. Returns None for anything else.
+    """
+    kind = kind_of(expression)
+    if kind == "Data_Ref":
+        parts = list_path_parts(expression)
+        return (
+            normalize(expression)
+            if all(kind_of(part) == "Name" for part in parts)
+            else None
+        )
+
+    if kind == "Part_Ref":
+        arguments = list_subscripts(expression)
+    elif (
+        kind == "Intrinsic_Function_Reference"
+        and get_reference_name(expression) in ARRAY_INQUIRIES
+        and len(list_actual_arguments(expression)) == 2
+    ):
+        arguments = list_actual_arguments(expression)
+    else:
+        return None
+
+    forms = [parse_strict_form(str(argument)) for argument in arguments]
+    if any(form is None for form in forms):
+        return None
+    written = ",".join(form.write_expression() for form in forms if form)
+    return f"{get_reference_name(expression)}({written})"
 
 
 def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
@@ -2214,14 +2308,7 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
     ]
     if not named.components:
         # The sections that name a bound or a step, and not only ``:``.
-        partial = [
-            section
-            for section in sections
-            if any(
-                kind_of(item) == "Subscript_Triplet" and not is_whole_axis(item)
-                for item in list_subscripts(section)
-            )
-        ]
+        partial = [section for section in sections if _names_bound(section)]
         return (
             _is_section(target) and bool(partial) and _runs_long(partial, names)
         )
