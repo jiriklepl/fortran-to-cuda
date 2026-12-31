@@ -20,7 +20,7 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.editing import Edit, apply_edits
 from compiler.resident.routines import (
-    find_execution_start,
+    insert_at_start,
     list_routines,
     read_header,
 )
@@ -66,6 +66,7 @@ def write_thread_checks(
         for scope in list_routines(parse_fortran(own))
         if scope.qualified not in lost
     }
+    lines = text.splitlines(keepends=True)
     edits: list[Edit] = []
     for scope in list_routines(parse_fortran(text)):
         execution = find_part(scope.node, "Execution_Part")
@@ -82,7 +83,5 @@ def write_thread_checks(
                 f"  call resident_require_one_thread('{scope.qualified}')\n",
                 "end block\n",
             ]
-            edits.append(
-                Edit.insert_before(find_execution_start(execution), check)
-            )
-    return "".join(apply_edits(text.splitlines(keepends=True), edits))
+            edits.append(insert_at_start(execution, lines, check))
+    return "".join(apply_edits(lines, edits))

@@ -1241,6 +1241,47 @@ def test_edit_changes_no_routine_for_one_thread(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "directive",
+    [
+        "!GCC$ ivdep",
+        "!DIR$ ivdep",
+        "!DEC$ ivdep",
+        # Without the OpenMP directive, an empty line is left.
+        "!GCC$ ivdep\n!$omp do\n! Four at once.\n!GCC$ unroll 4",
+    ],
+)
+def test_directive_stays_above_first_loop(tmp_path, directive):
+    # The array that `column` keeps is allocated there as well.
+    columns = COLUMNS.replace(
+        "do k",
+        dedent("""\
+            !$ integer :: id
+            !GCC$ attributes noinline :: column
+            {}
+            do k = 1, n
+              if (k < 0) stop 3
+            end do
+            do k""").format(directive),
+        1,
+    )
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {"columns.f90": columns, "sweeps.f90": write_opaque_sweep("pointer")},
+        COLUMN,
+    )
+    column = read_routine_text(texts["columns.f90"], "column")
+    places = [
+        column.index(text)
+        for text in (
+            *("!$ integer", "!GCC$ attributes", CHECK, "allocated(f)"),
+            *(directive.partition("\n")[0], "do k"),
+        )
+    ]
+    assert places == sorted(places)
+    check_prepared_fortran(tmp_path, prepared)
+
+
+@pytest.mark.parametrize(
     ("columns", "selection", "checked"),
     [
         # `through` takes in the statements of `column`.

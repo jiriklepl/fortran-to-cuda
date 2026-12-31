@@ -76,8 +76,8 @@ from compiler.resident.routines import (
     find_entity_bounds,
     find_entity_initializer,
     find_entity_shape,
-    find_execution_start,
     find_line_span,
+    insert_at_start,
     list_dummy_names,
     list_names_in,
     list_referenced_names,
@@ -663,9 +663,7 @@ def keep_automatic_arrays(
             changes.append(Edit(start, end, declared))
 
         if opening:
-            changes.append(
-                Edit.insert_before(find_execution_start(execution), opening)
-            )
+            changes.append(insert_at_start(execution, lines, opening))
 
     return rewrite.write_result(), records
 

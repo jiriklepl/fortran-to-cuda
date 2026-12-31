@@ -88,6 +88,12 @@ class Kept(Place):
 # matrix, or a few sums at once.
 SMALL_ARRAY_ELEMENTS = 16
 
+# ``!GCC$ ivdep`` is about the loop after it, unlike ``!GCC$ attributes``.
+_LOOP_DIRECTIVE = re.compile(r"(?i)\s*!(?:gcc|dir|dec)\$(?!\s*attributes\b)")
+
+# An empty line or a comment, but not ``!$ i = 1``.
+_NO_STATEMENT = re.compile(r"\s*(?:$|!(?!\$[\s&]))")
+
 
 INPUT_OUTPUT_STATEMENTS = frozenset(
     {
@@ -1046,13 +1052,24 @@ def find_declarations_end(node: Base) -> int:
     return max([read_line_span(read_header(node))[1], *ends])
 
 
-def find_execution_start(execution: Base) -> int:
-    """Find the first line of a routine's executable statements."""
-    return min(
+def insert_at_start(
+    execution: Base, lines: Sequence[str], statements: list[str]
+) -> Edit:
+    """
+    Make the edit that puts ``statements`` before those of a routine.
+
+    A directive such as ``!GCC$ ivdep`` stays with the loop after it.
+    """
+    start = line = min(
         span[0]
         for item in list_children(execution)
         if (span := find_line_span(item)) is not None
     )
+    while _NO_STATEMENT.match(lines[line - 2]):
+        line -= 1
+        if _LOOP_DIRECTIVE.match(lines[line - 1]):
+            start = line
+    return Edit.insert_before(start, statements)
 
 
 def read_header_margin(node: Base, lines: Sequence[str]) -> str:
