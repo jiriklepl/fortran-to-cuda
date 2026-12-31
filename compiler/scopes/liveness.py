@@ -31,10 +31,12 @@ from compiler.frontend.syntax import (
     kind_of,
     list_children,
     require_part,
+    walk_nodes,
 )
 from compiler.ir import CompilationError
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import may_run_defined_assignment
+from compiler.scopes.associate_names import find_selected_variable
 from compiler.scopes.helper_closure import (
     find_helper_of,
     resolve_helper_actuals,
@@ -63,8 +65,10 @@ def _collect_named(
         }
     except CompilationError:
         found = (
-            analysis._find_binding(routine.scope, name)
-            for name in walk(node, F.Name)
+            analysis._find_binding(
+                find_source_scope(analysis, name, routine.scope), name
+            )
+            for name in walk_nodes(node, F.Name)
         )
         return {binding.root for binding in found if binding is not None}
 
@@ -75,13 +79,19 @@ def _collect_reads(
     """
     Collect the roots of the variables that ``node`` may read.
 
-    It may read them itself or through a routine of the host that it names.
+    It may read them itself, by an associate name, or through a routine of the
+    host that it names.
     """
     result = _collect_named(analysis, routine, node)
+    for name in walk_nodes(node, F.Name):
+        # Where a selector is no plain scalar, the scope of the ASSOCIATE binds
+        # none of its names.
+        selected = find_selected_variable(analysis, routine, name)
+        if selected is not None:
+            result.add(selected.root)
 
-    # Passing an internal routine to a native call may expose its captures even
-    # though no variable occurs in the actual argument text.
-    for name in walk(node, F.Name):
+        # Passing an internal routine to a native call may expose its captures
+        # even though no variable occurs in the actual argument text.
         helper = find_helper_of(analysis, routine, name)
         if helper is not None:
             result.update(
@@ -336,9 +346,8 @@ def collect_later_reads(
     ``nests`` run one after another. A variable counts as read where the flow
     of control is unknown. ``scopes`` are those of the routine.
 
-    Two kinds of reads are missed: by the associate name of an array or a part
-    of one, where the ASSOCIATE stands around ``nests``, and in an internal
-    routine that a generic name or an operator calls.
+    Reads in an internal routine that a generic name or an operator calls are
+    missed.
     """
 
     def describe(part: Base) -> Effects:

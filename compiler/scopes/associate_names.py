@@ -279,6 +279,23 @@ def find_stand_in(
     )
 
 
+def find_selected_variable(
+    analysis: SourceEffects, routine: Routine, name: Base
+) -> Binding | None:
+    """
+    Find the variable that an associate name stands for, whole or in part.
+
+    It is ``xis`` for ``q`` in ``associate (q => xis(2:6))``. None for a name
+    that is no associate name where it stands, or that stands for a value.
+    """
+    followed = follow_selectors(analysis, routine, name)
+    if followed is None:
+        return None
+    return analysis._find_binding(
+        followed.scope, find_leading_name(followed.reference)
+    )
+
+
 def find_associated_array(
     analysis: SourceEffects, routine: Routine, name: Base
 ) -> Binding | None:

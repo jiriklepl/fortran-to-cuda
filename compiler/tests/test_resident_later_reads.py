@@ -198,6 +198,66 @@ READ = {
           y(1) = r
         end associate
         """),
+    "associate_name_beside_value": Example("""\
+        associate (r => p, next => n + 1)
+          PLAIN
+          y(1) = r
+        end associate
+        """),
+    "associate_name_of_section": Example("""\
+        associate (r => w(1:2))
+          PRIVATE_ARRAY
+          y(1) = r(2)
+        end associate
+        """),
+    "associate_name_in_construct_with_exit": Example("""\
+        part: associate (r => w)
+          PRIVATE_ARRAY
+          if (k == 2) exit part
+          y(1) = r(2)
+        end associate part
+        """),
+    "associate_name_in_later_nest": Example("""\
+        associate (r => p, next => n + 1)
+          PLAIN
+          do i = 1, 5
+            hist(i) = r
+          end do
+          y(1) = hist(1)
+        end associate
+        """),
+    "associate_name_in_bound": Example("""\
+        associate (r => p, next => n + 1)
+          PLAIN
+          y(1) = size([(n, n = 1, r)])
+        end associate
+        """),
+    "associate_name_of_block_variable": Example("""\
+        block
+          integer :: p
+          associate (r => p, next => n + 1)
+            PLAIN
+            y(1) = r
+          end associate
+        end block
+        """),
+    # The analysis follows no array of derived type in an array element.
+    "variable_of_block_beside_unknown_object": Example(
+        """\
+        block
+          integer :: p
+          PLAIN
+          y(1) = size(rows(k)%counts) * size([(n, n = 1, p)])
+        end block
+        """,
+        declarations="""\
+        use counts
+        type row
+          type(count) :: counts(1)
+        end type
+        type(row) :: rows(2)
+        """,
+    ),
     "name_in_nest": Example("""\
         n = 0
         associate (p => n)
@@ -285,6 +345,20 @@ UNREAD = {
         """,
         y=3,
         launches=2,
+    ),
+    "name_declared_again": Example(
+        """\
+        associate (r => p, next => n + 1)
+          PLAIN
+          block
+            integer :: r
+            r = 3
+            y(1) = r
+          end block
+        end associate
+        """,
+        y=3,
+        launches=1,
     ),
     "routine_that_sets_scalar": Example(
         """\
