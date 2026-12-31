@@ -2065,6 +2065,21 @@ def assigns_plain_values(assignment: Base, scopes: Scopes) -> bool:
     }
 
 
+def compares_by_equality(values: Iterable[Base], scopes: Scopes) -> bool:
+    """
+    Tell whether ``==`` compares values that all have the same type.
+
+    It does for numbers and characters, while LOGICAL values need ``.eqv.``.
+    The first value of a known type decides. False where none is known.
+    """
+    ranks = OperandRanks(scopes)
+    categories = (
+        ranks.find_category(unwrap_parentheses(value)) for value in values
+    )
+    known = next((found for found in categories if found is not None), None)
+    return known in {_Category.NUMERIC, _Category.CHARACTER}
+
+
 def _read_operation_type(
     operation: Base, at: Base, scopes: Scopes
 ) -> _OperandType | None:

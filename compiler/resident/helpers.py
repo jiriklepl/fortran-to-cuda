@@ -101,7 +101,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, field
-from itertools import count, groupby
+from itertools import count, dropwhile, groupby
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from fparser.two import Fortran2003
@@ -182,6 +182,7 @@ from compiler.scopes.line_maps import GivenLines
 from compiler.scopes.reach import compute_closure
 
 from .associations import Scopes, write_out_association
+from .callees import compares_by_equality
 from .calls import (
     ModuleDefinition,
     ModuleRoutines,
@@ -2271,7 +2272,9 @@ def _is_variable(node: Base) -> bool:
     )
 
 
-def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
+def _rewrite_select_case(
+    scope: Routine, lines: Sequence[str], modules: Modules
+) -> Edit | None:
     """
     Build an edit that writes one SELECT CASE construct of the routine as an IF
     construct.
@@ -2300,20 +2303,23 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
     Each CASE becomes a condition on the selector, which is evaluated once per
     condition: that is done where the selector is a variable or a component of
     one (``points(m)%component``). A CASE DEFAULT becomes the ELSE, wherever it
-    stands, since no two cases share a value. A selector compared with LOGICAL
-    values is left as it is. Returns None where the routine has no construct
-    that can be written so.
+    stands, since no two cases share a value. A LOGICAL selector and one of
+    unknown type stay (see ``compares_by_equality``). ``modules`` is what the
+    names of the routine may come from. Returns None where the routine has no
+    construct that can be written so.
     """
     execution = find_part(scope.node, "Execution_Part")
     for construct in walk(execution) if execution is not None else ():
         if kind_of(construct) != "Case_Construct":
             continue
 
-        opening = construct.content[0]
-        if (
-            kind_of(opening) != "Select_Case_Stmt"
-            or not _is_variable(opening.items[0])
-            or getattr(opening.item, "name", None)
+        # The parser puts the comments above the construct into it.
+        # They belong to none of its statements and stay where they are.
+        opening, *parts = dropwhile(
+            lambda item: kind_of(item) == "Comment", construct.content
+        )
+        if not _is_variable(opening.items[0]) or getattr(
+            opening.item, "name", None
         ):
             continue
 
@@ -2321,7 +2327,7 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
         cases: list[tuple[Base, list[Base]]] = []
         default: tuple[Base, list[Base]] | None = None
         current: tuple[Base, list[Base]] | None = None
-        for item in construct.content[1:-1]:
+        for item in parts[:-1]:
             if kind_of(item) == "Case_Stmt":
                 current = (item, [])
                 if item.items[0].items[0] is None:
@@ -2334,10 +2340,18 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
             ):
                 current[1].append(item)
 
-        if any(
-            "logical" in kind_of(value).lower()
+        # The selector and the values of the cases have the same type.
+        values = [
+            bound
             for case, _body in cases
-            for value in walk(case)
+            for value in list_children(case.items[0].items[0])
+            for bound in (
+                value.items if kind_of(value) == "Case_Value_Range" else [value]
+            )
+            if bound is not None
+        ]
+        if cases and not compares_by_equality(
+            [opening.items[0], *values], Scopes(scope, Names(scope, modules))
         ):
             continue
 
@@ -2359,7 +2373,7 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
         start = read_line_span(opening)[1] + 1
         stop = min(
             read_line_span(item)[0]
-            for item in construct.content[1:]
+            for item in parts
             if kind_of(item) != "Comment"
         )
         ahead = [(number, lines[number - 1]) for number in range(start, stop)]
@@ -2391,15 +2405,13 @@ def _rewrite_select_case(scope: Routine, lines: Sequence[str]) -> Edit | None:
             for item in items:
                 start, stop = read_line_span(item)
 
-                # The parser puts the comments above a loop into the loop.
-                # Those that are directives belong to it.
-                directives = [
+                # The comments above a construct are part of it here too.
+                comments = [
                     get_item_span(child)[0]
                     for child in list_children(item)
                     if kind_of(child) == "Comment"
-                    and str(child).startswith("!$")
                 ]
-                start = min([start, *directives])
+                start = min([start, *comments])
                 for number in range(max(start, written + 1), stop + 1):
                     emitted.append((number, lines[number - 1]))
                     written = number
@@ -2658,7 +2670,8 @@ _RULES = (
         "pointer", lambda step: _replace_element_pointer(step.scope, step.lines)
     ),
     _rewrite_one(
-        "cases", lambda step: _rewrite_select_case(step.scope, step.lines)
+        "cases",
+        lambda step: _rewrite_select_case(step.scope, step.lines, step.modules),
     ),
     _rewrite_one("associate", _write_association),
     _Rule(_try_left_rule),

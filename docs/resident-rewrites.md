@@ -282,7 +282,7 @@ Look in `helpers` and `associations` for rewrites or refusals.
 | Source pattern | Eligible rewrite |
 | --- | --- |
 | `p => points(i)` at loop entry | Use the element directly when only its fields are used. |
-| `SELECT CASE` on a variable or current field | `IF` construct |
+| `SELECT CASE` on a variable or current field | `IF` construct. A LOGICAL selector and one of unknown type stay, and so does a named construct. |
 | `ASSOCIATE` with simple names, elements or components | Substitute the Stand-in if the body neither rebinds nor reallocates it. |
 | Omitted optional arguments | Make a Pruned copy, fold `PRESENT` and remove decided branches. |
 | Early `RETURN` | Guard later statements with a branch or flag. |
