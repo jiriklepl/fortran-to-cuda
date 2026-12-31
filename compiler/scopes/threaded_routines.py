@@ -38,8 +38,6 @@ from compiler.frontend.syntax import (
 )
 from compiler.resident.associations import Scopes
 from compiler.resident.callees import (
-    INTRINSIC,
-    Callee,
     Callees,
     SourceRoutines,
     resolve_name_at,
@@ -53,7 +51,11 @@ from compiler.scopes.resident_calls import (
     list_given_routines,
 )
 from compiler.scopes.resident_facts import ExportFacts
-from compiler.scopes.resident_syntax import is_do_construct
+from compiler.scopes.resident_handed_routines import (
+    list_handed_routines,
+    read_routine_argument,
+)
+from compiler.scopes.resident_syntax import REENTRANT, is_do_construct
 
 # The words of each directive known to start no threads, up to its first
 # clause with arguments.
@@ -78,8 +80,6 @@ _DEFINED_OPERATOR = re.compile(
 
 # A component or a binding: ``above`` of ``test%above(x)``.
 _PART = re.compile(r"%\s*(\w+)")
-
-_C_FUNLOC = Callee(INTRINSIC + "c_funloc")
 
 # What a procedure pointer or an operator that no source defines may run.
 _ANY_CALLEE = Callees(unresolved="may run any routine")
@@ -217,14 +217,17 @@ def _read_addressed(facts: ExportFacts) -> _Calls:
     """
     model = facts.get_call_model()
     targets = set(model.routines.pointer_targets)
-    opaque = False
     for name, scopes in model.scopes.items():
         values: list[Base] = []
         called: set[int] = set()
         for site in list_direct_sites(facts, name):
             called.add(id(site.node))
-            to = site.call.callees
-            if to.outside or to.reason or _C_FUNLOC in to.routines:
+            for handed in list_handed_routines(facts, scopes, site):
+                targets |= handed.routines
+
+            # That leaves out other libraries, which run a routine only while
+            # they are called, as threads do here.
+            if site.call.callees.outside or site.call.callees.reason:
                 values += site.call.actuals
 
         for node in walk(find_part(scopes.routine.node, "Execution_Part")):
@@ -239,12 +242,11 @@ def _read_addressed(facts: ExportFacts) -> _Calls:
             ):
                 values += list_actual_arguments(node)
 
-        for _, given in _list_named(values, scopes, model.routines):
-            targets.update(each.routine for each in given.routines)
-            for dummy in given.dummies:
-                targets.update(list_given_routines(facts, *dummy))
-                opaque = True
-    return _Calls(targets, opaque)
+        # A component such as ``s%order`` gets its targets from these, too.
+        for value in map(get_actual_value, values):
+            if kind_of(value) == "Name":
+                targets |= read_routine_argument(facts, scopes, value)
+    return _Calls(targets - {REENTRANT}, REENTRANT in targets)
 
 
 def _read_calls(

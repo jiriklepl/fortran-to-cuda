@@ -1469,6 +1469,85 @@ def test_c_code_that_threads_call_may_call_back(
     assert CHECK not in texts["columns.f90"]
 
 
+# Routines that give C code what their caller gives them.
+HANDING = {
+    # An internal routine does so for its host.
+    "dummy": dedent("""\
+        subroutine hand(work)
+        procedure(column) :: work
+        call inner()
+        contains
+        subroutine inner()
+        call register(c_funloc(work))
+        end subroutine
+        end subroutine
+        end module"""),
+    "pointer dummy": dedent("""\
+        subroutine hand(work)
+        procedure(column), pointer, intent(in) :: work
+        hook%work => work
+        end subroutine
+        end module"""),
+}
+
+
+@pytest.mark.parametrize("name", HANDING)
+def test_c_code_may_call_routine_behind_dummy(tmp_path, name):
+    sweeps = CALLING_C.format(before="call hand(column)", call="call notify()")
+    prepared, _ = prepare_sources(
+        tmp_path,
+        {
+            "columns.f90": COLUMNS,
+            "sweeps.f90": sweeps.replace("end module", HANDING[name]),
+        },
+        COLUMN,
+    )
+    assert prepared["selection"]["entries"] == 0
+
+
+ARRAYS = RESIDENT / "local_arrays/arrays.f90"
+TEAM_SOURCES = (
+    ARRAYS,
+    RESIDENT / "copies/values.f90",
+    RESIDENT / "threads/teams.f90",
+)
+TEAM_MAIN = RESIDENT / "threads/teams_main.f90"
+
+# The routines that the threads run.
+TEAM_ROUTINES = (
+    *("arrays::end_allocatable", "arrays::end_automatic", "arrays::end_block"),
+    *("arrays::return_in_branch", "arrays::divide"),
+    *("values::step", "values::divide"),
+)
+TEAM_SELECTION = (*TEAM_ROUTINES, "teams::grow")
+
+
+def test_threads_release_no_array_and_manage_no_temporary(tmp_path):
+    prepared, texts = prepare_sources(
+        tmp_path, (*TEAM_SOURCES, TEAM_MAIN), TEAM_SELECTION
+    )
+    assert prepared["selection"]["entries"] == 1
+    for routine in TEAM_ROUTINES:
+        module, name = routine.split("::")
+        text = read_routine_text(texts[f"{module}.f90"], name)
+        assert "resident" not in text
+
+
+def test_check_comes_before_release(tmp_path):
+    _, texts = prepare_sources(
+        tmp_path,
+        {"arrays.f90": ARRAYS, "share.f90": RUNNING},
+        ("arrays::end_*", "arrays::divide"),
+    )
+    checked = list_checked(texts)
+    assert "arrays::end_allocatable" in checked
+    for name in checked:
+        routine = read_routine_text(
+            texts["arrays.f90"], name.removeprefix("arrays::")
+        )
+        assert routine.index(CHECK) < routine.index("resident%")
+
+
 # Sources with threads that may run what FTC does not read or find.
 UNREAD = {
     # The construct stands in a refused routine.

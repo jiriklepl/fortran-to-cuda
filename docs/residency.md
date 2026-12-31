@@ -213,6 +213,7 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   get: an argument of a call that the sources do not show, or of `C_FUNLOC`, the target of a pointer
   assignment, or a value in a structure constructor. So does every Routine with `BIND(C)` or a refused
   form, unless `outside_code` names the code that threads call. The OpenMP library calls nothing back.
+  If such code can get a Dummy argument or a procedure pointer variable, its calls also count as Opaque calls.
 - **Shared names.** A call by a generic name, an operator or assignment counts for every specific routine
   that it may stand for. A Selected routine can lose its Entries because threads call another Routine of
   the same generic name. To avoid this, let the threads call that one by its specific name. An assignment
@@ -238,8 +239,8 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
 - **One thread** has to compute the same in a Selected routine as several do: FTC removes its directives, but
   keeps its `!$` lines, such as `!$ id = omp_get_thread_num()`.
-- **Not covered** are threads that C code starts, and a function or binding in a clause if it comes from a
-  module that the sources do not show.
+- **Not covered** are [threads that C code starts](#routines-handed-to-c), and a function or binding in a
+  clause if it comes from a module that the sources do not show.
 
 ### Routines handed to C
 
