@@ -47,14 +47,14 @@ as parameters. On a failed check the caller runs the original statements with Ho
 
 FTC drops a condition that only small grids meet. It then maps fewer loops, uses an
 [OpenMP promise](#index-checks) for the promised loops alone or keeps the Nest on the host.
+
+- **A constant number of iterations.** A condition must not cap a Mapped loop at a constant, such as
+  `n <= 4` for `do i = 1, n` or `n <= 4*s` for `do i = 1, n, s`, unless the loop's own bounds already do.
+  So a condition on `n` can stay for `do i = 1, 2`.
+- **A single iteration.** A condition that leaves at most one is dropped even if the bounds are constant.
+
 Iterations are counted within one row: the counters of the loops around the Mapped loop stay fixed.
-
-| Dropped if it leaves a Mapped loop | Example |
-| --- | --- |
-| At most one iteration per row | `n <= 2` for `do i = 1+mod(j+k,2), n, 2` |
-| At most a constant number per row, which the source doesn't limit | `n <= 4` for `do i = 1, n`, or `n <= 4*s` for `do i = 1, n, s` |
-
-A condition on `n` can stay for `do i = 1, 2`, whose own bounds are constant.
+For example, `n <= 2` leaves `do i = 1+mod(j+k,2), n, 2` at most one iteration in each row.
 In `m /= 0 .or. n <= 3`, only the case `n <= 3` is dropped.
 
 ## Index checks

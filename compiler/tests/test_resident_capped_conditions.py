@@ -53,7 +53,15 @@ class Nest(NamedTuple):
 
 NESTS = {
     "same_colour": Nest(
+        "x(i,j,k) = 0.5d0*(x(i-1,j,k) + x(i+2,j,k))", "[j,k]", bounds=COLOUR
+    ),
+    "far_colour": Nest(
         "x(i,j,k) = 0.5d0*(x(i-1,j,k) + x(i+4,j,k))", "[j,k]", bounds=COLOUR
+    ),
+    "downward": Nest(
+        "x(i,j,k) = 0.5d0*(x(i+1,j,k) + x(i-4,j,k))",
+        "[j,k]",
+        bounds="m-mod(j+k,2), 1, -2",
     ),
     "ahead": Nest("x(i,j,k) = x(i+3,j,k)", "[j,k]"),
     # The promise covers the wrap, not the known subscript k+s.
@@ -86,8 +94,19 @@ NESTS = {
     "short_branch": Nest(
         "if (i <= 10) x(i,j,k) = x(i+3,j,k)", "[j,k]", bounds="1, m"
     ),
-    # The same loop as `do i = 1, min(n,m)`.
-    "branch_to_m": Nest("if (i <= m) x(i,j,k) = x(i+3,j,k)", "[j,k]"),
+    # Where m is not 0, two iterations of a row do anything, but the loop runs
+    # them all.
+    "other_branch": Nest(
+        dedent("""\
+            if (m == 0) then
+              x(i,j,k) = x(i+3,j,k)
+            else if (i <= 2) then
+              x(i,j,k) = 1
+            end if"""),
+        "[i,j,k]",
+        has_condition=True,
+        m=1,
+    ),
     # Where m <= 4*s, a row has at most four points, however far apart.
     "variable_step": Nest("x(i,j,k) = x(i+4*s,j,k)", "[j,k]", bounds="1, m, s"),
     # The loop's own bounds are constant.
@@ -153,7 +172,6 @@ def test_nests_launch_at_real_sizes_and_match_native(
             tmp_path,
             name,
             m,
-            1,
             *launches,
             launches=sum(launches.values()),
         )

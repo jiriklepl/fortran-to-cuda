@@ -178,9 +178,14 @@ def _is_capped(spans: isl.Set) -> bool:
     spans = spans.project_out(
         isl.dim_type.param, 0, spans.dim(isl.dim_type.param)
     )
-    return spans.move_dims(
-        isl.dim_type.param, 0, isl.dim_type.set, 1, 1
-    ).is_bounded()
+
+    # ISL looks for a bound at each value of a parameter, here the step.
+    # It would also want one for each unknown that the projection leaves.
+    return (
+        spans.move_dims(isl.dim_type.param, 0, isl.dim_type.set, 1, 1)
+        .remove_divs()
+        .is_bounded()
+    )
 
 
 def _list_pieces(relation: isl.UnionMap) -> list[isl.Map]:
@@ -354,9 +359,9 @@ class _AffineRegionModel:
           the loop is too short to conflict with itself. Where ``n`` is 2, that
           is so for ``do i = 1+mod(j+k,2), n, 2``.
         - The case caps a loop of the region at a constant number of iterations
-          per row, although nothing else does. Only tiny grids meet it. For
-          ``do i = 1, n``, that is so where ``n <= 4``, but not for
-          ``do i = 1, 2``.
+          per row, although the loop's own bounds do not. Only tiny grids meet
+          it. For ``do i = 1, n``, that is so where ``n <= 4``. In
+          ``do i = 1, 2``, no case does that.
         - A statement that takes part in a conflict does not run, because a loop
           around it has no iteration. The case only says that the region does
           not do the work that conflicts.
@@ -397,36 +402,42 @@ class _AffineRegionModel:
 
         known = dict(self.known)
 
-        # Per loop of the region: the distances between the iterations of a row
-        # that run a statement, and between those that the loops' own bounds
-        # allow.
-        # They differ where a branch inside the loops leaves iterations out.
-        run = _measure_rows(isl.Set.from_union_set(self.parallel.range()))
-        allowed = _measure_rows(self.space.build_loop_set(self.iteration))
-        rows = [distances for distances in run if not distances.is_empty()]
+        # Per loop of the region with several iterations in a row that run a
+        # statement: the distances between them.
+        apart = [
+            distances
+            for distances in _measure_rows(
+                isl.Set.from_union_set(self.parallel.range())
+            )
+            if not distances.is_empty()
+        ]
 
-        steps = [
-            self.space.build_step_set(step)
-            for step in self.iteration.steps
-            if step is not None
-        ]
-        uncapped = [
-            spans
-            for measured in (run, allowed)
-            for distances, step in zip(measured, steps, strict=True)
-            if not _is_capped(spans := distances.flat_product(step))
-        ]
+        # Per loop of the region that its own bounds do not cap: the distances
+        # between the iterations of a row, each with the loop's step.
+        uncapped = list[isl.Set]()
+        for distances, step in zip(
+            _measure_rows(self.space.build_run_set(self.iteration)),
+            self.iteration.steps,
+            strict=True,
+        ):
+            assert step is not None
+            spans = distances.flat_product(self.space.build_step_set(step))
+            if not _is_capped(spans):
+                uncapped.append(spans)
 
         # Per statement of a conflict, the instances that the loops around it
         # run.
-        runs = [self.space.build_run_set(index) for index in sorted(parties)]
+        runs = [
+            self.space.build_run_set(self.events[index].frame)
+            for index in sorted(parties)
+        ]
 
         cases, expressions = list[isl.Set](), list[Expr]()
         for basic in free.get_basic_sets():
             case = isl.Set.from_basic_set(basic)
             if any(
                 distances.intersect_params(case).is_empty()
-                for distances in rows
+                for distances in apart
             ):
                 continue
             if any(
@@ -705,7 +716,7 @@ class _Axis(NamedTuple):
     order_conditions: tuple[str, ...]
 
     # The value of the loop's step.
-    # None where it is not known, but never for a mapped loop.
+    # None where it is not known, which happens only inside an iteration.
     step: Affine | None
 
 
@@ -726,7 +737,7 @@ class _Frame:
     # The constraints of the loops alone.
     extent: tuple[str, ...] = ()
 
-    # The steps of the loops.
+    # The step of each loop, or None where it is not known.
     steps: tuple[Affine | None, ...] = ()
 
     # The terms of the time at which the statement runs, outermost first: the
@@ -1577,38 +1588,31 @@ class _Space:
             isl.DEFAULT_CONTEXT, self.prefix + "{ " + "; ".join(parts) + " }"
         )
 
-    def build_points(self, index: int, constraint: str) -> isl.Set:
+    def build_points(
+        self, coordinates: Iterable[str], constraint: str
+    ) -> isl.Set:
         """
-        Build the set of the points in the coordinates of the event at
-        ``index`` that satisfy the constraint.
+        Build the set of the points in the coordinates that satisfy the
+        constraint.
         """
-        coordinates = ",".join(self.events[index].frame.coordinates)
-        return isl.Set.read_from_str(
-            isl.DEFAULT_CONTEXT,
-            self.prefix + "{ [" + coordinates + "] : " + constraint + " }",
-        )
-
-    def build_run_set(self, index: int) -> isl.Set:
-        """
-        Build the set of the instances of an event that the loops around it
-        run, whatever the branches it is in decide.
-        """
-        return self.build_loop_set(self.events[index].frame)
-
-    def build_loop_set(self, frame: _Frame) -> isl.Set:
-        """
-        Build the set of the points that the loops of the frame run, whatever
-        its branches decide.
-        """
-        constraint = " and ".join((*frame.extent, *self.sizes)) or "true"
         return isl.Set.read_from_str(
             isl.DEFAULT_CONTEXT,
             self.prefix
             + "{ ["
-            + ",".join(frame.coordinates)
+            + ",".join(coordinates)
             + "] : "
             + constraint
             + " }",
+        )
+
+    def build_run_set(self, frame: _Frame) -> isl.Set:
+        """
+        Build the set of the points that the loops of a frame run, whatever the
+        branches it is in decide.
+        """
+        return self.build_points(
+            frame.coordinates,
+            " and ".join((*frame.extent, *self.sizes)) or "true",
         )
 
     def build_step_set(self, step: Affine) -> isl.Set:
@@ -1618,10 +1622,8 @@ class _Space:
         For ``do i = 1, n, 2``: ``{ [step] : step = (2) }``.
         """
         terms = Constraints()
-        constraint = terms.bind(f"step = ({terms.render(step)})")
-        return isl.Set.read_from_str(
-            isl.DEFAULT_CONTEXT, self.prefix + "{ [step] : " + constraint + " }"
-        )
+        value = terms.render(step)
+        return self.build_points(("step",), terms.bind(f"step = ({value})"))
 
 
 def _find_injective_squares(
@@ -1706,11 +1708,12 @@ def _find_signed_axis(
     if len(axes) != 1:
         return None
 
-    domain = space.build_points(access.event, space.write_domain(event))
+    coordinates = event.frame.coordinates
+    domain = space.build_points(coordinates, space.write_domain(event))
     return _SignedAxis(
         axes[0],
-        domain.is_subset(space.build_points(access.event, f"({value}) >= 0")),
-        domain.is_subset(space.build_points(access.event, f"({value}) <= 0")),
+        domain.is_subset(space.build_points(coordinates, f"({value}) >= 0")),
+        domain.is_subset(space.build_points(coordinates, f"({value}) <= 0")),
     )
 
 

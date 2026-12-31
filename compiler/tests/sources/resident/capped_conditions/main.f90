@@ -1,5 +1,5 @@
 ! Runs a nest on grids of several sizes.
-! The arguments are the name of the nest, its arguments m and s and each size n.
+! The arguments are the name of the nest, its argument m and each size n.
 program main
   use nests
   implicit none
@@ -10,10 +10,9 @@ program main
   call get_command_argument(1, name)
   call get_command_argument(2, text)
   read (text, *) m
-  call get_command_argument(3, text)
-  read (text, *) s
+  s = 1
 
-  do argument = 4, command_argument_count()
+  do argument = 3, command_argument_count()
     call get_command_argument(argument, text)
     read (text, *) n
     allocate (x(-8:max(m,n)+8,0:n+1,0:n+4))
@@ -29,6 +28,10 @@ program main
     select case (name)
     case ("same_colour")
       call same_colour(x, n, m, s)
+    case ("far_colour")
+      call far_colour(x, n, m, s)
+    case ("downward")
+      call downward(x, n, m, s)
     case ("ahead")
       call ahead(x, n, m, s)
     case ("promise")
@@ -45,8 +48,8 @@ program main
       call choice(x, n, m, s)
     case ("short_branch")
       call short_branch(x, n, m, s)
-    case ("branch_to_m")
-      call branch_to_m(x, n, m, s)
+    case ("other_branch")
+      call other_branch(x, n, m, s)
     case ("variable_step")
       call variable_step(x, n, m, s)
     case ("halo")
