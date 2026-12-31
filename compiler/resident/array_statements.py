@@ -63,6 +63,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from enum import Enum, auto
 from itertools import chain, takewhile
 from typing import NamedTuple, NotRequired
 
@@ -1151,9 +1152,9 @@ def lower_array_statements(
             kept = _explain_missing_loops(statement, execution)
             if kept is not None:
                 assigned = _find_assigned_array(target, names)
-                nested = _is_in_nest(node, execution)
+                position = _find_position(node, execution)
                 if assigned is not None and not _is_section_operation(
-                    node, names, nested
+                    node, names, position
                 ):
                     records.append({**record, "reason": kept})
                 continue
@@ -1260,6 +1261,36 @@ _TYPE_KEEPING = frozenset(
         "spread",
     }
 )
+
+
+class _Position(Enum):
+    """Where a statement stands, which decides how its loops are written."""
+
+    # Outside every loop, or in one that only runs around nests.
+    OUTSIDE = auto()
+
+    # In a loop without a CALL, which can form a nest whatever stands in the
+    # loops around it.
+    IN_NEST = auto()
+
+    # In a loop that holds a CALL too.
+    # The loop is a nest where the call reaches a **Helper**.
+    # Otherwise the host runs it, and only loops written here become nests.
+    BESIDE_CALL = auto()
+
+
+def _find_position(node: Base, top: Base) -> _Position:
+    """Find where a statement below ``top`` stands by its innermost loop."""
+    for above in takewhile(
+        lambda above: above is not top, walk_ancestors(node)
+    ):
+        if kind_of(above) == LOOP:
+            return (
+                _Position.BESIDE_CALL
+                if walk(above, Fortran2003.Call_Stmt)
+                else _Position.IN_NEST
+            )
+    return _Position.OUTSIDE
 
 
 class SectionOperationRecord(Place):
@@ -1853,13 +1884,17 @@ def _assigns_array(assignment: Base, names: Names) -> bool:
     )
 
 
-def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
+def _needs_loops(
+    named: NamedComponents, reductions: Collection[str], beside_call: bool
+) -> bool:
     """
     Check whether an assignment names a section that the front end cannot take.
 
     The front end takes fixed vectors, as in ``u(1:3, i) = d%v(1:3, i)``.
     It writes the loops of ``u(:, i) = b(:, i)`` itself, but none for a
     statement that assigns or combines components.
+    It never gets a statement that the host runs, so ``beside_call`` counts
+    every array of run-time extent.
     ``reductions`` names the scalars that replace reductions in the value.
     """
     names = named.names
@@ -1870,6 +1905,11 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
         for reference in (target, *walk(value, Fortran2003.Part_Ref))
         if _is_section(reference)
     ]
+    if not named.components and beside_call:
+        return _assigns_array(named.assignment, names) and _runs_long(
+            [target, *sections], names
+        )
+
     if not named.components:
         # The sections that name a bound or a step, and not only ``:``.
         partial = [
@@ -1939,19 +1979,22 @@ def _write_section_loops(
     reductions: Mapping[str, str],
     number: int,
     indent: str,
+    beside_call: bool,
 ) -> LoopNest | None:
     """
     Write the loops of an assignment to a section in a nest.
 
     ``assignment`` is what the statement assigns, with the scalars that
     ``reductions`` names in place of its reductions.
+    ``beside_call`` says that the statement's loop holds a CALL (see
+    ``_needs_loops``).
     Returns None for an assignment to no section, and for one that the front
     end takes as it stands.
     Raises ``Unchanged``, with the reason, for a section that has to stay.
     """
     named = name_components(assignment, names)
     try:
-        if not _needs_loops(named, reductions):
+        if not _needs_loops(named, reductions, beside_call):
             return None
 
         made = write_nest(
@@ -1991,7 +2034,7 @@ def _write_section_statement(
     numbers: Numbered,
     reserved: set[int],
     indent: str,
-    nested: bool = True,
+    position: _Position,
 ) -> _Written | None:
     """
     Write one assignment with its array operations of run-time extent as loops.
@@ -1999,7 +2042,7 @@ def _write_section_statement(
     Those are the operations that the front end cannot take.
     First come the loops of the statement's reductions (see
     ``_write_reduction``), then the statement with their scalars in place of
-    the reductions; in a nest (``nested``), an assignment to a section of
+    the reductions; in a nest or beside a CALL, an assignment to a section of
     run-time extent becomes the loops it stands for in place of the statement.
     Outside every nest the loops of a reduction are nests of their own, and
     an array assignment is ``lower_array_statements``'s.
@@ -2018,7 +2061,11 @@ def _write_section_statement(
     for call in _list_outermost_reductions(statement.items[2]):
         skip_reserved()
         reduced = _write_reduction(
-            call, names, numbers.next, indent, alone=not nested
+            call,
+            names,
+            numbers.next,
+            indent,
+            alone=position is _Position.OUTSIDE,
         )
         if reduced is None:
             continue
@@ -2038,7 +2085,7 @@ def _write_section_statement(
             [*written.loops, *reduced.loops],
         )
 
-    if not nested:
+    if position is _Position.OUTSIDE:
         return (
             written._replace(
                 lines=[*written.lines, *wrap_statement(text, indent)]
@@ -2057,6 +2104,7 @@ def _write_section_statement(
         reductions,
         numbers.next,
         indent,
+        position is _Position.BESIDE_CALL,
     )
     if made is not None:
         numbers.take()
@@ -2075,7 +2123,9 @@ def _write_section_statement(
     )
 
 
-def _is_section_operation(statement: Base, names: Names, nested: bool) -> bool:
+def _is_section_operation(
+    statement: Base, names: Names, position: _Position
+) -> bool:
     """
     Check whether ``lower_section_operations`` records a statement in a WHERE
     or FORALL.
@@ -2090,30 +2140,11 @@ def _is_section_operation(statement: Base, names: Names, nested: bool) -> bool:
 
     try:
         written = _write_section_statement(
-            statement, names, Numbered(Prefix.SECTION_LOOP), set(), "", nested
+            statement, names, Numbered(Prefix.SECTION_LOOP), set(), "", position
         )
     except Unchanged:
         return True
     return written is not None
-
-
-def _is_in_nest(node: Base, top: Base) -> bool:
-    """
-    Check whether a statement stands in a loop below ``top`` that may be a nest.
-
-    The loop may be one where the outermost loop around the statement holds
-    no CALL statement.
-    """
-    loops = [
-        above
-        for above in takewhile(
-            lambda above: above is not top, walk_ancestors(node)
-        )
-        if kind_of(above) == LOOP
-    ]
-    return bool(loops) and not any(
-        kind_of(item) == "Call_Stmt" for item in walk(loops[-1])
-    )
 
 
 def lower_section_operations(
@@ -2157,10 +2188,15 @@ def lower_section_operations(
     order of the elements changes the result (MAXVAL, MINVAL, COUNT, ANY,
     ALL, and a SUM or DOT_PRODUCT of integers), a ``!$fort reduction`` line
     before the nest says so; the order of a sum of reals is the source's to
-    leave free. An array assignment there is ``lower_array_statements``'s,
-    and a loop that calls a routine is host code. WHERE and FORALL constructs
-    allow no loop, so their assignments stay. The one-line forms stay without
-    a record here (see ``lower_array_statements``).
+    leave free. An array assignment there is ``lower_array_statements``'s.
+    WHERE and FORALL constructs allow no loop, so their assignments stay. The
+    one-line forms stay without a record here (see ``lower_array_statements``).
+
+    A CALL keeps the loop around it on the host, unless it reaches a
+    **Helper**. The loops inside that loop can still be nests, and a statement
+    directly beside the CALL gets its loops as in a nest: they are one of
+    their own, or part of the nest with the helper. There, a whole array or
+    dimension becomes loops too, since the front end may never see it.
 
     Only the selected routines of the source ``text`` are rewritten:
     ``routines`` are ``module::name`` values or globs, as in a selection.
@@ -2214,13 +2250,15 @@ def lower_section_operations(
 
             # A statement of its own: not the action of a one-line IF (taken
             # with it), WHERE or FORALL.
-            nested = id(node) not in outside and id(node) not in in_constructs
             if (
                 kind_of(statement) != "Assignment_Stmt"
                 or getattr(node, "item", None) is None
-                or nested
-                and not _is_in_nest(node, execution)
             ):
+                continue
+
+            alone = id(node) in outside or id(node) in in_constructs
+            position = _find_position(node, execution)
+            if not alone and position is _Position.OUTSIDE:
                 continue
 
             first, last = read_line_span(node)
@@ -2233,19 +2271,14 @@ def lower_section_operations(
                     numbers,
                     reserved,
                     indent + (INDENT if condition is not None else ""),
-                    nested,
+                    _Position.OUTSIDE if alone else position,
                 )
 
                 # A section assignment in a WHERE or FORALL construct beside a
                 # nest is written as in a nest, only to record why it stays.
-                if (
-                    written is None
-                    and id(node) in in_constructs
-                    and _is_in_nest(node, execution)
-                ):
-                    nested = True
+                if written is None and id(node) in in_constructs:
                     written = _write_section_statement(
-                        statement, names, numbers, reserved, indent, nested
+                        statement, names, numbers, reserved, indent, position
                     )
 
                 if written is not None:

@@ -20,6 +20,7 @@ from compiler.resident.names import Modules, Names
 from compiler.resident.routines import list_routines
 from compiler.tests.resident_application_support import (
     build_programs,
+    check_queue_modes,
     count_launches,
     find_fortran_compiler,
     prepare_sources,
@@ -198,7 +199,7 @@ def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
     assert "  r = r + " + new + " * dz(k)\n" in read_routine_text(text, "rate")
 
 
-def test_loop_calling_routine_keeps_its_statements_on_host():
+def test_sum_beside_call_becomes_loop_ahead_of_call():
     called = FLOWS.replace(
         "  r = r + sum(a(:,k)) * dz(k)\n",
         """\
@@ -207,13 +208,140 @@ def test_loop_calling_routine_keeps_its_statements_on_host():
 """,
     )
     text, records = lower_section_operations(called, ["flows::rate"])
-    assert [record["line"] for record in records] == [20, 24, 25, 29]
+    assert records[0] == {
+        "routine": "flows::rate",
+        "line": 15,
+        "loops": ["sum"],
+    }
     assert (
-        """\
-  r = r + sum(a(:,k)) * dz(k)
-  call note(r)
-"""
+        dedent("""\
+            do k = 1, size(a, 2)
+              fort_aop1 = 0
+              do fort_aop1_1 = lbound(a,1), ubound(a,1)
+                fort_aop1 = fort_aop1 + (a(fort_aop1_1, k))
+              end do
+              r = r + fort_aop1 * dz(k)
+              call note(r)
+            end do
+            """)
     ) in read_routine_text(text, "rate")
+
+
+CALLED = RESIDENT / "section_operations/called.f90"
+
+CALLED_MAIN = RESIDENT / "section_operations/called_main.f90"
+
+
+class CalledLoops(NamedTuple):
+    """What becomes loops in a routine with a CALL in a loop, by line."""
+
+    routine: str
+    line: int
+    loops: str
+
+
+# The section stands in inner loops without a CALL.
+INNER_LOOPS = [
+    CalledLoops("fill_part", 26, "assignment"),
+    CalledLoops("scale_part", 40, "assignment"),
+    CalledLoops("sum_part", 55, "sum"),
+    CalledLoops("sum_whole", 71, "sum"),
+    CalledLoops("fill_one_loop", 85, "assignment"),
+    CalledLoops("fill_component", 98, "assignment"),
+]
+
+# The section stands directly beside the CALL.
+LOOPS_BESIDE_CALL = [
+    CalledLoops("fill_beside", 126, "assignment"),
+    CalledLoops("fill_whole_beside", 135, "assignment"),
+    CalledLoops("fill_component_beside", 145, "assignment"),
+    CalledLoops("fill_array_beside", 153, "assignment"),
+    CalledLoops("fill_beside_helper", 171, "assignment"),
+    CalledLoops("fill_beside_helper", 172, "sum"),
+]
+
+
+@pytest.mark.parametrize("expected", [INNER_LOOPS, LOOPS_BESIDE_CALL])
+def test_section_in_loop_with_call_becomes_entry(tmp_path, expected):
+    routines = {f"called::{found.routine}": None for found in expected}
+    prepared, _ = prepare_sources(tmp_path, (CALLED,), tuple(routines))
+    assert prepared["section_operations"] == [
+        {
+            "routine": f"called::{found.routine}",
+            "line": found.line,
+            "loops": [found.loops],
+            "source": str(CALLED),
+        }
+        for found in expected
+    ]
+    selection = prepared["selection"]
+    assert (selection["entries"], selection["rejected"]) == (len(routines), [])
+
+
+def test_section_of_constant_extent_in_inner_loops_stays_for_front_end(
+    tmp_path,
+):
+    prepared, _ = prepare_sources(
+        tmp_path, (CALLED,), ("called::fill_constant",)
+    )
+    assert prepared["section_operations"] == []
+    assert prepared["selection"]["entries"] == 1
+
+
+@pytest.mark.parametrize(
+    ("statement", "reason"),
+    [
+        (
+            "u(1:n,1,k) = u(2:n + 1,1,k)",
+            "it reads other elements of u than it assigns",
+        ),
+        (
+            """\
+where (u(1:n,1,k) > 0)
+  u(1:n,1,k) = 0
+end where""",
+            "it stands in a WHERE construct, which allows no loop",
+        ),
+        (
+            "u(1,1,k) = maxval(u(:,2,k))",
+            "maxval of reals in a nest: its loops cannot give the NaN or the infinity it gives where it takes no other element",
+        ),
+    ],
+)
+def test_section_that_stays_beside_call_has_reason(statement, reason):
+    source = CALLED.read_text()
+    old = "      u(1:n,1,k) = u(1:n,1,k) + ticks\n"
+    assert old in source
+    text, records = lower_section_operations(
+        source.replace(old, indent(statement, " " * 6) + "\n"),
+        ["called::fill_beside"],
+    )
+    assert [record.get("reason") for record in records] == [reason]
+    assert indent(statement, " " * 6) in text
+
+
+def test_calls_and_section_loops_keep_order(tmp_path):
+    text, _ = lower_section_operations(CALLED.read_text(), ["called::*"])
+    before, after = run_before_and_after(
+        tmp_path, CALLED.read_text(), CALLED_MAIN, text
+    )
+    assert after == before
+
+
+@pytest.mark.cuda
+def test_device_gives_values_of_loops_with_calls(tmp_path, resident_builder):
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (CALLED,),
+        {"main": CALLED_MAIN},
+        ("called::*",),
+    )
+    assert prepared["selection"]["rejected"] == []
+
+    # Each routine with host code launches in both iterations around the call,
+    # and the loop with the **Helper** launches once as a whole.
+    check_queue_modes(binaries, "main", tmp_path, launches=11 * 2 + 1)
 
 
 NORMS_SOURCE = RESIDENT / "section_operations/norms.f90"
