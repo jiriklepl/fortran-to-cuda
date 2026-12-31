@@ -289,12 +289,45 @@ READ = {
         do i = 1, 5
           totals(i) = 4 * x(i)
         end do
-        call fetch(place=2, value=p)
+        block
+          use switches
+          call fetch(place=2, value=p)
+        end block
         y(1) = p
         """,
         y=4,
+    ),
+    "generic_name_after_other_loop": Example(
+        """\
+        do i = 1, 5
+          totals(i) = 6 * x(i)
+        end do
+        do i = 1, 5
+          hist(i) = 2
+        end do
+        call fetch(2, p)
+        y(1) = p
+        """,
+        y=6,
         declarations="""\
-        use switches
+        use ones
+        integer :: p
+        """,
+    ),
+    "generic_name_in_other_branch": Example(
+        """\
+        if (k == 1) then
+          do i = 1, 5
+            totals(i) = 7 * x(i)
+          end do
+        else
+          call fetch(2, p)
+          y(1) = p
+        end if
+        """,
+        y=0,
+        declarations="""\
+        use ones
         integer :: p
         """,
     ),
@@ -599,6 +632,16 @@ READ |= {
         "array_saved_in_block",
     )
 }
+
+# The run of the routine above leaves 7 in ``totals``.
+READ["calls_generic_name_in_other_branch"] = Example(
+    """\
+    x(2) = 2
+    call generic_name_in_other_branch(x, y, s, hist, 1)
+    call generic_name_in_other_branch(x, y, s, hist, 2)
+    """,
+    y=14,
+)
 
 # Nothing reads the values that these Nests leave.
 UNREAD = {
