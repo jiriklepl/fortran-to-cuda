@@ -73,6 +73,7 @@ from compiler.frontend.syntax import (
     list_parts,
     list_prefix_specs,
     list_procedure_statement_names,
+    read_base_name,
     read_generic_binding,
     read_specific_binding,
     require_part,
@@ -95,6 +96,7 @@ from compiler.resident.routines import (
     read_routine_name,
     read_separate_attributes,
 )
+from compiler.scopes.resident_syntax import collect_assigned_names
 
 # Intrinsic functions whose result for arrays is the function of each element.
 ELEMENTAL = frozenset(
@@ -2360,6 +2362,11 @@ class Names(VisibleNames):
         if name in self.own and not saved and name not in self.named_inside:
             return Reach.NOTHING
         return Reach.CALLS
+
+    @cached_property
+    def assigned_inside(self) -> set[str]:
+        """The names of the variables that the routine's assignments change."""
+        return collect_assigned_names([self.node], target=read_base_name)
 
     @cached_property
     def named_inside(self) -> set[str]:

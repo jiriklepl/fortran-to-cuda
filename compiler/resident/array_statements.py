@@ -126,7 +126,6 @@ from compiler.scopes.numerical import VALUED_ELEMENTS
 from compiler.scopes.resident_syntax import (
     MANY_ASSIGNING,
     VARYING,
-    collect_assigned_names,
     collect_assigned_scalars,
     is_whole_axis,
 )
@@ -1500,7 +1499,8 @@ def _has_few_elements(section: _Section) -> bool:
 
     The front end refuses more than ``SCALARIZED_ELEMENTS``.
     """
-    if not section.first or not section.last or section.step is not None:
+    step = section.step or "1"
+    if not section.first or not section.last or not step.isdigit():
         return False
 
     first, last = (
@@ -1524,16 +1524,17 @@ def _shows_extent(section: _Section, names: Names) -> bool:
         _has_constant_extent(section, names)
         or _has_few_elements(section)
         or (
-            bool(section.first and section.last)
-            and _names_constants_only(section.first, names)
+            _names_constants_only(section.first, names)
             and _names_constants_only(section.last, names)
         )
     )
 
 
 def _names_constants_only(text: str, names: Names) -> bool:
-    """Check whether an expression names nothing but scalar constants."""
-    return all(
+    """
+    Check whether a bound is known and names nothing but scalar constants.
+    """
+    return bool(text) and all(
         _is_named_constant(item, names)
         for item in list_names_in(parse_alone(Fortran2003.Expr, text))
     )
@@ -1559,7 +1560,7 @@ def _is_held_by_value(name: str, names: Names) -> bool:
         return _is_short_input(name, variable, found, names)
 
     return names.is_private(name) and all(
-        bool(bound) and _names_constants_only(bound, names)
+        _names_constants_only(bound, names)
         for axis in found.axes
         for bound in axis
     )
@@ -1587,8 +1588,6 @@ def _is_short_input(
         or not normalize(declared.dtype).startswith(
             ("real", "integer", "doubleprecision")
         )
-        or name
-        in collect_assigned_names([names.scope.node], target=read_base_name)
     ):
         return False
 
@@ -1606,7 +1605,9 @@ def _is_short_input(
         if low is None or high is None:
             return False
         elements *= max(0, high - low + 1)
-    return 1 <= elements <= VALUED_ELEMENTS
+    return (
+        1 <= elements <= VALUED_ELEMENTS and name not in names.assigned_inside
+    )
 
 
 def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
@@ -1650,7 +1651,9 @@ def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
     return shaped
 
 
-def _runs_long(operands: Sequence[Base], names: Names) -> bool:
+def _runs_long(
+    operands: Sequence[Base], names: Names, in_nest: bool = True
+) -> bool:
     """
     Check whether some operand has an extent that is no known constant.
 
@@ -1658,10 +1661,11 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
     an extent that only the run decides.
     A SPREAD is judged by the reference it repeats.
 
-    None has beside whole dimensions of an array that an entry holds by value
-    (see ``_is_held_by_value``), since all operands have one shape.
-    Raises ``Unchanged`` where the bounds of another operand do not show that,
-    as in ``u(1:n) * g``: neither the front end nor loops can take the two.
+    In a nest (``in_nest``), the front end may still take the statement beside
+    an array that the entry holds by value (see ``_is_held_by_value``). The
+    answer is then no.
+    Raises ``Unchanged`` where neither the front end nor loops can take it, as
+    ``u(1:n) * g`` with such an array ``g``.
     """
     sources = [
         _read_spread(operand, names)[0]
@@ -1669,12 +1673,20 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
         else operand
         for operand in operands
     ]
-    held = [
-        source
+    fixed = all(
+        _has_constant_extent(section, names)
         for source in sources
-        if _is_held_by_value(read_base_name(source), names)
-    ]
-    others = [source for source in sources if source not in held]
+        for section in _read_declared_shape(source, names)
+    )
+    if fixed or not in_nest:
+        return not fixed
+
+    held, others = [], []
+    for source in sources:
+        by_value = _is_held_by_value(read_base_name(source), names)
+        (held if by_value else others).append(source)
+
+    # No loop can ask for the bounds of a whole array that is held.
     whole = next(filter(_takes_whole_axes, held), None)
     if whole is not None:
         if not _all_show_extents(others, names):
@@ -1683,16 +1695,20 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
             )
         return False
 
-    # Loops can hardly index an array that is held by value.
-    # The front end takes a part of one, such as ``t(1:3)``, beside sections
-    # that show their extents.
-    if held and _all_show_extents(sources, names):
-        return False
-
-    return not all(
-        _has_constant_extent(section, names)
-        for source in sources
-        for section in _read_declared_shape(source, names)
+    # Of a part, the front end takes one dimension from a constant on, such as
+    # ``t(1:3)``.
+    parts = [_read_declared_shape(source, names) for source in held]
+    return not (
+        parts
+        and all(
+            len(sections) == 1
+            and _names_constants_only(sections[0].first, names)
+            for sections in parts
+        )
+        and all(
+            len(_read_declared_shape(source, names)) == 1 for source in others
+        )
+        and _all_show_extents(sources, names)
     )
 
 
@@ -1887,7 +1903,7 @@ def _write_reduction(
         function == "sum" and parts[1] is None
     )
     if taken_if_fixed and not _runs_long(
-        [item for found in operands for item in found], names
+        [item for found in operands for item in found], names, not alone
     ):
         return None
 

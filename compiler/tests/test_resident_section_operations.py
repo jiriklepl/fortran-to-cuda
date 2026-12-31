@@ -506,6 +506,65 @@ def test_short_array_with_descriptor_gets_loops(tmp_path, array):
     assert entries == 1
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sum(width(1:nb*nb)*u(1:nb*nb,1))",
+        "sum(width*u(1:nb*nb,1))",
+        "sum(width)",
+    ],
+)
+def test_reduction_outside_nests_gets_loops_whatever_it_reads(value):
+    source = dedent(f"""\
+        module work
+          implicit none
+          integer, parameter :: nb = 2
+          integer :: width(nb*nb) = 2
+        contains
+        subroutine step(u, s)
+          integer, intent(in) :: u(:,:)
+          integer, intent(out) :: s
+          s = {value}
+        end subroutine
+        end module
+        """)
+    _, records = lower_section_operations(source, ["work::step"])
+    assert [record.get("loops") for record in records] == [["sum"]]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "x(1:nb*nb - 2,1:2,k) = g(1:2,1:2)",
+        "x(1:2,1,k) = h(first(k):first(k) + 1)",
+    ],
+    ids=["two dimensions", "start at run time"],
+)
+def test_part_of_held_array_that_front_end_refuses_gets_loops(
+    tmp_path, statement
+):
+    source = dedent(f"""\
+        module work
+          implicit none
+          integer, parameter :: nb = 2
+          real(8) :: g(2,2) = 1, h(3) = 1
+        contains
+        subroutine step(x, first, m)
+          real(8), intent(inout) :: x(:,:,:)
+          integer, intent(in) :: first(:), m
+          integer :: k
+          do k = 1, m
+            {statement}
+          end do
+        end subroutine
+        end module
+        """)
+    prepared, _ = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+    assert prepared["selection"]["entries"] == 1
+
+
 @pytest.mark.parametrize("bounds", ["1:n", "2:", ":n/2", "first(k):n"])
 def test_section_beside_array_held_by_value_stays_with_reason(tmp_path, bounds):
     record, entries = prepare_short_array(
