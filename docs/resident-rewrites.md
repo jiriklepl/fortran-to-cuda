@@ -72,8 +72,9 @@ A read of the same iteration's destination is allowed. A Nest that only reads th
 An OpenMP `PARALLEL DO` can supply independence for unresolved subscripts, including reads.
 Where this promise settles every conflict, the Entry tests no condition.
 It cannot override a proven conflict.
-`ORDERED`, `REDUCTION`, `ATOMIC` and `CRITICAL` can require ordering.
-With `num_threads(1)`, one thread runs the iterations in order, so there is no promise.
+`REDUCTION`, `ATOMIC` and `CRITICAL` can require ordering.
+With `num_threads`, `if` or `ordered`, one thread may run the iterations in order,
+so FTC [refuses the Routine](../compiler/README.md#refused-forms).
 Called Routines and their callees must have source bodies free of OpenMP for this promise to apply.
 
 ## Reductions
