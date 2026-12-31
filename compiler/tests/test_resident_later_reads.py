@@ -582,6 +582,36 @@ UNREAD = {
         y=3,
         launches=1,
     ),
+    "variable_beside_one_set_by_data": Example(
+        """\
+        block
+          integer :: p, calls
+          data calls /0/
+          PLAIN
+        end block
+        y(1) = x(2)
+        """,
+        y=2,
+        launches=1,
+    ),
+    # The array ends with the BLOCK, before the epoch does.
+    "array_beside_saved_variable": Example(
+        """\
+        block
+          integer :: w(5), calls
+          save calls
+          do i = 1, 5
+            w(i) = x(i) + 1
+          end do
+          do i = 1, 5
+            x(i) = 2 * w(i)
+          end do
+        end block
+        y(1) = x(2)
+        """,
+        y=4,
+        launches=1,
+    ),
     "other_variable_of_internal_routine": Example(
         """\
         PLAIN

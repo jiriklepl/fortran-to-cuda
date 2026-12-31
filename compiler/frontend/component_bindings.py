@@ -1278,12 +1278,6 @@ class _ConstructScopes:
         child.issues = self.analysis._read_specification(
             child, qualified=child.qualified
         )
-        if child.issues:
-            # Some statement besides the type declarations may keep a variable
-            # until the next call, as SAVE and DATA do.
-            for binding in child.bindings.values():
-                if "parameter" not in binding.attributes:
-                    binding.attributes |= {"save"}
         KindImports(self.analysis).import_into(child)
         evaluate_kinds(self.analysis.kind_expressions[start:])
         return child
