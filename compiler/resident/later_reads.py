@@ -126,8 +126,8 @@ class LaterReads:
             if kind_of(statement) in _DECLARATIVE:
                 continue
 
-            # The parser reads a statement function as an assignment. All stand
-            # before the first statement that runs.
+            # The parser reads a statement function as an assignment.
+            # All stand before the first statement that runs.
             if kind_of(statement) != "Assignment_Stmt" or not names.is_call(
                 target := get_assignment_target(statement)
             ):
