@@ -17,6 +17,8 @@ from compiler.tests.resident_application_support import (
 )
 from compiler.tests.source_paths import RESIDENT
 from compiler.tests.test_resident_threads import (
+    ARRAY_COLUMNS,
+    ARRAY_SWEEPS,
     COLUMNS,
     CONSTRUCTS,
     MAIN,
@@ -50,6 +52,9 @@ class ThreadCase(NamedTuple):
 
     main: str = MAIN.read_text()
 
+    # More modules, in a source of their own.
+    beside: str = ""
+
 
 BOTH = ("columns::column", "sweeps::sweep")
 
@@ -75,6 +80,15 @@ CASES = {
         COLUMNS + write_sweep(CONSTRUCTS["parallel do"]), BOTH, SWEEPS
     ),
     "both_shared": ThreadCase(SHARED + write_sweep(TEAMS), BOTH, SWEEPS),
+    "both_apart": ThreadCase(
+        ARRAY_COLUMNS,
+        BOTH,
+        SWEEPS,
+        MAIN.read_text()
+        .replace("q(:,:), expected", "expected")
+        .replace("sweep(q, m, n)", "sweep(m)"),
+        beside=ARRAY_SWEEPS,
+    ),
     # The loop of `driver` launches once for each column.
     "followed": ThreadCase(
         PLAIN + WORK.read_text(),
@@ -143,6 +157,11 @@ def write_group(cases: dict[str, ThreadCase]) -> ProgramGroup:
                 (f"epoch_{name}", True),
                 (f"outside_{name}", False),
             )
+        },
+        beside={
+            f"{name}.f90": name_modules(case.beside, name)
+            for name, case in cases.items()
+            if case.beside
         },
     )
 

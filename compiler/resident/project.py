@@ -834,7 +834,8 @@ class _Sources:
     sources.
 
     A text that a pass changes is written to ``rewritten/`` under the name of
-    the file it was read from; ``changed`` are the sources that a pass changed.
+    the file it was read from; ``changed`` are the sources that a pass changed
+    or that lost OpenMP directives.
     """
 
     def __init__(self, directory: Path, files: Iterable[_SourceFile]) -> None:
@@ -2438,11 +2439,12 @@ def _configure(
         ),
     )
 
-    sources.serialized = {
-        str(directive["routine"])
-        for item in configured["sources"]
-        for directive in item["serialized_directives"]
-    }
+    # A source that lost directives is written, even if nothing else changes it:
+    # the user's file still has the constructs of the selected routines.
+    for original, item in zip(originals, configured["sources"], strict=True):
+        for directive in item["serialized_directives"]:
+            sources.serialized.add(str(directive["routine"]))
+            sources.changed.add(original)
 
     for original in originals:
         text = sources.texts[original]
@@ -2477,8 +2479,8 @@ class _FinalTexts(NamedTuple):
     # The text of each source with the entry calls in place, by original path.
     texts: dict[Path, str]
 
-    # The sources that a pass, the entry calls, the lent storage or the edit
-    # changed.
+    # The sources that lost OpenMP directives, or that a pass, the entry calls,
+    # the lent storage or the edit changed.
     touched: set[Path]
 
 
@@ -2890,9 +2892,8 @@ def _write_sources(
     (``finish`` gets a source's original path and its text). An error in a
     directive names its line as ``name_lines(original, text)`` names the lines
     of a source's text.
-    In a changed source, the ``checked`` routines stop the program where several
-    threads call them (see ``write_thread_checks``). Any other source stays as
-    the user wrote it, with its OpenMP directives.
+    The ``checked`` routines stop the program where several threads call them
+    (see ``write_thread_checks``). None of them is in an unchanged source.
 
     Returns one record per source and the number of directives expanded.
     """

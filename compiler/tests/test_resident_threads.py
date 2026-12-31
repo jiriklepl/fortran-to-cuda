@@ -1147,22 +1147,59 @@ def test_check_covers_copies_of_routine_that_lost_directives(
     check_prepared_fortran(tmp_path, prepared)
 
 
-def test_unchanged_source_keeps_directives_without_check(tmp_path):
-    columns = dedent("""\
-        module columns
-        integer :: total = 0
-        contains
-        subroutine column()
-        !$omp critical
-        total = total + 1
-        !$omp end critical
-        end subroutine
-        end module
-        """)
-    _, texts = prepare_sources(
-        tmp_path, {"columns.f90": columns, "share.f90": RUNNING}, COLUMN
+# `sweep` triples the columns of a module array.
+# It has no array of its own, so only its directive changes.
+ARRAY_COLUMNS = dedent("""\
+    module columns
+    implicit none
+    real(8), allocatable :: q(:,:)
+    contains
+    subroutine column(j)
+    integer, intent(in) :: j
+    real(8) :: f(size(q, 1))
+    integer :: k
+    do k = 1, size(q, 1)
+      f(k) = 2*q(k,j)
+    end do
+    do k = 1, size(q, 1)
+      q(k,j) = q(k,j) + f(k)
+    end do
+    end subroutine
+    end module
+    """)
+ARRAY_SWEEPS = dedent("""\
+    module sweeps
+    use columns
+    implicit none
+    contains
+    subroutine sweep(m)
+    integer, intent(in) :: m
+    integer :: j
+    !$omp parallel do
+    do j = 1, m
+      call column(j)
+    end do
+    end subroutine
+    end module
+    """)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"routines": ("columns::column", "sweeps::sweep")},
+        {"routines": (), "reach": ("sweeps::sweep",)},
+    ],
+)
+def test_source_loses_directives_without_other_change(tmp_path, selection):
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {"columns.f90": ARRAY_COLUMNS, "sweeps.f90": ARRAY_SWEEPS},
+        **selection,
     )
-    assert texts["columns.f90"] == columns
+    assert prepared["selection"]["entries"] == 1
+    assert "!$omp" not in texts["sweeps.f90"]
+    check_prepared_fortran(tmp_path, prepared)
 
 
 # Threads of `sweep` call C code.
