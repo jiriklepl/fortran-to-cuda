@@ -722,6 +722,23 @@ UNREAD = {
         integer :: p
         """,
     ),
+    # The ``fetch`` of the module runs, though USE brings another nearby.
+    # It reads what the Nest left on the device.
+    "generic_name_of_module_behind_use": Example(
+        """\
+        do i = 1, 5
+          totals(i) = 3 * x(i)
+        end do
+        call fetch(2, p)
+        y(1) = p
+        """,
+        y=3,
+        launches=1,
+        declarations="""\
+        use switches
+        integer :: p
+        """,
+    ),
     "literal_beside_defined_assignment": Example(
         """\
         PLAIN
