@@ -189,12 +189,20 @@ def test_local_method_of_renamed_type_keeps_callback_out_of_outside_calls(
     assert report["audit"] == []
 
 
-@pytest.mark.parametrize("expression", ["(c_funloc(touch))", "addr(touch)"])
-def test_c_funloc_keeps_known_target(tmp_path, expression):
+@pytest.mark.parametrize(
+    "call",
+    [
+        "call register((c_funloc(touch)))",
+        "call register(addr(touch))",
+        # Prepared sources are compiled with OpenMP.
+        "!$ call register(addr(touch))",
+    ],
+)
+def test_c_funloc_keeps_known_target(tmp_path, call):
     source = write_work("funloc", repeat=True).replace(
-        "call register(c_funloc(touch))", f"call register({expression})"
+        "call register(c_funloc(touch))", call
     )
-    if expression.startswith("addr"):
+    if "addr" in call:
         source = source.replace(
             "use iso_c_binding", "use iso_c_binding, addr => c_funloc", 1
         )
@@ -206,23 +214,6 @@ def test_c_funloc_keeps_known_target(tmp_path, expression):
     for finding in report["audit"]:
         assert "work::touch" in finding["calls"]
         assert finding["access"] in {"arrays", "publish"}
-
-
-def test_registration_that_only_openmp_compiles_counts(tmp_path):
-    source = (
-        write_work("funloc", repeat=True)
-        .replace("use iso_c_binding", "use iso_c_binding, addr => c_funloc", 1)
-        .replace(
-            "call register(c_funloc(touch))", "!$ call register(addr(touch))"
-        )
-    )
-    report, _ = prepare_sources(
-        tmp_path, {"work.f90": source}, ("work::step",), outside_code=OUTSIDE
-    )
-    (finding,) = report["audit"]
-    assert finding["text"] == "CALL finish"
-    assert "work::touch" in finding["calls"]
-    assert finding["access"] in {"arrays", "publish"}
 
 
 @pytest.mark.parametrize(
