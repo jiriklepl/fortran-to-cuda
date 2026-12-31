@@ -2069,7 +2069,8 @@ def _prove_under_condition(
     Prove the model's region independent under a condition on its starting
     values.
 
-    Returns None where its iterations are independent under no condition.
+    Returns None where no useful condition makes its iterations independent
+    (see ``find_independence_condition``).
 
     The condition allows no parameter values for which a conflict pairs two
     iterations, and that is all that restricting the model to those values
