@@ -54,10 +54,12 @@ def find_helper_of(
     analysis: SourceEffects, routine: Routine, name: Base
 ) -> Routine | None:
     """
-    Find the helper that a name of a routine calls, where it can call only one.
+    Find the helper that a name of a routine calls, where only one is a
+    candidate.
 
     Returns None for any other name. A BLOCK around the name may give it another
-    meaning than the routine does.
+    meaning than the routine does. A generic name may call a routine that is
+    missing among the candidates (see ``SourceEffects._list_candidates``).
     """
     scope = find_source_scope(analysis, name, routine.scope)
     candidates = analysis._list_candidates(scope, name)

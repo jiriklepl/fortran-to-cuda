@@ -1065,8 +1065,12 @@ class SourceEffects:
 
     def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
         """
-        List the routines a name may mean, including each specific of a
-        generic interface. Return an empty list for an unresolved name.
+        List the routines a name may mean. Return an empty list for an
+        unresolved name.
+
+        For a generic name, they are what the interfaces of the innermost scope
+        that has it list, each taken for a routine of that scope's module. What
+        USE or a host adds to these interfaces is missing.
         """
         name = str(name).lower()
         while True:
