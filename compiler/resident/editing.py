@@ -91,6 +91,11 @@ class Prefix:
     # run-time extent in a nest becomes.
     SECTION_LOOP = "fort_aop"
 
+    # What stands for a component while an assignment that names it becomes
+    # loops (see ``component_names``).
+    # No source gets one.
+    COMPONENT = "fort_cmp"
+
     # The loop variables of the nest that an array assignment naming a private
     # array becomes.
     PRIVATE_NEST = "fort_prv"

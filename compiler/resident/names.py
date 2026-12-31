@@ -16,6 +16,7 @@ import re
 from collections.abc import (
     Callable,
     Collection,
+    Hashable,
     Iterable,
     Iterator,
     Mapping,
@@ -1575,6 +1576,11 @@ class Names(VisibleNames):
         self.dummies = set(list_dummy_names(scope.node))
         self.node = scope.node
 
+    @property
+    def own_scope(self) -> _Scope:
+        """What the routine itself declares and brings."""
+        return self.scopes[0]
+
     def look_at(self, at: Base) -> VisibleNames:
         """Look up names from enclosing BLOCKs out to the routine and hosts."""
         blocks = tuple(self.scope.list_blocks_at(at))
@@ -2135,6 +2141,44 @@ class Names(VisibleNames):
                 return None
             found = Located(selected.owner.module, selected.declaration)
         return found
+
+    def drop_parent_components(self, path: Sequence[str]) -> tuple[str, ...]:
+        """
+        Leave the parent components out of a path that ``locate_component``
+        takes.
+
+        ``d%base%u`` and ``d%u`` name one component where the type of ``d``
+        extends ``base``: both paths give ``("d", "u")``.
+        """
+        kept = [path[0]]
+        for end, name in enumerate(path[1:], 1):
+            holder = self.locate_component(path[:end])
+            selected = (
+                None
+                if holder is None
+                else self._find_component(
+                    holder.module,
+                    read_derived_type_name(holder.declaration.dtype),
+                    name,
+                )
+            )
+            if selected is None or selected.owner.value.parent != name:
+                kept.append(name)
+        return tuple(kept)
+
+    def identify(self, path: Sequence[str]) -> tuple[Hashable, ...]:
+        """
+        Identify what a path that ``locate_component`` takes selects.
+
+        All paths to it give the same: two names can mean one variable, after
+        USE statements that rename it, and parent components can be left out.
+        """
+        holder, *selected = self.drop_parent_components(path)
+        variable = self.find_variable(holder)
+        return (
+            variable if isinstance(variable, Variable) else holder,
+            *selected,
+        )
 
     def has_trivial_finalization(self, declared: Declaration) -> bool:
         """

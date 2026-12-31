@@ -102,6 +102,7 @@ from compiler.scopes.resident_splice import (
     collect_bound_resources,
     may_be_kept,
     may_hold_kept,
+    only_releases,
     splice_resident_entries,
 )
 from compiler.scopes.resident_syntax import (
@@ -143,7 +144,10 @@ _PLACE = "place"
 # The kinds of access the audit gives host code: to the arrays it touches, to
 # every value (all come back first), or none (the values stop being kept on the
 # device).
+# Where the storage or the old values of all arrays end, the domain forgets
+# them and moves nothing.
 ARRAYS, PUBLISH, LEAVE = "arrays", "publish", "leave"
+RELEASE = "release"
 
 
 class Need(NamedTuple):
@@ -429,6 +433,10 @@ class HostAudit:
         # names (``inside``).
         self.fields = collect_bound_fields(packages)
 
+        # Those that Entries gather from the elements of an array.
+        # The address of an element does not find the gathered copy.
+        self.element_fields = collect_bound_fields(packages, elements=True)
+
         # A component whose owner the caller cannot name may still be
         # kept through a Dummy argument or a pointer.
         # Direct field bindings are already checked against "inside".
@@ -558,6 +566,7 @@ class HostAudit:
                 opaque
                 or record["opaque"]
                 or not self.fields.isdisjoint(record.get("inside", ()))
+                or not self.fields.isdisjoint(record.get("addressed", ()))
             )
             handed_on = all(self.is_covered(call) for call in record["calls"])
             for root, item in record["outside"].items():
@@ -572,6 +581,21 @@ class HostAudit:
                     released=known["released"] or item["released"],
                 )
         return found, opaque
+
+    def _leaves_ended_arrays(self, calls: Iterable[str]) -> bool:
+        """
+        Tell whether a call may leave the domain an array that has ended.
+
+        A host routine behind it can hand an entry an array of its own.
+        """
+        return any(
+            self.reaches(taker)
+            for name in compute_closure(
+                calls,
+                lambda name: self.forwarders.get(name, {}).get("calls", ()),
+            )
+            for taker in self.forwarders.get(name, {}).get("hands_own", ())
+        )
 
     def find_need(self, code: Mapping[str, Any]) -> Need | None:
         """Find what a piece of host code needs; None where it needs nothing."""
@@ -615,8 +639,9 @@ class HostAudit:
                 and code.get("indirect_allocation", False)
             )
             or not self.fields.isdisjoint(code.get("inside", ()))
+            or not self.element_fields.isdisjoint(code.get("addressed", ()))
         )
-        forgets = False
+        forgets = self._leaves_ended_arrays(code["calls"])
 
         # The arrays that routines behind the calls touch on their own, where
         # the code cannot see when.
@@ -774,6 +799,9 @@ class HostAudit:
             # Judge it before moving access into the branch.
             if condition and not action:
                 code["action_only"] = self.find_need(condition) is None
+
+            if need.access == ARRAYS and only_releases(code, self.bound):
+                finding["access"] = RELEASE
 
             # Keep the fallback for an unseen caller.
             # Only skip it if ordinary dispatch needs no Host access.
@@ -2519,7 +2547,12 @@ def _apply_need(code: Mapping[str, Any], need: Need | None) -> dict[str, Any]:
 def _list_copied_calls(
     calls: Iterable[dict[str, Any]], judge: HostAudit
 ) -> list[dict[str, Any]]:
-    """End the stay for untracked components only where Entries can run."""
+    """
+    List the calls that manage copies of their own or end the stay.
+
+    For an untracked component, a section or a value, the stay ends only where
+    Entries can run: they alone keep a copy of it.
+    """
     result = []
     for call in calls:
         # An Opaque call can reach any Entry.
@@ -2529,7 +2562,11 @@ def _list_copied_calls(
         ):
             reason = "cannot track " + ", ".join(call["untracked"])
             result.append({**call, "leave": reason, "arguments": []})
-        elif call["arguments"]:
+        elif call["arguments"] and (
+            "leave" not in call
+            or any(item["whole"] for item in call["arguments"])
+            or any(judge.reaches(name) for name in call["callees"])
+        ):
             result.append(call)
     return result
 
