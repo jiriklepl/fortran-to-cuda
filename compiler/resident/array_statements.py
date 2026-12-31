@@ -1494,8 +1494,8 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
 
 def _has_few_elements(section: _Section) -> bool:
     """
-    Check whether a dimension has a small number of elements, whatever stands
-    in its bounds: three for ``first(i):first(i) + 2``.
+    Check whether the bounds of a dimension are a small number of elements
+    apart, whatever stands in them, as in ``first(i):first(i) + 2``.
 
     The front end refuses more than ``SCALARIZED_ELEMENTS``.
     """
@@ -1523,9 +1523,9 @@ def _shows_extent(section: _Section, names: Names) -> bool:
     return (
         _has_constant_extent(section, names)
         or _has_few_elements(section)
-        or (
-            _names_constants_only(section.first, names)
-            and _names_constants_only(section.last, names)
+        or all(
+            _names_constants_only(bound, names)
+            for bound in (section.first, section.last, section.step or "1")
         )
     )
 
@@ -1651,56 +1651,56 @@ def _read_declared_shape(reference: Base, names: Names) -> list[_Section]:
     return shaped
 
 
-def _runs_long(
-    operands: Sequence[Base], names: Names, in_nest: bool = True
-) -> bool:
+def _runs_long(operands: Sequence[Base], names: Names) -> bool:
     """
     Check whether some operand has an extent that is no known constant.
 
     Such an operand is no fixed vector: one of the dimensions it runs over has
     an extent that only the run decides.
     A SPREAD is judged by the reference it repeats.
-
-    In a nest (``in_nest``), the front end may still take the statement beside
-    an array that the entry holds by value (see ``_is_held_by_value``). The
-    answer is then no.
-    Raises ``Unchanged`` where neither the front end nor loops can take it, as
-    ``u(1:n) * g`` with such an array ``g``.
     """
-    sources = [
-        _read_spread(operand, names)[0]
-        if kind_of(operand) == "Intrinsic_Function_Reference"
-        else operand
-        for operand in operands
-    ]
-    fixed = all(
-        _has_constant_extent(section, names)
-        for source in sources
-        for section in _read_declared_shape(source, names)
-    )
-    if fixed or not in_nest:
-        return not fixed
+    for operand in operands:
+        source = (
+            _read_spread(operand, names)[0]
+            if kind_of(operand) == "Intrinsic_Function_Reference"
+            else operand
+        )
+        if not all(
+            _has_constant_extent(section, names)
+            for section in _read_declared_shape(source, names)
+        ):
+            return True
+    return False
 
-    held, others = [], []
-    for source in sources:
+
+def _takes_beside_held(operands: Sequence[Base], names: Names) -> bool:
+    """
+    Check whether the front end takes array operands beside one that an entry
+    holds by value, although ``_runs_long`` does not know their extents.
+
+    It takes a whole such array beside operands of constant extent, and of a
+    part one dimension from a constant on (see ``_is_held_by_value``):
+    ``t(1:3) * w(first(i):first(i) + 2)``.
+    """
+    held: list[Base] = []
+    others: list[Base] = []
+    for operand in operands:
+        source = (
+            _read_spread(operand, names)[0]
+            if kind_of(operand) == "Intrinsic_Function_Reference"
+            else operand
+        )
         by_value = _is_held_by_value(read_base_name(source), names)
         (held if by_value else others).append(source)
 
-    # No loop can ask for the bounds of a whole array that is held.
-    whole = next(filter(_takes_whole_axes, held), None)
-    if whole is not None:
-        if not _all_show_extents(others, names):
-            raise Unchanged(
-                f"an entry gets {read_base_name(whole)} as values, and no loop can ask for its bounds"
-            )
+    if not held or not _all_show_extents(others, names):
         return False
+    if any(map(_takes_whole_axes, held)):
+        return True
 
-    # Of a part, the front end takes one dimension from a constant on, such as
-    # ``t(1:3)``.
     parts = [_read_declared_shape(source, names) for source in held]
-    return not (
-        parts
-        and all(
+    return (
+        all(
             len(sections) == 1
             and _names_constants_only(sections[0].first, names)
             for sections in parts
@@ -1708,7 +1708,7 @@ def _runs_long(
         and all(
             len(_read_declared_shape(source, names)) == 1 for source in others
         )
-        and _all_show_extents(sources, names)
+        and _all_show_extents(held, names)
     )
 
 
@@ -1827,7 +1827,12 @@ def _read_element_type(arguments: Iterable[Base], names: Names) -> str:
 
 
 def _write_reduction(
-    call: Base, names: Names, number: int, indent: str, alone: bool = False
+    call: Base,
+    names: Names,
+    number: int,
+    indent: str,
+    alone: bool = False,
+    below_call: bool = False,
 ) -> _Written | None:
     """
     Write the loops that compute an array reduction into a scalar.
@@ -1857,6 +1862,9 @@ def _write_reduction(
         if (fort_aop1 == -huge(fort_aop1)) fort_aop1 = MAXVAL(ABS(a))
 
     In a nest, where that cannot be, it stays as it is.
+
+    With ``below_call``, the front end keeps what it takes (see
+    ``_write_section_statement``).
     """
     function = get_reference_name(call)
     keywords = _REDUCTIONS[function]
@@ -1902,8 +1910,10 @@ def _write_reduction(
     taken_if_fixed = function == "dot_product" or (
         function == "sum" and parts[1] is None
     )
-    if taken_if_fixed and not _runs_long(
-        [item for found in operands for item in found], names, not alone
+    combined = [item for found in operands for item in found]
+    if taken_if_fixed and (
+        not _runs_long(combined, names)
+        or (below_call and _takes_beside_held(combined, names))
     ):
         return None
 
@@ -2194,7 +2204,9 @@ def _assigns_component_section(assignment: Base) -> bool:
     )
 
 
-def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
+def _needs_loops(
+    named: NamedComponents, reductions: Collection[str], below_call: bool
+) -> bool:
     """
     Check whether an assignment names a section that the front end cannot take.
 
@@ -2202,6 +2214,8 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
     It writes the loops of ``u(:, i) = b(:, i)`` itself, but none for a
     statement that assigns or combines components.
     ``reductions`` names the scalars that replace reductions in the value.
+    With ``below_call``, the front end also keeps what it takes only as it
+    stands (see ``_takes_beside_held``).
     """
     names = named.names
     target = get_assignment_target(named.assignment)
@@ -2229,8 +2243,11 @@ def _needs_loops(named: NamedComponents, reductions: Collection[str]) -> bool:
         operands: list[Base] = []
         with suppress(Unchanged):
             _collect_operands(value, names, operands, reductions=reductions)
-        return _runs_long(
-            [*partial, *filter(_takes_whole_axes, operands)], names
+        return _runs_long(partial, names) and not (
+            below_call
+            and _takes_beside_held(
+                [*partial, *filter(_takes_whole_axes, operands)], names
+            )
         )
 
     if not sections or not _assigns_array(named.assignment, names):
@@ -2288,6 +2305,7 @@ def _write_section_loops(
     reductions: Mapping[str, str],
     number: int,
     indent: str,
+    below_call: bool = False,
 ) -> LoopNest | None:
     """
     Write the loops of an assignment to a section in a nest.
@@ -2300,7 +2318,7 @@ def _write_section_loops(
     """
     named = name_components(assignment, names)
     try:
-        if not _needs_loops(named, reductions):
+        if not _needs_loops(named, reductions, below_call):
             return None
 
         made = write_nest(
@@ -2336,6 +2354,7 @@ def _write_section_statement(
     indent: str,
     nested: bool = True,
     alone: bool = False,
+    below_call: bool = False,
 ) -> _Written | None:
     """
     Write one assignment with its array operations of run-time extent as loops.
@@ -2349,6 +2368,10 @@ def _write_section_statement(
     (``alone``), and an array assignment is ``lower_array_statements``'s unless
     it assigns a component.
 
+    With ``below_call``, a loop around the nest holds a CALL. The front end
+    then keeps a statement that it takes only as it stands (see
+    ``_takes_beside_held``).
+
     Returns None where the statement holds no such operation.
     Raises ``Unchanged``, with the reason, where one has to stay.
     """
@@ -2357,12 +2380,24 @@ def _write_section_statement(
         while numbers.next in reserved:
             numbers.take()
 
+    # Where the assignment needs loops, so do its reductions.
+    leaves_reductions = (
+        below_call
+        and not _assigns_component_section(statement)
+        and (
+            not _assigns_array(statement, names)
+            or _all_show_extents([get_assignment_target(statement)], names)
+        )
+    )
+
     written = _Written([], [], [], [])
     reductions: dict[str, str] = {}
     text = collapse_blanks(statement)
     for call in _list_outermost_reductions(statement.items[2]):
         skip_reserved()
-        reduced = _write_reduction(call, names, numbers.next, indent, alone)
+        reduced = _write_reduction(
+            call, names, numbers.next, indent, alone, leaves_reductions
+        )
         if reduced is None:
             continue
 
@@ -2401,6 +2436,7 @@ def _write_section_statement(
         reductions,
         numbers.next,
         indent,
+        below_call,
     )
     if made is not None:
         numbers.take()
@@ -2480,6 +2516,15 @@ def _is_section_operation(statement: Base, names: Names, nested: bool) -> bool:
     except Unchanged:
         return True
     return written is not None
+
+
+def _list_outermost_loops(node: Base) -> Iterator[Base]:
+    """List the loops below a node that stand in no other one."""
+    for child in list_children(node):
+        if kind_of(child) == LOOP:
+            yield child
+        elif isinstance(child, Base):
+            yield from _list_outermost_loops(child)
 
 
 def _is_in_loop(node: Base, top: Base) -> bool:
@@ -2597,6 +2642,14 @@ def lower_section_operations(
             id(item) for item in _list_outside_nests(execution.content)
         }
 
+        # What stands in an outermost loop that holds a CALL.
+        below_calls = {
+            id(item)
+            for loop in _list_outermost_loops(execution)
+            if walk(loop, Fortran2003.Call_Stmt)
+            for item in walk(loop)
+        }
+
         integers: list[str] = []
         declarations: list[str] = []
         for node in walk(execution):
@@ -2644,6 +2697,7 @@ def lower_section_operations(
                         inner,
                         nested=not alone,
                         alone=alone,
+                        below_call=not alone and id(node) in below_calls,
                     )
 
                 # A section assignment in a WHERE or FORALL construct beside a

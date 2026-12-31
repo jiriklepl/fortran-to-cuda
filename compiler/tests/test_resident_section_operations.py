@@ -454,6 +454,8 @@ class ShortArray(NamedTuple):
     # Where another module declares the array.
     imported: bool = False
 
+    target: str = "u(1:n,k)"
+
 
 # An entry gets a descriptor of these, so loops can run over them.
 WITH_DESCRIPTOR = {
@@ -482,11 +484,12 @@ def prepare_short_array(directory, array):
           integer, intent(in) :: first(:), n, m
           integer :: k
           do k = 1, m
-            u(1:n,k) = {value}
+            {target} = {value}
           end do
         end subroutine
         end module
         """).format(
+        target=array.target,
         imported=array.declaration if array.imported else "",
         renamed=", only: width => weights" if array.imported else "",
         own="" if array.imported else array.declaration,
@@ -565,16 +568,20 @@ def test_part_of_held_array_that_front_end_refuses_gets_loops(
     assert prepared["selection"]["entries"] == 1
 
 
-@pytest.mark.parametrize("bounds", ["1:n", "2:", ":n/2", "first(k):n"])
-def test_section_beside_array_held_by_value_stays_with_reason(tmp_path, bounds):
+# The entry gets `width` as values, so the loops of the SUM stay on the host.
+# Those of the assignment are an Entry of their own.
+@pytest.mark.parametrize("target", ["u(1:n,k)", "u(:,k)"])
+def test_assignment_beside_reduction_of_held_array_is_entry(tmp_path, target):
     record, entries = prepare_short_array(
         tmp_path,
-        ShortArray("real(8) :: width(3) = 2", f"u({bounds},k)*width"),
+        ShortArray(
+            "real(8) :: width(3) = 2",
+            f"{target}*sum(width(1:3)*u(first(k):first(k) + 2,k))",
+            target=target,
+        ),
     )
-    assert record.get("reason") == (
-        "an entry gets width as values, and no loop can ask for its bounds"
-    )
-    assert entries == 0
+    assert record.get("loops", [])[0] == "sum"
+    assert entries == 1
 
 
 @pytest.mark.parametrize(
@@ -662,17 +669,25 @@ CONSTANT_SHAPE = dedent("""\
       use sizes, only: g, h
       implicit none
       integer, parameter :: nb = 2
+      integer :: ticks = 0
     contains
+    subroutine tick(k)
+      integer, intent(in) :: k
+      ticks = ticks + k
+    end subroutine
     subroutine step(v, w, first, m)
-      real(8), intent(out) :: v(:)
+      real(8), intent(inout) :: v(:)
       real(8), intent(in) :: w(:,:)
       integer, intent(in) :: first(:), m
       real(8) :: t(nb*nb), c(nb*nb,2)
-      integer :: j
-      do j = 1, m
-        t(:) = w(1,j)
-        c(:,2) = t
-        v(j) = {value} + t(1)
+      integer :: j, k
+      do k = 1, 2
+        call tick(k)
+        do j = 1, m
+          t(:) = w(1,j)
+          c(:,2) = t
+          v(j) = {value} + t(1)
+        end do
       end do
     end subroutine
     end module
@@ -693,7 +708,7 @@ CONSTANT_SHAPE = dedent("""\
         "dot_product(h, w(1:3,j))",
     ],
 )
-def test_front_end_takes_whole_array_of_constant_shape(tmp_path, value):
+def test_front_end_keeps_array_of_constant_shape_below_call(tmp_path, value):
     source = CONSTANT_SHAPE.format(value=value)
     prepared, _ = prepare_sources(
         tmp_path, {"work.f90": source}, ("work::step",)
