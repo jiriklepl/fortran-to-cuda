@@ -85,6 +85,10 @@ _CALLED = dedent("""\
       integer, intent(out) :: values(n)
       values = 3
     end subroutine
+    integer function get_next(value)
+      integer, intent(in) :: value
+      get_next = value + 100
+    end function
     """)
 
 # Internal routines that name ``p``.
@@ -620,6 +624,37 @@ UNREAD = {
         y=3,
         launches=1,
         internal=_SHOW.replace("y(1)", "integer :: p\n  p = 3\n  y(1)"),
+    ),
+    # The module has a function of this name too, so the second Nest stays on
+    # the host.
+    "generic_name_in_later_nest": Example(
+        """\
+        if (k == 1) then
+          PLAIN
+          do i = 1, 5
+            p = get(x(i))
+            hist(i) = p
+          end do
+          y(1) = hist(1)
+        else
+          y(1) = p
+        end if
+        """,
+        y=6,
+        launches=1,
+        declarations="""\
+        integer :: p
+        interface get
+          procedure get_next
+        end interface
+        """,
+        internal=dedent("""\
+            contains
+            pure integer function get_next(value)
+              integer, intent(in) :: value
+              get_next = value + 1
+            end function
+            """),
     ),
     "routine_that_sets_scalar": Example(
         """\

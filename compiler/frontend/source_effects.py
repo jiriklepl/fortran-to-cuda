@@ -1059,9 +1059,33 @@ class SourceEffects:
             )
 
         if name in scope.generics:
-            return [m + "::" + p for m, p in scope.generics[name]]
+            found = [m + "::" + p for m, p in scope.generics[name]]
+            unsure = any(
+                self._may_name_other_routine(scope, *specific)
+                for specific in scope.generics[name]
+            )
+            if unsure:
+                found.append("::".join((_UNRESOLVED, scope.module, name)))
+            return found
 
         return None
+
+    def _may_name_other_routine(
+        self, scope: Scope, module: str, name: str
+    ) -> bool:
+        """
+        Tell whether an interface of a scope may name another routine by
+        ``name`` than the one that ``module`` writes: an internal routine, or
+        one that USE brings.
+        """
+        if name in scope.routines:
+            meant = [scope.routines[name]]
+        elif name in scope.generics:
+            # The lookup finds the generic instead.
+            meant = []
+        else:
+            meant = self._list_candidates(scope, name)
+        return meant != [f"{module}::{name}"]
 
     def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
         """
@@ -1069,8 +1093,9 @@ class SourceEffects:
         unresolved name.
 
         For a generic name, they are what the interfaces of the innermost scope
-        that has it list, each taken for a routine of that scope's module. What
-        USE or a host adds to these interfaces is missing.
+        that has it list, each taken for a routine of that scope's module. Where
+        one may be another routine, an unresolved name is added. What USE or a
+        host adds to these interfaces is missing.
         """
         name = str(name).lower()
         while True:
