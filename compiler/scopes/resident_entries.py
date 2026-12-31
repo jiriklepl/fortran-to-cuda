@@ -62,7 +62,7 @@ from compiler.scopes.resident_records import (
 )
 from compiler.scopes.resident_syntax import DO_CONSTRUCT, OPAQUE
 from compiler.scopes.resident_temporaries import _list_temporaries
-from compiler.scopes.resident_threads import (
+from compiler.scopes.threaded_routines import (
     ThreadedRoutines,
     find_threaded_routines,
 )

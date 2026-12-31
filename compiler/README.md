@@ -471,7 +471,7 @@ or [Entry generation](emission/driver.py).
 | Step | Work | Start with |
 | --- | --- | --- |
 | `reach` | Follow calls from the Routines in `reach`, if the selection has any | `list_reached_routines` in [`scopes/resident_entries.py`](scopes/resident_entries.py) |
-| `configure` | Preprocess the sources, apply `[[rewrite]]` edits and leave out [Threaded routines](../docs/residency.md#threads) | [`resident/configure.py`](resident/configure.py), [`scopes/resident_threads.py`](scopes/resident_threads.py) |
+| `configure` | Preprocess the sources, apply `[[rewrite]]` edits and leave out [Threaded routines](../docs/residency.md#threads) | [`resident/configure.py`](resident/configure.py), [`scopes/threaded_routines.py`](scopes/threaded_routines.py) |
 | `rewrite` | Run each source pass on the Fortran text | `rewrite_sources` in `resident/project.py` |
 | `export` | Choose Nests and write their Entries as Fortran | `export_resident_entries` in `scopes/resident_entries.py` |
 | `compile` | Compile Entries to CUDA and keep Nests that fail on the host | [`scopes/resident_compile.py`](scopes/resident_compile.py) |

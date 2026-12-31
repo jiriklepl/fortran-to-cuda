@@ -16,7 +16,7 @@ from compiler.tests.resident_application_support import (
     run_program,
 )
 from compiler.tests.source_paths import RESIDENT
-from compiler.tests.test_resident_threads import (
+from compiler.tests.test_threaded_routines import (
     ARRAY_COLUMNS,
     ARRAY_SWEEPS,
     COLUMNS,

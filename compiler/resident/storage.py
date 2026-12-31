@@ -531,7 +531,7 @@ def keep_automatic_arrays(
     give may be left for each iteration to have its own (see
     ``_is_left_private``). Other arrays of constant size count as automatic.
     ``threaded`` are the **Threaded routines** (see
-    ``resident_threads.find_threaded_routines``).
+    ``threaded_routines.find_threaded_routines``).
     Returns the new text and a record per array.
 
     These arrays stay as they are:
