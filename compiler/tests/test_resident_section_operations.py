@@ -667,6 +667,8 @@ FIXED_BELOW_CALL = [
         v(k) = sum(w(first(k):first(k) + 2,k))
         u(1:3,k) = g"""),
     "u((k - 1)*nb + 1:k*nb,i) = g",
+    "u((k - 1)*np + 1:k*np,i) = g",
+    "v(k) = sum(g*u((k - 1)*np + 1:k*np,i))",
     "u(first(k):first(k) + nb - 1,k) = g",
     "u(first(k) + 2:first(k):-1,k) = g",
     "u(1:3,k) = g*sum(g*w(first(k):first(k) + 2,k))/size(w, 1)",
@@ -677,6 +679,9 @@ FIXED_BELOW_CALL = [
     "u(first(k):first((k)) + 2,k) = g",
     "u(k/nb:k/3 + 2,k) = g",
     "u(k*k:k**2 + 2,k) = g",
+    # The value of the inquiry is not known.
+    "d%u(1:kind(1d0) - 5,k) = g",
+    "d%u(k:k + kind(1d0) - 6,k) = g",
 ]
 
 # Only the run decides an extent of these.
@@ -691,6 +696,14 @@ OPEN_BELOW_CALL = [
     "u(1:size(u, dim=1),k) = 0",
     "u(2:,k) = 0",
     "u(:,k) = 2*d%v",
+    "u(1:size(d%v),k) = 0",
+    "u(1:nint(0.5d0*m),k) = 0",
+    # Inquiries about a type alone.
+    "d%u(1:m,k) = max(d%u(1:m,k), tiny(1d0))",
+    "d%u(:,k) = max(d%u(:,k), epsilon(1d0))",
+    "u(1:m,k) = d%u(1:m,k)/(d%u(1:m,k) + epsilon(1d0))",
+    "d%u(1:m,k) = real(k, kind(1d0))",
+    "if (mode == 1) u(1:m,k) = 0",
 ]
 
 
@@ -730,7 +743,8 @@ def prepare_below_call(directory, statements):
     source = dedent("""\
         module work
           implicit none
-          integer, parameter :: nb = 3, dim = 3
+          integer, parameter :: nb = 3, dim = 3, ip = 4
+          integer(4), parameter :: np = 3
           logical, parameter :: debug = .false.
           real(8) :: g(nb) = 1
           integer :: ticks = 0
@@ -743,10 +757,11 @@ def prepare_below_call(directory, statements):
           integer, intent(in) :: i
           ticks = ticks + i
         end subroutine
-        subroutine step(d, u, w, v, first, m)
+        subroutine step(d, u, w, v, first, m, mode)
           type(field), intent(inout) :: d
           real(8), intent(inout) :: u(:,:), w(:,:), v(:)
           integer, intent(in) :: first(:), m
+          integer(ip), intent(in) :: mode
           integer :: i, k
           do i = 1, 2
             call tick(i)

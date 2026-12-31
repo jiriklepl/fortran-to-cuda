@@ -205,6 +205,8 @@ FTC has to know that it assigns numbers to numbers or LOGICAL values to LOGICAL 
 
 Below a `CALL`, sections in inner loops become loops if only the run decides an extent, as in `u(1:n,i,j) = 0`,
 or if they stand in a reduction such as `COUNT`. If FTC can't tell, they stay without a record.
+A one-line `IF` stays with a `reason` if the Entry may have to leave out its condition, as in
+`if (debug) u(1:n,k) = 0` with a named constant `debug`.
 
 Statements directly beside a `CALL` are treated as outside loops if its routine surely can't be a Helper,
 since it changes a module variable or does I/O, for example. So the assignment below becomes a Nest.

@@ -133,7 +133,7 @@ from .callees import assigns_plain_values
 from .change_summaries import ChangeSummaries, summarize_changes
 from .component_names import NamedComponents, name_components
 from .extents import Extents
-from .forms import Form, parse_strict_form
+from .forms import Form, parse_expression, parse_strict_form
 from .named_constants import IntegerConstants
 from .names import (
     ELEMENTAL,
@@ -145,6 +145,15 @@ from .names import (
 )
 from .repeated_reads import check_repeated_reads
 from .specialize import Decider
+
+# A REAL type, and the kind that an INTEGER or a LOGICAL type names.
+_REAL = re.compile(r"real(\(.*\)|\*[48])?|doubleprecision")
+_SELECTED_KIND = re.compile(
+    r"(?:integer\*|(?:integer|logical)\((?:kind=)?)(.+?)\)?"
+)
+
+# The kind of the default INTEGER and LOGICAL.
+_DEFAULT_KIND = 4
 
 
 class _Section(NamedTuple):
@@ -2033,10 +2042,6 @@ def _front_end_refuses(
     it, unless another section of the statement names a bound.
     """
     named = name_components(statement, names)
-    if any("%" not in component for component in named.components.values()):
-        # Something other than a component has a name of its own here.
-        return False
-
     extents = Extents(named.names, constants)
     reductions = _list_outermost_reductions(
         get_assignment_value(named.assignment)
@@ -2071,7 +2076,9 @@ def _front_end_refuses(
     )
 
 
-def _may_need_its_if(condition: Base, node: Base, names: Names) -> bool:
+def _may_need_its_if(
+    condition: Base, node: Base, names: Names, constants: IntegerConstants
+) -> bool:
     """
     Check whether an entry may only exist without a one-line IF.
 
@@ -2093,9 +2100,10 @@ def _may_need_its_if(condition: Base, node: Base, names: Names) -> bool:
         if found is None:
             return False
         dtype = normalize(found.dtype)
-        return _NUMBER.fullmatch(dtype) is not None or (
-            _LOGICAL.fullmatch(dtype) is not None
-            and "parameter" not in found.attributes
+        if dtype.startswith("logical") and "parameter" in found.attributes:
+            return False
+        return _REAL.fullmatch(dtype) is not None or _has_default_kind(
+            dtype, names, constants
         )
 
     return bool(
@@ -2109,11 +2117,23 @@ def _may_need_its_if(condition: Base, node: Base, names: Names) -> bool:
     ) or not all(map(is_taken, list_names_in(condition)))
 
 
-# The types of the scalars that a condition in an entry may name.
-_NUMBER = re.compile(
-    r"integer(\((kind=)?4\)|\*4)?|real(\(.*\)|\*[48])?|doubleprecision"
-)
-_LOGICAL = re.compile(r"logical(\((kind=)?4\))?")
+def _has_default_kind(
+    dtype: str, names: Names, constants: IntegerConstants
+) -> bool:
+    """
+    Check whether a type is the default INTEGER or LOGICAL, as ``integer(ip)``
+    is with 4 for ``ip``.
+    """
+    if dtype in {"integer", "logical"}:
+        return True
+    selected = _SELECTED_KIND.fullmatch(dtype)
+    return (
+        selected is not None
+        and constants.evaluate_bound(
+            parse_expression(selected[1]), names.scope, any_kind=True
+        )
+        == _DEFAULT_KIND
+    )
 
 
 def _names_bound(reference: Base) -> bool:
@@ -2642,7 +2662,7 @@ def lower_section_operations(
                     if (
                         below_call
                         and condition is not None
-                        and _may_need_its_if(condition, node, names)
+                        and _may_need_its_if(condition, node, names, constants)
                     ):
                         raise Unchanged(
                             "an entry may have to leave out its IF, and no loops can stand in a one-line IF"

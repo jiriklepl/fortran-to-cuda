@@ -58,7 +58,9 @@ class ComponentNames(Names):
         return (
             self.locate_component(path)
             if path
-            else Located(None, Declaration("", "", None, initialized=False))
+            else Located(
+                None, Declaration("", "parameter", None, initialized=False)
+            )
         )
 
     def read_rank(self, name: str) -> int:
