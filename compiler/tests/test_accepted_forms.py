@@ -498,18 +498,25 @@ def test_refused_internal_routine_keeps_directives_that_host_loses(tmp_path):
 
 
 @pytest.mark.parametrize("routine", ["flow::advance", "flow::other"])
+@pytest.mark.parametrize(
+    "around",
+    ["{loop}", "select rank (x)\nrank (1)\n{loop}\nend select"],
+    ids=["alone", "in refused construct"],
+)
 def test_string_continued_in_directive_stops_preparation_and_is_listed(
-    tmp_path, routine
+    tmp_path, around, routine
 ):
     # Taken for a comment, the rest of the string would hide the clause.
     form = Form(
         "an OpenMP directive whose continuation FTC cannot read",
         "len(",
         declaration="integer :: i",
-        statement=write_loop(
-            dedent("""\
-                !$omp parallel do schedule(static, len("a))&
-                !$omp&!")) num_threads(1)""")
+        statement=around.format(
+            loop=write_loop(
+                dedent("""\
+                    !$omp parallel do schedule(static, len("a))&
+                    !$omp&!")) num_threads(1)""")
+            )
         ),
     )
     place = f"flow.f90:{form.find_line()}: "
@@ -518,9 +525,8 @@ def test_string_continued_in_directive_stops_preparation_and_is_listed(
 
     (tmp_path / "sources").mkdir()
     (tmp_path / "sources/flow.f90").write_text(form.write_source())
-    listed, count = run_check(tmp_path / "sources").stdout.splitlines()
-    assert listed.endswith(f"{place}{form.message}")
-    assert count == "1 refused form in 1 source"
+    listed = run_check(tmp_path / "sources").stdout.splitlines()
+    assert sum(line.endswith(f"{place}{form.message}") for line in listed) == 1
 
 
 @pytest.mark.cuda

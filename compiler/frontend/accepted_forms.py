@@ -299,6 +299,11 @@ def _read_refusals(tree: Base) -> Refusals:
 
         add(Refusal(form, _read_first_line(node)), routine)
 
+        # The directives in a refused construct are read all the same.
+        for block in walk(node, BlockBase):
+            for refusal in _check_directives(list_children(block)):
+                add(refusal, routine)
+
     for node, host in hosts:
         if host is not None and id(host) in routines:
             routines[id(node)] = routines[id(host)]
