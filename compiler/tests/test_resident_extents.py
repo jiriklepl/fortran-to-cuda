@@ -12,6 +12,7 @@ from compiler.resident.routines import list_routines
 
 SOURCE = dedent("""\
     module work
+      use, intrinsic :: iso_fortran_env, only: wp => real64, int32
       implicit none
       integer, parameter :: nb = 3, dim = 1, two = 2
       integer, parameter :: levels(3) = [3, 4, 5]
@@ -44,7 +45,7 @@ CLOSED = [
     # Only the front end knows the values of these.
     ("(k - 1)*mod(7, 4) + 1", "k*mod(7, 4)"),
     ("(k - 1)*3 + 1", "k*mod(7, 4)"),
-    ("(k - 1)*missing + 1", "k*missing"),
+    ("(k - 1)*int32 + 1", "k*4"),
     ("k", "k + widest"),
     ("k", "k + int(half*8)"),
     ("first(k)", "first((k)) + 2"),
@@ -59,13 +60,13 @@ CLOSED = [
     ("a%ia(k)", "a%ia(k) + nb"),
     ("1", "size(dims)"),
     ("1", "size(a%weights)"),
-    ("1", "levels(2)"),
+    ("levels(2)", "levels(2) + 2"),
     ("1", "kind(u)"),
-    ("1", "missing"),
     ("merge(n, m, k == 1)", "merge(n, m, k == 1) + 2"),
-    ("merge(n, m, k == 1)", "merge(n, m, 1 == k) + 2"),
+    ("size(first, kind=4)", "size(first, 1) + 2"),
     ("1", "len_trim('abc')"),
     ("size(u, 1)", "size(u(:, 1)) + 2"),
+    ("size(a%ia, 1)", "size(a%ia, 1, 4) + 2"),
     ("size(u, 1)", "size(u(:, 1), 1) + 2"),
 ]
 
@@ -76,6 +77,10 @@ OPEN = [
     ("1", "n*mod(7, 4)"),
     ("1", "int(0.5*n)"),
     ("int(half*n) + 1", "n"),
+    ("int(half*real(n, wp)) + 1", "n"),
+    ("int(half*real(n, kind=wp)) + 1", "n"),
+    ("floor(half*n, kind=4) + 1", "n"),
+    ("n - int(half*real(n, kind(1d0)))", "n"),
     ("ceiling(n/2.0)", "n"),
     ("nint(0.25d0*n)", "nint(0.75d0*n)"),
     ("nint(m/half)", "nint(n/half)"),
@@ -88,6 +93,8 @@ OPEN = [
     ("1", "nint(0.5d0*n)"),
     ("1", "dims(1)"),
     ("1", "levels(k)"),
+    # The front end does not know the elements of a constant array.
+    ("1", "levels(2)"),
     ("(k - 1)*n + 1", "k*n"),
     ("(k - 1)*n + 1", "min(k*n, m)"),
     ("max(1, k - 1)", "min(n, k + 1)"),
@@ -96,6 +103,16 @@ OPEN = [
     ("1", "a%n"),
     ("1", "size(u, dim=dim)"),
     ("1", "merge(n, m, k == 1)"),
+    ("merge(2, 1, k == 1)", "n"),
+    ("k", "merge(n, m, k == 1)"),
+    # Terms without a common variable cannot cancel.
+    ("m*mod(7, 4)", "n"),
+    # No source shows these names.
+    ("1", "missing"),
+    ("(k - 1)*missing + 1", "k*missing"),
+    ("1", "count_active()"),
+    ("1", "a%count_rows()"),
+    ("k", "find_last(k, limit=n)"),
     ("1", "nint(0.5*n, kind=4)"),
     ("pick(k)", "pick(k + 1)"),
     ("1", "size(u)"),

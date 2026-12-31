@@ -7,15 +7,16 @@ where one is left (see ``collect_integer_terms`` in ``frontend.lowering``).
 The forms here do the same, and count at least the terms as equal that the
 front end does: ``n*k`` and ``k*n`` have one text, and so have ``k*k`` and
 ``k**2``. A term with a value that only the front end may know, as in
-``k*kind(x)``, may be equal to any other.
+``k*kind(x)``, may be equal to any other of the same variables.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 
-from fparser.two.utils import Base
+from fparser.two.utils import Base, BinaryOpBase, UnaryOpBase
 
 from compiler.frontend.syntax import (
     get_actual_value,
@@ -28,7 +29,11 @@ from compiler.frontend.syntax import (
     unwrap_parentheses,
 )
 from compiler.ir.integers import truncate_quotient
-from compiler.ir.intrinsics import ARRAY_INQUIRIES, MODEL_INQUIRIES
+from compiler.ir.intrinsics import (
+    ARRAY_INQUIRIES,
+    KIND_ARGUMENT,
+    MODEL_INQUIRIES,
+)
 from compiler.resident.routines import Declaration, list_names_in, normalize
 
 from .forms import Form, parse_expression, read_form
@@ -42,9 +47,9 @@ _HIGHEST_POWER = 16
 _TIMES = " x "
 
 # Stands among the variables in a term for a constant that the front end may
-# evaluate and the forms do not, such as ``mod(7, 4)``.
-# It evaluates no REAL, no element of an array and no named constant without a
-# value here.
+# evaluate and the forms do not, such as ``mod(7, 4)`` and ``kind(x)``.
+# It evaluates no element of an array, no function of the program and no name
+# without a value here.
 _UNKNOWN = ""
 
 
@@ -103,21 +108,17 @@ class Extents:
     def _is_constant(self, text: str) -> bool:
         return not _list_varying_terms(self._read(parse_expression(text)))
 
-    def _is_variable(self, name: str) -> bool:
-        found = self.names.find(name)
-        return found is not None and "parameter" not in found.attributes
-
     def _read(self, node: Base) -> Form:
         """
         Read an expression as a form with the values of its integer constants.
 
-        One that is not understood, such as ``k == 1``, is a term by its text.
+        One that is not understood, such as ``size(a(:, 1))``, is a term by
+        its text.
         """
         form = self._find_form(unwrap_parentheses(node))
         if form is not None:
             return form
-        variables = filter(self._is_variable, list_names_in(node))
-        return _make_term(normalize(node), {*variables, _UNKNOWN})
+        return _make_term(normalize(node), {*list_names_in(node), _UNKNOWN})
 
     def _find_form(self, node: Base) -> Form | None:
         kind = kind_of(node)
@@ -127,39 +128,42 @@ class Extents:
             return read_form(node, strict=True)
         if kind == "Real_Literal_Constant":
             return _make_term(normalize(node), ())
-        if kind in {
-            "Level_2_Unary_Expr",
-            "Level_2_Expr",
-            "Add_Operand",
-            "Mult_Operand",
-        }:
-            operands = [self._read(operand) for operand in list_operands(node)]
-            operator = get_operator(node)
-            if len(operands) == 1:
-                return operands[0].multiply(-1 if operator == "-" else 1)
-            left, right = operands
-            return _combine(left, operator, right)
+        if isinstance(node, (UnaryOpBase, BinaryOpBase)):
+            return _combine(
+                get_operator(node).lower(),
+                [self._read(operand) for operand in list_operands(node)],
+            )
         if kind == "Intrinsic_Function_Reference":
             return self._read_intrinsic(node)
         if kind in {"Part_Ref", "Function_Reference"}:
             return self._read_reference([node])
         if kind == "Data_Ref":
             return self._read_reference(list_path_parts(node))
+        if kind == "Structure_Constructor":
+            # The parser reads a function so that it has no arguments or one
+            # with a keyword.
+            text = normalize(node)
+            return _make_term(text, {text})
         return None
 
     def _read_name(self, node: Base) -> Form:
         name = str(node).lower()
         found = self.names.find(name)
-        if found is None or not found.dtype:
-            # The second is the name that an inquiry such as ``kind(x)`` has.
-            return _make_term(name, {_UNKNOWN})
-        if self._is_variable(name):
+        if found is not None and "parameter" not in found.attributes:
             return _make_term(name, {name})
 
         value = self.constants.evaluate_bound(
             node, self.names.scope, any_kind=True
         )
-        return _make_term(name, ()) if value is None else Form(constant=value)
+        if value is not None:
+            return Form(constant=value)
+        if found is None:
+            # Such as a name of a module that no source holds.
+            return _make_term(name, {name})
+
+        # ``name_components`` gives an inquiry such as ``kind(x)`` a name
+        # without a type.
+        return _make_term(name, () if found.dtype else {_UNKNOWN})
 
     def _read_reference(self, parts: Sequence[Base]) -> Form:
         """Read an element, a component or a function's result."""
@@ -169,7 +173,7 @@ class Extents:
             if kind_of(base) == "Name"
             else get_reference_name(base)
         )
-        variables = {name} if self._is_variable(name) else set[str]()
+        variables = {name}
 
         written: list[str] = []
         for part in parts:
@@ -179,8 +183,6 @@ class Extents:
             forms = list(map(self._read, list_subscripts(part)))
             written.append(_write_call(get_reference_name(part), forms))
             variables.update(*(form.list_names() for form in forms))
-        if not variables and self.names.find(name) is None:
-            variables = {_UNKNOWN}
         return _make_term("%".join(written), variables)
 
     def _read_intrinsic(self, node: Base) -> Form | None:
@@ -192,8 +194,10 @@ class Extents:
         arguments = list_actual_arguments(node)
         if name in ARRAY_INQUIRIES:
             return self._read_inquiry(name, arguments)
-        if name == "int":
+        if name in KIND_ARGUMENT:
             # The kind of the result makes no difference.
+            arguments = arguments[:1]
+        if name == "int":
             return self._read(arguments[0])
 
         forms = list(map(self._read, arguments))
@@ -205,8 +209,10 @@ class Extents:
                 choose = min if name == "min" else max
                 return Form(constant=choose(form.constant for form in forms))
             forms = [distinct[text] for text in sorted(distinct)]
-        variables = {item for form in forms for item in form.list_names()}
-        return _make_term(_write_call(name, forms), variables or {_UNKNOWN})
+        term = _make_call(name, forms)
+        if term.list_names():
+            return term
+        return _make_term(normalize(node), {_UNKNOWN})
 
     def _read_inquiry(
         self, name: str, arguments: Sequence[Base]
@@ -245,7 +251,7 @@ class Extents:
         )
         return _make_term(
             f"{name}({asked},{dimension.write_expression()})",
-            () if fixed else {asked, *dimension.list_names()},
+            () if fixed else {*list_names_in(array), *dimension.list_names()},
         )
 
 
@@ -263,13 +269,20 @@ def _varies(form: Form) -> bool:
     """
     Check whether the value of a form surely varies.
 
-    One term with a variable does. Several may still cancel if one of them has
-    an unknown value in it, as ``3*k`` and ``k*mod(7, 4)`` do.
+    A term with a variable does, unless it may cancel with another. That takes
+    a common variable and an unknown value, as ``3*k`` and ``k*mod(7, 4)``
+    have.
     """
     terms = _list_varying_terms(form)
-    return len(terms) == 1 or (
-        bool(terms) and not any(_UNKNOWN in names for names in terms)
-    )
+    cancelling = {
+        index
+        for (first, names), (second, others) in combinations(
+            enumerate(terms), 2
+        )
+        if _UNKNOWN in names | others and (names & others) - {_UNKNOWN}
+        for index in (first, second)
+    }
+    return len(cancelling) < len(terms)
 
 
 def _write_call(name: str, arguments: Iterable[Form]) -> str:
@@ -277,17 +290,27 @@ def _write_call(name: str, arguments: Iterable[Form]) -> str:
     return f"{name}({written})"
 
 
-def _combine(left: Form, operator: str, right: Form) -> Form | None:
-    """Combine two operands, or return None for an unknown operator."""
+def _combine(operator: str, operands: Sequence[Form]) -> Form:
+    """Apply a unary or a binary operator."""
+    first, *others = operands
     if operator in {"+", "-"}:
-        return left.add(right, 1 if operator == "+" else -1)
+        sign = 1 if operator == "+" else -1
+        return first.add(others[0], sign) if others else first.multiply(sign)
     if operator == "*":
-        return _multiply([left, right])
+        return _multiply(operands)
     if operator == "/":
-        return _divide(left, right)
+        return _divide(first, others[0])
     if operator == "**":
-        return _raise(left, right)
-    return None
+        return _raise(first, others[0])
+    return _make_call(operator, operands)
+
+
+def _make_call(name: str, arguments: Sequence[Form]) -> Form:
+    """Make one term of a call or an operation: ``mod(n,k)`` or ``/(n,k)``."""
+    return _make_term(
+        _write_call(name, arguments),
+        {item for form in arguments for item in form.list_names()},
+    )
 
 
 def _multiply(factors: Iterable[Form]) -> Form:
@@ -323,26 +346,15 @@ def _multiply(factors: Iterable[Form]) -> Form:
     ).multiply(constant)
 
 
-def _divide(left: Form, right: Form) -> Form | None:
-    if not right.terms:
-        if right.constant == 0:
-            return None
-        if right.constant == 1:
-            return left
-        if not left.terms:
-            return Form(
-                constant=truncate_quotient(left.constant, right.constant)
-            )
-    return _make_term(
-        f"({left.write_expression()})/({right.write_expression()})",
-        left.list_names() | right.list_names(),
-    )
+def _divide(left: Form, right: Form) -> Form:
+    if not right.terms and right.constant == 1:
+        return left
+    if not left.terms and not right.terms and right.constant:
+        return Form(constant=truncate_quotient(left.constant, right.constant))
+    return _make_call("/", (left, right))
 
 
 def _raise(base: Form, exponent: Form) -> Form:
     if not exponent.terms and 0 <= exponent.constant <= _HIGHEST_POWER:
         return _multiply([base] * exponent.constant)
-    return _make_term(
-        f"({base.write_expression()})**({exponent.write_expression()})",
-        base.list_names() | exponent.list_names(),
-    )
+    return _make_call("**", (base, exponent))

@@ -700,6 +700,9 @@ OPEN_BELOW_CALL = [
     "u(1:nint(0.5d0*m),k) = 0",
     "u(int(half*m) + 1:m,k) = 0",
     "u(first(widest):m,k) = 0",
+    "u(int(half*real(m, real64)) + 1:m,k) = 0",
+    "u(count_ticks():m,k) = 0",
+    "u(1:count_ticks(),k) = 0",
     # Inquiries about a type alone.
     "d%u(1:m,k) = max(d%u(1:m,k), tiny(1d0))",
     "d%u(:,k) = max(d%u(:,k), epsilon(1d0))",
@@ -757,6 +760,7 @@ def prepare_below_call(directory, statements):
           integer(lk) :: level = 1
         end module
         module work
+          use, intrinsic :: iso_fortran_env, only: real64
           use state, only: level
           implicit none
           integer, parameter :: nb = 3, dim = 3, ip = 4, wp = 8
@@ -777,6 +781,9 @@ def prepare_below_call(directory, statements):
           integer, intent(in) :: i
           ticks = ticks + i
         end subroutine
+        integer function count_ticks()
+          count_ticks = ticks
+        end function
         subroutine step(d, u, w, v, first, m, mode, wide, far, s)
           type(field), intent(inout) :: d
           real(8), intent(inout) :: u(:,:), w(:,:), v(:)
