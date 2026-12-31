@@ -592,12 +592,13 @@ def test_command_accepts_names_that_resemble_forms(tmp_path):
 
 
 def test_command_names_source_that_does_not_parse(tmp_path):
-    (tmp_path / "broken.f90").write_text("module m\nx = = 1\nend module\n")
+    source = tmp_path / "broken.f90"
+    source.write_text("module m\n\n\n\n!$ x = = 1\nend module\n")
 
     result = run_check(tmp_path)
 
     assert result.returncode == 2
-    assert "broken.f90" in result.stderr
+    assert result.stderr == f"{source}:5: invalid Fortran syntax: x = = 1\n"
 
 
 def test_pattern_that_matches_only_refused_routine_reports_it(tmp_path):

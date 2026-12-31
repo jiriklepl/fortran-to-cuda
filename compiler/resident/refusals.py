@@ -27,9 +27,8 @@ from typing import NamedTuple
 from fparser.two.utils import FortranSyntaxError
 
 from compiler.frontend.accepted_forms import Refusal, find_refusals
-from compiler.frontend.syntax import parse_fortran
-from compiler.ir import FileLine
-from compiler.resident.configure import preprocess
+from compiler.ir import CompilationError, FileLine
+from compiler.resident.configure import parse_configured, preprocess
 from compiler.resident.editing import (
     normalize_line_ends,
     replace_openmp_sentinels,
@@ -60,7 +59,7 @@ def list_refused_forms(text: str, line_map: LineMap) -> Iterator[RefusedForm]:
     The text comes from ``replace_openmp_sentinels``: a line that only OpenMP
     compiles, such as ``!$ goto 10``, is one like any other.
     """
-    tree = parse_fortran(text)
+    tree = parse_configured(text, line_map)
     source, routines = find_refusals(tree)
     found: list[tuple[Refusal, str | None]] = [
         (refusal, None) for refusal in source
@@ -87,6 +86,9 @@ def _check_source(
                 output.line_map,
             )
         )
+    except CompilationError as error:
+        # It names the line of the user's source.
+        return str(error)
     except (
         FortranSyntaxError,
         OSError,

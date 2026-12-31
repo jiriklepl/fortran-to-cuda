@@ -287,7 +287,7 @@ def configure_sources(
             line_map = follow_line_map(normalized, output.line_map, text)
         lines = text.splitlines(keepends=True)
         removed: list[dict[str, int | str]] = []
-        for scope in selected.select_from(_parse_configured(text, line_map)):
+        for scope in selected.select_from(parse_configured(text, line_map)):
             first, last = (
                 get_item_span(read_header(scope.node))[0],
                 get_item_span(scope.node.content[-1])[1],
@@ -330,7 +330,7 @@ def configure_sources(
     }
 
 
-def _parse_configured(text: str, line_map: LineMap) -> Program:
+def parse_configured(text: str, line_map: LineMap) -> Program:
     """
     Parse a configured text. A line that the parser cannot read, such as
     ``do concurrent (i = 1:n) shared(n, d)``, raises an error that names its
