@@ -270,6 +270,20 @@ READ = {
         """,
     ),
     "calls_set_by_data": Example("call set_by_data(x, y, s, hist, k)\n"),
+    "set_by_data_of_block": Example(
+        """\
+        block
+          integer :: p
+          data p /0/
+          y(1) = p
+          PLAIN
+        end block
+        """,
+        y=0,
+    ),
+    "calls_set_by_data_of_block": Example(
+        "call set_by_data_of_block(x, y, s, hist, k)\n"
+    ),
     "namelist": Example(
         """\
         p = 0
