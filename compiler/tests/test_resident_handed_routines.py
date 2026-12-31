@@ -262,6 +262,18 @@ LAUNCH = dedent(f"""\
     end subroutine
     """)
 
+LAUNCH_INSIDE = dedent(f"""\
+    subroutine launch(run)
+      procedure(save_p) :: run
+      call start()
+    contains
+      subroutine start()
+        integer(c_intptr_t) :: thread
+        {START.replace("save_p", "run")}
+      end subroutine
+    end subroutine
+    """)
+
 # A Routine that takes the address of `save_p`.
 SETUP = dedent("""\
     subroutine setup()
@@ -403,6 +415,11 @@ KEEPING = {
     "wrapper of other Routine": Case(
         "call launch(report)\ncall apply(save_p)",
         routines=LAUNCH + REPORT + APPLY,
+    ),
+    # An internal Routine hands over the Dummy argument of its host.
+    "wrapper with internal Routine": Case(
+        "call launch(report)\ncall apply(save_p)",
+        routines=LAUNCH_INSIDE + REPORT + APPLY,
     ),
     "pointer at other Routine": Case(
         "run => report\ncall apply(save_p)\n" + START.replace("save_p", "run"),
