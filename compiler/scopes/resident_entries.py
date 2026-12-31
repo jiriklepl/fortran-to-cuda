@@ -23,6 +23,7 @@ from compiler.frontend.syntax import is_declared_pure, kind_of, walk_ancestors
 from compiler.ir import CompilationError
 from compiler.resident.change_summaries import write_openmp_source
 from compiler.scopes.reach import compute_closure
+from compiler.scopes.resident_addresses import get_address_proof
 from compiler.scopes.resident_callbacks import collect_callbacks
 from compiler.scopes.resident_calls import (
     list_call_sites,
@@ -54,6 +55,7 @@ from compiler.scopes.resident_followed import (
     find_reached_selection,
     find_stay_spans,
 )
+from compiler.scopes.resident_lifetimes import collect_ending_arrays
 from compiler.scopes.resident_records import (
     RetriedExport,
     Temporary,
@@ -465,6 +467,7 @@ def export_resident_entries(
     directory.mkdir(parents=True, exist_ok=False)
     facts = ExportFacts(analysis, outside_code)
     requested = _resolve_routines(analysis, routines)
+    facts.ending_arrays = collect_ending_arrays(facts)
 
     # PURE Routines cannot call the resident runtime.
     # Report their Nests but handle their effects at the caller.
@@ -489,6 +492,7 @@ def export_resident_entries(
     launching = {*launching, *held_reaching}
 
     asking = {*selected_routines, *followed}
+    facts.address_proof = get_address_proof(facts).leave_out(asking)
 
     # A callback can enter through an external function whose body has no
     # array analysis.

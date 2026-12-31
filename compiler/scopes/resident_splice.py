@@ -30,6 +30,7 @@ from compiler.scopes.resident_syntax import (
     GENERATED,
     HOST_C_IMPORTS,
     HOST_RUNTIME_IMPORT,
+    JUMPING,
 )
 
 # What stands in a generated block for the statements it replaces.
@@ -112,6 +113,13 @@ _BYTE = 8
 
 # The ways host statements use an array, each of which includes those before it.
 _ACCESSES = ("read", "write", "release")
+
+# The kinds of statements that surely replace or end what a release discards.
+_RELEASING = JUMPING | {"Assignment_Stmt", "Call_Stmt", "Deallocate_Stmt"}
+
+# The kinds of statements that end a routine or a BLOCK construct.
+# CONTAINS ends the statements of a routine.
+_CLOSING = re.compile(r"End_\w+_Stmt|Contains_Stmt")
 
 # The kinds of host statements that open a construct: their access goes before
 # it.
@@ -1270,15 +1278,23 @@ def write_entry_call_block(
         bound.add(dummy)
 
     registration = bound.registration
-    if entry_nests.get("observed"):
+    observed = [
+        *entry_nests.get("observed", ()),
+        *(
+            name
+            for resource, name in entry_nests.get(
+                "observed_if_kept", {}
+            ).items()
+            if may_be_kept(resource, kept)
+        ),
+    ]
+    if observed:
         # The call reads elements of these arrays on the host.
         # Should entries keep one on the device, its values come back first.
         registration.insert(
             0,
             "        call resident%observe(["
-            + ", ".join(
-                f"resident%held({name})" for name in entry_nests["observed"]
-            )
+            + ", ".join(f"resident%held({name})" for name in observed)
             + "])",
         )
 
@@ -1487,16 +1503,22 @@ def collect_bound_resources(packages: Iterable[Mapping[str, Any]]) -> set[str]:
     return found
 
 
-def collect_bound_fields(packages: Iterable[Mapping[str, Any]]) -> set[str]:
+def collect_bound_fields(
+    packages: Iterable[Mapping[str, Any]], *, elements: bool = False
+) -> set[str]:
     """
     Collect the fields of elements of arrays of derived type that entries bind,
     including the defining type after a USE rename.
+
+    Arrays that one object holds count too, unless ``elements`` leaves them
+    out.
     """
     return {
         field_name
         for package in packages
         for item in package["entries"]
         for resource in item["entry_nests"]["resources"]
+        if not elements or "element_field" in resource["attributes"]
         for field_name in list_field_names(resource)
     }
 
@@ -1532,7 +1554,8 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
     under its own name, and whether the domain holds what it points at is
     asked when the statement runs. A variable index or a change of owner
     can name the same allocation through different resources. Ask for the
-    allocation of that component whenever Entries can keep arrays.
+    allocation of that component whenever Entries can keep arrays. The same
+    holds for the arrays of an object that a call hands over by its address.
     """
     return (
         may_be_kept(item["resource"], bound)
@@ -1541,6 +1564,7 @@ def may_hold_kept(item: Mapping[str, Any], bound: Collection[str]) -> bool:
         # we cannot ask for its address.
         or (item.get("type") == "class(*)" and bool(bound))
         or ("owner_checks" in item and bool(bound))
+        or (item.get("addressed", False) and bool(bound))
     )
 
 
@@ -2004,10 +2028,9 @@ def write_host_access_block(
 
         # The condition can change an index, or the index can be invalid
         # on the path that skips the action.
-        before = write_host_access_block(
-            {**code["before_condition"], "kind": "If_Then_Stmt"}, bound
+        before, action = (
+            write_host_access_block(part, bound) for part in _split_if(code)
         )
-        action = write_host_access_block(code["inside_branch"], bound)
         if not action:
             return before
         body = indent(action, "  ").splitlines()
@@ -2019,41 +2042,7 @@ def write_host_access_block(
             + "\n"
         )
 
-    # Inquiries such as ALLOCATED(a) need no array values.
-    # Keep their replacement checks even when the audit found no other need.
-    inner = None
-    if (
-        condition is not None
-        and code.get("action_only")
-        and not code.get("reentrant")
-    ):
-        replacements = {
-            item["name"].split("%", 1)[0].lower()
-            for item in arrays
-            if item["access"] == "release"
-        }
-        if replacements.isdisjoint(code["condition_names"]):
-            inner = condition
-
-    # A release before a loop or a condition can discard values the host
-    # still needs.
-    # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
-    if inner is None and code.get("kind") not in {
-        "Deallocate_Stmt",
-        "Call_Stmt",
-        "Assignment_Stmt",
-    }:
-        tested = (
-            code.get("allocation_test")
-            if code.get("kind") == "If_Stmt"
-            else None
-        )
-        arrays = [
-            {**item, "access": "write"}
-            if item["access"] == "release" and item["resource"] != tested
-            else item
-            for item in arrays
-        ]
+    inner, arrays = _place_access(code, arrays)
     margin = "      " if inner is not None else "    "
 
     # A loop that has no iteration needs nothing.
@@ -2082,8 +2071,9 @@ def write_host_access_block(
         )
 
     # The opening statements of a construct announce their **Host access**
-    # before the construct.
-    opening = code.get("kind") in _OPENING
+    # before the construct, and no block can hold an END statement.
+    kind = str(code.get("kind"))
+    opening = kind in _OPENING or _CLOSING.fullmatch(kind) is not None
     if _is_precise(code, arrays, bound):
         body = _write_precise_block(
             arrays,
@@ -2103,6 +2093,73 @@ def write_host_access_block(
         )
         + "\n"
     )
+
+
+def only_releases(code: Mapping[str, Any], bound: Collection[str]) -> bool:
+    """
+    Tell whether the block before host statements only forgets arrays.
+
+    Nothing moves then, as before the ``return`` that ends a local array.
+    ``code`` and ``bound`` are as in ``write_host_access_block``.
+    """
+    parts = _split_if(code) if "inside_branch" in code else (code,)
+    placed = [(part, _place_access(part, part["arrays"])[1]) for part in parts]
+    return any(arrays for _part, arrays in placed) and all(
+        all(item["access"] == "release" for item in arrays)
+        and not part.get("through")
+        and _is_precise(part, arrays, bound)
+        for part, arrays in placed
+    )
+
+
+def _split_if(code: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split a one-line IF into its condition and its action."""
+    return (
+        {**code["before_condition"], "kind": "If_Then_Stmt"},
+        code["inside_branch"],
+    )
+
+
+def _place_access(
+    code: Mapping[str, Any], arrays: Sequence[Mapping[str, Any]]
+) -> tuple[str | None, Sequence[Mapping[str, Any]]]:
+    """
+    Find where the access to ``arrays`` goes, and which of them it releases.
+
+    Returns the condition of a one-line IF where the access goes under it, and
+    None where it goes before the statements. The host takes an array that the
+    statements may keep.
+    """
+    # Inquiries such as ALLOCATED(a) need no array values.
+    # Keep their replacement checks even when the audit found no other need.
+    condition = code.get("condition")
+    if (
+        condition is not None
+        and code.get("action_only")
+        and not code.get("reentrant")
+    ):
+        replacements = {
+            item["name"].split("%", 1)[0].lower()
+            for item in arrays
+            if item["access"] == "release"
+        }
+        if replacements.isdisjoint(code["condition_names"]):
+            return condition, arrays
+
+    # A release before a loop or a condition can discard values the host
+    # still needs.
+    # ALLOCATED(a) guarantees replacement for a alone in DEALLOCATE(a,b).
+    kind = str(code.get("kind"))
+    if kind in _RELEASING or _CLOSING.fullmatch(kind):
+        return None, arrays
+
+    tested = code.get("allocation_test") if kind == "If_Stmt" else None
+    return None, [
+        {**item, "access": "write"}
+        if item["access"] == "release" and item["resource"] != tested
+        else item
+        for item in arrays
+    ]
 
 
 def _write_field_observed(

@@ -60,6 +60,7 @@ from compiler.scopes.resident_calls import (
 from compiler.scopes.resident_facts import ExportFacts, NodeAnswers
 from compiler.scopes.resident_followed import HostRecord
 from compiler.scopes.resident_index_writes import list_indirect_writes
+from compiler.scopes.resident_lifetimes import list_host_nodes
 from compiler.scopes.resident_loops import (
     holds_entries,
     is_around_nests,
@@ -101,6 +102,10 @@ from compiler.scopes.resident_syntax import (
     read_do_statement,
     write_text_of,
 )
+from compiler.scopes.resident_threads import (
+    find_used_arrays,
+    get_thread_arrays,
+)
 from compiler.scopes.resident_tree_edits import TreeEdits
 from compiler.scopes.resident_uses import (
     ArrayUses,
@@ -113,6 +118,7 @@ from compiler.scopes.resident_uses import (
     find_arrays_to_preserve,
     find_table_uses,
     is_askable_pointer,
+    list_addressed_fields,
     list_entry_expressions,
     list_fields_inside,
     list_fields_reached,
@@ -413,7 +419,7 @@ class _RoutineScan:
         self._answers = NodeAnswers()
 
     def run(self) -> Exported:
-        self.scan(tuple(list_children(self.routine.execution)))
+        self.scan(list_host_nodes(self.facts, self.routine))
         return self.found
 
     def _collect_array_uses(self, nodes: Sequence[Base]) -> ArrayUses:
@@ -552,6 +558,19 @@ class _RoutineScan:
             item["object"] = item["name"].rsplit("%", 1)[0]
         return item
 
+    def _means_array(self, item: ArrayItem, at: Base) -> bool:
+        """Tell whether the name of an array means it at a statement."""
+        name, resource = item["name"], item["resource"]
+        scopes = self.facts.get_routine_scopes(self.routine)
+        return not scopes.is_associate_name(
+            name.split("%", 1)[0], at
+        ) and can_name_resource(
+            self.analysis,
+            find_source_scope(self.analysis, at, self.routine.scope),
+            name,
+            resource,
+        )
+
     def collect_uses(self, nodes: Sequence[Base]) -> HostCode:
         """
         Collect what host code uses.
@@ -641,6 +660,20 @@ class _RoutineScan:
                 item["access"] = "read"
                 found["arrays"].append(item)
 
+        # Control can leave where the name of an array that ends means something
+        # else, as in ``associate (v => w)``.
+        ending = {
+            binding.root
+            for node in nodes
+            for item in walk(node)
+            for binding in self.facts.ending_arrays.get(id(item), ())
+        }
+        for item in found["arrays"]:
+            if item["resource"] in ending and not self._means_array(
+                item, nodes[0]
+            ):
+                item["unnameable"] = True
+
         # A local declaration or USE can hide a different array
         # outside a BLOCK, also when a loop gets one Host access.
         if block or any(
@@ -671,6 +704,10 @@ class _RoutineScan:
             found["through"] = through.fields
         if inside:
             found["inside"] = inside
+        if uses.addressed:
+            found["addressed"] = list_addressed_fields(
+                self.analysis, self.routine.scope, uses
+            )
         if uses.indirect_allocation or any(
             record.get("indirect_allocation") for record in records
         ):
@@ -1149,10 +1186,41 @@ class _SelectedRoutine(_RoutineScan):
         )
         check_lists_as_bound(fields, selected, public["written_resources"])
         self._annotate_resources(public["resources"], group, sections, fields)
+        self._check_threads(public["resources"], selected, sections)
         imports = self.list_unnamed_imports(public["resources"])
         return _Extract(
             extracted, path, public, imports, dict(extracted.evaluated)
         )
+
+    def _check_threads(
+        self,
+        resources: Iterable[ResourceRecord],
+        nodes: Sequence[Base],
+        sections: Mapping[str, PartRecord],
+    ) -> None:
+        """Check that Nests use each array that a thread may use beside them."""
+        arrays = get_thread_arrays(self.facts)
+        shared: set[str] = set()
+        for item in resources:
+            if not arrays.may_hold(self.analysis, self.routine, item):
+                continue
+            # One copy of the field stands for all elements of an array.
+            # The thread's object may be one that no iteration uses.
+            if "element_field" in item["attributes"]:
+                raise CompilationError(
+                    f"a thread may still use an element of {item['resource']}"
+                )
+            shared.add(item["resource"])
+        if not shared:
+            return
+
+        used = find_used_arrays(self.analysis, self.routine, nodes)
+        for resource in sorted(shared - used):
+            section = sections.get(resource)
+            if section is None or section["resource"] not in used:
+                raise CompilationError(
+                    f"a thread may still use {resource}, which an iteration may leave alone"
+                )
 
     def _annotate_resources(
         self,
@@ -1459,6 +1527,8 @@ class _SelectedRoutine(_RoutineScan):
             record["observed"] = sorted(
                 {*(arrays_named[root] for root in fixed), *extracted.valued}
             )
+        if extracted.own_valued:
+            record["observed_if_kept"] = dict(extracted.own_valued)
 
         mark_as_alternative(record, group.outer)
         return record

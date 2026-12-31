@@ -13,13 +13,22 @@ from copy import copy
 
 from fparser.common.readfortran import FortranStringReader
 from fparser.two import Fortran2003 as F
-from fparser.two.utils import Base
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import kind_of, list_children, parse_alone
 from compiler.ir import CompilationError
+from compiler.scopes.helper_closure import collect_helper_closure
 from compiler.scopes.numerical import ARRAY_INQUIRIES, GUARD_KIND
-from compiler.scopes.resident_syntax import is_whole_axis
+from compiler.scopes.resident_syntax import (
+    Reachable,
+    collect_inquired_arguments,
+    is_dummy_resource,
+    is_whole_axis,
+    list_subscripts_of,
+    may_share_storage,
+    read_storage_family,
+)
 
 # The most index variables the whole-array sections of one entry may need.
 _SECTION_VARIABLES = 32
@@ -46,6 +55,78 @@ _ELEMENTAL = frozenset(
 )
 
 
+def _reads_in_subscript(
+    analysis: SourceEffects, routine: Routine, assignment: Base, output: Binding
+) -> bool:
+    """
+    Tell whether a subscript of an assignment reads the array ``output``.
+
+    It may read it itself, as ``k(1, 1)`` does in ``k(:, k(1, 1)) = 2``, or
+    through a helper.
+    """
+    subscripts = [
+        subscript
+        for reference in walk(assignment, F.Part_Ref)
+        for subscript in list_subscripts_of(reference)
+    ]
+    helpers = collect_helper_closure(analysis, routine, subscripts)
+    return any(
+        id(name) not in inquired
+        # A dummy argument of a helper may have the name of the array.
+        and (owner is routine or str(name).lower() not in owner.arguments)
+        and (binding := analysis._find_binding(owner.scope, name)) is not None
+        and binding.root == output.root
+        for owner, body in (
+            (routine, subscripts),
+            *((helper, [helper.execution]) for helper in helpers.values()),
+        )
+        for inquired in (collect_inquired_arguments(body),)
+        for name in walk(body, F.Name)
+    )
+
+
+def _find_shared_read(
+    analysis: SourceEffects, routine: Routine, assignment: Base, output: Binding
+) -> str | None:
+    """
+    Find a variable of an assignment that may share storage with ``output``.
+
+    ``t`` may be an element of ``u`` in ``u(:, j) = u(:, j) * t`` where both
+    are TARGET. The assignment reads it before it changes ``u``, and its loops
+    read it again afterwards. ``repeated_reads`` finds the same for the loops
+    that preparation writes.
+    """
+    inquired = collect_inquired_arguments([assignment])
+    family = read_storage_family(output.dtype)
+    for name in walk(assignment, F.Name):
+        binding = analysis._find_binding(routine.scope, name)
+        if binding is None or id(name) in inquired:
+            continue
+
+        # An element that is one value for the Entry is a scalar by now.
+        read = binding.element_of or binding
+        if (
+            read.root != output.root
+            and read_storage_family(read.dtype) in {family, None}
+            and may_share_storage(
+                _read_reachable(routine, read),
+                _read_reachable(routine, output),
+            )
+        ):
+            return str(name) if read is binding else read.name
+    return None
+
+
+def _read_reachable(routine: Routine, binding: Binding) -> Reachable:
+    """Read how another name can stand for a variable in a routine."""
+    return Reachable(
+        is_target="target" in binding.attributes,
+        is_dummy=is_dummy_resource(binding.root),
+        outlives_call="save" in binding.attributes
+        or not binding.root.startswith(routine.qualified + "::"),
+    )
+
+
 def expand_full_sections(
     analysis: SourceEffects,
     routine: Routine,
@@ -67,6 +148,9 @@ def expand_full_sections(
     where it holds anything but scalars, sections with as many whole axes as
     the target's and elemental intrinsics, and where the entry would need
     more than ``_SECTION_VARIABLES`` loop variables.
+    Raises too where a subscript reads the target, and where the assignment
+    names a variable that may share its storage: the assignment reads both
+    before it assigns an element, and the loops would read them again.
 
     For ``a(:, j) = 2 * a(:, j)``:
 
@@ -108,6 +192,17 @@ def expand_full_sections(
     ):
         raise CompilationError(
             "nested array operation requires full section axes"
+        )
+
+    if _reads_in_subscript(analysis, routine, node, output):
+        raise CompilationError(
+            f"nested array operation reads {base} in a subscript while assigning to it"
+        )
+
+    shared = _find_shared_read(analysis, routine, node, output)
+    if shared is not None:
+        raise CompilationError(
+            f"nested array operation reads {shared}, which may share storage with {base}"
         )
 
     iterators: list[str] = []

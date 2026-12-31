@@ -10,12 +10,14 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, NotRequired, TypedDict
 
+from fparser.two.Fortran2003 import Name
 from fparser.two.utils import Base, walk
 
 from compiler.frontend.source_effects import Binding, Routine
 from compiler.frontend.syntax import (
-    find_part,
+    collect_other_names,
     find_statement_of,
+    get_designator,
     get_item_span,
     kind_of,
     list_children,
@@ -26,27 +28,43 @@ from compiler.resident.callees import (
     list_defined_io_sites,
 )
 from compiler.scopes.reach import compute_closure, invert_edges
+from compiler.scopes.resident_addresses import (
+    bind_objects,
+    list_other_references,
+)
 from compiler.scopes.resident_calls import (
     find_routine,
     is_followable,
     list_call_sites,
     list_called,
+    list_direct_sites,
+    list_sites,
 )
 from compiler.scopes.resident_facts import (
     CallSite,
     ExportFacts,
+)
+from compiler.scopes.resident_handed_routines import (
+    list_handed_routines,
+    read_hidden_routines,
+)
+from compiler.scopes.resident_lifetimes import (
+    find_fallthrough,
+    list_host_nodes,
 )
 from compiler.scopes.resident_loops import holds_entries
 from compiler.scopes.resident_syntax import (
     DO_CONSTRUCT,
     OPAQUE,
     REENTRANT,
+    collect_inquired_arguments,
     is_dummy_resource,
     read_resource_owner,
 )
 from compiler.scopes.resident_uses import (
     ArrayUses,
     collect_array_uses,
+    list_addressed_fields,
     list_fields_inside,
 )
 from compiler.scopes.segments import (
@@ -138,9 +156,6 @@ def _find_threaded_statements_of(routine: Routine) -> tuple[set[int], bool]:
 # What asks for the number of its thread or the size of its team, in a statement
 # or a conditional line (``!$``).
 _TEAM = re.compile(r"\bomp_get_(?:thread_num|num_threads)\b", re.IGNORECASE)
-
-# What hands a routine to C, which may call it on a thread of its own.
-_TO_C = re.compile(r"\bc_funloc\s*\(\s*(\w+)\s*\)", re.IGNORECASE)
 
 
 @dataclass
@@ -311,9 +326,9 @@ def find_reached_selection(
     routine whose statements name it, other than in a call that is understood,
     counts as one that calls it. What a team of threads computes otherwise than
     one thread (see ``_find_team_bound``) keeps its team, and is not reached,
-    nor is a routine handed to C (see ``_find_handed_to_c``). Every routine the
-    selection may reach is taken to be selected at first; what that does not
-    bear out goes, until nothing else does.
+    nor is what C alone may run (see ``_find_run_by_c_alone``). Every routine
+    the selection may reach is taken to be selected at first; what that does
+    not bear out goes, until nothing else does.
     """
     analysis = facts.analysis
     anticipated = find_reachable_routines(facts, selected)
@@ -332,7 +347,8 @@ def find_reached_selection(
     }
 
     team = _find_team_bound(facts, anticipated)
-    serialized = set(anticipated) - team - _find_handed_to_c(facts, anticipated)
+    run_by_c = _find_run_by_c_alone(facts, selected)
+    serialized = set(anticipated) - team - run_by_c
     while True:
         followed = find_followed_routines(
             facts,
@@ -340,6 +356,7 @@ def find_reached_selection(
             anticipated=anticipated,
             serialized=serialized,
             excluded=team,
+            run_by_c=run_by_c,
         ).followed
         chosen = {*selected, *followed}
         settled = {
@@ -388,25 +405,93 @@ def _find_team_bound(facts: ExportFacts, routines: Collection[str]) -> set[str]:
     return found
 
 
-def _find_handed_to_c(
-    facts: ExportFacts, routines: Collection[str]
+def _find_run_by_c(facts: ExportFacts) -> set[str]:
+    """
+    Find what C may run because some call hands it over, once per export.
+
+    C may do so on a thread of its own, at any time, while entries run. What
+    the Routines handed over do, and what they call in turn, stays host code
+    that asks the domain nothing.
+    """
+    return facts.answers(
+        "run by C",
+        (),
+        lambda: set(
+            compute_closure(
+                sorted(_collect_handed_to_c(facts)),
+                lambda name: (
+                    target
+                    for site in list_sites(facts, name)
+                    for target in site.list_source_targets()
+                ),
+            )
+        ),
+    )
+
+
+def _find_run_by_c_alone(
+    facts: ExportFacts, selected: Collection[str]
 ) -> set[str]:
     """
-    Find the given routines whose address some routine hands to C.
+    Find what C may run and the selected Routines do not call on their own.
 
-    It does so with ``c_funloc``. C may call such a routine on a thread of its
-    own, at any time, while entries run: what it does stays host code that asks
-    the domain nothing. A routine is known here by its name alone.
+    A Routine that a selected one calls holds Entries of its own once it is
+    selected. FTC then ends the epoch where a call hands C a Routine that
+    calls it too.
     """
-    handed = {
-        match.group(1).lower()
-        for routine in facts.analysis.routines.values()
-        if routine.execution is not None
-        for match in _TO_C.finditer(str(routine.execution))
+    handed = _collect_handed_to_c(facts)
+    called = compute_closure(
+        sorted(selected),
+        lambda name: set(list_called(facts, name)) - handed,
+    )
+    return _find_run_by_c(facts).difference(called)
+
+
+def _collect_handed_to_c(facts: ExportFacts) -> set[str]:
+    """
+    Collect the Routines that the calls of all sources hand to C.
+
+    A Dummy argument stands for the Routines that known calls give it, and a
+    **Procedure pointer** for those that assignments do. Without any, each
+    Routine counts that something besides a call names.
+    """
+    scopes_by_name = facts.get_call_model().scopes
+    handed: set[str] = set()
+    for caller, scopes in scopes_by_name.items():
+        handed |= read_hidden_routines(facts, scopes)
+        for site in list_direct_sites(facts, caller):
+            for each in list_handed_routines(facts, scopes, site):
+                known = each.routines - {REENTRANT}
+                handed |= known or each.routines
+
+    if REENTRANT in handed:
+        handed |= list_other_references(
+            facts, scopes_by_name, _collect_direct_names(facts)
+        )
+    return handed - {REENTRANT}
+
+
+def _collect_direct_names(facts: ExportFacts) -> set[int]:
+    """
+    Collect the names that give no pointer or Dummy argument a Routine.
+
+    They are those of calls, and those that a derived type binds: Fortran takes
+    no address of ``obj%save``.
+    """
+    calls = {
+        id(get_designator(site.node))
+        for caller in facts.get_call_model().scopes
+        for site in list_direct_sites(facts, caller)
+        if not site.call.implicit_binding
     }
-    return {
-        name for name in routines if name.rsplit("::", 1)[-1].lower() in handed
+    bindings = {
+        id(name)
+        for tree in facts.analysis.trees
+        for part in walk(tree)
+        if kind_of(part) == "Type_Bound_Procedure_Part"
+        for name in walk(part)
     }
+    return calls | bindings
 
 
 def _find_naming_routines(
@@ -472,6 +557,7 @@ def find_followed_routines(
     anticipated: Collection[str] = (),
     serialized: Collection[str] = (),
     excluded: Collection[str] = (),
+    run_by_c: Collection[str] | None = None,
 ) -> Followed:
     """
     Find the routines to follow among those the selected ones reach by calls.
@@ -494,8 +580,8 @@ def find_followed_routines(
     to lose its OpenMP directives (see ``_follow_calls``). That a loop that
     holds no entries calls it in turn does not keep it from being followed: once
     selected, it is called there as a selected routine may be called anywhere.
-    An ``excluded`` routine is not followed either, nor is one handed to C (see
-    ``_find_handed_to_c``).
+    An ``excluded`` routine is not followed either, nor is one that C may run
+    (``run_by_c``, by default the result of ``_find_run_by_c``).
 
     Followed are those of the reached routines that have to do with arrays: they
     name one that is not a local of their own, or reach a routine that does or
@@ -513,7 +599,7 @@ def find_followed_routines(
         _collect_with_their_calls(facts, reach.threaded)
         | _collect_with_their_calls(facts, reach.looped) - set(serialized)
         | set(excluded)
-        | _find_handed_to_c(facts, reach.seen)
+        | set(_find_run_by_c(facts) if run_by_c is None else run_by_c)
     ) - chosen
 
     seen = reach.seen - unknown - barred
@@ -660,14 +746,6 @@ def find_epoch_exits(
     return exits
 
 
-def _find_fallthrough(node: Base) -> Base:
-    """Find the statement before which the routine finishes executing."""
-    internal = find_part(node, "Internal_Subprogram_Part")
-    if internal is not None:
-        return list_children(internal)[0]
-    return list_children(node)[-1]
-
-
 def find_stay_spans(
     facts: ExportFacts, qualified: str, opening: Collection[str]
 ) -> list[tuple[int, int]] | None:
@@ -705,7 +783,7 @@ def find_stay_spans(
     if not places:
         return None
 
-    end = read_statement_span(_find_fallthrough(routine.scope.node))[1]
+    end = read_statement_span(find_fallthrough(routine.scope.node))[1]
     closing = [
         get_item_span(node)[0]
         for node in routine.execution.content
@@ -807,6 +885,35 @@ class HostRecord(TypedDict):
     reentrant: bool
     outside: dict[str, OutsideArray]
     inside: list[str]
+    addressed: NotRequired[list[str]]
+    hands_own: NotRequired[list[str]]
+
+
+def _find_takers_of_own_arrays(
+    facts: ExportFacts, routine: Routine, statements: Sequence[Base]
+) -> list[str]:
+    """Find the routines to which one hands arrays that end with it."""
+    own = {
+        read_resource_owner(binding.root)
+        for node in walk(statements)
+        for binding in facts.ending_arrays.get(id(node), ())
+    }
+    if not own:
+        return []
+
+    other = collect_inquired_arguments(statements) | collect_other_names(
+        statements
+    )
+    return sorted(
+        {
+            target
+            for site in list_call_sites(facts, routine)
+            for value in site.list_argument_values()
+            for name in walk(value, Name)
+            if str(name).lower() in own and id(name) not in other
+            for target in site.list_source_targets()
+        }
+    )
 
 
 def build_host_routine_records(
@@ -830,7 +937,9 @@ def build_host_routine_records(
     belongs to if it is no module array (an internal routine sees the variables
     of its host). Under ``inside`` stand the fields it reaches in elements of
     arrays of derived type that none of these arrays stands for
-    (``list_fields_inside``).
+    (``list_fields_inside``). ``addressed`` names the fields of objects that it
+    hands over by their addresses. ``hands_own`` names the routines to which it
+    hands arrays that end with it.
 
     For a routine that only doubles its dummy argument ``arr``:
 
@@ -866,12 +975,14 @@ def build_host_routine_records(
         if name in selected or routine is None:
             return None
 
-        statements = tuple(list_children(routine.execution))
+        statements = list_host_nodes(facts, routine)
         if not statements:
             return None
 
+        # Whoever hands over an object by its address names its arrays.
         try:
-            uses = collect_array_uses(facts, routine, statements)
+            with bind_objects(facts, routine):
+                uses = collect_array_uses(facts, routine, statements)
         except CompilationError:
             uses = ArrayUses(
                 arrays={},
@@ -943,12 +1054,13 @@ def build_host_routine_records(
             }
 
         try:
-            inside = list_fields_inside(
-                analysis,
-                routine,
-                tuple(list_children(routine.execution)),
-                copied=uses.copied_fields,
-            )
+            with bind_objects(facts, routine):
+                inside = list_fields_inside(
+                    analysis,
+                    routine,
+                    tuple(list_children(routine.execution)),
+                    copied=uses.copied_fields,
+                )
         except CompilationError:
             inside, calls = [], calls | {OPAQUE}
 
@@ -964,8 +1076,15 @@ def build_host_routine_records(
         # EQUIVALENCE can give an array of the host routine another name.
         if uses.uses_shared_storage:
             records[name]["uses_shared_storage"] = True
-        if indirect:
+        # The callers may know such an object by another name, or not at all.
+        if uses.addressed:
+            records[name]["addressed"] = list_addressed_fields(
+                analysis, routine.scope, uses
+            )
+        if indirect or uses.addressed:
             records[name]["indirect_allocation"] = True
+        if hands_own := _find_takers_of_own_arrays(facts, routine, statements):
+            records[name]["hands_own"] = hands_own
         return records[name]
 
     return scan, records

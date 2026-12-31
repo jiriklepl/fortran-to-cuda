@@ -170,6 +170,11 @@ class ArrayItem(TypedDict):
     # ``resident_uses.is_askable_pointer``).
     pointer: NotRequired[bool]
 
+    # An array of an object that a proven call hands over by its address (see
+    # ``resident_addresses``).
+    # Entries may keep it under the name of any object of the type.
+    addressed: NotRequired[bool]
+
     # The array that ``exists`` asks about where it is not the array named:
     # of a field, the array of derived type whose elements have it, and of an
     # array named by an associate name, the array the name stands for.
@@ -214,6 +219,11 @@ class HostUses(TypedDict):
     reached: NotRequired[list[ArrayItem]]
     through: NotRequired[list[TableField]]
     inside: NotRequired[list[str]]
+
+    # The arrays of objects that proven calls hand over by address, such as
+    # ``frame%u``.
+    addressed: NotRequired[list[str]]
+
     indirect_allocation: NotRequired[bool]
     opaque: NotRequired[bool]
     reentrant: NotRequired[bool]
@@ -297,6 +307,7 @@ class Rejection(TypedDict, total=False):
     alternative_of: LineSpans
     regions: list[dict[str, Any]]
     inside: list[str]
+    addressed: list[str]
     arrays: list[ArrayItem]
     calls: list[str]
     reached: list[ArrayItem]
@@ -410,6 +421,10 @@ class EntryNests(EntryNestsRecord):
     # Arrays whose elements the call reads on the host: their values must be
     # there.
     observed: NotRequired[list[str]]
+
+    # The routine's own arrays of this kind, by resource.
+    # The host has their values unless another Entry may keep them.
+    observed_if_kept: NotRequired[dict[str, str]]
 
     alternative_of: NotRequired[LineSpans]
 

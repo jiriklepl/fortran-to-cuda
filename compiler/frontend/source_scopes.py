@@ -108,6 +108,10 @@ class Binding:
     # has none (``hasattr`` tells).
     component_object: Binding = field(init=False, repr=False, compare=False)
 
+    # The array whose element a scalar stands for while nests are exported (see
+    # ``resident_values.replace_with_scalars``).
+    element_of: Binding | None = field(default=None, repr=False, compare=False)
+
     def make_signature(self) -> BindingSignature:
         return BindingSignature(self.dtype, self.kind, self.rank)
 

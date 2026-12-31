@@ -225,6 +225,7 @@ def replace_with_scalars(
                     binding.dtype,
                     binding.kind,
                     0,
+                    element_of=binding,
                 )
             )
 

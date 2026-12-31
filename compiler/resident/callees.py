@@ -2019,6 +2019,30 @@ def may_run_redefined_operator(node: Base, scopes: Scopes) -> bool:
     )
 
 
+def assigns_plain_values(assignment: Base, scopes: Scopes) -> bool:
+    """
+    Tell whether Fortran alone gives an assignment its meaning.
+
+    It does for numbers assigned to numbers and for LOGICAL values assigned to
+    LOGICAL variables. An interface of the program can define other
+    assignments, for whole arrays too. False where a type is not known.
+    """
+    if any(
+        may_run_redefined_operator(node, scopes) for node in walk(assignment)
+    ):
+        return False
+
+    ranks = OperandRanks(scopes)
+    categories = {
+        ranks.find_category(unwrap_parentheses(side))
+        for side in list_operands(assignment)
+    }
+    return categories == {_Category.LOGICAL} or categories <= {
+        _Category.NUMERIC,
+        _Category.COMPLEX,
+    }
+
+
 def _read_operation_type(
     operation: Base, at: Base, scopes: Scopes
 ) -> _OperandType | None:
@@ -2189,10 +2213,8 @@ class OperandRanks(NamedTuple):
             return False
         return not _may_be_redefined(expression, self.scopes)
 
-    def _find_reduction_argument_category(
-        self, value: Base
-    ) -> _Category | None:
-        """A valid positional DIM or MASK is either INTEGER or LOGICAL."""
+    def find_category(self, value: Base) -> _Category | None:
+        """Find the intrinsic type of a value. None where it is not known."""
         typed = _read_operand_type(value, value, self.scopes)
         if typed is not None:
             return typed.category
@@ -2221,9 +2243,7 @@ class OperandRanks(NamedTuple):
             return _Category.LOGICAL
         if name in {"merge", "transfer", "dot_product"}:
             for value in _list_type_sources(name, actuals):
-                category = self._find_reduction_argument_category(
-                    unwrap_parentheses(value)
-                )
+                category = self.find_category(unwrap_parentheses(value))
                 if category is not None:
                     return category
             return None
@@ -2261,9 +2281,7 @@ class OperandRanks(NamedTuple):
             return with_dim
 
         # Only an integer scalar can supply DIM.
-        category = self._find_reduction_argument_category(
-            unwrap_parentheses(candidate)
-        )
+        category = self.find_category(unwrap_parentheses(candidate))
         if category == _Category.LOGICAL:
             return without_dim
         if category == _Category.NUMERIC:
