@@ -13,7 +13,6 @@ from compiler.resident.project import (
     PreparedProject,
 )
 from compiler.tests.resident_application_support import (
-    BuiltPrograms,
     build_programs,
     count_events,
     count_launches,
@@ -88,15 +87,16 @@ def _run_program(tmp_path, prepared, binaries, name):
     return _Run(prepared, traced.output, native.output, traced.trace)
 
 
-@pytest.fixture(scope="module", name="interpolations")
-def build_interpolations(resident_builder) -> BuiltPrograms:
-    return INTERPOLATIONS.build(resident_builder, "interpolations")
+def run_interpolation(tmp_path, resident_builder, name: str) -> _Run:
+    """Run a program of the group ``INTERPOLATIONS``."""
+    built = INTERPOLATIONS.build(resident_builder, "interpolations", name)
+    return _run_program(tmp_path, *built, name)
 
 
 def test_interpolations_from_gathered_lists_are_native_ones(
-    tmp_path, interpolations: BuiltPrograms
+    tmp_path, resident_builder
 ):
-    run = _run_program(tmp_path, *interpolations, "interpolating")
+    run = run_interpolation(tmp_path, resident_builder, "interpolating")
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert len(run.values.splitlines()) == 3
@@ -239,9 +239,9 @@ def test_element_helper_of_another_source_interpolations_are_native(
 
 
 def test_repeated_calls_without_list_change_upload_copies_once(
-    tmp_path, interpolations: BuiltPrograms
+    tmp_path, resident_builder
 ):
-    run = _run_program(tmp_path, *interpolations, "repeated")
+    run = run_interpolation(tmp_path, resident_builder, "repeated")
     assert not run.prepared["selection"]["rejected"]
     assert run.values == run.native_values
     assert count_launches(run.trace) == 10, "\n".join(run.trace[-40:])

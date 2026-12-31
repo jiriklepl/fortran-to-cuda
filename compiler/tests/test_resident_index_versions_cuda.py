@@ -97,16 +97,14 @@ def split_at_launches(operations: list[str]) -> list[list[str]]:
     return parts
 
 
-@pytest.fixture(scope="module", name="calling")
-def build_calling(resident_builder):
-    programs = {
+CALLING_PROGRAMS = ProgramGroup(
+    STEPPING,
+    ("m::*",),
+    {
         name: CALLING.format(name=name, between=between)
         for name, between in {**BETWEEN, "nothing": ""}.items()
-    }
-    _, binaries = ProgramGroup(STEPPING, ("m::*",), programs).build(
-        resident_builder, "calling"
-    )
-    return binaries
+    },
+)
 
 
 # The native values: the second call adds 4 to the first element.
@@ -116,8 +114,9 @@ NATIVE = "     5.0     1.0     1.0     1.0\n   1   1   1   1\n"
 @pytest.mark.parametrize("queue", ["1", "0"], ids=["queued", "run at once"])
 @pytest.mark.parametrize("between", list(BETWEEN))
 def test_write_to_index_array_between_calls_is_noticed(
-    calling, between, queue, tmp_path
+    resident_builder, between, queue, tmp_path
 ):
+    _, calling = CALLING_PROGRAMS.build(resident_builder, "calling", between)
     native = run_program(calling[f"{between}-native"], cwd=tmp_path)
     device = run_program(
         calling[between],
@@ -137,7 +136,10 @@ def test_write_to_index_array_between_calls_is_noticed(
     assert "observe" in parts[-1], "\n".join(device.trace)
 
 
-def test_calls_without_write_between_observe_and_check_once(calling, tmp_path):
+def test_calls_without_write_between_observe_and_check_once(
+    resident_builder, tmp_path
+):
+    _, calling = CALLING_PROGRAMS.build(resident_builder, "calling", "nothing")
     device, native = run_twins(calling, "nothing", tmp_path)
     assert device.output == native.output
 
@@ -213,17 +215,12 @@ def test_write_through_device_access_between_calls_is_noticed(
         assert count_launches(device.trace) == 1, "\n".join(device.trace)
 
 
-@pytest.fixture(scope="module", name="reading")
-def build_reading(resident_builder):
-    _, binaries = READ_PROGRAMS.build(resident_builder, "reading")
-    return binaries
-
-
 @pytest.mark.parametrize("between", list(READ_BETWEEN))
 def test_write_to_read_index_array_between_calls_is_noticed(
-    tmp_path, between, reading
+    tmp_path, between, resident_builder
 ):
-    device, native = run_twins(reading, between, tmp_path)
+    _, binaries = READ_PROGRAMS.build(resident_builder, "reading", between)
+    device, native = run_twins(binaries, between, tmp_path)
     assert device.output == native.output, "\n".join(device.trace[-40:])
 
     # The first call runs on the device; the second checks again, and its
