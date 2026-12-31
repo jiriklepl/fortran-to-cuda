@@ -107,8 +107,6 @@ def write_fill_with_pure_function():
                     ! 9
                     ! 10"""),
                 DIRECTIVE + " ! if(.false.)",
-                DIRECTIVE + " num_threads(4)",
-                DIRECTIVE + " num_threads(11)",
             ]
         ],
         pytest.param(
@@ -133,19 +131,12 @@ def test_list_loop_runs_on_device_on_promise_of_its_directive(tmp_path, source):
     [
         ("", "", ""),
         (DIRECTIVE, "  !$omp atomic write\n", ""),
-        (
-            "!$omp parallel do ordered private(i, j, k, n, t)",
-            "  !$omp ordered\n",
-            "  !$omp end ordered\n",
-        ),
-        ("!$omp parallel do private(i, j, k, n, t) if(n > 0)", "", ""),
-        (DIRECTIVE + " num_threads(1)", "", ""),
-        (DIRECTIVE + " num_threads(01_4)", "", ""),
+        (DIRECTIVE + " lastprivate(l)", "", ""),
         (
             dedent("""\
                 !$omp parallel do private(i, j, k, n, t) & ! continued
-                ! The loop runs on one thread.
-                !$omp& if(.false.)"""),
+                ! The last iteration sets l.
+                !$omp& lastprivate(l)"""),
             "",
             "",
         ),
@@ -153,7 +144,7 @@ def test_list_loop_runs_on_device_on_promise_of_its_directive(tmp_path, source):
             dedent(f"""\
                 {DIRECTIVE} &
                 ! ordinary comment
-                !$omp& if(.false.)"""),
+                !$omp& lastprivate(l)"""),
             "",
             "",
         ),
@@ -161,15 +152,12 @@ def test_list_loop_runs_on_device_on_promise_of_its_directive(tmp_path, source):
     ids=[
         "no directive",
         "atomic",
-        "ordered",
-        "if clause",
-        "one thread",
-        "one thread with kind",
+        "other clause",
         "inline",
         "continued",
     ],
 )
-def test_no_promise_without_directive_or_with_construct_that_orders_iterations(
+def test_no_promise_without_directive_or_with_other_clause_or_construct(
     tmp_path, directive, update, after
 ):
     result = prepare_source(

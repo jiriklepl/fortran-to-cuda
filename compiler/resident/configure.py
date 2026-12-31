@@ -19,6 +19,7 @@ from fparser.two.Fortran2003 import (
 )
 from fparser.two.utils import Base, FortranSyntaxError, walk
 
+from compiler.frontend.accepted_forms import find_refusals
 from compiler.frontend.openmp import (
     Directive,
     list_directives,
@@ -118,14 +119,9 @@ _PROMISING_CLAUSES = frozenset(
         "default",
         "schedule",
         "collapse",
-        "num_threads",
         "proc_bind",
     }
 )
-
-# The argument of NUM_THREADS that runs the iterations in order: ``1`` or
-# ``1_4``.
-_ONE_THREAD = re.compile(r"0*1(?:_\w+)?")
 
 # What in a loop keeps its directive from promising: a line of OpenMP, a
 # directive or a line that only an OpenMP build compiles, and a call of a
@@ -246,8 +242,8 @@ def configure_sources(
     accumulation order, and a PARALLEL DO that promises independent iterations
     leaves ``!$fort independent`` at the end of its DO statement (see
     ``serialize_openmp``). Every statement, branch and expression stays.
-    A routine that ``routines`` excludes keeps its directives, even inside a
-    host that loses its own.
+    A routine that ``routines`` excludes or that has a form that is not
+    accepted keeps its directives, even inside a host that loses its own.
 
     Returns the record of originals, prepared copies and removed directives.
     """
@@ -314,9 +310,13 @@ def configure_sources(
             ]
 
         written = text.splitlines(keepends=True)
+        refused = find_refusals(tree).routines
         for scope in list_routines(tree):
             first, last = read_line_span(scope.node)
-            if scope.qualified in selected.excluded:
+            if (
+                scope.qualified in selected.excluded
+                or id(scope.node) in refused
+            ):
                 lines[first - 1 : last] = written[first - 1 : last]
 
             # An internal routine comes after its host.
@@ -590,10 +590,9 @@ def _count_independent_loops(
     line ``loop``.
 
     It promises it where none of its clauses lets an iteration wait for or
-    depend on another (ORDERED, REDUCTION, LASTPRIVATE, IF and the like are not
-    taken) and nothing in the loop does: an OpenMP line inside it, such as an
-    ATOMIC or a CRITICAL construct, or a call of a routine that may hold one.
-    Nor does ``num_threads(1)`` promise it: one thread runs them in order.
+    depend on another (REDUCTION, LASTPRIVATE and the like are not taken) and
+    nothing in the loop does: an OpenMP line inside it, such as an ATOMIC or a
+    CRITICAL construct, or a call of a routine that may hold one.
     ``free`` are the routines that hold none (see
     ``find_routines_without_openmp``). ``ends`` are the END DO lines of the
     loops by their DO lines, as ``serialize_openmp`` has them.
@@ -604,12 +603,7 @@ def _count_independent_loops(
 
     clauses = read_parts(directive[start.end() :])
     if clauses is None or any(
-        part.word not in _PROMISING_CLAUSES
-        or not part.arguments
-        or (
-            part.word == "num_threads"
-            and _ONE_THREAD.fullmatch("".join(part.arguments))
-        )
+        part.word not in _PROMISING_CLAUSES or not part.arguments
         for part in clauses
     ):
         return None
