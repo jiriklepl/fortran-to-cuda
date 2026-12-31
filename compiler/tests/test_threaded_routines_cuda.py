@@ -12,6 +12,7 @@ import pytest
 from compiler.tests.resident_application_support import (
     ProgramGroup,
     Run,
+    build_programs,
     count_launches,
     run_program,
 )
@@ -24,7 +25,11 @@ from compiler.tests.test_threaded_routines import (
     MAIN,
     PLAIN,
     PRINTING,
+    REFUSAL,
     SHARED,
+    TEAM_MAIN,
+    TEAM_SELECTION,
+    TEAM_SOURCES,
     TEAMS,
     WORK,
     write_opaque_sweep,
@@ -176,21 +181,29 @@ def build_checked(resident_builder):
     return write_group(OPAQUE_CASES).build(resident_builder, "checks").binaries
 
 
-def run_threads(binary: Path, threads: int = THREADS, **variables) -> Run:
+def run_threads(
+    binary: Path, *arguments: str, threads: int = THREADS, **variables
+) -> Run:
     """Run a program whose waiting threads leave the CPU to others."""
     return run_program(
-        binary, threads=threads, OMP_WAIT_POLICY="passive", **variables
+        binary,
+        *arguments,
+        threads=threads,
+        OMP_WAIT_POLICY="passive",
+        **variables,
     )
 
 
-def check_runs(binaries, name: str, launches: int, runs: int = 1) -> None:
-    """Compare a program with its native twin."""
-    native = run_threads(binaries[name + "-native"])
-    assert native.output == "0\n"
+def check_runs(
+    binaries, name: str, launches: int, *arguments: str, runs: int = 1
+) -> str:
+    """Compare a program with its native twin, and return their output."""
+    native = run_threads(binaries[name + "-native"], *arguments)
     for _ in range(runs):
-        device = run_threads(binaries[name], FORT_RUNTIME_TRACE="1")
+        device = run_threads(binaries[name], *arguments, FORT_RUNTIME_TRACE="1")
         assert device.output == native.output
         assert count_launches(device.trace) == launches
+    return native.output
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -199,15 +212,16 @@ def test_threads_compute_values_of_native_program(threaded, name):
 
     # Threads that share an array do not show it in every run.
     runs = 1 if launches else 3
-    check_runs(threaded, f"epoch_{name}", launches, runs)
-    check_runs(threaded, f"outside_{name}", 0, runs)
+    epoch = check_runs(threaded, f"epoch_{name}", launches, runs=runs)
+    outside = check_runs(threaded, f"outside_{name}", 0, runs=runs)
+    assert epoch == outside == "0\n"
 
 
 @pytest.mark.parametrize("name", ["threads", "lost"])
 @pytest.mark.parametrize("place", ["epoch", "outside"])
 def test_check_stops_call_of_several_threads_alone(checked, place, name):
     launches = OPAQUE_CASES["serial"].launches if place == "epoch" else 0
-    check_runs(checked, f"{place}_serial", launches)
+    assert check_runs(checked, f"{place}_serial", launches) == "0\n"
 
     # A team of one thread makes one call at a time.
     program = checked[f"{place}_{name}"]
@@ -217,3 +231,60 @@ def test_check_stops_call_of_several_threads_alone(checked, place, name):
         run_threads(program)
     message = f"columns_{name}::column is selected for the device, but"
     assert str(stopped.value).count(message) == 1
+
+
+def test_threads_leave_domain_alone(tmp_path, resident_builder):
+    _, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        TEAM_SOURCES,
+        {"main": TEAM_MAIN},
+        TEAM_SELECTION,
+    )
+
+    # Three Entries run in each of three rounds.
+    check_runs(binaries, "main", 9, runs=3)
+
+
+ADDRESSES = RESIDENT / "addresses"
+
+# Two threads of OpenMP save objects of their own.
+SAVING = """
+    call fill(first%u, a, n)
+    call fill(second%u, a, n)
+    !$omp parallel sections
+    !$omp section
+    call save(c_loc(first))
+    !$omp section
+    call save(c_loc(second))
+    !$omp end parallel sections
+"""
+
+
+def test_threads_of_openmp_and_c_save_objects(tmp_path, resident_builder):
+    main = (
+        (ADDRESSES / "main.f90")
+        .read_text()
+        .replace(
+            "integer :: i\n",
+            "integer :: i\n  type(frame), target :: first, second\n",
+        )
+        .replace("allocate(", "allocate(first%u(n), second%u(n), ")
+        .replace("action)\n  end do", f"action)\n{SAVING}  end do")
+    )
+    prepared, binaries = build_programs(
+        tmp_path,
+        resident_builder,
+        (ADDRESSES / "m.f90",),
+        {"main": main},
+        ("m::step", "m::fill", "m::save"),
+    )
+    assert prepared["selection"]["entries"] == 4
+    assert {
+        item["routine"]
+        for item in prepared["selection"]["rejected"]
+        if REFUSAL in item["reason"]
+    } == {"m::save"}
+
+    # C starts a thread in each of three rounds, which run six Entries.
+    check_runs(binaries, "main", 18, "thread", runs=3)
