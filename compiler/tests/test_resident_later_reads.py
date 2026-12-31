@@ -66,7 +66,18 @@ _MODULES = [
     RESIDENT / "later_reads" / name
     for name in ("assignments.f90", "callbacks.f90", "generics.f90")
 ]
+_DECLARATIONS = dedent("""\
+    integer :: totals(5) = 0
+    interface fetch
+      module procedure fetch_total
+    end interface
+    """)
 _CALLED = dedent("""\
+    subroutine fetch_total(place, value)
+      integer, intent(in) :: place
+      integer, intent(out) :: value
+      value = totals(place)
+    end subroutine
     subroutine set_all(values)
       integer, intent(out) :: values(:)
       values = 3
@@ -254,6 +265,36 @@ READ = {
         y=10,
         declarations="""\
         use doubling
+        integer :: p
+        """,
+    ),
+    # These run the ``fetch`` of the module, though FTC finds the one that USE
+    # brings, which takes other arguments.
+    "generic_name_with_other_arguments": Example(
+        """\
+        do i = 1, 5
+          totals(i) = 3 * x(i)
+        end do
+        call fetch(2, p)
+        y(1) = p
+        """,
+        y=3,
+        declarations="""\
+        use ones
+        integer :: p
+        """,
+    ),
+    "generic_name_with_other_keywords": Example(
+        """\
+        do i = 1, 5
+          totals(i) = 4 * x(i)
+        end do
+        call fetch(place=2, value=p)
+        y(1) = p
+        """,
+        y=4,
+        declarations="""\
+        use switches
         integer :: p
         """,
     ),
@@ -925,7 +966,7 @@ def _write_module(examples):
         example.write(name) for name, example in examples.items()
     )
     modules = "".join(path.read_text() for path in _MODULES)
-    return modules + write_module(_CALLED + routines)
+    return modules + write_module(_CALLED + routines, _DECLARATIONS)
 
 
 @pytest.mark.native

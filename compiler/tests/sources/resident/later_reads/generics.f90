@@ -28,3 +28,30 @@ contains
     value = 3
   end subroutine
 end module
+
+! ``fetch`` takes one argument.
+module ones
+  implicit none
+  interface fetch
+    module procedure fetch_one
+  end interface
+contains
+  subroutine fetch_one(value)
+    integer, intent(out) :: value
+    value = 1
+  end subroutine
+end module
+
+! ``fetch`` takes a LOGICAL and has keywords of its own.
+module switches
+  implicit none
+  interface fetch
+    module procedure fetch_switch
+  end interface
+contains
+  subroutine fetch_switch(switch, number)
+    logical, intent(in) :: switch
+    integer, intent(out) :: number
+    number = merge(1, 0, switch)
+  end subroutine
+end module

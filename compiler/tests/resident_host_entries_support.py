@@ -215,15 +215,16 @@ def write_routine(
     )
 
 
-def write_module(routines: str) -> str:
-    """Write the module ``m`` that holds ``routines``."""
+def write_module(routines: str, declarations: str = "") -> str:
+    """Write the module ``m`` that holds ``declarations`` and ``routines``."""
     return dedent("""\
         module m
         implicit none
+        {}
         contains
         {}
         end module
-        """).format(routines)
+        """).format(declarations, routines)
 
 
 class Run(NamedTuple):

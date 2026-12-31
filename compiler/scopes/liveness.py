@@ -304,10 +304,13 @@ def _names_one_routine(
     analysis: SourceEffects, routine: Routine, call: Base
 ) -> bool:
     """
-    Tell whether the name in a CALL surely stands for one routine.
+    Tell whether a CALL surely runs the routine that ``find_helper_of`` finds,
+    if it finds one.
 
-    A generic name does not: ``find_helper_of`` looks at the interfaces of one
-    scope, and USE or a host may add routines to them.
+    For the generic name in ``call put(p)``, it may run another one, since
+    ``find_helper_of`` looks at the interfaces of one scope, and USE or a host
+    may add routines to them. For a type-bound one, as in ``call b%put(p)``, it
+    finds none.
     """
     resolver = analysis.resolver
     found = resolver.find_meaning(
@@ -413,6 +416,9 @@ def collect_later_reads(
     internal routine names it: a generic name, an operator, an assignment or a
     procedure pointer can run that one unseen. ``scopes`` are those of the
     routine.
+
+    Raises where a value of the nests may reach a CALL whose arguments do not
+    fit the routine that FTC finds for it.
     """
     always = _collect_kept(analysis, routine) | {
         binding.root
@@ -428,11 +434,15 @@ def collect_later_reads(
         ):
             reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
             return Effects(reads.keys(), sets)
-        if kind == "Call_Stmt" and _names_one_routine(analysis, routine, part):
+        if kind == "Call_Stmt":
+            # Raises if the arguments do not fit the routine that FTC finds.
+            # A generic name then stands for another one, and which module
+            # arrays that one reads or sets is unknown.
             reads, _ = _collect_reads_and_sets(analysis, routine, (part,))
-            return Effects(
-                reads.keys(), _collect_replaced(analysis, routine, part)
-            )
+            if _names_one_routine(analysis, routine, part):
+                return Effects(
+                    reads.keys(), _collect_replaced(analysis, routine, part)
+                )
         if kind == "Loop_Control" and (counter := find_do_counter(part)):
             return _describe_counter(analysis, routine, counter)
 

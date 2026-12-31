@@ -1089,13 +1089,15 @@ class SourceEffects:
 
     def _list_candidates(self, scope: Scope, name: Base | str) -> list[str]:
         """
-        List the routines a name may mean. Return an empty list for an
-        unresolved name.
+        List the routines that a name may mean, such as ``["flow::scale"]``.
 
-        For a generic name, they are what the interfaces of the innermost scope
-        that has it list, each taken for a routine of that scope's module. Where
-        one may be another routine, an unresolved name is added. What USE or a
-        host adds to these interfaces is missing.
+        The list is empty if FTC finds none. An entry that begins with
+        ``_UNRESOLVED`` stands for a routine that FTC cannot tell.
+
+        For a generic name, the list has the routines that the interfaces of
+        the innermost scope with that name give, each taken for one of that
+        scope's module. If one of them may be another routine, such an entry is
+        added. Routines that USE or a host adds to the interfaces are missing.
         """
         name = str(name).lower()
         while True:
