@@ -1541,14 +1541,17 @@ ADDRESSED = [
 ]
 LABEL = ""
 
+# GNU Fortran accepts this one since version 16.
+INITIAL = "type(hooks) :: hook = hooks(column)"
 
-@pytest.mark.parametrize("before", [*ADDRESSED, LABEL])
+
+@pytest.mark.parametrize("before", [*ADDRESSED, INITIAL, LABEL])
 @pytest.mark.parametrize(
     ("call", "outside_code", "running"),
     [
-        ("call notify()", (), [*ADDRESSED, LABEL]),
+        ("call notify()", (), [*ADDRESSED, INITIAL, LABEL]),
         # What the description names runs only what it is handed.
-        ("call notify()", ("notify",), ADDRESSED),
+        ("call notify()", ("notify",), [*ADDRESSED, INITIAL]),
         ("print *, omp_get_thread_num()", (), []),
     ],
 )
@@ -1560,12 +1563,14 @@ def test_c_code_that_threads_call_may_call_back(
         columns = columns.replace(
             "subroutine column(q, n)", "subroutine column(q, n) bind(c)"
         )
+    sweeps = CALLING_C.format(before=before, call=call)
+    if before == INITIAL:
+        sweeps = sweeps.replace(before, "").replace(
+            "type(hooks) :: hook", before
+        )
     prepared, texts = prepare_sources(
         tmp_path,
-        {
-            "columns.f90": columns,
-            "sweeps.f90": CALLING_C.format(before=before, call=call),
-        },
+        {"columns.f90": columns, "sweeps.f90": sweeps},
         COLUMN,
         outside_code=outside_code,
     )
