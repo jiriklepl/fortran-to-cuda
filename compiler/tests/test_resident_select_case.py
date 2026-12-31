@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import pytest
 
+from compiler.resident.directives import expand_directives
 from compiler.resident.helpers import prepare_helpers
 from compiler.tests.resident_application_support import (
     build_programs,
@@ -371,3 +372,177 @@ def test_innermost_scope_gives_type_of_selector(shadowed):
     source = write_work(shadowed.statements.replace("SELECT", construct))
     text, _ = prepare_helpers(source, ["work::step"])
     assert ("select case" in text) is not shadowed.becomes_if
+
+
+# Constructs that stay as they are, by what makes them stay.
+STAYING = {
+    "computed selector": ("select case (k + 1)", "case (1)", "end select"),
+    "function in selector": (
+        "select case (points(next(k))%kind)",
+        "case (1)",
+        "end select",
+    ),
+    "name": ("pick: select case (k)", "case (1)", "end select pick"),
+    "logical selector": ("select case (flag)", "case (yes)", "end select"),
+}
+
+# A directive of each kind that writes code.
+WRITING = (
+    "enter",
+    "leave",
+    "stay",
+    "end stay",
+    "close",
+    "publish",
+    "observe(a)",
+    "release(a)",
+    "active(flag)",
+)
+
+
+def write_directive_source(construct, above="", ahead=""):
+    """Write a module with a Nest in a SELECT CASE outside every loop."""
+    opening, case, end = construct
+    return dedent("""\
+        module work
+          implicit none
+          logical, parameter :: yes = .true.
+          type point
+            integer :: kind
+          end type
+          logical :: flag = .true.
+        contains
+        integer function next(k)
+          integer, intent(in) :: k
+          next = k + 1
+        end function
+        subroutine step(a, k, points, n)
+          integer, intent(in) :: n, k
+          type(point), intent(in) :: points(n)
+          real(8), intent(inout) :: a(n)
+          integer :: i
+        {above}{opening}
+        {ahead}{case}
+          do i = 1, n
+            a(i) = a(i) + 1
+          end do
+        {end}
+        end subroutine
+        end module
+        """).format(
+        opening=opening, case=case, end=end, above=above, ahead=ahead
+    )
+
+
+@above_construct
+@pytest.mark.parametrize("construct", STAYING.values(), ids=STAYING)
+def test_directive_ahead_of_first_case_of_staying_construct_is_refused(
+    tmp_path, construct, above
+):
+    source = write_directive_source(construct, above, "! note\n!$fort enter\n")
+    line = source.splitlines().index("!$fort enter") + 1
+    with pytest.raises(
+        ValueError, match=rf"enter .* line {line} of .*work\.f90"
+    ):
+        prepare_sources(tmp_path, {"work.f90": source}, ("work::step",))
+
+
+@pytest.mark.parametrize("directive", WRITING)
+def test_every_directive_with_code_is_refused_ahead_of_first_case(directive):
+    source = write_directive_source(
+        STAYING["computed selector"], ahead=f"!$fort {directive}\n"
+    )
+    line = source.splitlines().index(f"!$fort {directive}") + 1
+    name = directive.partition("(")[0]
+    with pytest.raises(
+        ValueError, match=f"The {name} directive on line {line}"
+    ):
+        expand_directives(source)
+
+
+@pytest.mark.parametrize("directive", ["host", "reduction(+: a)"])
+def test_directive_without_code_is_accepted_ahead_of_first_case(directive):
+    construct = STAYING["computed selector"]
+    text, records = expand_directives(
+        write_directive_source(construct, ahead=f"!$fort {directive}\n")
+    )
+    assert text == write_directive_source(construct)
+    assert len(records) == 1
+
+
+@above_construct
+def test_directives_around_construct_that_becomes_if_take_effect(
+    tmp_path, above
+):
+    source = write_directive_source(
+        ("select case (k)", "case (1)", "end select"),
+        "!$fort enter\n" + above,
+        "!$fort publish\n",
+    ).replace("  do i", "  !$fort observe(a)\n  do i")
+    prepared, texts = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+    text = texts["work.f90"]
+    places = [
+        text.index(part)
+        for part in ("%begin_epoch(", "%publish()", "if (k == (1))")
+    ]
+    assert places == sorted(places)
+    assert "%observe(" in text[places[-1] :]
+    check_prepared_fortran(tmp_path, prepared)
+
+
+# The construct in a loop between two Nests, which keep `a` on the device.
+HOST_LOOP = dedent("""\
+    module work
+      implicit none
+      logical, parameter :: yes = .true.
+      real(8), allocatable :: a(:)
+    contains
+    subroutine step(k, flag, n)
+      integer, intent(in) :: n, k
+      logical, intent(in) :: flag
+      integer :: i, m
+      do i = 1, n
+        a(i) = a(i) + 1
+      end do
+      do m = 1, 2
+    {above}{opening}
+        {case}
+          print *, a(1)
+        {end}
+      end do
+      do i = 1, n
+        a(i) = a(i) * 2
+      end do
+    end subroutine
+    end module
+    """)
+
+
+@above_construct
+@pytest.mark.parametrize(
+    "construct",
+    [
+        ("select case (k)", "case (1)", "end select"),
+        STAYING["computed selector"],
+        STAYING["name"],
+        STAYING["logical selector"],
+    ],
+    ids=["becomes if", "computed selector", "name", "logical selector"],
+)
+def test_host_directive_above_construct_speaks_of_loop_around_it(
+    tmp_path, construct, above
+):
+    opening, case, end = construct
+    source = HOST_LOOP.format(
+        above="!$fort host\n" + above, opening=opening, case=case, end=end
+    )
+    prepared, texts = prepare_sources(
+        tmp_path, {"work.f90": source}, ("work::step",)
+    )
+
+    # The loop takes care of its own accesses, so FTC writes and reports none.
+    assert prepared["selection"]["entries"] == 2
+    assert prepared["audit"] == []
+    assert "%observe(" not in texts["work.f90"]
