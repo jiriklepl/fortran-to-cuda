@@ -169,7 +169,7 @@ contains
       do j = 1, m
         call halve(w(j,k))
         u(1:n,j,k) = u(1:n,j,k) + w(j,k)
-        w(j,k) = w(j,k) + sum(u(:,j,k))
+        u(1:n,j,k) = u(1:n,j,k) + sum(u(:,j,k))
       end do
     end do
   end subroutine

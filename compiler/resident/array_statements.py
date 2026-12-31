@@ -14,9 +14,10 @@ has one loop per dimension, the last dimension outermost:
     end do
 
 A WHERE statement (``where (mask) a = b``) is such a nest too, which asks the
-mask of each element before it assigns the element. An array assignment
-inside a loop needs none of this: the front end already treats its sections
-as further loop dimensions.
+mask of each element before it assigns the element. Most array assignments
+inside a loop need none of this, since the front end already treats their
+sections as further loop dimensions. ``lower_section_operations`` writes the
+loops of the others.
 
 The nest assigns element by element, in order, where the statement evaluates
 its whole right-hand side first. The two agree unless the statement reads
@@ -1266,7 +1267,8 @@ _TYPE_KEEPING = frozenset(
 class _Position(Enum):
     """Where a statement stands, which decides how its loops are written."""
 
-    # Outside every loop, or in one that only runs around nests.
+    # Outside every nest: outside every loop, or in one that runs around nests
+    # (see ``_list_outside_nests``).
     OUTSIDE = auto()
 
     # In a loop without a CALL, which can form a nest whatever stands in the
@@ -1275,12 +1277,17 @@ class _Position(Enum):
 
     # In a loop that holds a CALL too.
     # The loop is a nest where the call reaches a **Helper**.
-    # Otherwise the host runs it, and only loops written here become nests.
+    # Otherwise the host runs it, and the statement needs loops of its own to
+    # become a nest.
     BESIDE_CALL = auto()
 
 
 def _find_position(node: Base, top: Base) -> _Position:
-    """Find where a statement below ``top`` stands by its innermost loop."""
+    """
+    Find where a statement below ``top`` stands by its innermost loop alone.
+
+    The caller decides whether that loop runs around nests.
+    """
     for above in takewhile(
         lambda above: above is not top, walk_ancestors(node)
     ):
@@ -1885,16 +1892,17 @@ def _assigns_array(assignment: Base, names: Names) -> bool:
 
 
 def _needs_loops(
-    named: NamedComponents, reductions: Collection[str], beside_call: bool
+    named: NamedComponents, reductions: Collection[str], position: _Position
 ) -> bool:
     """
-    Check whether an assignment names a section that the front end cannot take.
+    Check whether an assignment in a loop has to be written as loops.
 
+    In a nest that is one with a section that the front end cannot take.
     The front end takes fixed vectors, as in ``u(1:3, i) = d%v(1:3, i)``.
     It writes the loops of ``u(:, i) = b(:, i)`` itself, but none for a
     statement that assigns or combines components.
-    It never gets a statement that the host runs, so ``beside_call`` counts
-    every array of run-time extent.
+    Beside a CALL, the host may run the statement as written, so every array of
+    run-time extent needs loops.
     ``reductions`` names the scalars that replace reductions in the value.
     """
     names = named.names
@@ -1905,12 +1913,12 @@ def _needs_loops(
         for reference in (target, *walk(value, Fortran2003.Part_Ref))
         if _is_section(reference)
     ]
-    if not named.components and beside_call:
-        return _assigns_array(named.assignment, names) and _runs_long(
-            [target, *sections], names
-        )
-
     if not named.components:
+        if position is _Position.BESIDE_CALL:
+            return _assigns_array(named.assignment, names) and _runs_long(
+                [target, *sections], names
+            )
+
         # The sections that name a bound or a step, and not only ``:``.
         partial = [
             section
@@ -1979,22 +1987,19 @@ def _write_section_loops(
     reductions: Mapping[str, str],
     number: int,
     indent: str,
-    beside_call: bool,
+    position: _Position,
 ) -> LoopNest | None:
     """
-    Write the loops of an assignment to a section in a nest.
+    Write the loops of an array assignment in a nest or beside a CALL.
 
     ``assignment`` is what the statement assigns, with the scalars that
     ``reductions`` names in place of its reductions.
-    ``beside_call`` says that the statement's loop holds a CALL (see
-    ``_needs_loops``).
-    Returns None for an assignment to no section, and for one that the front
-    end takes as it stands.
-    Raises ``Unchanged``, with the reason, for a section that has to stay.
+    Returns None for an assignment that needs no loops (see ``_needs_loops``).
+    Raises ``Unchanged``, with the reason, for one that has to stay.
     """
     named = name_components(assignment, names)
     try:
-        if not _needs_loops(named, reductions, beside_call):
+        if not _needs_loops(named, reductions, position):
             return None
 
         made = write_nest(
@@ -2039,7 +2044,8 @@ def _write_section_statement(
     """
     Write one assignment with its array operations of run-time extent as loops.
 
-    Those are the operations that the front end cannot take.
+    Those are the operations that the front end cannot take or, beside a CALL,
+    may never see.
     First come the loops of the statement's reductions (see
     ``_write_reduction``), then the statement with their scalars in place of
     the reductions; in a nest or beside a CALL, an assignment to a section of
@@ -2104,7 +2110,7 @@ def _write_section_statement(
         reductions,
         numbers.next,
         indent,
-        position is _Position.BESIDE_CALL,
+        position,
     )
     if made is not None:
         numbers.take()
@@ -2117,6 +2123,13 @@ def _write_section_statement(
 
     if not written.lines:
         return None
+
+    # The accumulated scalar is read right after the loops, so a nest of only
+    # them stays on the host.
+    if position is _Position.BESIDE_CALL:
+        raise Unchanged(
+            f"the loops of {' and '.join(written.loops)} beside a CALL would be no Entry of their own"
+        )
 
     return written._replace(
         lines=[*written.lines, *wrap_statement(text, indent)]
@@ -2193,10 +2206,11 @@ def lower_section_operations(
     one-line forms stay without a record here (see ``lower_array_statements``).
 
     A CALL keeps the loop around it on the host, unless it reaches a
-    **Helper**. The loops inside that loop can still be nests, and a statement
-    directly beside the CALL gets its loops as in a nest: they are one of
-    their own, or part of the nest with the helper. There, a whole array or
-    dimension becomes loops too, since the front end may never see it.
+    **Helper**. The loops inside that loop can still be nests, and an array
+    assignment directly beside the CALL gets its loops as in a nest: they are
+    one of their own, or part of the nest with the helper. There, a whole
+    array or dimension becomes loops too, since the front end may never see
+    it. A statement beside the CALL that only reduces sections stays.
 
     Only the selected routines of the source ``text`` are rewritten:
     ``routines`` are ``module::name`` values or globs, as in a selection.
@@ -2276,7 +2290,11 @@ def lower_section_operations(
 
                 # A section assignment in a WHERE or FORALL construct beside a
                 # nest is written as in a nest, only to record why it stays.
-                if written is None and id(node) in in_constructs:
+                if (
+                    written is None
+                    and id(node) in in_constructs
+                    and position is not _Position.OUTSIDE
+                ):
                     written = _write_section_statement(
                         statement, names, numbers, reserved, indent, position
                     )

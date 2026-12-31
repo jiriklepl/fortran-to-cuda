@@ -195,8 +195,16 @@ A section also stays if an interface of the program may define its assignment or
 FTC has to know that it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
 A `CALL` keeps the loop around it on the host unless it reaches a **Helper**. Sections in the loop's inner loops
-still become loops, and so do sections and whole arrays directly beside the `CALL`, as in
-`do k = 1, 2; call tick(k); u(:,1,k) = 0; end do`. Their loops can be Nests like handwritten ones.
+still become loops, and so do assignments to sections and whole arrays directly beside the `CALL`.
+Their loops can be Nests like handwritten ones. A statement there that only reduces sections, such as
+`s = sum(u(:,1,k))`, stays with a `reason`.
+
+```fortran
+do k = 1, 2
+  call tick(k)
+  u(:,1,k) = 0
+end do
+```
 
 Supported operations include `SUM`, `MAXVAL` and `MINVAL` with optional `MASK`, `DOT_PRODUCT`, `COUNT`,
 `ANY`, `ALL` and `SPREAD` along a constant dimension.

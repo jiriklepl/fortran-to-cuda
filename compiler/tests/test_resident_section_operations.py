@@ -199,7 +199,7 @@ def test_what_loops_could_not_compute_as_statement_does_stays_with_its_reason(
     assert "  r = r + " + new + " * dz(k)\n" in read_routine_text(text, "rate")
 
 
-def test_sum_beside_call_becomes_loop_ahead_of_call():
+def test_sum_beside_call_stays_with_reason():
     called = FLOWS.replace(
         "  r = r + sum(a(:,k)) * dz(k)\n",
         """\
@@ -208,22 +208,15 @@ def test_sum_beside_call_becomes_loop_ahead_of_call():
 """,
     )
     text, records = lower_section_operations(called, ["flows::rate"])
-    assert records[0] == {
-        "routine": "flows::rate",
-        "line": 15,
-        "loops": ["sum"],
-    }
+    assert [record["line"] for record in records] == [15, 20, 24, 25, 29]
+    assert records[0].get("reason") == (
+        "the loops of sum beside a CALL would be no Entry of their own"
+    )
     assert (
-        dedent("""\
-            do k = 1, size(a, 2)
-              fort_aop1 = 0
-              do fort_aop1_1 = lbound(a,1), ubound(a,1)
-                fort_aop1 = fort_aop1 + (a(fort_aop1_1, k))
-              end do
-              r = r + fort_aop1 * dz(k)
-              call note(r)
-            end do
-            """)
+        """\
+  r = r + sum(a(:,k)) * dz(k)
+  call note(r)
+"""
     ) in read_routine_text(text, "rate")
 
 
@@ -237,39 +230,43 @@ class CalledLoops(NamedTuple):
 
     routine: str
     line: int
-    loops: str
+    loops: tuple[str, ...] = ("assignment",)
 
 
 # The section stands in inner loops without a CALL.
 INNER_LOOPS = [
-    CalledLoops("fill_part", 26, "assignment"),
-    CalledLoops("scale_part", 40, "assignment"),
-    CalledLoops("sum_part", 55, "sum"),
-    CalledLoops("sum_whole", 71, "sum"),
-    CalledLoops("fill_one_loop", 85, "assignment"),
-    CalledLoops("fill_component", 98, "assignment"),
+    CalledLoops("fill_part", 26),
+    CalledLoops("scale_part", 40),
+    CalledLoops("sum_part", 55, ("sum",)),
+    CalledLoops("sum_whole", 71, ("sum",)),
+    CalledLoops("fill_one_loop", 85),
+    CalledLoops("fill_component", 98),
 ]
 
 # The section stands directly beside the CALL.
 LOOPS_BESIDE_CALL = [
-    CalledLoops("fill_beside", 126, "assignment"),
-    CalledLoops("fill_whole_beside", 135, "assignment"),
-    CalledLoops("fill_component_beside", 145, "assignment"),
-    CalledLoops("fill_array_beside", 153, "assignment"),
-    CalledLoops("fill_beside_helper", 171, "assignment"),
-    CalledLoops("fill_beside_helper", 172, "sum"),
+    CalledLoops("fill_beside", 126),
+    CalledLoops("fill_whole_beside", 135),
+    CalledLoops("fill_component_beside", 145),
+    CalledLoops("fill_array_beside", 153),
+    CalledLoops("fill_beside_helper", 171),
+    CalledLoops("fill_beside_helper", 172, ("sum", "assignment")),
 ]
 
 
-@pytest.mark.parametrize("expected", [INNER_LOOPS, LOOPS_BESIDE_CALL])
+@pytest.mark.parametrize(
+    "expected",
+    [INNER_LOOPS, LOOPS_BESIDE_CALL],
+    ids=["inner loops", "beside call"],
+)
 def test_section_in_loop_with_call_becomes_entry(tmp_path, expected):
-    routines = {f"called::{found.routine}": None for found in expected}
+    routines = dict.fromkeys(f"called::{found.routine}" for found in expected)
     prepared, _ = prepare_sources(tmp_path, (CALLED,), tuple(routines))
     assert prepared["section_operations"] == [
         {
             "routine": f"called::{found.routine}",
             "line": found.line,
-            "loops": [found.loops],
+            "loops": list(found.loops),
             "source": str(CALLED),
         }
         for found in expected
@@ -301,6 +298,10 @@ where (u(1:n,1,k) > 0)
   u(1:n,1,k) = 0
 end where""",
             "it stands in a WHERE construct, which allows no loop",
+        ),
+        (
+            "u(1,1,k) = count(u(:,2,k) > 0)",
+            "the loops of count beside a CALL would be no Entry of their own",
         ),
         (
             "u(1,1,k) = maxval(u(:,2,k))",
