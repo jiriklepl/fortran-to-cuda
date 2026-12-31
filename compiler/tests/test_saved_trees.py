@@ -6,6 +6,7 @@ parsing it.
 from __future__ import annotations
 
 import copy
+import errno
 import json
 import operator
 import os
@@ -370,6 +371,27 @@ def test_folder_that_cannot_be_written_never_fails(
     assert len(parsed) == 2
 
 
+def test_folder_that_cannot_be_changed_still_gives_trees(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+):
+    parse_fortran_once(SOURCE)
+    (file,) = list_files(cache)
+    folders = file.parent, cache
+    for folder in folders:
+        folder.chmod(0o500)
+
+    def refuse(*arguments: object) -> None:
+        raise PermissionError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(os, "utime", refuse)
+    parsed = count_parses(monkeypatch)
+    parse_fortran_once(SOURCE)
+    assert parsed == []
+
+    for folder in folders:
+        folder.chmod(0o700)
+
+
 def raise_no_home() -> Path:
     raise RuntimeError("Could not determine home directory.")
 
@@ -401,7 +423,8 @@ def test_tree_that_cannot_be_pickled_is_not_saved(cache: Path):
 
 
 def measure(folder: Path) -> int:
-    return sum(file.stat().st_size for file in list_files(folder))
+    """Measure what the files of a folder take of the disk, as `du` does."""
+    return sum(file.stat().st_blocks * 512 for file in list_files(folder))
 
 
 def test_least_recently_used_trees_leave_when_folder_is_full(cache: Path):
@@ -445,7 +468,7 @@ def test_concurrent_writers_stay_within_limit(cache: Path):
             loaded = trees.load(f"text {number - 1}", False)
             assert loaded is None or repr(loaded) == repr(tree)
         """)
-    limit = 256 * 1000
+    limit = 256 * 3 * 4096
     writers = [
         subprocess.Popen(
             [sys.executable, "-c", write, str(limit), str(writer)],

@@ -18,10 +18,10 @@ import tempfile
 import zlib
 from collections import deque
 from contextlib import suppress
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+import fparser
 from fparser.common.readfortran import (
     Comment,
     CppDirective,
@@ -36,7 +36,7 @@ from fparser.two.utils import Base
 # Turns saved trees off, for reading and writing, when it is "0".
 VARIABLE = "FTC_SAVED_TREES"
 
-# The bytes that all saved trees may take.
+# The bytes of the disk that all saved trees may take.
 LIMIT = 10**9
 
 # The trees are spread over this many folders, by the first byte of their hash.
@@ -132,7 +132,10 @@ def _make_room(folder: Path, limit: int) -> None:
         # Another process may remove a file meanwhile.
         with suppress(FileNotFoundError):
             status = file.stat()
-            files.append((status.st_mtime_ns, status.st_size, file.path))
+
+            # Small files take more of the disk than their bytes.
+            size = max(status.st_size, status.st_blocks * 512)
+            files.append((status.st_mtime_ns, size, file.path))
 
     total = sum(size for _, size, _ in files)
     for _, size, path in sorted(files):
@@ -157,7 +160,7 @@ class SavedTrees:
         self._parser = "\0".join(
             (
                 platform.python_version(),
-                metadata.version("fparser"),
+                fparser.__version__,
                 hashlib.sha256(parser).hexdigest(),
                 hashlib.sha256(_FORMAT).hexdigest(),
             )
@@ -178,7 +181,8 @@ class SavedTrees:
             tree = _Unpickler(io.BytesIO(content)).load()
             if isinstance(tree, Program):
                 # The time of the last use decides which trees stay.
-                os.utime(file)
+                with suppress(OSError):
+                    os.utime(file)
                 return tree
         return None
 
