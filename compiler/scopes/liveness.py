@@ -23,11 +23,13 @@ from compiler.frontend.component_bindings import (
     find_source_scope,
 )
 from compiler.frontend.control_flow import ControlFlow, Effects
+from compiler.frontend.resolver import UNKNOWN
 from compiler.frontend.source_effects import Binding, Routine, SourceEffects
 from compiler.frontend.syntax import (
     DoCounter,
     find_do_counter,
     find_part,
+    get_designator,
     kind_of,
     list_children,
     require_part,
@@ -41,6 +43,7 @@ from compiler.scopes.helper_closure import (
     find_helper_of,
     resolve_helper_actuals,
 )
+from compiler.scopes.resident_calls import list_scope_nodes
 from compiler.scopes.segments import (
     IF_PARTS,
     list_loop_body,
@@ -294,6 +297,25 @@ def _describe_counter(
     return Effects(reads, {index.root} if index else set())
 
 
+def _names_one_routine(
+    analysis: SourceEffects, routine: Routine, call: Base
+) -> bool:
+    """
+    Tell whether the name in a CALL surely stands for one routine.
+
+    A generic name does not: ``find_helper_of`` looks at the interfaces of one
+    scope, and USE or a host may add routines to them.
+    """
+    resolver = analysis.resolver
+    found = resolver.find_meaning(
+        list_scope_nodes(find_source_scope(analysis, call, routine.scope)),
+        str(get_designator(call)).lower(),
+    )
+    return (
+        found is None or found is not UNKNOWN and not resolver.is_generic(found)
+    )
+
+
 def _collect_replaced(
     analysis: SourceEffects, routine: Routine, call: Base
 ) -> set[str]:
@@ -362,7 +384,7 @@ def collect_later_reads(
         ):
             reads, sets = _collect_reads_and_sets(analysis, routine, (part,))
             return Effects(reads.keys(), sets)
-        if kind == "Call_Stmt":
+        if kind == "Call_Stmt" and _names_one_routine(analysis, routine, part):
             reads, _ = _collect_reads_and_sets(analysis, routine, (part,))
             return Effects(
                 reads.keys(), _collect_replaced(analysis, routine, part)

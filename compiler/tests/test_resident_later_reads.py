@@ -64,7 +64,7 @@ class Example(NamedTuple):
 
 _MODULES = [
     RESIDENT / "later_reads" / name
-    for name in ("assignments.f90", "callbacks.f90")
+    for name in ("assignments.f90", "callbacks.f90", "generics.f90")
 ]
 _CALLED = dedent("""\
     subroutine set_all(values)
@@ -223,6 +223,38 @@ READ = {
         interface get
           procedure set_value
         end interface
+        """,
+    ),
+    # Both interfaces of ``put`` hold, and ``p`` is no LOGICAL.
+    "generic_name_of_two_interfaces": Example(
+        """\
+        PLAIN
+        call put(p)
+        y(1) = p
+        """,
+        y=10,
+        declarations="""\
+        use doubling
+        use flags, only: put_logical
+        integer :: p
+        interface put
+          procedure put_logical
+        end interface
+        """,
+    ),
+    "generic_name_of_block_and_routine": Example(
+        """\
+        PLAIN
+        block
+          use flags
+          call put(p)
+        end block
+        y(1) = p
+        """,
+        y=10,
+        declarations="""\
+        use doubling
+        integer :: p
         """,
     ),
     "routine_given_earlier": Example(
@@ -529,6 +561,22 @@ UNREAD = {
         """,
         y=3,
         launches=1,
+    ),
+    "routine_that_hides_generic_name": Example(
+        """\
+        PLAIN
+        block
+          use flags, only: put => put_three
+          call put(p)
+        end block
+        y(1) = p
+        """,
+        y=3,
+        launches=1,
+        declarations="""\
+        use doubling
+        integer :: p
+        """,
     ),
     "literal_beside_defined_assignment": Example(
         """\
