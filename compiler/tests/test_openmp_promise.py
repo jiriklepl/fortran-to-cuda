@@ -379,18 +379,23 @@ def test_call_to_routine_without_openmp_keeps_promise(tmp_path):
     assert (result["selection"]["entries"], list_reasons(result)) == (1, [])
 
 
-@pytest.mark.parametrize("comment", ["! note", "! note\f more"])
-def test_no_promise_beside_threadprivate_variable(tmp_path, comment):
-    # Some line readers also end a line at a form feed.
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "!$omp threadprivate(c, &\n! note\n!$omp& d)",
+        # Python also ends a line at a form feed, the parser does not.
+        "!$omp threadprivate(c, &\n! note\f more\n!$omp& d)",
+        "!$omp \f threadprivate(c, d)",
+    ],
+)
+def test_no_promise_beside_threadprivate_variable(tmp_path, directive):
     source = write_fill_source().replace(
         "contains\n",
         dedent("""\
             real(8), save :: c = 0, d = 0
-            !$omp threadprivate(c, &
-            {comment}
-            !$omp& d)
+            {directive}
             contains
-            """).format(comment=comment),
+            """).format(directive=directive),
         1,
     )
     prepare_source(tmp_path, source, "solid::fill")

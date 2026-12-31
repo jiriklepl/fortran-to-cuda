@@ -260,24 +260,23 @@ def configure_sources(
             )
         )
 
+    # Their lines end where the parser's do.
+    texts = [normalize_line_ends(output.text) for output in outputs]
+
     # A THREADPRIVATE variable is a copy for each thread, which no promise of a
     # loop's directive speaks of: where a source declares one, no directive
     # promises that its loop's iterations are independent.
     # A directive that cannot be read may declare one.
     promising = not any(
         directive is None or _THREADPRIVATE.match(directive.text)
-        for output in outputs
-        for _, directive in scan_directives(output.text.splitlines())
+        for text in texts
+        for _, directive in scan_directives(text.splitlines())
     )
 
     # A loop that calls a routine keeps its promise where neither the routine
     # nor what it calls runs a line of OpenMP, such as a CRITICAL construct,
     # which lets iterations that are not independent take turns.
-    free = (
-        find_routines_without_openmp(output.text for output in outputs)
-        if promising
-        else frozenset()
-    )
+    free = find_routines_without_openmp(texts) if promising else frozenset()
 
     for output in outputs:
         source, before, command = output.source, output.before, output.command
