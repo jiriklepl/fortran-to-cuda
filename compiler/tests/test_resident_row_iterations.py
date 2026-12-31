@@ -1,6 +1,6 @@
 """
-A condition is useful only where it leaves every mapped loop two iterations in
-one row, while the counters of the loops around it stay fixed.
+A condition is useful only where it leaves every **Mapped loop** at least two
+iterations in one row, where the counters of the loops around it stay fixed.
 """
 
 from textwrap import dedent
@@ -22,7 +22,8 @@ MAIN = RESIDENT / "row_iterations/main.f90"
 
 PROMISE = "!$omp parallel do private(i,j,k)"
 
-# The points of one colour in a row, one where n is 2.
+# Bounds that visit every other point of a row, as a red-black sweep does.
+# Where n is 2, each row has one such point.
 COLOUR = "1+mod(j+k,2), n, 2"
 
 
@@ -34,8 +35,12 @@ class Nest(NamedTuple):
     # The counters of the **Mapped loops**.
     mapped: str
 
-    is_conditional: bool = False
-    row: str = COLOUR
+    # Whether its **Entry** tests a condition before it launches.
+    has_condition: bool = False
+
+    # The bounds of the loop over `i`.
+    bounds: str = COLOUR
+
     directive: str = ""
 
 
@@ -51,16 +56,31 @@ NESTS = {
     "promise": Nest(
         write_mean("x(i,j,merge(n,k-1,k==1))"), "[i,j,k]", directive=PROMISE
     ),
+    # At n = 2 a row still has several points where m is larger.
+    "wide_promise": Nest(
+        write_mean("x(i,j,merge(n,k-1,k==1))"),
+        "[i,j,k]",
+        bounds="1+mod(j+k,2), m, 2",
+        directive=PROMISE,
+    ),
     "shift": Nest(
-        "x(i,j,k) = x(i+m,j,k)", "[i,j,k]", is_conditional=True, row="1, n"
+        "x(i,j,k) = x(i+m,j,k)", "[i,j,k]", has_condition=True, bounds="1, n"
+    ),
+    # A promise does not cover a conflict between known subscripts.
+    "promised_shift": Nest(
+        "x(i,j,k) = x(i+m,j,k)",
+        "[i,j,k]",
+        has_condition=True,
+        bounds="1, n",
+        directive=PROMISE,
     ),
     "halo": Nest(
-        "x(i-2,j,k) = x(n+i-2,j,k)", "[i,j,k]", is_conditional=True, row="1, 2"
+        "x(i-2,j,k) = x(n+i-2,j,k)",
+        "[i,j,k]",
+        has_condition=True,
+        bounds="1, 2",
     ),
-}
-
-# Other ways to read the last point of a row at its first.
-WRAPS = {
+    # Other ways to read point n where i is 1.
     "remainder": Nest(write_mean("x(mod(i-2+n,n)+1,j,k)"), "[j,k]"),
     "positive_remainder": Nest(write_mean("x(modulo(i-2,n)+1,j,k)"), "[j,k]"),
     "index_array": Nest(write_mean("x(im(i),j,k)"), "[j,k]"),
@@ -94,7 +114,7 @@ def write_module(nests):
               {nest.directive}
               do k = 1, n
                 do j = 1, n
-                  do i = {nest.row}
+                  do i = {nest.bounds}
                     {fit_lines(nest.body, 20)}
                   end do
                 end do
@@ -122,12 +142,10 @@ def check_plans(directory, project, nests):
         nest = nests[routine]
         assert f"fastest-first {nest.mapped}," in report["execution_plan"]
         conditions = report["scoped"]["conditions"]
-        assert bool(conditions) == nest.is_conditional, (routine, conditions)
+        assert bool(conditions) == nest.has_condition, (routine, conditions)
 
 
-@pytest.mark.parametrize(
-    ("name", "nest"), (NESTS | WRAPS).items(), ids=(NESTS | WRAPS)
-)
+@pytest.mark.parametrize(("name", "nest"), NESTS.items(), ids=NESTS)
 def test_condition_counts_iterations_within_one_row(tmp_path, name, nest):
     nests = {name: nest}
     project, _ = prepare_sources(
@@ -137,7 +155,7 @@ def test_condition_counts_iterations_within_one_row(tmp_path, name, nest):
 
 
 @pytest.mark.cuda
-def test_nests_match_native_at_every_size(tmp_path, resident_builder):
+def test_nests_match_native_at_several_sizes(tmp_path, resident_builder):
     project, binaries = build_programs(
         tmp_path,
         resident_builder,
@@ -147,24 +165,27 @@ def test_nests_match_native_at_every_size(tmp_path, resident_builder):
     )
     check_plans(tmp_path, project, NESTS)
 
-    def check(name, *sizes, launches, shift=0):
+    def check(name, *sizes, launches, m=0):
         check_queue_modes(
-            binaries, "main", tmp_path, name, shift, *sizes, launches=launches
+            binaries, "main", tmp_path, name, m, *sizes, launches=launches
         )
 
-    for name in ("other_colour", "same_colour", "wrap"):
-        check(name, 8, launches=1)
-        check(name, 1, 2, 3, launches=3)
+    for name, nest in NESTS.items():
+        if not nest.has_condition and not nest.directive:
+            check(name, 8, 1, 2, 3, launches=4)
 
     # At odd n, points of one colour read each other across the wrap in k, which
     # breaks the promise.
-    check("promise", 8, launches=1)
-    check("promise", 2, launches=1)
+    check("promise", 8, 2, launches=2)
+    check("wide_promise", 8, 2, launches=2, m=8)
 
     # Rows that the shift moves onto themselves or past their ends launch.
-    for shift, launches in ((0, 1), (8, 1), (-8, 1), (3, 0)):
-        check("shift", 8, launches=launches, shift=shift)
+    # A shift by 3 moves only the row of 8 points partly onto itself.
+    check("shift", 8, 3, 2, launches=3, m=0)
+    check("shift", 8, 3, 2, launches=2, m=3)
+    check("shift", 8, 3, 2, launches=2, m=-3)
+    check("promised_shift", 8, 3, 2, launches=2, m=3)
 
-    # The two ghost points of a row of one point take each other's values.
-    check("halo", 8, 2, launches=2)
-    check("halo", 1, launches=0)
+    # Where n is 1, the first iteration reads the ghost point that the second
+    # one writes.
+    check("halo", 8, 2, 1, launches=2)

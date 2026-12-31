@@ -1,9 +1,9 @@
 ! Runs a nest on grids of several sizes.
-! The arguments are the name of the nest, the shift m and each size n.
+! The arguments are the name of the nest, its argument m and each size n.
 program main
   use nests
   implicit none
-  character(16) :: name, text
+  character(32) :: name, text
   integer :: argument, i, j, k, m, n
   integer :: im(8), bt(1)
   real(8), allocatable :: x(:,:,:)
@@ -36,10 +36,24 @@ program main
       call wrap(x, n, m, im, bt)
     case ("promise")
       call promise(x, n, m, im, bt)
+    case ("wide_promise")
+      call wide_promise(x, n, m, im, bt)
     case ("shift")
       call shift(x, n, m, im, bt)
+    case ("promised_shift")
+      call promised_shift(x, n, m, im, bt)
     case ("halo")
       call halo(x, n, m, im, bt)
+    case ("remainder")
+      call remainder(x, n, m, im, bt)
+    case ("positive_remainder")
+      call positive_remainder(x, n, m, im, bt)
+    case ("index_array")
+      call index_array(x, n, m, im, bt)
+    case ("scalar")
+      call scalar(x, n, m, im, bt)
+    case ("branch")
+      call branch(x, n, m, im, bt)
     case default
       error stop "unknown nest"
     end select
