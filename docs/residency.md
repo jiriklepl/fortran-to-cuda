@@ -217,7 +217,7 @@ end subroutine
 | Pointer | A local `type(frame), pointer :: d` without `SAVE` that never gets another target |
 | Arrays | No address that outlives the call, as after `kept => d%u` or `call c_routine(d%u)` |
 | Every call | `c_loc(object)` for that argument, in the whole project |
-| Hidden calls | No `!$` statement in the project that names the routine or goes on in the next line |
+| Directives | None in the project names the routine, as `!$omp declare target(save)` does |
 | Handing to C | One `c_funloc(save)` and one `c_loc(object)` in the call. The routine has no other argument. |
 | Object | One scalar object of the pointer's type. A parent component such as `d%frame` has the parent's type. |
 

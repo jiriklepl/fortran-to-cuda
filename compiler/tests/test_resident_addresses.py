@@ -886,7 +886,7 @@ def write_caller(statements, declarations=""):
 @pytest.mark.parametrize(
     ("unit", "entries"),
     [
-        # The parser shows no name in these lines.
+        # These lines hand it a kept address, or name it in a directive.
         (write_caller("!$ call save_p(q)"), 0),
         (write_caller("!$ call &\n!$ save_p(q)"), 0),
         (write_caller("!$ call sav&\n!$ &e_p(q)"), 0),

@@ -361,7 +361,7 @@ HANDING = {
             Edit("  use saves", "  use missing, only: address\n  use saves"),
         ),
     ),
-    # The parser shows these lines as comments.
+    # Lines that only OpenMP compiles are ordinary statements.
     "with OpenMP": Case(CONDITIONAL_START),
     "with OpenMP, renamed": Case(
         CONDITIONAL_START.replace("c_funloc(save_p)", "address(note)"),
