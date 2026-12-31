@@ -1877,6 +1877,13 @@ def rewrite_sources(sources: _Sources, selection: Selection) -> _Rewrites:
                 if callee in selected
             ),
         ),
+        # A version of a **Threaded routine** is one too, and a pattern may
+        # match it.
+        threaded={
+            copy: reason
+            for routine, reason in selection.threaded.items()
+            for copy in _list_copies([routine], versions)
+        },
     )
     selected = selection.selected
     serial = set(_list_copies(serial, versions))

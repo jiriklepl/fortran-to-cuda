@@ -216,6 +216,7 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
   selected.
 - **Helpers.** An Entry can still take in a Threaded routine, unless its own OpenMP directives go beyond
   `simd`.
+- **Versions** of a Threaded routine stay on the host, too, even if one thread alone calls them.
 - **The run-time check** uses `omp_in_parallel()`. It also stops calls inside `single`, `master` and
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
 - **Not covered** are threads that C code starts, and a function or binding in a clause if it comes from a

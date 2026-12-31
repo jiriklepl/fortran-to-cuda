@@ -1187,6 +1187,34 @@ def test_check_covers_copies_of_routine_that_lost_directives(
     check_prepared_fortran(tmp_path, prepared)
 
 
+def test_version_of_routine_that_threads_run_gets_no_entry(tmp_path):
+    columns = CALLED.format(
+        arguments="q, n",
+        dummies="q, n, given",
+        body=f"{OPTIONAL}\n{SHARING}",
+    )
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {
+            # An Entry could hold these statements.
+            "columns.f90": columns.replace("!$omp", "!").replace(
+                "print *, 'negative'", "q(k) = 0"
+            ),
+            "work.f90": WORK.read_text().replace("column(", "through("),
+        },
+        ("columns::*", "work::driver"),
+    )
+
+    # `driver` calls `through` as well, which calls the version for both.
+    assert "call column_fort_1(q, n)" in texts["columns.f90"]
+    assert {
+        item["routine"]
+        for item in prepared["selection"]["rejected"]
+        if REFUSAL in item["reason"]
+    } == {"columns::through", "columns::column", "columns::column_fort_1"}
+    assert prepared["selection"]["entries"] == 1
+
+
 # `sweep` triples the columns of a module array.
 # It has no array of its own, so only its directive changes.
 ARRAY_COLUMNS = dedent("""\
