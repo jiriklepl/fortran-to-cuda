@@ -64,6 +64,7 @@ from compiler.resident.refusals import list_refused_forms
 from compiler.resident.routines import (
     Selected,
     collect_unit_names,
+    list_routines,
 )
 from compiler.resident.specialize import specialize
 from compiler.resident.storage import (
@@ -2215,6 +2216,18 @@ def prepare(
         )
         timer.end_step("splice")
 
+        if project.edit is not None:
+            # What the edit renames may be written for one thread.
+            # Threads that call it make an **Opaque call**.
+            final = _list_routine_names(texts)
+            edited = final - _list_routine_names(sources.texts)
+            serial |= edited
+            opaque |= not edited.isdisjoint(selection.threaded)
+
+            # No statement shows that one of them lost directives.
+            if not sources.serialized <= final:
+                sources.serialized |= edited
+
         # What stands in for the copies that calls would hand routines that see
         # to their arrays, written as the sources are written out: whether an
         # array is a target shows there.
@@ -2353,6 +2366,15 @@ def _select_reached(
             roots.selection, routines=(*roots.selection.routines, *reached)
         ),
     )
+
+
+def _list_routine_names(texts: Mapping[Path, str]) -> set[str]:
+    """List the qualified names of the routines of some sources."""
+    return {
+        scope.qualified
+        for text in texts.values()
+        for scope in list_routines(parse_fortran(text))
+    }
 
 
 class _ConfiguredProject(NamedTuple):

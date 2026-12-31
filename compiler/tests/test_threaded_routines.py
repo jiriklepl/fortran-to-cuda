@@ -1240,6 +1240,69 @@ def test_edit_changes_no_routine_for_one_thread(tmp_path):
     assert list_checked(texts) == {"columns::reset"}
 
 
+def rename_column(texts):
+    """Give `column` and its versions other names, as an edit may."""
+    return {
+        path: re.sub(r"\bcolumn(?!s)", "column_gpu", text)
+        for path, text in texts.items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("columns", "sweep", "checked"),
+    [
+        (COLUMNS, write_opaque_sweep("pointer"), set()),
+        # Threads call the new name, which no pass has seen.
+        (COLUMNS, write_sweep(CONSTRUCTS["parallel do"]), set()),
+        # The routine lost its directive, and nothing else changes it.
+        (UNCHANGED.replace("if (n", "!$omp barrier\nif (n"), RUNNING, set()),
+        # `through` calls the version without the optional argument.
+        (
+            CALLED.format(
+                arguments="q, n",
+                dummies="q, n, given",
+                body=f"{OPTIONAL}\n{SHARING}",
+            ),
+            RUNNING,
+            {"columns::column_gpu_fort_1", "columns::through"},
+        ),
+    ],
+    ids=["pointer", "direct", "lost", "version"],
+)
+def test_check_covers_routine_that_edit_renames(
+    tmp_path, columns, sweep, checked
+):
+    prepared, texts = prepare_sources(
+        tmp_path,
+        {"columns.f90": columns, "sweeps.f90": sweep},
+        ("columns::*",),
+        project_options={"edit": rename_column},
+    )
+    assert list_checked(texts) == {"columns::column_gpu", *checked}
+    check_prepared_fortran(tmp_path, prepared)
+
+
+def test_routine_that_edit_adds_gets_no_check(tmp_path):
+    # `column` lost its directive, and threads may run `note` as well.
+    note = dedent("""\
+        contains
+        subroutine note()
+        print *, 1
+        end subroutine
+        """)
+    _, texts = prepare_beside_entry(
+        tmp_path,
+        PRINTING,
+        edit=lambda texts: {
+            path: text.replace("contains\n", note, 1)
+            for path, text in texts.items()
+            if path.name == "columns.f90"
+        },
+    )
+    assert "subroutine note()" in texts["columns.f90"]
+    assert list_checked(texts) == {"columns::reset", "columns::column"}
+
+
 @pytest.mark.parametrize(
     "directive",
     [

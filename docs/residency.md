@@ -221,7 +221,7 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
 - **Opaque calls** include those of a Routine with a refused form. Selected routines that its statements
   call stay on the host as usual. FTC also takes a construct to make an Opaque call if it stands in such a
   Routine, or if a source declares defined input or output or an OpenMP reduction. The same goes for a
-  refused form in what an edit writes.
+  refused form in what an edit writes, and for a call to a Routine whose name only an edit gives.
 - **Constructs** without an end directive count up to the end of their Routine, unless a DO loop shows
   where they end.
 - **Host access** happens at the call. FTC does not follow a Threaded routine, even one that is not
@@ -231,10 +231,10 @@ If `column` is selected and the Routine around this loop is not, `column` stays 
 - **Versions** and internal Routines of a Threaded routine stay on the host, too, even if one thread alone
   calls them.
 - **The run-time check** is there only if threads make an Opaque call. Then it stands in every Selected
-  routine whose statements FTC changes or whose OpenMP directives it removes, and in all Versions of
-  Selected routines. PURE Routines and main programs need none, nor does a Routine that only an edit changes.
-  Host access or a call to a Version counts as a change even in a Routine without an Entry, so the program
-  can stop at a call that would do no harm. Leave such a Routine out of the selection.
+  routine whose statements FTC changes or whose OpenMP directives it removes, even if an edit renames it,
+  and in all Versions of Selected routines. PURE Routines and main programs need none, nor does a Routine
+  that only an edit changes. Host access or a call to a Version counts as a change even in a Routine without
+  an Entry, so the program can stop at a call that would do no harm. Leave such a Routine out of the selection.
 - **How it tells** is by `omp_in_parallel()`, so it also stops calls inside `single`, `master` and
   `critical`, where one thread runs at a time. It cannot see threads of `teams` without `parallel`.
 - **One thread** has to compute the same in a Selected routine as several do: FTC removes its directives, but
