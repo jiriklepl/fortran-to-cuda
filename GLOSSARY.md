@@ -305,5 +305,6 @@ definitions.
 **Build cache**:
 A directory that builds share, where each **Runtime library** is compiled once for its sources, **Toolchain** and options,
 and an empty project is configured once for each **Toolchain**. A configure starts from the compiler checks of one
-already configured, so CMake does not identify the compilers again.
-_Avoid_: ccache (a compiler wrapper; the build cache reuses whole libraries)
+already configured, so CMake does not identify the compilers again. CUDA objects are not kept in it: a build that has
+a build cache gets them through ccache, from a folder that all builds of the user share.
+_Avoid_: ccache (the compiler wrapper that keeps CUDA objects; the build cache reuses whole libraries)

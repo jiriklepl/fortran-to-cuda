@@ -610,11 +610,12 @@ def find_cuda_launcher(base: Path) -> list[str]:
         return []
 
     return [
+        "env",
+        f"CCACHE_DIR={objects}",
+        f"CCACHE_MAXSIZE={CUDA_OBJECTS_LIMIT}",
+        f"CCACHE_BASEDIR={base.resolve()}",
+        "CCACHE_NOHASHDIR=1",
         ccache,
-        f"cache_dir={objects}",
-        f"max_size={CUDA_OBJECTS_LIMIT}",
-        f"base_dir={base.resolve()}",
-        "hash_dir=false",
     ]
 
 

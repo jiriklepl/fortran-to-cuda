@@ -69,6 +69,26 @@ The [push hook](#push-checks) works out a limit for its own runs. For a direct r
 
 For example, 12 CPUs at load 49 with 7,000 MB available allow 3 workers by CPU and 4 by memory, so use 3.
 
+### CUDA objects of earlier runs
+
+Install `ccache` to compile only the CUDA sources that changed since your last GPU test run.
+Without it, each run compiles everything.
+
+| Topic | Behavior |
+| --- | --- |
+| Folder | `$XDG_CACHE_HOME/ftc/cuda-objects` (default `~/.cache/ftc/cuda-objects`). Worktrees and test runs share it, also at the same time. |
+| Size | At most 5 GB. The objects used least recently go first. You can delete the folder at any time. |
+| Compiled again | Any change to the source, an included header, an option, a definition, `nvcc` or its host compiler |
+| Turn off | `CCACHE_DISABLE=1` |
+| Counts of reused and compiled sources | `ccache --dir ~/.cache/ftc/cuda-objects --show-stats` |
+
+In a test that calls `nvcc`, compile with `compile_cuda` from
+[native_support.py](../compiler/tests/native_support.py) and link in a separate step. Only objects are kept.
+
+Programs of several tests can share one build through `build_grouped` in
+[resident_application_support.py](../compiler/tests/resident_application_support.py).
+If the group fails to build, each test builds its own program, so only the faulty one fails.
+
 ## Pairwise tests
 
 Use [PairwiseCases](../compiler/tests/pairwise_support.py) where a wrong decision about

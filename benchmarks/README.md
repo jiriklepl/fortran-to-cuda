@@ -51,7 +51,7 @@ python -m compiler.resident benchmarks/elmm/master.toml \
 | --- | --- |
 | `--variant dp` or `sp` | Double or single precision |
 | `--fast-fp` | ELMM release flags, FMA contraction and fast CUDA division and square root. Match settings when comparing times. |
-| `--build-cache DIRECTORY` | Share the runtime library across compatible builds |
+| `--build-cache DIRECTORY` | Share the runtime library across compatible builds. With `ccache` installed, also [reuse CUDA objects](../docs/verification.md#cuda-objects-of-earlier-runs). |
 
 | Output in `out/elmm/build/` | Native | Resident |
 | --- | --- | --- |
