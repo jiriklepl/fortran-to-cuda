@@ -37,8 +37,9 @@ elements it also assigns, so a statement is rewritten only when
 * the right-hand side combines scalars, whole arrays, array sections and array
   elements by operators and by intrinsic functions that apply element by
   element;
-* Fortran alone gives the assignment and its operators their meaning. The
-  program may define one for arrays only or for their elements only, and a
+* it assigns numbers to numbers or LOGICAL values to LOGICAL variables, by
+  operators that no interface redefines for them. The program may define an
+  assignment or operator for arrays only or for their elements only, and a
   nest would then run another than the statement;
 * the target is not a whole allocatable polymorphic array. Its elements
   cannot receive intrinsic assignment even when the shape stays the same;
@@ -601,8 +602,7 @@ def write_nest(
     check_repeated_reads(body, at, names, {*variables, *reductions})
     lines = [*rename_in_lines(opening, components), *body, inner + "end do\n"]
 
-    # The program may define an assignment or operator for arrays only or for
-    # their elements only, and these lines would run another than the statement.
+    # See the module's docstring for defined assignments and operators.
     assignment = (
         get_conditional_statement(at) if kind_of(at) == "Where_Stmt" else at
     )
@@ -1122,8 +1122,11 @@ def _get_target(statement: Base) -> Base:
 
 def list_array_assignments(execution: Base, names: Names) -> Iterator[Base]:
     """
-    List the statements that ``lower_array_statements`` may write as nests:
-    those outside loops that assign an array the sources declare.
+    List the statements that ``lower_array_statements`` may write as nests,
+    since they assign an array that the sources declare.
+
+    It leaves out those that only a CALL in the loop around them puts outside
+    every nest.
     """
     for node, _, statement in _list_assignments(list_children(execution)):
         if _find_assigned_array(_get_target(statement), names) is not None:
@@ -1372,6 +1375,16 @@ class _Written(NamedTuple):
     ordered: bool = False
 
 
+def _is_named_constant(name: str, names: Names) -> bool:
+    """Check whether a name is a scalar **Named constant**."""
+    found = names.find(name)
+    return (
+        found is not None
+        and found.bounds is None
+        and "parameter" in found.attributes
+    )
+
+
 def _read_affine_form(text: str, names: Names) -> Form | None:
     """
     Read a bound as a strict form (see ``forms.read_form``).
@@ -1385,11 +1398,7 @@ def _read_affine_form(text: str, names: Names) -> Form | None:
         return None
 
     constants = {
-        name
-        for name in form.list_names()
-        if (found := names.find(name)) is not None
-        and found.bounds is None
-        and "parameter" in found.attributes
+        name for name in form.list_names() if _is_named_constant(name, names)
     }
     return form.substitute({name: Form() for name in constants})
 
@@ -1419,13 +1428,14 @@ def _has_constant_extent(section: _Section, names: Names) -> bool:
     return not last.add(first, -1).terms
 
 
-def _has_fixed_shape(name: str, names: Names) -> bool:
+def _has_constant_shape(name: str, names: Names) -> bool:
     """
-    Check whether an array that a nest holds as a value has a constant shape.
+    Check whether the shape of a **Constant array** or **Private array** is
+    constant.
 
-    That is a **Constant array**, or a **Private array** whose bounds name
-    nothing but named constants, such as ``t(nb*nb)``.
-    An entry gets no descriptor of it, so no loop can ask for its bounds.
+    That of ``t(nb*nb)`` is with the named constant ``nb``.
+    An entry gets no descriptor of such an array, so no loop can ask for its
+    bounds.
     """
     found = names.find(name)
     if found is None or not found.axes:
@@ -1435,9 +1445,7 @@ def _has_fixed_shape(name: str, names: Names) -> bool:
 
     def is_constant(bound: str) -> bool:
         return bool(bound) and all(
-            (constant := names.find(item)) is not None
-            and constant.bounds is None
-            and "parameter" in constant.attributes
+            _is_named_constant(item, names)
             for item in list_names_in(parse_alone(Fortran2003.Expr, bound))
         )
 
@@ -1493,7 +1501,8 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
 
     Such an operand is no fixed vector: one of the dimensions it runs over has
     an extent that only the run decides.
-    The whole of an array of fixed shape is one (see ``_has_fixed_shape``).
+    A whole array of constant shape is a fixed vector, whatever its bounds are
+    written as (see ``_has_constant_shape``).
     A SPREAD is judged by the reference it repeats.
     """
     for operand in operands:
@@ -1507,7 +1516,7 @@ def _runs_long(operands: Sequence[Base], names: Names) -> bool:
             for item in list_subscripts(source)
             if kind_of(item) == "Subscript_Triplet"
         )
-        if whole and _has_fixed_shape(read_base_name(source), names):
+        if whole and _has_constant_shape(read_base_name(source), names):
             continue
 
         if not all(
@@ -2187,6 +2196,7 @@ def _write_section_statement(
             [*written.variables, *made.variables],
             written.declarations,
             [*written.loops, "assignment"],
+            written.ordered,
         )
 
     if not written.lines:
@@ -2220,11 +2230,7 @@ def _is_section_operation(statement: Base, names: Names, nested: bool) -> bool:
 
 
 def _is_in_loop(node: Base, top: Base) -> bool:
-    """
-    Check whether a statement stands in a loop below ``top``.
-
-    Whatever the loops around that loop hold, it may be a nest.
-    """
+    """Check whether a statement stands in a loop below ``top``."""
     return any(
         kind_of(above) == LOOP
         for above in takewhile(
@@ -2282,9 +2288,9 @@ def lower_section_operations(
     one-line forms stay without a record here (see ``lower_array_statements``).
 
     A loop with a CALL that runs host code is one of those that run around
-    nests, even where it holds none (see ``_find_host_loops``). There, a
-    reduction whose elements have an order stays unless the statement assigns
-    an array: its loops would be a nest that stays on the host.
+    nests, even where it holds none (see ``_find_host_loops``). Where it holds
+    none, a reduction whose elements have an order stays unless the statement
+    assigns an array: its loops would be a nest that stays on the host.
 
     Only the selected routines of the source ``text`` are rewritten:
     ``routines`` are ``module::name`` values or globs, as in a selection.
@@ -2333,7 +2339,7 @@ def lower_section_operations(
             else:
                 outside.add(id(item))
 
-        # Those of them that no nest stands beside, but a CALL.
+        # The statements of ``outside`` in a loop that holds a CALL and no nest.
         beside_call = outside - {
             id(item) for item in _list_outside_nests(execution.content)
         }
@@ -2350,21 +2356,22 @@ def lower_section_operations(
 
             # A statement of its own: not the action of a one-line IF (taken
             # with it), WHERE or FORALL.
-            # ``lower_array_statements`` knows no sections of components.
-            nested = (
-                id(node) not in outside
-                or (
-                    id(node) in beside_call
-                    and kind_of(statement) == "Assignment_Stmt"
-                    and _assigns_component_section(statement)
-                )
-            ) and id(node) not in in_constructs
             if (
                 kind_of(statement) != "Assignment_Stmt"
                 or getattr(node, "item", None) is None
-                or nested
-                and not _is_in_loop(node, execution)
             ):
+                continue
+
+            # The section of a component beside a CALL is written as in a nest,
+            # since ``lower_array_statements`` takes no components.
+            nested = id(node) not in in_constructs and (
+                id(node) not in outside
+                or (
+                    id(node) in beside_call
+                    and _assigns_component_section(statement)
+                )
+            )
+            if nested and not _is_in_loop(node, execution):
                 continue
 
             first, last = read_line_span(node)
@@ -2400,6 +2407,7 @@ def lower_section_operations(
                     if (
                         id(node) in beside_call
                         and written.ordered
+                        and "assignment" not in written.loops
                         and not _assigns_array(statement, names)
                     ):
                         raise Unchanged(

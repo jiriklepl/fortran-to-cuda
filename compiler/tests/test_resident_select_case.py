@@ -1,5 +1,5 @@
 """
-A SELECT CASE on a number or on characters becomes an IF construct.
+A SELECT CASE on a numeric or CHARACTER variable becomes an IF construct.
 
 Any other stays as it is. Either way, the comments and directives around it
 keep their places.
@@ -82,7 +82,12 @@ def write_work(routines: Mapping[str, str], *, imported: bool = False) -> str:
     )
 
 
-VALUES = f"module values\n  implicit none\n{CONSTANTS}end module\n"
+VALUES = dedent("""\
+    module values
+      implicit none
+    {constants}
+    end module
+    """).format(constants=CONSTANTS)
 
 
 def write_loop(statements: str) -> str:
@@ -356,6 +361,13 @@ block
   {construct}
 end block"""
 
+CHARACTER_BLOCK = """\
+block
+  character(1) :: c
+  c = 'x'
+  {construct}
+end block"""
+
 MISSING_MODULE = """\
 block
   use elsewhere
@@ -371,6 +383,7 @@ SCOPED = {
     ),
     "logical in block": Scoped(LOGICAL_BLOCK, Choice("j", "yes"), False),
     "integer in block": Scoped(INTEGER_BLOCK, Choice("flag", "one"), True),
+    "characters": Scoped(CHARACTER_BLOCK, Choice("c", "'x'"), True),
     "unknown type": Scoped(MISSING_MODULE, Choice("mode", "chosen"), False),
     "known value": Scoped(MISSING_MODULE, Choice("mode", "2"), True),
 }
@@ -393,9 +406,16 @@ class Construct(NamedTuple):
 
     def write(self, body: str, ahead: str = "") -> str:
         """Write the construct, with ``ahead`` between the first two."""
-        return (
-            f"{self.opening}\n{ahead}{self.case}\n"
-            f"{indent(body, '  ')}\n{self.end}"
+        return dedent("""\
+            {opening}
+            {ahead}{case}
+            {body}
+            {end}""").format(
+            opening=self.opening,
+            ahead=ahead,
+            case=self.case,
+            body=indent(body, "  "),
+            end=self.end,
         )
 
 
@@ -423,8 +443,16 @@ INCREMENT = dedent("""\
 
 def write_directive_work(construct: Construct, ahead: str, above="") -> str:
     """Write a routine with a Nest in a SELECT CASE outside every loop."""
-    written = construct.write(INCREMENT, ahead)
-    return write_work({"step": f"j = k(1)\n{above}{written}"})
+    statements = dedent("""\
+        j = k(1)
+        {above}{construct}""")
+    return write_work(
+        {
+            "step": statements.format(
+                above=above, construct=construct.write(INCREMENT, ahead)
+            )
+        }
+    )
 
 
 def find_line(source: str, directive: str) -> int:

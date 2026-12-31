@@ -220,10 +220,10 @@ class CalledLoops(NamedTuple):
         }
 
 
-# These stand in a loop that can form a Nest: one without a CALL, or with one
-# that reaches a **Helper**.
-# So does the section of a component beside a CALL.
-IN_NESTS = [
+# `lower_section_operations` writes the loops of these.
+# They stand in a loop that can form a Nest, except the section of a component
+# beside a CALL.
+SECTION_LOOPS = [
     CalledLoops("fill_part", 27),
     CalledLoops("scale_part", 41),
     CalledLoops("sum_part", 56, ("sum",)),
@@ -235,8 +235,8 @@ IN_NESTS = [
     CalledLoops("fill_beside_helper", 184, ("sum", "assignment")),
 ]
 
-# These stand beside a CALL that runs host code.
-# Their loops are Nests of their own.
+# `lower_array_statements` writes the loops of these, which stand beside a CALL
+# that runs host code.
 BESIDE_CALL = [
     CalledLoops("fill_beside", 127),
     CalledLoops("fill_whole_beside", 136),
@@ -248,7 +248,7 @@ BESIDE_CALL = [
 UNCHANGED = ["fill_constant", "scale_beside_helper"]
 
 CALLED_ROUTINES = {
-    *(found.routine for found in (*IN_NESTS, *BESIDE_CALL)),
+    *(found.routine for found in (*SECTION_LOOPS, *BESIDE_CALL)),
     *UNCHANGED,
 }
 
@@ -257,7 +257,7 @@ def test_call_in_loop_leaves_sections_their_entries(tmp_path):
     prepared, _ = prepare_sources(tmp_path, (CALLED,), ("called::*",))
     assert prepared["section_operations"] == [
         {**found.write_place(), "loops": list(found.loops)}
-        for found in IN_NESTS
+        for found in SECTION_LOOPS
     ]
     assert prepared["array_statements"] == [
         {**found.write_place(), "lowered": True} for found in BESIDE_CALL
@@ -337,6 +337,30 @@ def test_count_beside_call_is_reduction_on_device(tmp_path):
     assert [record.get("compiled") for record in prepared["reductions"]] == [
         True
     ]
+
+
+def test_call_of_version_runs_host_code_too(tmp_path):
+    source = (
+        CALLED.read_text()
+        .replace(
+            "subroutine tick(k)\n",
+            "subroutine tick(k, more)\n    integer, intent(in), optional :: more\n",
+        )
+        .replace(
+            "ticks = ticks + k\n",
+            "ticks = ticks + k\n    if (present(more)) ticks = ticks + more\n",
+        )
+    )
+    prepared, texts = prepare_sources(
+        tmp_path, {"called.f90": source}, ("called::fill_whole_beside",)
+    )
+
+    # The call leaves the optional argument out.
+    assert "call tick_fort_1(k)" in texts["called.f90"]
+    assert [
+        record.get("lowered") for record in prepared["array_statements"]
+    ] == [True]
+    assert prepared["selection"]["entries"] == 1
 
 
 # The bounds of `t` and `g` are constant expressions with names, and `step`
@@ -443,9 +467,12 @@ def test_assignment_defined_for_elements_leaves_arrays_to_fortran(
     tmp_path, statements
 ):
     source = DEFINED_ASSIGNMENT.format(statements=statements)
-    text, sections = lower_section_operations(source, ["work::step"])
-    text, statements = lower_array_statements(text, ["work::step"])
-    assert [record.get("reason") for record in (*sections, *statements)] == [
+    text, section_records = lower_section_operations(source, ["work::step"])
+    text, statement_records = lower_array_statements(text, ["work::step"])
+    assert [
+        record.get("reason")
+        for record in (*section_records, *statement_records)
+    ] == [
         "only numbers assigned to numbers and LOGICAL values to LOGICAL variables become loops"
     ]
     before, after = run_before_and_after(tmp_path, source, DEFINED_MAIN, text)

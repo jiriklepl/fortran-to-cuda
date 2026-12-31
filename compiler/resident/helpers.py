@@ -35,7 +35,8 @@ source and only there:
   ``points(i)%ustar``. That is done in the selected routines as well.
 * A SELECT CASE on a variable, or on a component of one, becomes an IF construct
   with one condition per CASE and the CASE DEFAULT as its ELSE, in these
-  routines and in the selected ones.
+  routines and in the selected ones. A LOGICAL selector, one of unknown type
+  and a named construct stay.
 * An ASSOCIATE construct that only names variables (an array, an element, a
   component, none of which its statements can change the place of) is written
   out: its statements name the variables themselves (see
@@ -118,6 +119,7 @@ from compiler.frontend.syntax import (
     find_parent_of_kind,
     find_part,
     find_statement_of,
+    get_case_range,
     get_condition,
     get_conditional_statement,
     get_construct_name,
@@ -2345,9 +2347,7 @@ def _rewrite_select_case(
             bound
             for case, _body in cases
             for value in list_case_values(case) or ()
-            for bound in (
-                value.items if kind_of(value) == "Case_Value_Range" else [value]
-            )
+            for bound in get_case_range(value)
             if bound is not None
         ]
         if cases and not compares_by_equality(
@@ -2384,7 +2384,7 @@ def _rewrite_select_case(
             terms: list[str] = []
             for value in list_case_values(case) or ():
                 if kind_of(value) == "Case_Value_Range":
-                    low, high = value.items
+                    low, high = get_case_range(value)
                     parts = (
                         [f"{selector} >= ({low})"] if low is not None else []
                     ) + (

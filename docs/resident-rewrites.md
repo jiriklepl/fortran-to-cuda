@@ -194,9 +194,10 @@ If such a section has to stay, as in `d%u(2:n,i) = d%u(1:n-1,i)`, the `reason` n
 A section also stays if an interface of the program may define its assignment or one of its operators.
 FTC has to know that it assigns numbers to numbers or LOGICAL values to LOGICAL variables.
 
-A `CALL` that reaches no **Helper** keeps the loop around it on the host. Sections in the inner loops of that loop
+A `CALL` that reaches no Helper keeps the loop around it on the host. Sections in the inner loops of that loop
 still become loops. Statements directly beside the `CALL` are treated as outside loops, so the assignment below
-becomes a Nest. A REAL `SUM` or `DOT_PRODUCT` there stays with a `reason` unless the statement assigns an array.
+becomes a Nest. If the loop holds no inner loop, a REAL `SUM` or `DOT_PRODUCT` beside the `CALL` stays with
+a `reason` unless the statement assigns an array.
 
 ```fortran
 do k = 1, 2

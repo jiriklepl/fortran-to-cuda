@@ -1022,7 +1022,12 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         )
 
     def _may_be_helper(self, qualified: str) -> bool:
-        """Tell whether a routine of the sources may be a **Helper**."""
+        """
+        Tell whether a routine of the sources may be a **Helper**.
+
+        ``helper_closure.is_pure`` decides that later, from the prepared
+        sources. This is True where the summaries leave it open.
+        """
         scopes = self._scopes[qualified]
         header = find_header(scopes.routine.node)
         if header is None or is_declared_pure(scopes.routine.node):
@@ -1032,7 +1037,9 @@ class ChangeSummaries(FunctionSummaries, Mapping[str, ChangeSummary]):
         if summary.variables:
             return False
 
-        # A dummy routine has no INTENT, and what it runs is not known.
+        # An unknown summary leaves it open, as of a routine that calls a dummy
+        # routine.
+        # That argument has no INTENT, so the summary is asked first.
         declared = map(scopes.names.find, list_dummy_argument_names(header))
         return not summary.is_known() or (
             not self.may_access_external_state(qualified)

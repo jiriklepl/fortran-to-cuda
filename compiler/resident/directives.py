@@ -362,7 +362,8 @@ def _find_lines_ahead_of_first_case(text: str) -> set[int]:
     Find the comment lines between each SELECT CASE and its first CASE.
 
     Fortran allows no statement there.
-    SELECT TYPE has the same rule, but no description needs a directive there.
+    SELECT TYPE has the same rule, which is not checked: no description needs a
+    directive there.
     """
     # Most texts need no parsing, and a text may be a part of a program.
     # The word alone decides, since the statement can go on in another line.

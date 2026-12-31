@@ -1005,6 +1005,17 @@ def list_case_values(statement: Base) -> list[Base] | None:
     return None if values is None else list(list_children(values))
 
 
+def get_case_range(value: Base) -> tuple[Base | None, Base | None]:
+    """
+    Read the bounds of a CASE value: ``1`` and ``3`` of ``1:3``, ``1`` and None
+    of ``1:``, and ``1`` twice of the single value ``1``.
+    """
+    if kind_of(value) != "Case_Value_Range":
+        return value, value
+    low, high = value.items
+    return low, high
+
+
 def list_parts_past_comments(construct: Base) -> list[Base]:
     """
     List the parts of a construct from its first statement on.
