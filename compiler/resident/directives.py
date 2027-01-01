@@ -50,14 +50,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from itertools import takewhile
 from typing import NamedTuple, TypedDict
 
-from fparser.two.utils import Base
+from fparser.two.Fortran2003 import Case_Construct
+from fparser.two.utils import Base, walk
 
 from compiler.frontend.syntax import (
     find_part,
     get_item_span,
     get_source_line,
+    kind_of,
+    list_parts_past_comments,
     parse_fortran,
 )
 from compiler.resident.routines import (
@@ -353,6 +357,32 @@ def _generate(
     )
 
 
+def _find_lines_ahead_of_first_case(text: str) -> set[int]:
+    """
+    Find the comment lines between each SELECT CASE and its first CASE.
+
+    Fortran allows no statement there.
+    SELECT TYPE has the same rule, which is not checked: no description needs a
+    directive there.
+    """
+    # Most texts need no parsing, and a text may be a part of a program.
+    # The first word alone decides, since the statement can go on in another
+    # line.
+    if re.search(r"\bselect(case)?\b", text, re.IGNORECASE) is None:
+        return set()
+
+    lines: set[int] = set()
+    for construct in walk(parse_fortran(text), Case_Construct):
+        _opening, *parts = list_parts_past_comments(construct)
+        lines.update(
+            get_item_span(item)[0]
+            for item in takewhile(
+                lambda item: kind_of(item) == "Comment", parts
+            )
+        )
+    return lines
+
+
 def _name_line(number: int) -> str:
     """Name a line of the text as the errors do: ``line 12``."""
     return f"line {number}"
@@ -369,8 +399,9 @@ def expand_directives(
 
     ``origin`` labels the bindings an ``observe`` makes, for the runtime's
     diagnostics. Returns the new text and one record per directive. Raises
-    ``ValueError`` for a directive that is malformed, naming its line as
-    ``name_line`` does (``line 12`` by default). For example,
+    ``ValueError`` for a directive that is malformed or whose code cannot
+    stand in its place, naming its line as ``name_line`` does (``line 12`` by
+    default). For example,
 
         !$fort leave
 
@@ -383,6 +414,9 @@ def expand_directives(
     """
     output: list[str] = []
     records: list[DirectiveRecord] = []
+
+    # Found once a directive writes code, since most texts have none.
+    ahead_of_first_case: set[int] | None = None
     for number, line in enumerate(text.splitlines(keepends=True), 1):
         match = FORT_LINE.match(line.rstrip("\r\n"))
         if match is None:
@@ -409,6 +443,14 @@ def expand_directives(
 
         line_name = name_line(number)
         name, names, clauses = _parse_directive(match.group("body"), line_name)
+        if ahead_of_first_case is None:
+            ahead_of_first_case = _find_lines_ahead_of_first_case(text)
+        if number in ahead_of_first_case:
+            raise ValueError(
+                f"The {name} directive on {line_name} stands between SELECT CASE and the first CASE, "
+                "where Fortran allows no code"
+            )
+
         try:
             output.append(
                 _generate(name, names, clauses, match.group("indent"), origin)

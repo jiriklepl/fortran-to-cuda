@@ -164,7 +164,9 @@ class IntegerConstants:
         node = self.resolver.find_declaring_node(found)
         return self._values.read(node).get(found.name)
 
-    def evaluate_bound(self, bound: Base, routine: Routine) -> int | None:
+    def evaluate_bound(
+        self, bound: Base, routine: Routine, *, any_kind: bool = False
+    ) -> int | None:
         """
         Evaluate an array bound that a routine declares, if it is constant.
 
@@ -172,8 +174,22 @@ class IntegerConstants:
         It reads what ``numerical.evaluate_constant_bounds`` reads for a
         **Private array**: ``max(2, 3)`` has no value for either. A name that a
         module outside the sources may bring has none here.
+
+        With ``any_kind``, a constant declared with a kind has its value too,
+        such as that of ``integer(4), parameter :: k = 6``.
         """
-        return self._evaluate(bound, routine.chain, frozenset())
+        return self._evaluate(
+            bound, routine.chain, frozenset(), any_kind=any_kind
+        )
+
+    def evaluate_kind(self, kind: Base, chain: Sequence[Base]) -> int | None:
+        """
+        Evaluate the kind of a type in the first scope of ``chain``, if the
+        front end knows it.
+
+        It knows ``kind(1)``, but not ``selected_int_kind(9)``.
+        """
+        return self._evaluate(kind, chain, frozenset(), any_kind=False)
 
     def may_be_constant(self, bound: Base, routine: Routine) -> bool:
         """
@@ -199,15 +215,18 @@ class IntegerConstants:
         expression: Base,
         chain: Sequence[Base],
         active: frozenset[tuple[int, str]],
+        *,
+        any_kind: bool,
     ) -> int | None:
         """
         Evaluate an integer constant expression in the first scope of
         ``chain``, if known.
 
         ``active`` are the named constants, each by its scope's identity and
-        its name, whose values need this one.
+        its name, whose values need this one. ``any_kind`` is that of
+        ``evaluate_bound``.
         """
-        kinds = KindScope()
+        kinds = KindScope(integer_literal=any_kind)
         for name in set(list_referenced_names(expression)):
             found = self._find_meaning(name, chain)
             value = None
@@ -215,7 +234,9 @@ class IntegerConstants:
                 node = self.resolver.find_declaring_node(found)
                 key = id(node), found.name
                 specification = list(list_specification_statements(node))
-                initializer = KindScope(specification).values.get(found.name)
+                initializer = KindScope(
+                    specification, integer_literal=any_kind
+                ).find_integer_initializer(found.name)
                 if isinstance(initializer, Base) and key not in active:
                     # A module's constant sees that module alone.
                     visible = (
@@ -223,7 +244,12 @@ class IntegerConstants:
                         if found.module
                         else chain[find_index_of(chain, node) :]
                     )
-                    value = self._evaluate(initializer, visible, active | {key})
+                    value = self._evaluate(
+                        initializer,
+                        visible,
+                        active | {key},
+                        any_kind=any_kind,
+                    )
             else:
                 value = found
             kinds.values[name] = value

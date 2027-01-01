@@ -101,7 +101,7 @@ def is_named_call(node: object) -> TypeGuard[Base]:
 
 # Statements a PURE routine may not hold, or that act on storage beyond the
 # routine's own.
-_IMPURE = frozenset(
+IMPURE = frozenset(
     {
         "Write_Stmt",
         "Print_Stmt",
@@ -210,7 +210,7 @@ def is_pure(
         ):
             return False
 
-    if any(kind_of(node) in _IMPURE for node in walk(helper.execution)):
+    if any(kind_of(node) in IMPURE for node in walk(helper.execution)):
         return False
 
     if not all(
