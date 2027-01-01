@@ -85,21 +85,26 @@ def test_loop_directives_go_with_emptied_loop(above, below):
 
 
 @pytest.mark.parametrize(
-    ("clause", "calls"),
+    ("name", "clause", "calls"),
     [
-        ("if(ask(n) < 0)", 1),
-        ("if(.ask. n < 0)", 1),
-        ("num_threads(ask(1))", 1),
-        ("&\n!$omp& schedule(static, ask(1)) num_threads(1)", 1),
-        ("if(.false.) schedule(static, 1)", 0),
+        ("simd", "if(ask(n) < 0)", 1),
+        ("simd", "if(.ask. n < 0)", 1),
+        ("parallel do", "schedule(static, ask(1))", 1),
+        ("parallel do", "&\n!$omp& private(i) schedule(static, ask(1))", 1),
+        ("simd", "if(.false.) safelen(1)", 0),
+        ("parallel do", "schedule(static, 1)", 0),
     ],
 )
-def test_loop_directive_keeps_clause_calls(tmp_path, clause, calls):
-    directive = f"!$omp parallel do {clause}"
+def test_loop_directive_keeps_clause_calls(
+    tmp_path, monkeypatch, name, clause, calls
+):
+    # Each thread evaluates the chunk size.
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    directive = f"!$omp {name} {clause}"
     source = FILLED_MASK.format(
         above=directive,
         opening="do i = 1, n",
-        closing="end do\n!$omp end parallel do",
+        closing=f"end do\n!$omp end {name}",
     ).replace("  use = 1", "  use(i) = 1")
     text, records = fold(source, "m::step")
     assert (directive in text) == bool(calls)
@@ -525,8 +530,8 @@ def test_split_name_in_conditional_line_keeps_array(reference):
     ("directive", "reads"),
     [
         ("!$ print *, last", True),
-        ("!$omp parallel num_threads(last)\n!$omp end parallel", True),
-        ("!$omp parallel num_threads(la&\n!$omp&st)\n!$omp end parallel", True),
+        ("!$omp task if(last > 1)\n!$omp end task", True),
+        ("!$omp task if(la&\n!$omp&st > 1)\n!$omp end task", True),
         ("!$omp parallel private(last)\n!$omp end parallel", False),
         ("! print *, last", False),
     ],
